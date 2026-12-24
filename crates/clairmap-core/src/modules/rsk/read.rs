@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
-use clairmap_contracts::{common::Severity, finding::*};
+use clairmap_contracts::{common::Severity, finding::*, pipeline::UnpublishedHint};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Error, decision, run::snapshot_error, store};
@@ -101,7 +101,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let rules_changed =
             super::pipeline::OtherRules::load(view, approved, self.fingerprint)?.changed(&work);
         let unpublished = super::unpublished::hint(view, self.project)?;
-        let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
+        let oversized = unpublished.as_ref().is_some_and(UnpublishedHint::unsettled);
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {

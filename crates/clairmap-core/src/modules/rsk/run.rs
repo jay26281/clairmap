@@ -447,7 +447,7 @@ fn summarize(
                     && state.rules_changed.is_none();
                 let unpublished = super::unpublished::hint(view, &session.id)?;
                 let caught_up =
-                    caught_up && unpublished.as_ref().is_none_or(|hint| hint.tables == 0);
+                    caught_up && unpublished.as_ref().is_none_or(|hint| !hint.unsettled());
                 Ok((
                     state.pending,
                     state.runnable,

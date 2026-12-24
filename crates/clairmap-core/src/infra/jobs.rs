@@ -1370,6 +1370,37 @@ pub(crate) fn parse_running(view: &Query<'_>, document: &str) -> Result<bool, Sq
     )? == 1)
 }
 
+#[cfg(test)]
+pub(crate) fn set_state_for_tests(
+    tx: &mut Tx<'_>,
+    subject: &str,
+    state: TaskState,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE job_task SET state = ?2 WHERE subject_id = ?1",
+        &[subject.into(), state.as_str().into()],
+    )?;
+    Ok(())
+}
+
+/// 里面哪些还有解析或抽取任务没做完（排队、运行、暂缓）。
+pub(crate) fn reprocessing_among(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<std::collections::BTreeSet<String>, SqlError> {
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view
+        .query_all(
+            "SELECT DISTINCT t.subject_id FROM json_each(?1) j CROSS JOIN job_task t \
+               ON t.kind IN ('parse', 'extract') AND t.subject_id = j.value \
+             WHERE t.state IN ('queued', 'running', 'held')",
+            &[ids.as_str().into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
 /// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
 pub(crate) fn latest_task_of(
     view: &Query<'_>,
@@ -1382,6 +1413,37 @@ pub(crate) fn latest_task_of(
         &[Param::from(subject_id), Param::from(kind.as_str())],
         latest_task_from_row,
     )
+}
+
+/// 最近一代任务以失败结束的对象。一次查完，给要看很多份文档的调用方用。
+pub(crate) fn failed_subjects(
+    view: &Query<'_>,
+    kind: JobKind,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    let rows = view.query_all(
+        "SELECT t.subject_id FROM job_task t WHERE t.kind = ?1 AND t.state = 'failed' \
+         AND NOT EXISTS (SELECT 1 FROM job_task n WHERE n.kind = t.kind \
+             AND n.subject_id = t.subject_id AND n.generation > t.generation)",
+        &[Param::from(kind.as_str())],
+        |row| row.get_text(0),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+/// 测试：把一个对象最近一代任务改成超时失败。
+#[cfg(test)]
+pub(crate) fn fail_latest_for_test(
+    tx: &mut Tx<'_>,
+    kind: JobKind,
+    subject: &str,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE job_task SET state = 'failed', error_class = 'timeout' \
+         WHERE kind = ?1 AND subject_id = ?2 AND generation = \
+             (SELECT MAX(generation) FROM job_task WHERE kind = ?1 AND subject_id = ?2)",
+        &[Param::from(kind.as_str()), Param::from(subject)],
+    )?;
+    Ok(())
 }
 
 /// 注销会把所有解析任务改成 retired。只有保存了成功或等待口令的尝试，

@@ -856,9 +856,9 @@
         {#if runRetry && (step === "retry" || step === "wait")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
-    <UnpublishedBox />
+    <UnpublishedBox hint={coverage.unpublished} />
     <!-- 只是没用上模型词表的重抽可做可不做：前面没有别的步骤时才给。 -->
-    {#if step === null || step === "wait"}<ReextractBox />{/if}
+    {#if step === null || (step === "wait" && !coverage.failed)}<ReextractBox />{/if}
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}

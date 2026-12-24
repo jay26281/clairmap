@@ -57,9 +57,80 @@ use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass,
 
 /// D122 尚无生产准入证据。关时不扫描，也不向模型发送任何放宽样例。
 pub(crate) const RELAXATION_ADMITTED: bool = false;
-pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 2;
+pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 3;
 pub(crate) const HIT_JUDGE_CONTEXT_BYTES: usize = 60;
 pub(crate) const HIT_JUDGE_LABEL_CHARS: usize = 40;
+
+/// 判断一处命中时能看到的块文本，换行已展平成空格。发给模型的上下文和判断缓存的指纹都从这里取。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct JudgeWindow {
+    pub(crate) before: String,
+    pub(crate) after: String,
+    /// 还有更多文字，因字节上限没有取。只看本行时，到行首、行尾为止的不算。
+    pub(crate) cut_before: bool,
+    pub(crate) cut_after: bool,
+}
+
+/// 原值前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节，只在原值所在行内取。规则写了必需词，而本行取到的这一段与
+/// `name`（键名、列名，只算送出去的那一截）里都没有的，不受行界限制：模型看不到标签会漏掉真口令。
+/// 区间不合块文本时为空。原值跨行时，前文取起点所在行，后文取终点所在行。
+pub(crate) fn judge_window(
+    words: &clairmap_rules::engine::RequiredWords,
+    rule: &str,
+    text: &str,
+    hit: std::ops::Range<usize>,
+    name: &str,
+) -> Option<JudgeWindow> {
+    const BREAKS: [char; 2] = ['\n', '\r'];
+    let value = text.get(hit.clone())?;
+    let (mut head, mut tail) = (&text[..hit.start], &text[hit.end..]);
+    // 原值自己以换行开头或结尾时，紧挨着的已经是相邻行。
+    let line_head = if value.starts_with(BREAKS) {
+        ""
+    } else {
+        &head[head.rfind(BREAKS).map_or(0, |at| at + 1)..]
+    };
+    let line_tail = if value.ends_with(BREAKS) {
+        ""
+    } else {
+        &tail[..tail.find(BREAKS).unwrap_or(tail.len())]
+    };
+    // 前文从哪里起、后文到哪里止。
+    let clip = |head: &str, tail: &str| {
+        let mut from = head.len().saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
+        while !head.is_char_boundary(from) {
+            from += 1;
+        }
+        let mut to = tail.len().min(HIT_JUDGE_CONTEXT_BYTES);
+        while !tail.is_char_boundary(to) {
+            to -= 1;
+        }
+        (from, to)
+    };
+    let (mut from, mut to) = clip(line_head, line_tail);
+    let name = name
+        .char_indices()
+        .nth(HIT_JUDGE_LABEL_CHARS)
+        .map_or(name, |(at, _)| &name[..at]);
+    if words.lacks(rule, &[&line_head[from..], &line_tail[..to], name]) {
+        (from, to) = clip(head, tail);
+    } else {
+        (head, tail) = (line_head, line_tail);
+    }
+    Some(JudgeWindow {
+        before: head[from..].replace(BREAKS, " "),
+        after: tail[..to].replace(BREAKS, " "),
+        cut_before: from > 0,
+        cut_after: to < tail.len(),
+    })
+}
+
+/// 不指定配置时，有没有能做命中判断的模型。和 `llm run` 用同一个选法。
+pub(crate) fn hit_judge_ready(global: &Query<'_>) -> Result<bool, SqlError> {
+    use clairmap_contracts::llm_cmd::LlmTask;
+    let configs = store::global::list(global)?;
+    Ok(route::choose_for_scope(&configs, LlmTask::HitJudge, None, None, false).is_ok())
+}
 
 pub(crate) fn judgement_revisions(
     view: &crate::infra::db::Query<'_>,

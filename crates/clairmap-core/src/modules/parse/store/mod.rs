@@ -855,6 +855,20 @@ pub(crate) fn latest_result(
     )
 }
 
+/// 最近一次解析的结论是不支持的文档，口径同 [`latest_result`]：更早的 `current` 还留着也算。
+pub(crate) fn unsupported_documents(
+    view: &Query<'_>,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    let rows = view.query_all(
+        "SELECT r.document_id FROM prs_result r WHERE r.state = 'unsupported' \
+         AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
+             AND n.state = 'current' AND n.generation > r.generation)",
+        &[],
+        |row| row.get_text(0),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
 /// 有 `current` 结果的文档 ID（每个文档一次），至多 `limit` 个，按文档 ID。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
     view.query_all(
@@ -1281,6 +1295,18 @@ pub(crate) fn list_external_refs(
 pub(crate) fn quality_from_json(text: Option<&str>) -> Vec<QualityFlag> {
     text.and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or_default()
+}
+
+/// 测试：再写一代“不支持”的结论，更早的解析结果留着（真实的提交也不动它们）。
+#[cfg(test)]
+pub(crate) fn seed_unsupported(tx: &mut Tx<'_>, document_id: &str) -> Result<(), SqlError> {
+    let (hlc, client) = (tx.hlc_packed(), tx.client_id().to_string());
+    tx.execute(
+        "INSERT INTO prs_result (document_id, generation, state, task_id, blocks, created_hlc, created_by) \
+         SELECT ?1, MAX(generation) + 1, 'unsupported', 'test-task', 0, ?2, ?3 FROM prs_result WHERE document_id = ?1",
+        &[Param::from(document_id), Param::from(hlc), Param::from(client.as_str())],
+    )?;
+    Ok(())
 }
 
 /// 测试：给一个文档直接写一代 `current` 的解析结果（不经 worker），供下游模块的测试准备“已解析的文档”。`blocks` 是

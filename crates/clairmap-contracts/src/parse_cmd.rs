@@ -912,6 +912,8 @@ mod tests {
             mentions_updated: 0,
             mentions_retired: 0,
             suppressed: 0,
+            judgements_unjudged: 0,
+            judgements_unpublished: 0,
             tags_new: 0,
             tags_retired: 0,
             classify: None,
