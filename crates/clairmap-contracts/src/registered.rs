@@ -27,6 +27,9 @@ pub struct RegisteredLoss {
     /// 所在项目的 ID：接回与确认的命令都带上它，不靠“当前项目”。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// 不管用了的候选选择，那处文字没有对应的实体；要的话重新选。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<SelectedText>,
     /// 没有重新解析、等用户确认的资料；没有则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<RegisteredHold>,
@@ -90,6 +93,9 @@ pub struct HeldDocument {
     pub read_as: Option<crate::ingest::ReadAs>,
     /// 会受影响的实体，前若干个。
     pub entities: Vec<RegisteredImpact>,
+    /// 选定过候选、但没有对应实体的文字；换了读法就不管用了。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<SelectedText>,
     /// 只做这一份的代号（`doc reparse --registered-confirmation`）。做完别的一份、影响程度变了，它就作废。
     /// 现在不能确认的与不能代人确认的入口不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +134,8 @@ pub struct RegisteredImpact {
     /// 现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub dormant: bool,
-    /// 事前的名单里：编号按值固定（IP、手机号、写明主机的账号等），又只是确认、驳回过，多半会自动接上。只管怎么显示。
+    /// 事前的名单里归第二段：编号按值固定（IP、手机号、写明主机的账号等）、只确认或驳回过的，多半会自动接上；
+    /// 看不出还有哪个决定管用的，多半不受影响。只管怎么显示。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub returns: bool,
     /// 做完以后还在，但这些决定没了。
@@ -140,7 +147,9 @@ pub struct RegisteredImpact {
 }
 
 /// 重新解析以后人还在、却没了的决定。登记的那一处没了写在 `next` 里。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LostDecision {
@@ -154,6 +163,20 @@ pub enum LostDecision {
     AliasRemoved,
     /// 选定的候选。
     Selection,
+}
+
+/// 选定过候选的一处文字，没有对应的实体。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedText {
+    /// 提及 ID。
+    pub mention_id: String,
+    /// 所在的资料。
+    pub document_id: String,
+    /// 原文（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub text: Option<String>,
 }
 
 /// 影响的程度。
@@ -215,6 +238,15 @@ impl fmt::Debug for HeldDocument {
     }
 }
 
+impl fmt::Debug for SelectedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SelectedText")
+            .field("mention_id", &self.mention_id)
+            .field("document_id", &self.document_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl fmt::Debug for RegisteredImpact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegisteredImpact")
@@ -257,6 +289,11 @@ mod tests {
             name: Some("值班表".into()),
             read_as: None,
             entities: vec![impact],
+            selections: vec![SelectedText {
+                mention_id: "men_00000000000000000000000000000001".into(),
+                document_id: "doc_00000000000000000000000000000001".into(),
+                text: Some("林知遥".into()),
+            }],
             confirmation: None,
             omitted: 0,
         };

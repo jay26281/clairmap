@@ -1299,6 +1299,20 @@ pub(crate) fn settled_generation(
     )
 }
 
+/// 每份资料最新的结果是哪一代。
+pub(crate) fn settled_generations(
+    view: &Query<'_>,
+) -> Result<std::collections::BTreeMap<String, u32>, SqlError> {
+    Ok(view
+        .query_all(
+            "SELECT document_id,max(generation) FROM prs_result WHERE state='current' GROUP BY document_id",
+            &[],
+            |row| Ok((row.get_text(0)?, store::to_u32(row.get_i64(1)?))),
+        )?
+        .into_iter()
+        .collect())
+}
+
 /// 当前一代里的这个块是不是文字识别读出来的。
 pub(crate) fn block_from_ocr(
     view: &Query<'_>,

@@ -14,7 +14,6 @@ use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::ir::{QualityFlag, TextOrigin};
 
 use super::*;
-use crate::modules::resolve::registered::People;
 
 mod listed;
 
@@ -743,33 +742,41 @@ impl World {
         self.members(id).iter().any(|id| self.touched.contains(id))
     }
 
-    /// 故事里记下每个登记过的人现在靠什么活着：哪份资料、哪个成员、是不是登记的、是不是等着换掉。
+    /// 故事里记下每个处理过的人现在靠什么活着；直接查表。
     fn note_people(&mut self) {
-        let people = self
+        let rows = self
             .project
             .session
             .db
             .read(|view| {
-                let mut people = People::read(view, None)?;
-                people.mark_leaving(view, None)?;
-                Ok(people)
+                view.query_all(
+                    "SELECT m.canonical_id,s.document_id,coalesce(s.partition_entity_id,s.basis_entity_id),s.evidence_generation \
+                     FROM ers_entity m JOIN ers_entity_mention s ON s.effective_entity_id=m.id AND s.deleted=0 ORDER BY 1,2,3",
+                    &[],
+                    |row| {
+                        Ok((
+                            row.get_text(0)?,
+                            row.get_text(1)?,
+                            row.get_text(2)?,
+                            row.get_i64(3)?,
+                        ))
+                    },
+                )
             })
             .unwrap();
-        for person in people.iter() {
-            let _ = write!(self.story, "    {} 靠", person.entity);
-            for support in &person.supports {
-                let n = self.docs.iter().position(|d| d.id == support.document);
-                let _ = write!(
-                    self.story,
-                    " [资料{} {}{}{}]",
-                    n.unwrap_or(usize::MAX),
-                    support.basis,
-                    if support.manual { " 登记" } else { "" },
-                    if support.leaving { " 等着换" } else { "" },
-                );
+        let mut last = String::new();
+        for (entity, document, basis, generation) in rows {
+            if !self.manual(&entity) {
+                continue;
             }
-            self.story.push('\n');
+            if entity != last {
+                let _ = write!(self.story, "\n    {entity} 靠");
+                last = entity;
+            }
+            let n = self.docs.iter().position(|d| d.id == document);
+            let _ = write!(self.story, " [资料{n:?} {basis} 第{generation}代]");
         }
+        self.story.push('\n');
     }
 
     fn live(&self) -> Vec<usize> {
@@ -1021,6 +1028,10 @@ impl World {
                 .iter()
                 .position(|doc| item["document_id"] == doc.id.as_str())
                 .unwrap();
+            for selection in item["selections"].as_array().into_iter().flatten() {
+                let mention = selection["mention_id"].as_str().unwrap().to_owned();
+                told.push((mention, n, Said::May));
+            }
             for entity in item["entities"].as_array().unwrap() {
                 assert_eq!(entity["impact"], "possible", "{held}");
                 told.push((

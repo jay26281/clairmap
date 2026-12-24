@@ -1156,7 +1156,15 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
         let _requeued = requeue_write(&session, |tx| -> Result<u64, SqlError> {
             // 重试、补做与自动重排都会换掉还在用的旧一代：先过关口，和入队在同一个事务里。
             // 暂缓的（`--resume-held`）排上的时候已经过了关口，暂缓期间也算等着换掉，不再问一遍。
-            let mut gate = Gate::new(&tx.query_view(), None, ocr)?;
+            let mut candidates: std::collections::BTreeSet<String> =
+                jobs::unsuccessful_parses(&tx.query_view())?
+                    .into_iter()
+                    .collect();
+            if params.ocr_pending {
+                let pending = parse::ocr_pending(&tx.query_view())?;
+                candidates.extend(pending.into_iter().map(|(document, _)| document));
+            }
+            let mut gate = Gate::new(&tx.query_view(), &candidates, None, ocr)?;
             let retried = if params.retry_failed {
                 parse::retry_failed(tx, |doc| gate.admit(doc))?
             } else {
@@ -1292,7 +1300,8 @@ fn reparse_requeue(
     let queued = session.db.write(
         OpSpec::new(AuditAction::Parse, session.via).target(session.id.clone()),
         |tx| -> Result<(u32, bool), RequeueError> {
-            let mut gate = Gate::new(&tx.query_view(), read_as, ocr)?;
+            let named = [document.to_owned()].into();
+            let mut gate = Gate::new(&tx.query_view(), &named, read_as, ocr)?;
             gate.consent(&tx.query_view(), &[document.to_owned()], consent)?;
             gate.admit(document);
             let held = gate.hold(&tx.query_view(), Batch::None)?;

@@ -287,7 +287,11 @@ pub(super) fn retry(
         .db
         .write(spec, |tx| {
             let mut changed = 0;
-            let mut gate = super::super::registered::Gate::new(&tx.query_view(), None, ocr)?;
+            let candidates = jobs::unsuccessful_parses(&tx.query_view())?
+                .into_iter()
+                .collect();
+            let mut gate =
+                super::super::registered::Gate::new(&tx.query_view(), &candidates, None, ocr)?;
             for row in failure_rows(&tx.query_view(), segment)?
                 .into_iter()
                 .filter(&matches)

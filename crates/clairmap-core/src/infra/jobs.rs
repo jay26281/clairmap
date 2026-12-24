@@ -1370,6 +1370,26 @@ pub(crate) fn parse_running(view: &Query<'_>, document: &str) -> Result<bool, Sq
     )? == 1)
 }
 
+/// 还有解析没做完的资料：排队、在跑、暂缓、等口令的。
+pub(crate) fn unfinished_parses(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    parses_in(view, "'queued','running','held','blocked'")
+}
+
+/// 解析失败过或不支持的资料，可能被重新排上；较早的一代失败、后来成功的也在内。
+pub(crate) fn unsuccessful_parses(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    parses_in(view, "'failed','unsupported'")
+}
+
+fn parses_in(view: &Query<'_>, states: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT DISTINCT subject_id FROM job_task WHERE kind='parse' AND state IN ({states})"
+        ),
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
 /// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
 pub(crate) fn latest_task_of(
     view: &Query<'_>,

@@ -35,12 +35,21 @@ export interface RegisteredImpact {
   next?: RegisteredNext[];
 }
 
+/** 选定过候选、没有对应实体的一处文字。 */
+export interface SelectedText {
+  mention_id: string;
+  document_id: string;
+  /** 资料里的文字，不可信，只经 SafeText 显示。 */
+  text?: string;
+}
+
 export interface HeldDocument {
   document_id: string;
   name?: string;
   /** 要改成的读法（D201）；确认时照样带回去。 */
   read_as?: ReadAs;
   entities: RegisteredImpact[];
+  selections?: SelectedText[];
   omitted?: number;
   /** 只做这一份的代号；现在不能确认的没有。 */
   confirmation?: string;
@@ -65,6 +74,8 @@ export interface RegisteredHold {
 export interface RegisteredLoss {
   total: number;
   entities: RegisteredImpact[];
+  /** 不管用了的候选选择。 */
+  selections?: SelectedText[];
   omitted?: number;
   /** 写过“可能失效”、重新认出来以后还在的个数。 */
   kept?: number;
@@ -92,6 +103,7 @@ export function mergeLoss(before: RegisteredLoss | null, next: RegisteredLoss): 
   return {
     total: before.total + next.total,
     entities: [...before.entities, ...next.entities],
+    selections: [...(before.selections ?? []), ...(next.selections ?? [])],
     omitted: (before.omitted ?? 0) + (next.omitted ?? 0),
     kept: (before.kept ?? 0) + (next.kept ?? 0),
     ...(next.project ?? before.project ? { project: next.project ?? before.project } : {}),

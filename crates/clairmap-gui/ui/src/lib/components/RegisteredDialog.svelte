@@ -138,6 +138,9 @@
               {#if impact.needs_ocr}<div class="muted small">{t("registered.needs_ocr")}</div>{/if}
             </li>
           {/each}
+          {#each item.selections ?? [] as selection (selection.mention_id)}
+            <li><SafeText value={selection.text ?? selection.mention_id} /><div class="muted small">{t("registered.selection")}</div></li>
+          {/each}
         </ul>
         {#if returnsOf(item).length > 0}
           <details>
@@ -165,6 +168,9 @@
     </div>
   {/if}
   {#if loss?.kept}<p>{t("registered.kept", { count: loss.kept })}</p>{/if}
+  {#each loss?.selections ?? [] as selection (selection.mention_id)}
+    <div class="box"><strong><SafeText value={selection.text ?? selection.mention_id} /></strong><div class="muted small">{t("registered.selection.lost")}</div></div>
+  {/each}
   {#if loss && loss.total > 0}
     <p>{t("registered.done", { count: loss.total })}</p>
     {#each loss.entities as impact, index (index)}

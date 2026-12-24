@@ -1737,6 +1737,20 @@ pub(crate) fn published_generation(view: &Query<'_>, doc: &str) -> Result<Option
         .transpose()
 }
 
+/// 图谱里每份资料现在用的是哪一代解析结果。
+pub(crate) fn published_generations(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
+    view.query_all(
+        "SELECT document_id,published_generation FROM grf_doc_projection WHERE published_generation IS NOT NULL",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?,
+            ))
+        },
+    )
+}
+
 /// 已发布且仍可读的投影，带证据所属的解析代次。
 pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
     view.query_all(

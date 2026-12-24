@@ -248,7 +248,7 @@ test("只确认驳回过的 IP、账号另给个数、能展开；做完人还�
   const component = mount(RegisteredDialog, { target });
   await tick();
   const text = target.textContent ?? "";
-  for (const part of ["另有 1 个确认或驳回过的 IP、账号等，多半会自动接上", "192.0.2.7", "没了的决定：合并、选定的候选"]) {
+  for (const part of ["另有 1 个多半不受影响", "192.0.2.7", "没了的决定：合并、选定的候选"]) {
     expect(text).toContain(part);
   }
   await unmount(component);

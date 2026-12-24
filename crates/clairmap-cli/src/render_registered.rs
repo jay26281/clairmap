@@ -80,6 +80,15 @@ fn lost_label(what: LostDecision) -> &'static str {
 
 fn done(out: &mut String, loss: &RegisteredLoss) {
     kept(out, loss);
+    for selection in &loss.selections {
+        let project = project_option(loss.project.as_deref());
+        let _ = writeln!(
+            out,
+            "“{}”选定的候选不管用了（资料 {document}）。要的话重新选：clairmap mention list --doc {document}{project}，再 clairmap entity select-mention <提及 ID>{project}",
+            safe_display(selection.text.as_deref().unwrap_or(&selection.mention_id)),
+            document = safe_display(&selection.document_id),
+        );
+    }
     if loss.total == 0 {
         return;
     }
@@ -216,9 +225,9 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
         );
         let _ = writeln!(
             out,
-            "资料 {name}{} 上有 {} 个人工处理过的实体：",
+            "资料 {name}{} 上有 {} 处人工决定牵到的实体或文字：",
             safe_display(&item.document_id),
-            item.entities.len() as u64 + item.omitted
+            item.entities.len() as u64 + item.omitted + item.selections.len() as u64
         );
         if !asked.is_empty() {
             out.push_str(
@@ -245,11 +254,22 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
         if more > 0 {
             let _ = writeln!(out, "    另有 {more} 个没有列出，看全部：{all}");
         }
+        for selection in item.selections.iter().take(SHOWN) {
+            let _ = writeln!(
+                out,
+                "    “{}”选定过候选，没有对应的实体；换了读法、位置变了就不管用了，做完会写明",
+                safe_display(selection.text.as_deref().unwrap_or(&selection.mention_id))
+            );
+        }
+        if item.selections.len() > SHOWN {
+            let more = item.selections.len() - SHOWN;
+            let _ = writeln!(out, "    另有 {more} 处选定过候选的文字，看全部：{all}");
+        }
         if !returns.is_empty() {
             let also = if asked.is_empty() { "" } else { "另有 " };
             let _ = writeln!(
                 out,
-                "  {also}{} 个确认或驳回过的 IP、账号等，多半会自动接上；看是哪几个：{all}",
+                "  {also}{} 个多半不受影响（确认或驳回过的 IP、账号等会自动接上）；看是哪几个：{all}",
                 returns.len()
             );
         }
@@ -343,7 +363,7 @@ mod tests {
             "换了编号",
             "多数会自动认回来；做完会写明谁没了、怎么找回：\n    林知",
             "没了的决定：合并、撤掉的别名",
-            "另有 1 个确认或驳回过的 IP、账号等，多半会自动接上",
+            "另有 1 个多半不受影响（确认或驳回过的 IP、账号等会自动接上）",
             &format!(
                 "一共 53 个，上面列了 2 个，另有 51 个没有列出：clairmap entity list --include-retired --project {PROJECT}"
             ),

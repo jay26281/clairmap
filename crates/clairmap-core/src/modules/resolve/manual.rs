@@ -1497,48 +1497,55 @@ fn remove_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, alias: String) -> Re
     Ok(result)
 }
 
-/// 资料排着重新解析时，用户看过的名单里没有这时才处理的人，做完他可能就没了，谁也没看过。所以和登记一样，等做完再说：
-/// 合并看两边牵到的资料；别的决定只看还没人处理过的，处理过的排上时列过。
+/// 资料排着重新解析时，用户看过的名单里没有这时才做的决定，做完可能就不管用了，谁也没看过。所以和登记一样，等做完再说。
+/// 看两路，和名单一致：决定写到的资料排着，一律拒绝；人的证据在排着的资料上，合并拒绝，别的决定只看名单上有没有他。
 fn refuse_unlisted(scope: &Scope<'_>, prepared: &Prepared) -> Result<()> {
     let mut entities: BTreeSet<String> = prepared
         .basis_entity_ids
         .iter()
         .map(|id| scope.canonical(id).unwrap_or(id).to_owned())
         .collect();
-    let merge = match &prepared.payload {
-        DecisionPayload::Merge { .. } => true,
+    let mut merge = false;
+    let mut written = None;
+    match &prepared.payload {
+        DecisionPayload::Merge { .. } => merge = true,
         // 拆出来的一方还没有编号可查，看原来那一方。
         DecisionPayload::Split { original, .. } => {
             entities = original
                 .iter()
                 .map(|basis| scope.canonical(&basis.id).unwrap_or(&basis.id).to_owned())
                 .collect();
-            false
         }
         DecisionPayload::Confirm { .. }
         | DecisionPayload::Reject { .. }
-        | DecisionPayload::AliasAdd { .. }
-        | DecisionPayload::AliasRemove { .. }
-        | DecisionPayload::CannotLink { .. } => false,
-        // 选定候选只记了提及，人要从提及找。
+        | DecisionPayload::CannotLink { .. } => {}
+        DecisionPayload::AliasAdd { basis, .. } | DecisionPayload::AliasRemove { basis, .. } => {
+            if let DecisionAliasBasis::Name { evidence, .. } = basis {
+                written = Some(&evidence.document_id);
+            }
+        }
         DecisionPayload::SelectCandidate { interpretation, .. } => {
-            entities.extend(super::registered::owners(
-                scope.view,
-                &interpretation.evidence.mention_id,
-            )?);
-            false
+            written = Some(&interpretation.evidence.document_id);
         }
         // 登记自己查过；清掉选择是撤回决定。
         DecisionPayload::CreateSoft { .. } | DecisionPayload::ClearCandidateSelection { .. } => {
             return Ok(());
         }
-    };
+    }
+    if let Some(document) = written
+        && let Some(needs) = reparse_needs(scope.view, document)?
+    {
+        return Err(Error::Unsettled {
+            document: document.clone(),
+            needs,
+        });
+    }
     for entity in &entities {
-        if !merge && super::registered::touched(scope.view, entity)? {
-            continue;
-        }
         for document in super::registered::evidence_documents(scope.view, entity)? {
-            if let Some(needs) = reparse_needs(scope.view, &document)? {
+            let Some(needs) = reparse_needs(scope.view, &document)? else {
+                continue;
+            };
+            if merge || !super::registered::on_list(scope.view, entity, &document)? {
                 return Err(Error::Unsettled { document, needs });
             }
         }

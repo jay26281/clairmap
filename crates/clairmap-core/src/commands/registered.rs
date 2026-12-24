@@ -11,14 +11,14 @@ use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::registered::{
     HeldDocument, HoldReason, ImpactKind, RecoveryAction, RegisteredHold, RegisteredImpact,
-    RegisteredLoss, RegisteredNext,
+    RegisteredLoss, RegisteredNext, SelectedText,
 };
 use sha2::{Digest, Sha256};
 
 use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError};
 use crate::modules::project::ProjectSession;
-use crate::modules::resolve::{self, Current, Impact, People, Recovery, Redo};
+use crate::modules::resolve::{self, Current, Impact, Loose, People, Recovery, Redo, Standing};
 use crate::runtime::Runtime;
 
 /// 一次回执里最多列多少份资料、每处最多列多少个实体；其余只给个数。
@@ -66,13 +66,14 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    /// `documents` 是这条命令可能重新解析的全部资料。
     pub(super) fn new(
         view: &Query<'_>,
+        documents: &BTreeSet<String>,
         read_as: Option<ReadAs>,
         ocr: OcrReady,
     ) -> Result<Self, SqlError> {
-        let mut people = People::read(view, None)?;
-        people.add_returning(view, None, Current::Parsed)?;
+        let people = People::read(view, documents, Current::Parsed)?;
         Ok(Self {
             people,
             read_as,
@@ -152,7 +153,7 @@ impl Gate {
             let confirmation = (!useless(document)).then(|| self.list_code(&only, &impacts));
             // 别处没有证据的最可能整个失效，排在前面。
             // 多半会自动接上的放最后，显示时只给个数。
-            impacts.sort_by_key(|impact| (impact.fixed, !impact.only_here));
+            impacts.sort_by_key(|impact| (impact.minor, !impact.only_here));
             let omitted = impacts.len().saturating_sub(MAX_LISTED) as u64;
             items.push(HeldDocument {
                 document_id: document.clone(),
@@ -163,6 +164,7 @@ impl Gate {
                     .take(MAX_LISTED)
                     .map(|impact| shown(impact, ocr, Vec::new()))
                     .collect(),
+                selections: self.people.loose(&only).into_iter().map(selected).collect(),
                 confirmation,
                 omitted,
             });
@@ -216,23 +218,12 @@ impl Gate {
             OcrReady::Ready => "ocr",
             OcrReady::Disabled | OcrReady::NoModel => "no_ocr",
         });
-        let kinds: BTreeMap<_, _> = impacts.iter().map(|i| (&i.entity, i.kind)).collect();
-        for person in self.people.iter() {
-            let Some(kind) = kinds.get(&person.entity) else {
-                continue;
-            };
-            part(&person.entity);
-            part(match kind {
-                ImpactKind::Retired => "retired",
-                ImpactKind::Possible => "possible",
-                ImpactKind::Partial => "partial",
-            });
-            for support in &person.supports {
-                if documents.contains(&support.document) {
-                    part(&support.document);
-                    part(&support.basis);
-                }
-            }
+        for impact in impacts {
+            part(&impact.entity);
+            part(if impact.dormant { "dormant" } else { "shown" });
+        }
+        for found in self.people.fingerprint(documents) {
+            part(&found);
         }
         digest.finalize()[..8]
             .iter()
@@ -251,7 +242,8 @@ pub(super) fn preview(
     if documents.is_empty() {
         return Ok(None);
     }
-    let mut gate = Gate::new(view, read_as, ocr)?;
+    let named = documents.iter().cloned().collect();
+    let mut gate = Gate::new(view, &named, read_as, ocr)?;
     for document in documents {
         if gate.people.affected(document) {
             gate.held.insert(document.clone());
@@ -268,8 +260,11 @@ pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>,
     if pending.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let mut people = People::read(view, None)?;
-    people.add_returning(view, None, Current::Parsed)?;
+    let documents = pending
+        .iter()
+        .map(|(document, _)| document.clone())
+        .collect();
+    let people = People::read(view, &documents, Current::Parsed)?;
     Ok(pending
         .into_iter()
         .filter_map(|(document, _)| {
@@ -286,9 +281,7 @@ pub(super) struct Stranded(Vec<(String, Option<String>)>);
 
 impl Stranded {
     pub(super) fn read(view: &Query<'_>, documents: &BTreeSet<String>) -> Result<Self, SqlError> {
-        let mut people = People::read(view, None)?;
-        people.mark_leaving(view, Some(documents))?;
-        people.stranded(view, documents).map(Self)
+        resolve::stranded(view, documents).map(Self)
     }
 
     /// 注销做完以后写进结果：带 `--yes` 的没看过确认框。
@@ -343,9 +336,17 @@ fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> Registered
         needs_ocr: impact.from_ocr && ocr != OcrReady::Ready,
         needs_model: impact.from_model,
         dormant: impact.dormant,
-        returns: impact.fixed,
+        returns: impact.minor,
         lost: impact.lost,
         next,
+    }
+}
+
+fn selected(found: Loose) -> SelectedText {
+    SelectedText {
+        mention_id: found.mention,
+        document_id: found.document,
+        text: Some(found.text),
     }
 }
 
@@ -371,22 +372,13 @@ pub(super) fn next_step(recovery: &Recovery) -> RegisteredNext {
     }
 }
 
-/// 一次处理之前人工处理过、还活着的人；处理完再比一次，按实际剩下的说。
+/// 一次处理之前牵得到的人工决定；处理完再比一次，只说这一次少了的。
 /// 重新解析、补做识别、重抽、后台推进都用它，不按入口各写一套。
-pub(super) struct Before(People);
+pub(super) struct Before(Standing);
 
 impl Before {
     pub(super) fn read(session: &ProjectSession) -> Result<Self, DbError> {
-        session
-            .db
-            .read(|view| {
-                let mut people = People::read(view, None)?;
-                // 暂时没显示的也带上：重新解析以后真找不回来了，要点名。
-                people.add_returning(view, None, Current::Published)?;
-                people.record_standing(view)?;
-                Ok(people)
-            })
-            .map(Self)
+        session.db.read(Standing::read).map(Self)
     }
 
     /// 这次失效了哪几个、各处怎么接回。
@@ -395,11 +387,12 @@ impl Before {
         runtime: &Runtime,
         session: &ProjectSession,
     ) -> Result<Option<RegisteredLoss>, DbError> {
-        if self.0.iter().next().is_none() {
-            return Ok(None);
-        }
         session.db.read(|view| {
-            let (lost, kept) = resolve::losses(view, &self.0)?;
+            let resolve::Losses {
+                entities: lost,
+                selections,
+                kept,
+            } = self.0.losses(view)?;
             // 资料是用户自己删的，不算这次弄没的。
             let mut impacts = Vec::new();
             for impact in lost {
@@ -411,7 +404,7 @@ impl Before {
                     impacts.push(impact);
                 }
             }
-            if impacts.is_empty() && kept == 0 {
+            if impacts.is_empty() && selections.is_empty() && kept == 0 {
                 return Ok(None);
             }
             // 先截到要列的个数，再逐个算找回的办法：一次弄没几千个时不白算。
@@ -445,6 +438,7 @@ impl Before {
                 omitted: (total - entities.len()) as u64,
                 kept,
                 entities,
+                selections: selections.into_iter().map(selected).collect(),
                 project: Some(session.id.clone()),
                 held: None,
             }))
@@ -469,13 +463,20 @@ pub(super) fn redact(engine: &Engine, loss: &mut RegisteredLoss) {
             impact.name = None;
         }
     };
+    let hide_text = |selections: &mut Vec<SelectedText>| {
+        for selection in selections {
+            selection.text = None;
+        }
+    };
     hide(&mut loss.entities);
+    hide_text(&mut loss.selections);
     if let Some(held) = &mut loss.held {
         held.confirmation = None;
         for item in &mut held.items {
             item.name = None;
             item.confirmation = None;
             hide(&mut item.entities);
+            hide_text(&mut item.selections);
         }
     }
 }
@@ -493,6 +494,7 @@ pub(super) fn merge(
             first.entities.extend(next.entities);
             first.omitted += first.entities.len().saturating_sub(MAX_ENTITIES) as u64;
             first.entities.truncate(MAX_ENTITIES);
+            first.selections.extend(next.selections);
             first.held = first.held.or(next.held);
             Some(first)
         }
