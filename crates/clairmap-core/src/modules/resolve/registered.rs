@@ -527,7 +527,7 @@ fn written(
         "SELECT d.envelope_jcs FROM json_each(?1) i CROSS JOIN ers_decision d ON d.target_document_id=i.value \
          WHERE d.kind IN ('alias_add','alias_remove','select_candidate','clear_candidate_selection') \
          ORDER BY d.hlc,d.client_id,d.id",
-        &[docs.into()],
+        &[docs.as_str().into()],
         |row| row.get_blob(0),
     )?;
     let mut latest = BTreeMap::<String, (DecisionEvidenceRef, WrittenKind, Option<String>)>::new();
