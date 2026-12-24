@@ -625,9 +625,9 @@ fn export(
                         let mut writer = BufWriter::new(file);
                         let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
                         unread = (
-                            rsk::unpublished(ctx.graph.view, ctx.project)?,
-                            rsk::ocr_skipped(ctx.graph.view, ctx.project)?,
-                            rsk::partly_read(ctx.graph.view)?,
+                            rsk::unpublished(v, ctx.project)?,
+                            rsk::ocr_skipped(v, ctx.project)?,
+                            rsk::partly_read(v)?,
                         );
                         writer
                             .flush()

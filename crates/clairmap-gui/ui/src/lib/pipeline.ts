@@ -250,6 +250,8 @@ export interface PipelineFailure {
   last_attempt_at: string;
   attempts: number;
   retryable: boolean;
+  /** 重试没有用时真能做的事，核心给的固定文字与命令。 */
+  next_step?: string;
   job_id?: string;
   channel?: string;
 }

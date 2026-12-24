@@ -389,8 +389,7 @@ pub(crate) fn projection_header(projection: ProjectionStatus) -> String {
     }
     if let Some(failed) = projection.failed {
         let _ = write!(out, "；失败 {failed}");
-        out.push_str("\n查看失败：clairmap pipeline failures --segment graph");
-        out.push_str("\n登记可重试项：clairmap pipeline retry --segment graph --all");
+        out.push_str("\n查看失败与能做的：clairmap pipeline failures --segment graph");
     }
     out.push('\n');
     out

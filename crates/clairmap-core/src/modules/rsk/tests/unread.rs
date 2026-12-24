@@ -187,6 +187,7 @@ fn fnd_001_every_unpublished_reason_has_a_stated_cause() {
     for (reason, cause) in [
         ("partial_parse", "partial_parse"),
         ("truncated_extraction", "truncated_extraction"),
+        ("budget_exceeded", "too_large"),
         ("failed", "other"),
     ] {
         fixture
@@ -209,6 +210,16 @@ fn fnd_001_every_unpublished_reason_has_a_stated_cause() {
             json!([{"cause": cause, "count": 1}]),
             "{status}"
         );
+        let failures = command(
+            &fixture.env.engine(),
+            "pipeline.failures",
+            json!({"segment": "graph"}),
+        );
+        let item = &failures["items"][0];
+        // 重排没有用的写能做的事，别的失败照旧可以重排。
+        let retryable = reason == "failed";
+        assert_eq!(item["retryable"], retryable, "{failures}");
+        assert_eq!(item.get("next_step").is_none(), retryable, "{failures}");
     }
 }
 

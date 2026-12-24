@@ -664,6 +664,9 @@ pub struct PipelineFailure {
     pub attempts: Option<u32>,
     /// 能否重试（`pipeline retry`）。
     pub retryable: bool,
+    /// 重试没有用时真能做的事，带能照抄的命令；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
     /// 模型段的任务 ID，或风险段待重算的实体 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,

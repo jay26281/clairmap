@@ -1511,7 +1511,7 @@ clairmap pipeline retry --segment parse --all
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
   - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要，或旧版程序重算过关系要再算一次时，同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
-- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
+- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`，重试没有用时另带 `next_step`（真能做的事与能照抄的命令：拆开、改回读法、调高上限、另建项目）；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，有 `next_step` 的下一行写“能做的”；有能重试的项时，末尾才建议 `clairmap pipeline retry --segment <段> --all`。
 
 ### 18.4 模型段的条件
 
@@ -1534,6 +1534,7 @@ clairmap pipeline retry --segment parse --all
 
 ### 18.6 `pipeline retry`
 
+- 图谱段的 `partial_parse`、`truncated_extraction`、`budget_exceeded` 重来还是一样，`retryable` 为假，`--all` 不带它们。`budget_exceeded` 用 `--doc` 或 `--reason` 点名时照排，例如换过版本以后。
 - 按各段原有的重试接口重新排队：解析同 `parse run --retry-failed`（按 `--doc` 时只重排这些资料最新一代的失败任务），抽取同 `extract run --retry-failed`，图谱重排未发布的投影，索引同 `search index-run --retry-failed`，模型重排失败的任务。只登记、不消费；之后由界面后台或 `pipeline run` 处理。
 - 审计沿用各模块的重新入队事件（如解析的单事务 `parse` 事件 `detail = {requeued}`）。没有可重排的项照常成功、计数为 0。归档项目只允许 `--segment index`，其余段 `DENIED`。
 - 输出 `cli.pipeline-retry-result`：`requeued`。

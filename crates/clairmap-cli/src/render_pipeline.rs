@@ -340,6 +340,9 @@ fn render_failures(data: &Value) -> Option<String> {
             safe_display(item.file_name.as_deref().unwrap_or(id)),
             item.reason_text
         );
+        if let Some(step) = &item.next_step {
+            let _ = writeln!(out, "  能做的：{}", safe_display(step));
+        }
     }
     if let Some(cursor) = result.next_cursor {
         let _ = writeln!(out, "下一页游标：{}", safe_display(&cursor));

@@ -258,6 +258,7 @@
                 {/if}
                 <button type="button" class="link" onclick={() => openDoc(item.document_id)}>{t("pipeline.failures.open")}</button>
               </div>
+              {#if item.next_step}<div class="muted small">{t("pipeline.failures.next", { step: item.next_step })}</div>{/if}
             </div>
           {:else}
             {#if !loading}<div class="muted">{t("pipeline.failures.none")}</div>{/if}
