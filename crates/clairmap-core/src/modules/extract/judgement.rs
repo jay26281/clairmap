@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{ExtractCommit, FactProducer, RulesetOptions, commit, relaxed::RelaxVerdict, store};
-use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_scan, meta_set};
+use crate::infra::db::{Query, SqlError, Tx, meta_any, meta_get, meta_scan, meta_set};
 use crate::modules::llm::{HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_window};
 use crate::modules::parse;
 use clairmap_rules::engine::RequiredWords;
@@ -555,16 +555,9 @@ pub(super) struct LegacyDocuments {
     pub(super) blocked: Vec<(String, OutdatedJudgementBlock)>,
 }
 
-/// 项目里有没有旧版的判断。找到一条就不再看后面的，不逐份核对还用不用得上。
+/// 项目里有没有旧版的判断。找到一条就停，不逐份核对还用不用得上。
 pub(super) fn has_legacy(view: &Query<'_>) -> Result<bool, SqlError> {
-    let found = std::cell::Cell::new(false);
-    meta_scan(view, META_PREFIX, |text| {
-        if !found.get() && text_legacy(text).is_some() {
-            found.set(true);
-        }
-        Ok(None::<()>)
-    })?;
-    Ok(found.get())
+    meta_any(view, META_PREFIX, |text| text_legacy(text).is_some())
 }
 
 /// 只读缓存和各份资料的状态，给 `extract status` 用。`unavailable` 是整个项目现在都不能重判的原因。

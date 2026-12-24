@@ -18,6 +18,8 @@ vi.mock("./state.svelte", () => ({
   available: () => true,
   availableAll: () => true,
   call,
+  callUrgent: call,
+  readRound: () => ({ call, drop: vi.fn() }),
   callBackground: call,
   currentRules: () => ({ names: [], content: [] }),
   entityType: () => ({ name: "" }),
@@ -222,6 +224,54 @@ describe("点了重抽以后", () => {
       expect(root.textContent).not.toContain("重抽");
       expect(root.textContent).not.toContain(t("findings.tag.stale"));
       expect(root.textContent).toContain("虚构标题");
+    } finally {
+      await unmount(view);
+      root.remove();
+      setStatus(null);
+    }
+  });
+
+  test("grf_008 重读还在途时正好做完：回来后再读一轮，页面最后是新结果", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    const status = (state: string, extra: object = {}) => ({ caught_up: state === "idle", segments: [{ segment: "risk", state, total: 15, done: 15, running: 0, pending: 0, failed: 0 }], ...extra });
+    let coverage: FindingCoverage = { ...base, ...old };
+    let high = 44;
+    let held: (() => void)[] | null = null;
+    call.mockImplementation((name: string) => {
+      // 结果在发出的那一刻就定了：在途的那次读到的是做完之前的
+      const reply = { ok: true, data: name === "finding.stats" ? stats(coverage, high) : { items: [], coverage }, notices: [], suggestions: [] };
+      return held ? new Promise((resolve) => held!.push(() => resolve(reply))) : Promise.resolve(reply);
+    });
+    setStatus(status("waiting", { reextract: { rules_changed: 15, missing_model_terms: 0, waiting_risk: 15 } }));
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(Findings, { target: root });
+    const settle = async (): Promise<void> => {
+      for (let turn = 0; turn < 12; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+    };
+    try {
+      await settle();
+      expect(root.textContent).toContain("先重抽 15 份资料");
+      // 切回窗口引起的一轮重读还没回来
+      held = [];
+      window.dispatchEvent(new Event("focus"));
+      await settle();
+      expect(held.length).toBeGreaterThan(0);
+      // 这时后台做完了
+      coverage = { ...base };
+      high = 45;
+      setStatus(status("idle"));
+      await settle();
+      const late = held;
+      held = null;
+      for (const go of late) {
+        go();
+      }
+      await settle();
+      expect(root.textContent).not.toContain("重抽");
     } finally {
       await unmount(view);
       root.remove();
