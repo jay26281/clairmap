@@ -910,6 +910,8 @@ fn ext_012_a_position_selection_ends_when_the_reading_changes() {
             "doc",
             "reparse",
             document.as_str(),
+            // 选定过候选的资料，重新解析要先确认。
+            "--invalidate-registered",
             "--project",
             project.as_str(),
         ];
