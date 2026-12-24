@@ -367,10 +367,11 @@ fn describe_note(identity: &note::NoteIdentity) -> String {
         );
         text.push_str(&format!(
             "这一条：{source}，记于 {}，当前是第 {} 版。\n",
-            identity
-                .local_time
-                .as_deref()
-                .unwrap_or(&origin.recorded_at),
+            // 命令行的回执写 UTC：写明是哪种时间，免得在不可恢复的一步上对不上。
+            identity.local_time.as_deref().map_or_else(
+                || format!("{}（UTC）", origin.recorded_at),
+                |time| format!("{time}（本地时间）")
+            ),
             origin.version,
         ));
     }
@@ -791,6 +792,7 @@ mod tests {
         assert!(prompt.text.contains("夜班交接"), "{}", prompt.text);
         assert!(!prompt.text.contains("早班交接"), "{}", prompt.text);
         assert!(prompt.text.contains("第 1 版"), "{}", prompt.text);
+        assert!(prompt.text.contains("（本地时间）"), "{}", prompt.text);
         assert!(
             prompt.text.contains("另有 1 条正文相同的随手记不受影响"),
             "{}",
@@ -814,6 +816,114 @@ mod tests {
             json!({"document":added[0]["document_id"]}),
         );
         assert_eq!(left["notes"].as_array().unwrap().len(), 2);
+    }
+
+    // 重复提醒与“只提醒”：已有的每一条都列出来，没有新建就照实说，不让人把最早那条当成自己刚记的。
+    #[test]
+    fn nte_002_duplicate_reply_lists_every_existing_note() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        assert!(added[0].get("existing_notes").is_none(), "头一条没有重复");
+        let sources = |reply: &Value| -> Vec<(Value, Value)> {
+            reply["existing_notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|note| (note["note_id"].clone(), note["origin"]["source"].clone()))
+                .collect()
+        };
+        assert_eq!(added[1]["created_note"], true);
+        assert_eq!(
+            sources(&added[1]),
+            [(added[0]["note_id"].clone(), json!("早班交接"))],
+            "不把刚记下的这条算进已有的"
+        );
+        let reminded = ok(
+            &engine,
+            "note.add",
+            json!({"text":"同样的交接正文","source":"夜班补记","on_duplicate":"remind","no_parse":true}),
+        );
+        assert_eq!(reminded["created_note"], false);
+        assert!(reminded.get("batch_id").is_none());
+        assert_eq!(
+            sources(&reminded),
+            [
+                (added[0]["note_id"].clone(), json!("早班交接")),
+                (added[1]["note_id"].clone(), json!("夜班交接")),
+            ]
+        );
+        for note in reminded["existing_notes"].as_array().unwrap() {
+            assert_eq!(note["state"], "current");
+            assert!(note["origin"]["recorded_at"].is_string());
+        }
+    }
+
+    // 试用反馈 #357：侧栏的来源按全部还在用的出处计数，点进去的列表也要按同样的口径筛。
+    #[test]
+    fn sch_004_source_filter_matches_every_live_origin_like_the_facet() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        let doc = &added[0]["document_id"];
+        let total = |params: Value| ok(&engine, "doc.list", params)["page"]["total"].clone();
+        ok(
+            &engine,
+            "doc.classify",
+            json!({"documents":[doc],"tag":["合成"]}),
+        );
+        for source in ["早班交接", "夜班交接"] {
+            // 两条查询路径：只有资料筛选的，与带导航筛选（标签）的。
+            assert_eq!(total(json!({"source":source})), 1, "{source}");
+            assert_eq!(
+                total(json!({"source":source,"tag":["合成"]})),
+                1,
+                "{source}"
+            );
+            let facets = ok(
+                &engine,
+                "doc.facets",
+                json!({"source":source,"facet":["source","format"]}),
+            );
+            assert_eq!(facets["total"], 1, "{source}");
+            let values = facets["facets"][0]["values"].as_array().unwrap();
+            assert_eq!(values.len(), 2, "来源分面不受自己的筛选影响");
+            assert!(values.iter().all(|value| value["count"] == 1));
+        }
+        assert_eq!(total(json!({"source":"交接"})), 1, "两条都对得上也只列一次");
+        assert_eq!(total(json!({"source":"午班"})), 0);
+        ok(
+            &engine,
+            "note.delete",
+            json!({"note":added[1]["note_id"],"yes":true}),
+        );
+        assert_eq!(total(json!({"source":"夜班"})), 0, "撤下的出处不再算");
+        assert_eq!(total(json!({"source":"夜班","tag":["合成"]})), 0);
+        assert_eq!(total(json!({"source":"早班"})), 1);
+    }
+
+    // 检索给的笔记编号只是同正文几条里的一条代表，不说明用户要的是哪条：界面不能拿它当选定的。
+    #[test]
+    fn nte_003_a_search_hit_represents_all_notes_with_the_same_body() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        ok(&engine, "search.index-run", json!({}));
+        let found = ok(&engine, "search.text", json!({"query":"交接正文"}));
+        let hits: Vec<_> = found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|hit| hit["kind"] == "note_text")
+            .collect();
+        assert_eq!(hits.len(), 1, "两条笔记合成一处命中");
+        assert_eq!(hits[0]["location"]["note_id"], added[0]["note_id"]);
+        let shown = ok(
+            &engine,
+            "doc.show",
+            json!({"document":hits[0]["document_id"]}),
+        );
+        assert_eq!(shown["notes"].as_array().unwrap().len(), 2);
     }
 
     // 试用反馈 #369：早班那条删了以后，资料的来源与时间都取还在用的那条。

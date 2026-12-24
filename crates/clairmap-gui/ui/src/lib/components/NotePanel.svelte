@@ -3,12 +3,13 @@
   // 编辑（`note edit`，带开始编辑时的版本 `base_version`）与删除（`note delete`，确认框在 Rust 一侧）。
   // 正文来自资料，查看时只经 SafeText 渲染；编辑框里的正文是表单状态，不当 HTML。
   // 编辑时别人（或另一个窗口）先改了：核心返回 CONFLICT，这里说清楚并给“重新载入”，草稿不悄悄覆盖。
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
 
   import type { DeleteResult, NoteEditResult, NoteHistory, NoteOrigin, NoteVersion, NoteVersionInfo } from "../commands";
   import { originSource } from "../doc-notes";
   import { timeText } from "../format";
   import { t } from "../i18n";
+  import type { Outcome } from "../ipc";
   import { deleteSummary, hlcTime, writeEnding } from "../lifecycle";
   import { available, call, projectArchived, pushNotice, refreshStats, withProject } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
@@ -22,17 +23,23 @@
     others = 0,
     onEdited,
     onDeleted,
+    onBusy,
+    onStale,
   }: {
     note: string;
     /** 阅读器里正在看的资料：重新载入后当前版本是另一份资料时切过去。 */
     doc: string;
-    /** 同一段正文有几条笔记时：这一条的来源、时间与第几版，编辑框里写明是哪一条。 */
+    /** 有几条同正文的、或这一条对不上筛选时给：它的来源、时间与第几版，编辑框里写明是哪一条。 */
     origin?: NoteOrigin | undefined;
     /** 另有几条正文相同的笔记（不受影响）。 */
     others?: number;
-    /** 编辑提交后笔记的当前版本是一份新文档：页面据此切到它。 */
-    onEdited: (document: string) => void;
+    /** 编辑提交后笔记的当前版本是一份新文档：页面据此切到它。编号用面板自己的，页面这时选着的可能已是另一条。 */
+    onEdited: (document: string, note: string) => void;
     onDeleted: () => void;
+    /** 正在读写：这时页面不让换到另一条。 */
+    onBusy?: (note: string, busy: boolean) => void;
+    /** 别处改过（冲突、那条没了），或写完时已经换到别处：页面重读有哪几条。 */
+    onStale?: () => void;
   } = $props();
 
   type Failure = { code: string; message: string; hint?: string } | null;
@@ -129,11 +136,20 @@
     }
     busy = true;
     const outcome = await call<NoteEditResult>("note.edit", withProject({ note, base_version: editing.base, text: editing.text }));
-    busy = false;
     if (gone) {
+      onStale?.();
       return;
     }
+    // 收尾的几次读取做完之前一直算在忙，不让换到另一条
+    await settleEdit(outcome);
+    busy = false;
+  }
+
+  async function settleEdit(outcome: Outcome<NoteEditResult>): Promise<void> {
     const ending = writeEnding(outcome);
+    if (ending !== "done") {
+      onStale?.();
+    }
     if (ending === "conflict") {
       conflict = true;
       error = null;
@@ -152,7 +168,12 @@
     }
     pushNotice(t("note.edit.saved"), { sticky: false });
     await Promise.all([loadHistory(), refreshStats()]);
-    onEdited(result.document_id);
+    if (gone) {
+      // 等的时候用户已经换到别处：不拉回来
+      onStale?.();
+      return;
+    }
+    onEdited(result.document_id, note);
   }
 
   /** 冲突之后重新载入：取最新的历史与当前版本的原文作为新的编辑起点；放弃刚才的草稿。 */
@@ -160,8 +181,11 @@
     conflict = false;
     editing = null;
     await loadHistory();
+    if (gone) {
+      return;
+    }
     if (current && current.document_id !== doc) {
-      onEdited(current.document_id);
+      onEdited(current.document_id, note);
     }
     await startEdit();
   }
@@ -169,7 +193,11 @@
   async function remove(): Promise<void> {
     busy = true;
     const outcome = await call<DeleteResult>("note.delete", withProject({ note }));
+    await settleDelete(outcome);
     busy = false;
+  }
+
+  async function settleDelete(outcome: Outcome<DeleteResult>): Promise<void> {
     const ending = writeEnding(outcome);
     if (ending === "cancelled") {
       pushNotice(outcome.error?.message ?? "", { sticky: false });
@@ -177,16 +205,26 @@
     }
     if (ending !== "done" || !outcome.data) {
       error = outcome.error ?? null;
+      onStale?.();
       return;
     }
     pushNotice(t("note.deleted", { summary: deleteSummary(outcome.data) }), { sticky: true });
     await refreshStats();
+    if (gone) {
+      onStale?.();
+      return;
+    }
     onDeleted();
   }
 
   untrack(() => void loadHistory());
-  $effect(() => () => {
+  $effect(() => onBusy?.(note, busy));
+  onDestroy(() => {
     gone = true;
+    // 换到另一条或离开时，写到一半的改动不留：说一声，免得以为存上了
+    if (editing && editing.text !== editing.original) {
+      pushNotice(t("note.edit.dropped"), { sticky: false });
+    }
   });
 </script>
 
@@ -202,9 +240,9 @@
 
 {#if editing}
   <div class="section-title">{t("note.edit.title")}</div>
-  {#if others > 0}
+  {#if origin || others > 0}
     <div class="muted small note-which">
-      {#if origin}{t("note.origin.this")}<SafeText value={originSource(origin)} /> · {timeText(origin.recorded_at)} · {t("note.origin.version", { version: origin.version })}。{/if}{t("note.origin.others", { count: others })}。
+      {#if origin}{t("note.origin.this")}<SafeText value={originSource(origin)} /> · {timeText(origin.recorded_at)} · {t("note.origin.version", { version: origin.version })}。{/if}{#if others > 0}{t("note.origin.others", { count: others })}。{/if}
     </div>
   {/if}
   <textarea class="note-edit" bind:value={editing.text} rows="12" spellcheck="false" aria-label={t("note.edit.title")}></textarea>

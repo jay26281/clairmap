@@ -243,11 +243,13 @@ export interface DocDetail {
 }
 
 export interface NoteAddResult {
-  /** 新建或已有的笔记；内容只作为文件导入过时没有。 */
+  /** `created_note` 为真时是新建的这条；为假时没有新建，是已有几条里最早的一条，不能当成用户要的那条。 */
   note_id?: string;
   document_id: string;
   created_document: boolean;
   created_note: boolean;
+  /** 之前已有的、正文相同的几条（不含新建的这条），各带来源与时间。 */
+  existing_notes?: NonNullable<DocDetail["notes"]>;
   size: number;
   duplicate?: { first_imported_at: string } | null;
   parse?: ParseSummary | null;

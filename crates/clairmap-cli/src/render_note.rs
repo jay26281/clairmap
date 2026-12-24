@@ -27,7 +27,7 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
 pub(super) fn origin_line(origin: &NoteOrigin) -> String {
     let source = super::origin_text(origin.source.as_deref(), origin.source_auto);
     format!(
-        "来源 {source}，记于 {}，第 {} 版（共 {} 版）",
+        "来源 {source}，记于 {}（UTC），第 {} 版（共 {} 版）",
         safe_display(&origin.recorded_at),
         origin.version,
         origin.versions,

@@ -2,7 +2,7 @@
 // REQ: NTE-003
 import { describe, expect, it } from "vitest";
 
-import { defaultNote, noteAfterReload, noteChoices, sourceTime } from "./doc-notes";
+import { defaultNote, fitsFilters, needsId, nextNote, noteChoices, othersCount, sourceTime } from "./doc-notes";
 import { timeText } from "./format";
 
 type Notes = NonNullable<Parameters<typeof noteChoices>[0]>;
@@ -54,11 +54,39 @@ describe("默认选哪一条随手记", () => {
     expect(defaultNote(gone, { batch: "b1" })).toBeNull();
   });
 
-  it("重读：选着的那条还在就不换，又多了几条也不换；它没了就请用户重新点，不落到另一条上", () => {
-    expect(noteAfterReload(undefined, choices, { batch: "b2" })).toBe("night");
-    expect(noteAfterReload("night", choices, {})).toBe("night");
-    expect(noteAfterReload("night", noteChoices([early]), { batch: "b2" })).toBeNull();
-    expect(noteAfterReload(null, choices, { batch: "b2" })).toBe("night");
+  it("重读：选着的那条还在就不换，又多了几条也不换；它没了就请用户重新点，再重读几次也不落到剩下的那条上", () => {
+    const first = nextNote(undefined, choices, { batch: "b2" });
+    expect(first).toEqual({ note: "night", lost: false });
+    expect(nextNote(first, choices, {})).toEqual(first);
+    const left = noteChoices([early]);
+    const lost = nextNote(first, left, { batch: "b2" });
+    expect(lost).toEqual({ note: null, lost: true });
+    expect(nextNote(lost, left, { batch: "b2" })).toEqual(lost);
+    expect(nextNote({ note: null, lost: false }, choices, { batch: "b2" }).note).toBe("night");
+  });
+
+  it("只剩一条而批次或来源对不上：看得出来，好写明这一条是从哪里来的", () => {
+    const [only] = noteChoices([early]);
+    expect(fitsFilters(only!, { batch: "b2" })).toBe(false);
+    expect(fitsFilters(only!, { source: "夜班" })).toBe(false);
+    expect(fitsFilters(only!, { batch: "b1", source: "早班" })).toBe(true);
+    expect(fitsFilters(only!, {})).toBe(true);
+  });
+
+  it("“另有几条”只数当前版本、不数自己；看的是旧版本时不数", () => {
+    const back = noteChoices([night, early, entry("moved", "b9", "午班", "5", "superseded")]);
+    expect(othersCount(back, "night")).toBe(1);
+    expect(othersCount(back, "moved")).toBe(0);
+    expect(othersCount(back, null)).toBe(0);
+  });
+
+  it("来源与时间（到秒）都一样的两行要加编号", () => {
+    const twins = noteChoices([
+      entry("a", "b1", "交接", "2026-12-20T14:00:00.100Z"),
+      entry("b", "b2", "交接", "2026-12-20T14:00:00.900Z"),
+      entry("c", "b3", "交接", "2026-12-20T14:00:01.000Z"),
+    ]);
+    expect(twins.map((choice) => needsId(choice, twins))).toEqual([true, true, false]);
   });
 });
 
@@ -77,4 +105,12 @@ describe("来源与时间成对（#369）", () => {
     expect(source).toContain("sourceTime(detail.document)");
     expect(source).not.toContain("timeText(detail.document.created_at)");
   });
+});
+
+it("检索的命中不把笔记编号写进路由：它只是同正文几条里的代表（#356）", async () => {
+  const name = "node:fs";
+  const fs = (await import(/* @vite-ignore */ name)) as { readFileSync(path: URL, encoding: "utf8"): string };
+  const source = fs.readFileSync(new URL("../pages/Search.svelte", import.meta.url), "utf8");
+  expect(source).toMatch(/navigate\(\{ page: "docs", filters: \{\}, doc: hit\.document_id/);
+  expect(source).not.toContain("note_id");
 });

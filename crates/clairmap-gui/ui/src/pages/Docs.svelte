@@ -22,7 +22,7 @@
   import RiskMark from "../lib/components/RiskMark.svelte";
   import { FindingMarks } from "../lib/finding-marks.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
-  import { noteAfterReload, noteChoices, originSource, sourceTime, type NoteChoice } from "../lib/doc-notes";
+  import { fitsFilters, needsId, nextNote, noteChoices, originSource, othersCount, shortId, sourceTime, type ChosenNote, type NoteChoice } from "../lib/doc-notes";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
   import { deleteSummary, writeEnding } from "../lib/lifecycle";
@@ -147,14 +147,29 @@
   /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
   let inspTab = $state<"entities" | "provenance" | "llm" | "note">("entities");
   /** 选中的资料下的几条随手记（`doc show` 的 notes）：正文一字不差的几条是同一份资料。 */
-  let notesOfDoc = $state<{ doc: string; choices: NoteChoice[]; chosen: string | null } | null>(null);
+  let notesOfDoc = $state<{ doc: string; choices: NoteChoice[]; chosen: ChosenNote } | null>(null);
+  /** 递增就重读有哪几条（面板说别处改过时）。 */
+  let notesTick = $state(0);
   const choices = $derived(notesOfDoc && notesOfDoc.doc === selected ? notesOfDoc.choices : []);
   /**
-   * 编辑、删除、版本历史跟着哪一条：路由带着就用它（检索、问答、刚记下的，或用户点选的）；否则只有一条就是它，
+   * 编辑、删除、版本历史跟着哪一条：路由带着就用它（只有刚记下的、刚编辑过的与用户点选的才写进路由；它已经没了就请用户重新选）；
+   * 否则只有一条就是它，
    * 有几条时按进来的批次与来源恰好对上一条才选，对不上就是 null，让用户点（#356、#365）。重读不换选着的那条。
    */
-  const noteId = $derived(route?.note ?? (notesOfDoc && notesOfDoc.doc === selected ? notesOfDoc.chosen : null));
+  const routeNoteGone = $derived(route?.note !== undefined && choices.length > 0 && !choices.some((entry) => entry.note === route?.note));
+  const chosenNote = $derived<ChosenNote>(
+    route?.note !== undefined
+      ? { note: routeNoteGone ? null : route.note, lost: routeNoteGone }
+      : notesOfDoc && notesOfDoc.doc === selected
+        ? notesOfDoc.chosen
+        : { note: null, lost: false },
+  );
+  const noteId = $derived(chosenNote.note);
   const noteChoice = $derived(choices.find((entry) => entry.note === noteId));
+  /** 只有这一条，却不是从现在筛选的批次或来源记下的（要的那条可能刚被删）：写明它是哪里来的。刚编辑过的、用户点选的不算。 */
+  const noteMismatch = $derived(route?.note === undefined && choices.length === 1 && noteChoice !== undefined && !fitsFilters(noteChoice, filters));
+  /** 面板正在读写的那条：这时不让换到另一条。 */
+  let busyNote = $state<string | null>(null);
   /** 点模型候选的次数：同一条再点一次也重新定位。 */
   let locateStep = 0;
 
@@ -387,7 +402,7 @@
   // 选中的文档变了就看它是不是笔记（检视器的“笔记”分页）。
   $effect(() => {
     const id = selected;
-    void reloadTick;
+    void [reloadTick, notesTick];
     if (untrack(() => notesOfDoc?.doc) !== id) {
       notesOfDoc = null;
     }
@@ -400,7 +415,7 @@
         if (selected === id && outcome.data) {
           const found = noteChoices(outcome.data.notes);
           const before = notesOfDoc?.doc === id ? notesOfDoc.chosen : undefined;
-          notesOfDoc = { doc: id, choices: found, chosen: noteAfterReload(before, found, filters) };
+          notesOfDoc = { doc: id, choices: found, chosen: nextNote(before, found, filters) };
         }
       });
     }
@@ -418,10 +433,9 @@
     }
   }
 
-  /** 笔记编辑后当前版本是一份新资料：切过去，带着笔记 ID。 */
-  function noteEdited(document: string): void {
-    const note = noteId;
-    navigate({ page: "docs", filters, view, doc: document, ...(note ? { note } : {}) });
+  /** 笔记编辑后当前版本是一份新资料：切过去，带着刚编辑的那条的编号（面板给的，不看现在选着哪条）。 */
+  function noteEdited(document: string, note: string): void {
+    navigate({ page: "docs", filters, view, doc: document, note });
     void load(offset);
   }
 
@@ -715,9 +729,10 @@
           {#if choices.length > 1 || !noteId}
             <div class="section-title">{t("note.choose", { count: choices.length })}</div>
             {#each choices as entry (entry.note)}
-              <button type="button" class="prov note-version note-choice" class:on={entry.note === noteId} aria-pressed={entry.note === noteId} onclick={() => chooseNote(entry.note)}>
+              <button type="button" class="prov note-version note-choice" class:on={entry.note === noteId} aria-pressed={entry.note === noteId} disabled={busyNote !== null && busyNote === noteId} onclick={() => chooseNote(entry.note)}>
                 {#if entry.origin}
                   <SafeText value={originSource(entry.origin)} /> · {timeText(entry.origin.recorded_at)} · {t("note.origin.versions", { count: entry.origin.versions })}
+                  {#if needsId(entry, choices)}<span class="mono">{shortId(entry.note)}</span>{/if}
                 {:else}
                   <span class="mono">{entry.note}</span>
                 {/if}
@@ -726,9 +741,25 @@
             {/each}
           {/if}
           {#if noteId}
-            {#key noteId}<NotePanel note={noteId} doc={selected} origin={noteChoice?.origin} others={noteChoice ? choices.length - 1 : 0} onEdited={noteEdited} onDeleted={noteDeleted} />{/key}
+            {#if noteMismatch && noteChoice?.origin}
+              <div class="box notice" role="status">
+                {t("note.origin.mismatch")}<SafeText value={originSource(noteChoice.origin)} /> · {timeText(noteChoice.origin.recorded_at)}
+              </div>
+            {/if}
+            {#key noteId}
+              <NotePanel
+                note={noteId}
+                doc={selected}
+                origin={choices.length > 1 || noteMismatch ? noteChoice?.origin : undefined}
+                others={othersCount(choices, noteId)}
+                onEdited={noteEdited}
+                onDeleted={noteDeleted}
+                onBusy={(note, busy) => (busyNote = busy ? note : null)}
+                onStale={() => (notesTick += 1)}
+              />
+            {/key}
           {:else}
-            <div class="box notice" role="status">{t("note.choose.first", { count: choices.length })}</div>
+            <div class="box notice" role="status">{chosenNote.lost ? t("note.choose.lost") : t("note.choose.first", { count: choices.length })}</div>
           {/if}
         {:else if inspTab === "llm"}
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}

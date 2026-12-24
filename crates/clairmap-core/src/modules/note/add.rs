@@ -22,8 +22,8 @@
 use std::fmt;
 
 use clairmap_contracts::audit::AuditAction;
-use clairmap_contracts::ingest::{DuplicateInfo, DuplicatePolicy};
-use clairmap_contracts::note::NoteAddResult;
+use clairmap_contracts::ingest::{DocumentNote, DuplicateInfo, DuplicatePolicy};
+use clairmap_contracts::note::{NoteAddResult, NoteVersionState};
 
 use super::error::NoteError;
 use super::{NOTE_MAX_BYTES, store};
@@ -83,6 +83,8 @@ pub(crate) struct NoteAdded {
     pub(crate) provenance_id: Option<String>,
     /// 本次新建了笔记。
     pub(crate) created_note: bool,
+    /// 记这一条之前已有的、正文相同的几条（当前版本），先记下的在前。
+    pub(crate) existing_notes: Vec<DocumentNote>,
     /// 内容是第一次进库（本次新建了文档与加密对象）。
     pub(crate) created_document: bool,
     /// 正文大小（UTF-8 字节数）。
@@ -100,6 +102,7 @@ impl fmt::Debug for NoteAdded {
             .field("batch_id", &self.batch_id)
             .field("provenance_id", &self.provenance_id)
             .field("created_note", &self.created_note)
+            .field("existing_notes", &self.existing_notes.len())
             .field("created_document", &self.created_document)
             .field("size", &self.size)
             .field("duplicate", &self.duplicate.is_some())
@@ -115,6 +118,7 @@ impl From<NoteAdded> for NoteAddResult {
             batch_id: added.batch_id,
             provenance_id: added.provenance_id,
             created_note: added.created_note,
+            existing_notes: added.existing_notes,
             created_document: added.created_document,
             size: added.size,
             // 自动消费的结果由命令层（轨道 C）填
@@ -186,7 +190,7 @@ pub(crate) fn add_note(
     let added = session.db.write(
         OpSpec::new(AuditAction::NoteAdd, session.via).target(target),
         |tx| {
-            let added = record(tx, &prepared, &ctx, &note_id, &version_id)?;
+            let added = record(tx, &prepared, &ctx, &ids, &note_id, &version_id)?;
             if added.created_note && (opts.category.is_some() || !opts.tags.is_empty()) {
                 let changes = crate::modules::classify::apply(
                     tx,
@@ -217,6 +221,7 @@ fn record(
     tx: &mut Tx<'_>,
     prepared: &Prepared,
     ctx: &ContentContext<'_>,
+    ids: &HmacIds,
     note_id: &str,
     version_id: &str,
 ) -> Result<NoteAdded, NoteError> {
@@ -250,6 +255,29 @@ fn record(
             });
         }
     };
+    // 本次新建了文档就没有已有的；否则列出除本次新建之外的全部几条，不只报最早那条。
+    let existing_notes = if recorded.new_document {
+        Vec::new()
+    } else {
+        let mut notes: Vec<_> =
+            super::read::document_notes(&tx.query_view(), ids, &prepared.document_id)?
+                .into_iter()
+                .filter(|note| note.state == NoteVersionState::Current && note.note_id != note_id)
+                .collect();
+        // 时间文本等长、同为 UTC，按文本比就是按时间；同一毫秒的按编号。
+        notes.sort_by(|a, b| {
+            let key = |note: &DocumentNote| {
+                (
+                    note.origin
+                        .as_ref()
+                        .map(|origin| origin.recorded_at.clone()),
+                    note.note_id.clone(),
+                )
+            };
+            key(a).cmp(&key(b))
+        });
+        notes
+    };
     let note_id = if created_note {
         Some(note_id.to_string())
     } else {
@@ -268,6 +296,7 @@ fn record(
         batch_id: recorded.batch_id,
         provenance_id: recorded.provenance_id,
         created_note,
+        existing_notes,
         created_document: recorded.new_document,
         size: prepared.size,
         duplicate: recorded.duplicate_of,

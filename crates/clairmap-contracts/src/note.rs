@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::Hlc;
-use crate::ingest::{DuplicateInfo, DuplicatePolicy};
+use crate::ingest::{DocumentNote, DuplicateInfo, DuplicatePolicy};
 use crate::parse_cmd::ParseSummary;
 
 /// `note add` 的参数。`text` 与 `from_clipboard` 互斥；都没有给时由命令行适配层在终端里交互输入，
@@ -51,7 +51,8 @@ pub struct NoteAddParams {
 /// 笔记按 UTF-8 文本文档保存，与导入的文件共用文档与出处（`method` 为 `note`）：同样的文本再作为文件导入，会被识别为重复。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoteAddResult {
-    /// 笔记 ID（UUIDv7）。`remind` 且内容已存在时，是已有的那条笔记；内容只作为文件导入过（没有对应笔记）时为空。
+    /// 笔记 ID（UUIDv7）。`created_note` 为 `false`（`remind` 且内容已存在）时没有新建，这里是已有的几条里最早的一条，
+    /// 不一定是调用方要的那条：编辑、删除之前先看 `existing_notes`。内容只作为文件导入过（没有对应笔记）时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
     /// 内容对应的文档 ID。
@@ -62,8 +63,11 @@ pub struct NoteAddResult {
     /// 本次追加的出处 ID；`remind` 且内容已存在时没有追加，为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance_id: Option<String>,
-    /// 本次新建了笔记。
+    /// 本次新建了笔记；为 `false` 时没有新记一条。
     pub created_note: bool,
+    /// 记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub existing_notes: Vec<DocumentNote>,
     /// 内容是第一次进库（本次新建了文档与加密对象）。
     pub created_document: bool,
     /// 正文大小（UTF-8 字节数）。
@@ -322,6 +326,7 @@ mod tests {
             batch_id: Some("01900000-0000-7000-8000-000000000001".into()),
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             created_note: true,
+            existing_notes: Vec::new(),
             created_document: true,
             size: 21,
             duplicate: None,
@@ -341,6 +346,7 @@ mod tests {
             batch_id: None,
             provenance_id: None,
             created_note: false,
+            existing_notes: Vec::new(),
             created_document: false,
             size: 21,
             duplicate: Some(DuplicateInfo {

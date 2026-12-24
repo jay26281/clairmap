@@ -33,7 +33,7 @@ use clairmap_contracts::note::{
 use clairmap_platform::clipboard::{self, ClipboardError};
 use serde_json::{Value, json};
 
-use super::ingest::{ingest_error, mask_duplicate, write_config, write_session};
+use super::ingest::{ingest_error, mask_duplicate, mask_note_origins, write_config, write_session};
 use super::project::command_error as project_command_error;
 use super::search::{fixed_error, read_target};
 use super::{
@@ -522,11 +522,11 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         no_parse,
         engine.via == clairmap_contracts::audit::Via::Cli,
     );
-    if engine.mcp_access.is_none()
-        && config.display.mask_secrets
-        && let Some(duplicate) = &mut result.duplicate
-    {
-        mask_duplicate(duplicate);
+    if engine.mcp_access.is_none() && config.display.mask_secrets {
+        if let Some(duplicate) = &mut result.duplicate {
+            mask_duplicate(duplicate);
+        }
+        mask_note_origins(&mut result.existing_notes);
     }
     Ok(result)
 }

@@ -1729,6 +1729,12 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
             origin_text(Some(source), document.first_source_auto)
         ));
     }
+    // 来源取最早一条还在用的出处；它不是首次入库的那条时，写明它自己的时间，不让人把两个时间配错（#369）。
+    if let Some(time) = &document.first_imported_at
+        && *time != document.created_at
+    {
+        text.push_str(&format!("首次来源的时间：{}（UTC）\n", safe_display(time)));
+    }
     match &detail.object {
         Some(object) => text.push_str(&format!(
             "加密对象：密文 {}，密钥 ID {}\n",
@@ -1936,10 +1942,29 @@ fn note_add(result: &NoteAddResult) -> String {
             "已记下一条笔记。\n"
         });
     } else {
-        text.push_str("这段内容已经入库过，按 remind 策略没有新建笔记。\n");
+        text.push_str("没有新记一条：这段内容已经入库过，按 remind 策略没有新建笔记。\n");
     }
-    if let Some(note) = &result.note_id {
+    // 没有新建时 `note_id` 是最早那条的编号，单写出来会被当成刚记下的；下面把已有的几条都列出来。
+    if result.created_note
+        && let Some(note) = &result.note_id
+    {
         text.push_str(&format!("笔记 ID：{note}\n"));
+    }
+    if !result.existing_notes.is_empty() {
+        text.push_str(&format!(
+            "已有同样内容的 {} 条随手记：\n",
+            result.existing_notes.len()
+        ));
+        for entry in &result.existing_notes {
+            let origin = entry
+                .origin
+                .as_ref()
+                .map_or_else(|| "来源未知".to_owned(), note::origin_line);
+            text.push_str(&format!(
+                "  {origin}，编号 {}\n",
+                safe_display(&entry.note_id)
+            ));
+        }
     }
     text.push_str(&format!(
         "文档 ID：{}\n大小：{}\n",

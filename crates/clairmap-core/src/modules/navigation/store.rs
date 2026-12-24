@@ -357,6 +357,20 @@ impl Filter {
         }
     }
 
+    /// 任一条还在用的出处的来源包含这段文字：看来源分面的各个值，与它的计数同一口径。
+    fn source(&mut self, value: &Option<String>) {
+        if let Some(term) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            let mark = self.placeholders([term.to_owned()]);
+            self.terms.push((
+                Some(Kind::Source),
+                format!(
+                    "d.document_id IN (SELECT document_id FROM nav_term WHERE facet='source' \
+                     AND instr(lower(value),lower({mark}))>0)"
+                ),
+            ));
+        }
+    }
+
     fn parameters(&self) -> Vec<Param<'_>> {
         self.params.iter().map(Param::from).collect()
     }
@@ -391,7 +405,7 @@ fn filter(params: &DocFacetsParams) -> Filter {
             .collect(),
     );
     f.substring(None, "name", &params.name);
-    f.substring(Some(Kind::Source), "first_source", &params.source);
+    f.source(&params.source);
     f.member_filter(
         Kind::Batch,
         "batch",

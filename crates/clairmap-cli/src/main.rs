@@ -2961,10 +2961,10 @@ mod tests {
 
     use clairmap_contracts::ingest::{
         BatchCounts, BatchInfo, BatchList, BatchSummary, DocumentDetail, DocumentList,
-        DocumentProvenance, DocumentSummary, DuplicateInfo, ImportItem, ImportReport, ObjectInfo,
-        PageInfo, ProvenanceEntry,
+        DocumentNote, DocumentProvenance, DocumentSummary, DuplicateInfo, ImportItem, ImportReport,
+        ObjectInfo, PageInfo, ProvenanceEntry,
     };
-    use clairmap_contracts::note::NoteAddResult;
+    use clairmap_contracts::note::{NoteAddResult, NoteOrigin, NoteVersionState};
 
     use crate::stdio::fake::{RecordingPainter, ScriptedIo};
 
@@ -3873,7 +3873,27 @@ mod tests {
                 "remind",
             ],
         );
-        assert!(remind.stdout.contains("没有新建笔记"), "{}", remind.stdout);
+        assert!(
+            remind.stdout.starts_with("没有新记一条"),
+            "{}",
+            remind.stdout
+        );
+        assert!(
+            remind.stdout.contains("已有同样内容的 2 条随手记"),
+            "{}",
+            remind.stdout
+        );
+        assert!(
+            !remind.stdout.contains("笔记 ID："),
+            "没有新建，不写成像是新建的编号：{}",
+            remind.stdout
+        );
+        assert_eq!(
+            remind.stdout.matches("，编号 ").count(),
+            2,
+            "{}",
+            remind.stdout
+        );
         assert!(
             remind.stderr.contains("clairmap doc provenance "),
             "{}",
@@ -4197,6 +4217,19 @@ mod tests {
             batch_id: None,
             provenance_id: None,
             created_note: false,
+            existing_notes: vec![DocumentNote {
+                note_id: HOSTILE.to_string(),
+                version_id: HOSTILE.to_string(),
+                state: NoteVersionState::Current,
+                origin: Some(NoteOrigin {
+                    batch_id: HOSTILE.to_string(),
+                    source: Some(HOSTILE.to_string()),
+                    source_auto: false,
+                    recorded_at: HOSTILE.to_string(),
+                    version: 1,
+                    versions: 1,
+                }),
+            }],
             created_document: false,
             size: 5,
             duplicate: Some(hostile_info()),
@@ -5020,6 +5053,7 @@ mod tests {
                 batch_id: None,
                 provenance_id: None,
                 created_note: false,
+                existing_notes: Vec::new(),
                 created_document: false,
                 size: 5,
                 duplicate: Some(info),

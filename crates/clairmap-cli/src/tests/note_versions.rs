@@ -308,7 +308,11 @@ fn nte_003_sec_012_same_body_notes_print_their_own_origin() {
     for source in ["早班 password=Zq7!交接", "夜班交接"] {
         assert!(shown.contains(&format!("来源 {source}，记于 ")), "{shown}");
     }
-    assert_eq!(shown.matches("，第 1 版（共 1 版）").count(), 2, "{shown}");
+    assert_eq!(
+        shown.matches("（UTC），第 1 版（共 1 版）").count(),
+        2,
+        "{shown}"
+    );
     let masked = run(&["clairmap", "doc", "show", document, "--mask"]);
     assert!(!masked.stdout.contains("Zq7!"), "{}", masked.stdout);
 
@@ -334,6 +338,21 @@ fn nte_003_sec_012_same_body_notes_print_their_own_origin() {
         edited.stdout.contains("第 2 版（共 2 版）"),
         "{}",
         edited.stdout
+    );
+    let third = add("中班交接");
+    let early_note = early["note_id"].as_str().expect("笔记");
+    run(&["clairmap", "note", "delete", early_note, "--yes"]);
+    // 来源与时间出自同一条（#369）：早班那条删了，来源换成后记的，时间也跟着换。
+    let detail = data_of(&run(&["clairmap", "doc", "show", document, "--json"]));
+    let time = detail["document"]["first_imported_at"]
+        .as_str()
+        .expect("时间");
+    assert_eq!(detail["document"]["first_batch_id"], third["batch_id"]);
+    let shown = run(&["clairmap", "doc", "show", document]).stdout;
+    assert!(shown.contains("首次来源：中班交接\n"), "{shown}");
+    assert!(
+        shown.contains(&format!("首次来源的时间：{time}（UTC）")),
+        "{shown}"
     );
     let deleted = run(&["clairmap", "note", "delete", note, "--yes"]);
     assert!(

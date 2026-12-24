@@ -34,7 +34,7 @@ use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::config::{Config, ImportConfig};
 use clairmap_contracts::ingest::{
     BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams, DocListParams,
-    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList,
+    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList, DocumentNote,
     DocumentProvenance, DocumentSummary, DuplicateInfo, ImportParams, ImportReport,
     ProvenanceEntry,
 };
@@ -266,7 +266,7 @@ static DOC_LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
     ArgSpec::option(
         "source",
         "文字",
-        "只列首次来源包含这段文字的文档（不分大小写）",
+        "只列来源包含这段文字的文档（看全部还在用的出处，不分大小写）",
     ),
     ArgSpec::option(
         "name",
@@ -1364,13 +1364,8 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         if let Some(entry) = &mut detail.first_provenance {
             mask_provenance(entry);
         }
-        for origin in detail
-            .notes
-            .iter_mut()
-            .flatten()
-            .filter_map(|note| note.origin.as_mut())
-        {
-            project_source(&mut origin.source, origin.source_auto);
+        if let Some(notes) = &mut detail.notes {
+            mask_note_origins(notes);
         }
         if let Some(location) = &mut detail.location {
             mask_text(&mut location.member_name);
@@ -1451,6 +1446,13 @@ fn mask_batch_info(batch: &mut BatchInfo) {
     mask_optional_text(&mut batch.source);
     for root in &mut batch.roots {
         mask_text(root);
+    }
+}
+
+/// 各条随手记的来源按出处的规则遮挡。
+pub(super) fn mask_note_origins(notes: &mut [DocumentNote]) {
+    for origin in notes.iter_mut().filter_map(|note| note.origin.as_mut()) {
+        project_source(&mut origin.source, origin.source_auto);
     }
 }
 

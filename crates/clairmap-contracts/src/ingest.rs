@@ -527,7 +527,8 @@ DocListParams, DocListDisplayParams {
     /// 写 `-` 表示没有扩展名的文档（含随手记）。
     #[serde(default)]
     pub r#type: Vec<String>,
-    /// 只列首次来源包含这段文字的文档（D136，不分大小写）：来源的取法同摘要的 `first_source`（用户填的，没有时取下载地址）。
+    /// 只列来源包含这段文字的文档（D136，不分大小写）：看全部还在用的出处，任一条对得上就列，与 `doc facets` 的来源计数同一口径；
+    /// 每条出处的来源取用户填的，没有时取下载地址。
     #[serde(default)]
     pub source: Option<String>,
     /// 只列首次文件名包含这段文字的文档（D136，按名查找，不分大小写）；随手记没有文件名，给了它就不会列出随手记。

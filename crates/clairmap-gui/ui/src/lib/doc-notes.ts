@@ -34,33 +34,68 @@ export function noteChoices(notes: readonly DocNote[] | undefined): NoteChoice[]
   return [...found.values()].sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0));
 }
 
-/**
- * 替用户默认选哪一条：只有一条就是它；有几条时，要从批次或来源进来、并且恰好对得上一条才选
- * （批次与来源都给了时，同一条出处要都对上，与 `doc list` 的筛选同一口径）。其余为 null，让用户自己点。
- */
-export function defaultNote(choices: readonly NoteChoice[], filters: { batch?: string; source?: string }): string | null {
-  if (choices.length <= 1) {
-    return choices[0]?.note ?? null;
-  }
+type NoteFilters = { batch?: string; source?: string };
+
+/** 这一条是不是从现在筛选的批次与来源记下的（两样都给时要同一条出处都对上）；没有这两样筛选时算是。 */
+export function fitsFilters(choice: NoteChoice, filters: NoteFilters): boolean {
   const source = filters.source?.trim().toLowerCase();
   if (!filters.batch && !source) {
-    return null;
+    return true;
   }
-  const fits = (origin: NoteOrigin): boolean =>
-    (!filters.batch || origin.batch_id === filters.batch) && (!source || (origin.source ?? "").toLowerCase().includes(source));
-  const matched = choices.filter((choice) => choice.origins.some(fits));
-  return matched.length === 1 ? matched[0]!.note : null;
+  return choice.origins.some(
+    (origin) => (!filters.batch || origin.batch_id === filters.batch) && (!source || (origin.source ?? "").toLowerCase().includes(source)),
+  );
 }
 
 /**
- * 重读之后跟着哪一条：刚才选着的那条还在就仍是它（又多了几条也不换，正在写的草稿不丢）；它没了就为 null、让用户重新点，
- * 不自动换到另一条。第一次读到（`before` 为 undefined）或刚才本来就没选，按默认的规则。
+ * 替用户默认选哪一条：只有一条就是它；有几条时，要从批次或来源进来、并且恰好对得上一条才选。其余为 null，让用户自己点。
  */
-export function noteAfterReload(before: string | null | undefined, choices: readonly NoteChoice[], filters: { batch?: string; source?: string }): string | null {
-  if (before) {
-    return choices.some((choice) => choice.note === before) ? before : null;
+export function defaultNote(choices: readonly NoteChoice[], filters: NoteFilters): string | null {
+  if (choices.length <= 1) {
+    return choices[0]?.note ?? null;
   }
-  return defaultNote(choices, filters);
+  if (!filters.batch && !filters.source?.trim()) {
+    return null;
+  }
+  const matched = choices.filter((choice) => fitsFilters(choice, filters));
+  return matched.length === 1 ? matched[0]!.note : null;
+}
+
+/** 选着哪一条；`lost` 为真表示刚才选着的那条没了，要用户重新点。 */
+export interface ChosenNote {
+  note: string | null;
+  lost: boolean;
+}
+
+/**
+ * 重读之后跟着哪一条：刚才选着的那条还在就仍是它（又多了几条也不换，正在写的草稿不丢）；它没了就请用户重新点，
+ * 之后再重读几次也不自动换到剩下的那条。第一次读到（`before` 为 undefined）或刚才本来就没选，按默认的规则。
+ */
+export function nextNote(before: ChosenNote | undefined, choices: readonly NoteChoice[], filters: NoteFilters): ChosenNote {
+  if (before?.lost) {
+    return before;
+  }
+  if (before?.note) {
+    return choices.some((choice) => choice.note === before.note) ? before : { note: null, lost: true };
+  }
+  return { note: defaultNote(choices, filters), lost: false };
+}
+
+/** 另有几条正文相同的随手记：只数当前版本，与删除确认框同一个数法。看的是旧版本时它现在的正文已是别的，不数。 */
+export function othersCount(choices: readonly NoteChoice[], note: string | null): number {
+  const current = choices.filter((choice) => choice.current);
+  return current.some((choice) => choice.note === note) ? current.length - 1 : 0;
+}
+
+/** 列表里另有一行来源与时间（显示到秒）都一样：要加编号才分得清。 */
+export function needsId(choice: NoteChoice, choices: readonly NoteChoice[]): boolean {
+  const text = (entry: NoteChoice): string => (entry.origin ? `${originSource(entry.origin)}\n${timeText(entry.origin.recorded_at)}` : "");
+  return choices.some((other) => other !== choice && text(other) === text(choice));
+}
+
+/** 编号的末尾几位：开头是时间，挨着记的几条开头都一样。删除确认框里有完整编号，可以对。 */
+export function shortId(note: string): string {
+  return `…${note.slice(-8)}`;
 }
 
 /** 资料的来源与时间成对显示（#369）：来源取最早一条还在用的出处，时间也取它的；旧核心没给时用首次入库时间。 */
