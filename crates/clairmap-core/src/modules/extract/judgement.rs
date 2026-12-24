@@ -551,10 +551,13 @@ pub(super) struct LegacyDocuments {
 }
 
 /// 只读缓存和各份资料的状态，给 `extract status` 用。`unavailable` 是整个项目现在都不能重判的原因。
+/// `unanswered` 是模型试过多轮仍答不出的资料，只有这几份要读块核对。
 pub(super) fn legacy_documents(
     view: &Query<'_>,
     active: (&str, RulesetOptions),
     unavailable: Option<OutdatedJudgementBlock>,
+    unanswered: &HashSet<String>,
+    words: &Arc<RequiredWords>,
 ) -> Result<LegacyDocuments, SqlError> {
     use OutdatedJudgementBlock as Reason;
     let mut found = LegacyDocuments::default();
@@ -584,7 +587,15 @@ pub(super) fn legacy_documents(
         } else {
             blocked(view, doc, legacy, active, &mut current)?
         };
-        match reason.or(unavailable) {
+        let mut reason = reason.or(unavailable);
+        if reason.is_none()
+            && unanswered.contains(doc)
+            && outdated_document(view, doc, active, words)?
+                .is_some_and(|state| state.hits > 0 && !state.needs_extract)
+        {
+            reason = Some(Reason::Unanswered);
+        }
+        match reason {
             Some(reason) => found.blocked.push((doc.to_owned(), reason)),
             None => found.open.push(doc.to_owned()),
         }
@@ -691,10 +702,11 @@ pub(super) fn outdated(
     view: &Query<'_>,
     active: (&str, RulesetOptions),
     unavailable: Option<OutdatedJudgementBlock>,
+    unanswered: &HashSet<String>,
     words: &Arc<RequiredWords>,
     limit: usize,
 ) -> Result<OutdatedList, SqlError> {
-    let docs = legacy_documents(view, active, unavailable)?;
+    let docs = legacy_documents(view, active, unavailable, unanswered, words)?;
     let mut list = OutdatedList {
         blocked: docs.blocked,
         ..Default::default()

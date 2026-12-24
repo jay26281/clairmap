@@ -19,6 +19,8 @@ export type WaitCondition =
   | "sandbox_unavailable"
   | "llm_disabled"
   | "llm_unavailable"
+  | "llm_paused"
+  | "llm_resting"
   | "llm_untested"
   | "backfill_required"
   | "rules_changed"
@@ -40,6 +42,8 @@ export interface SegmentStatus {
   state: SegmentState;
   total: number;
   done: number;
+  /** 模型段：`done` 里只判好一部分的资料数。 */
+  partial?: number;
   running: number;
   pending: number;
   failed: number;

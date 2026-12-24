@@ -565,7 +565,7 @@ fn job_result(result: &LlmJobResult) -> String {
         text.push_str(&format!("    {}\n", crate::advice::text(advice)));
     }
     if let Some(gaps) = &result.job.gaps
-        && gaps.tries.is_none_or(|tries| tries < 2)
+        && !gaps.exhausted
     {
         text.push_str(&format!(
             "    重跑：{}\n",

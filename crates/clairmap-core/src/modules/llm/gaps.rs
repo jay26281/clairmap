@@ -1,12 +1,16 @@
 //! 没答好的块：为什么没答好、该不该再试、连着几块都这样就停下整个队列，以及给人看的说明。
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use clairmap_contracts::llm_cmd::{LlmGapReason, LlmJobGaps, LlmStopped, LlmTask};
+use clairmap_contracts::llm_cmd::{LlmGapReason, LlmJobGaps, LlmKind, LlmStopped, LlmTask};
+use serde::{Deserialize, Serialize};
 
+use super::lifecycle::Input;
+use super::store::global::ConfigRow;
 use super::store::project::{self as store, JobRow};
-use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_scan, meta_set, now_unix_ms};
 
 /// 一块没答好的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,6 +29,8 @@ pub(super) enum Fault {
     BadResponse,
     /// 其他 4xx、重定向、证书不对：换一块也一样。
     Refused,
+    /// 答得不合规，换的更高档模型又用不了。
+    Higher,
 }
 
 impl Fault {
@@ -38,6 +44,7 @@ impl Fault {
             Self::Rejected => "rejected",
             Self::BadResponse => "bad_response",
             Self::Refused => "refused",
+            Self::Higher => "higher_unavailable",
         }
     }
 
@@ -51,11 +58,12 @@ impl Fault {
             Self::Rejected => "服务不收这一块",
             Self::BadResponse => "响应读不懂或太大",
             Self::Refused => "服务拒绝，多半是密钥、地址或模型名不对",
+            Self::Higher => "答得不合规，换的更高档模型又用不了",
         }
     }
 
     /// 服务本身用不了，不是这一块的问题。
-    fn outage(self) -> bool {
+    pub(super) fn outage(self) -> bool {
         matches!(
             self,
             Self::Timeout | Self::Unreachable | Self::Busy | Self::Server
@@ -67,6 +75,7 @@ impl Fault {
             Self::Timeout => "模型一直没回话，可能太慢或停了",
             Self::Busy => "模型服务太忙，请求太多",
             Self::Server => "模型服务一直报错",
+            Self::Rejected => "模型服务一块也不收，多半是模型名或参数不对",
             Self::Refused => "模型服务拒绝了请求，多半是密钥、地址或模型名不对",
             _ => "模型服务连不上",
         }
@@ -91,12 +100,18 @@ const STOP_AFTER: usize = 3;
 /// 每次超时都要空等，两块就停。
 const STOP_AFTER_TIMEOUTS: usize = 2;
 /// 后台自动处理停下之后，隔多久再试一项。
-const AUTOMATIC_PAUSE: Duration = Duration::from_secs(300);
+pub(super) const AUTOMATIC_PAUSE: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 struct Streak {
     faults: Vec<Fault>,
-    stopped: Option<(Fault, LlmTask, String, Instant)>,
+    stopped: Option<(Fault, LlmTask, String)>,
+    /// 服务正常回应过几块。
+    answers: u64,
+    /// 同时在问的路数。几路一起断开只是同一次故障，不能就算连着几块。
+    lanes: usize,
+    /// 后台处理里停在哪几项上，和当时的 `answers`。
+    tripped: HashMap<String, u64>,
 }
 
 /// 模型服务是不是用不了了。跨任务累计；并行的几路共用一份。
@@ -110,29 +125,45 @@ impl Outage {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(super) fn set_lanes(&self, lanes: usize) {
+        self.streak().lanes = lanes;
+    }
+
     /// 问完一块。服务有正常回应就重新数，答得不合规也算回应。返回要不要停下。
     pub(super) fn note(&self, task: LlmTask, document: &str, fault: Option<Fault>) -> bool {
         let mut streak = self.streak();
-        let Some(fault) = fault.filter(|fault| fault.outage() || *fault == Fault::Refused) else {
+        let unreadable = |fault| matches!(fault, Fault::Rejected | Fault::BadResponse);
+        let Some(fault) = fault.filter(|fault| {
+            fault.outage()
+                || *fault == Fault::Refused
+                // 答好过别的块，就只是这一块的问题；一块都没答好过，多半是模型名或参数不对。
+                || unreadable(*fault) && streak.answers == 0
+        }) else {
+            if !fault.is_some_and(unreadable) {
+                streak.answers += 1;
+            }
             streak.faults.clear();
             return false;
         };
         streak.faults.push(fault);
         let count = streak.faults.len();
         let all = |kind| streak.faults.iter().all(|fault| *fault == kind);
+        let spare = streak.lanes.saturating_sub(1);
         if fault != Fault::Refused
-            && count < STOP_AFTER
-            && !(count >= STOP_AFTER_TIMEOUTS && all(Fault::Timeout))
+            && count < STOP_AFTER + spare
+            && !(count >= STOP_AFTER_TIMEOUTS + spare && all(Fault::Timeout))
         {
             return false;
         }
-        let shown = if fault == Fault::Refused || all(fault) {
+        let shown = if fault == Fault::Refused || all(fault) && fault != Fault::BadResponse {
             fault
+        } else if streak.faults.iter().all(|fault| unreadable(*fault)) {
+            Fault::Rejected
         } else {
             Fault::Unreachable
         };
         if streak.stopped.is_none() {
-            streak.stopped = Some((shown, task, document.to_owned(), Instant::now()));
+            streak.stopped = Some((shown, task, document.to_owned()));
         }
         true
     }
@@ -141,21 +172,33 @@ impl Outage {
         self.streak().stopped.is_some()
     }
 
-    /// 后台自动处理用：停下还没满一段时间的，这次不做。满了就放一项过去试。
-    pub(super) fn resting(&self) -> bool {
+    /// 后台歇够了，放一项过去试。连着几块的计数留着，这一项还不行就马上再歇。
+    pub(super) fn resume(&self) {
+        self.streak().stopped = None;
+    }
+
+    /// 后台处理停在这一项上：退回排队（真），还是记失败（假）。上次停在它这里之后，服务答好过别的，
+    /// 它却又停住，就是这一项自己的问题，不能一直占着队头。
+    pub(super) fn requeue(&self, job: &str) -> bool {
         let mut streak = self.streak();
-        match &streak.stopped {
-            Some((.., at)) if at.elapsed() < AUTOMATIC_PAUSE => true,
-            _ => {
-                streak.stopped = None;
+        let answers = streak.answers;
+        match streak.tripped.insert(job.to_owned(), answers) {
+            Some(before) if answers > before => {
+                streak.tripped.remove(job);
                 false
             }
+            _ => true,
         }
+    }
+
+    /// 后台先做没停住过的，轮完再回头。
+    pub(super) fn tripped(&self) -> Vec<String> {
+        self.streak().tripped.keys().cloned().collect()
     }
 
     pub(super) fn report(&self, remaining: u32) -> Option<LlmStopped> {
         let streak = self.streak();
-        let (fault, task, document, _) = streak.stopped.as_ref()?;
+        let (fault, task, document) = streak.stopped.as_ref()?;
         let rest = if remaining > 0 {
             format!("还有 {remaining} 份在排队")
         } else {
@@ -178,7 +221,8 @@ pub(super) struct Tally<'a> {
     pub(super) faults: &'a [Fault],
     /// 命中判断：判了几处、没判成几处。
     pub(super) hits: Option<(usize, usize)>,
-    pub(super) tries: u32,
+    /// 没判成的各组里，答得不合规的各试过几轮。
+    pub(super) rounds: &'a [u32],
 }
 
 /// 同一处答得不合规试过这么多轮，就不再劝人重跑。
@@ -218,9 +262,15 @@ impl Tally<'_> {
                 self.faults.len()
             ),
         };
-        let next = match (self.hits, self.tries) {
-            (None, _) => String::new(),
-            (_, tries) if tries >= TRIED_ENOUGH => format!(
+        let tries = self.rounds.iter().copied().max().unwrap_or_default();
+        // 有超时、没问到的，再跑还有用，不劝人放弃。
+        let exhausted = self.hits.is_some()
+            && unasked == 0
+            && self.rounds.len() == self.faults.len()
+            && self.rounds.iter().all(|rounds| *rounds >= TRIED_ENOUGH);
+        let next = match self.hits {
+            None => String::new(),
+            _ if exhausted => format!(
                 "答得不合规的已试过 {tries} 轮，再跑多半还是这样：换更强的模型，或就这样用。"
             ),
             _ => "再跑一次只补没判成的。".into(),
@@ -238,25 +288,86 @@ impl Tally<'_> {
                 .collect(),
             judged: self.hits.map(|(judged, _)| number(judged)),
             unjudged: self.hits.map(|(_, missed)| number(missed)),
-            tries: (self.tries > 0).then_some(self.tries),
+            tries: (tries > 0).then_some(tries),
+            exhausted,
             message: format!("{lead}。原因：{why}。{next}"),
         }
     }
 }
 
+const PREFIX: &str = "llm_job_gaps_v1:";
+
 fn key(job: &str) -> String {
-    format!("llm_job_gaps_v1:{job}")
+    format!("{PREFIX}{job}")
 }
 
-/// 只有计数与说明，不含资料内容。`None` 清掉上一轮留下的。
-pub(super) fn save(tx: &mut Tx<'_>, job: &str, gaps: Option<&LlmJobGaps>) -> Result<(), SqlError> {
+/// 存下来的一份。多记当时有哪些模型可用：换了模型，“再跑多半还是这样”就不作数了。
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    gaps: LlmJobGaps,
+    #[serde(default)]
+    models: String,
+}
+
+/// 能处理项目数据的模型配置。增删、重测、换档都会变。
+fn models(configs: &[ConfigRow]) -> String {
+    let mut usable: Vec<_> = configs
+        .iter()
+        .filter(|config| config.kind != LlmKind::Online)
+        .map(|config| {
+            format!(
+                "{}:{:?}:{:?}:{:?}",
+                config.config_id, config.tier, config.resource_level, config.tested_hlc
+            )
+        })
+        .collect();
+    usable.sort_unstable();
+    usable.join(";")
+}
+
+/// 只有计数、说明与模型配置的编号，不含资料内容。`None` 清掉上一轮留下的。
+pub(super) fn save(
+    tx: &mut Tx<'_>,
+    job: &str,
+    gaps: Option<(&LlmJobGaps, &[ConfigRow])>,
+) -> Result<(), SqlError> {
     let key = key(job);
     let text = match gaps {
-        Some(gaps) => serde_json::to_string(gaps).map_err(|_| SqlError::row_shape(0))?,
+        Some((gaps, configs)) => serde_json::to_string(&Stored {
+            gaps: gaps.clone(),
+            models: models(configs),
+        })
+        .map_err(|_| SqlError::row_shape(0))?,
         None if meta_get(&tx.query_view(), &key)?.is_none() => return Ok(()),
         None => String::new(),
     };
     meta_set(tx, &key, &text)?;
+    Ok(())
+}
+
+const RESTING: &str = "llm_resting_until_ms";
+
+/// 后台自动处理因为模型服务用不了而歇着。记在项目库里，别的进程看状态时也知道。
+pub(super) fn resting(view: &Query<'_>) -> Result<bool, SqlError> {
+    let until = meta_get(view, RESTING)?.and_then(|text| text.parse::<u64>().ok());
+    let now = now_unix_ms();
+    // 时钟往回拨过的，不让它一直歇下去。
+    let longest = now.saturating_add(AUTOMATIC_PAUSE.as_millis() as u64);
+    Ok(until.is_some_and(|until| until > now && until <= longest))
+}
+
+/// 开始歇，或者（`false`）不用再歇。
+pub(super) fn set_resting(tx: &mut Tx<'_>, rest: bool) -> Result<(), SqlError> {
+    if !rest && meta_get(&tx.query_view(), RESTING)?.is_none_or(|text| text == "0") {
+        return Ok(());
+    }
+    let until = if rest {
+        now_unix_ms().saturating_add(AUTOMATIC_PAUSE.as_millis() as u64)
+    } else {
+        0
+    };
+    meta_set(tx, RESTING, &until.to_string())?;
     Ok(())
 }
 
@@ -266,6 +377,36 @@ pub(super) fn of(view: &Query<'_>, job: &JobRow) -> Result<Option<LlmJobGaps>, S
         return Ok(None);
     }
     Ok(meta_get(view, &key(&job.job_id))?.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// 命中判断试过多轮仍答不出、再跑也没用的资料：最近一次判断就是这样结束的，之后资料没有重新解析，模型也没有变。
+pub(super) fn unanswered(
+    view: &Query<'_>,
+    configs: &[ConfigRow],
+) -> Result<HashSet<String>, SqlError> {
+    let current = models(configs);
+    let jobs = meta_scan(view, PREFIX, |text| {
+        let stored: Option<Stored> = serde_json::from_str(text).ok();
+        Ok(stored
+            .filter(|stored| stored.gaps.exhausted && stored.models == current)
+            .map(drop))
+    })?;
+    let mut documents = HashSet::new();
+    for (key, ()) in jobs {
+        let id = key.strip_prefix(PREFIX).unwrap_or_default();
+        let Some(job) = store::job(view, id)? else {
+            continue;
+        };
+        // 指定配置跑的不算：不指定时会用别的模型。
+        if job.pinned_config.is_none()
+            && store::latest_job_for(view, &job.document_id, job.task, None, false)?
+                .is_some_and(|latest| latest.job_id == job.job_id)
+            && Input::of_job(view, id)? == Input::current(view, &job.document_id)?
+        {
+            documents.insert(job.document_id);
+        }
+    }
+    Ok(documents)
 }
 
 #[cfg(test)]
@@ -312,6 +453,48 @@ mod tests {
                 .message
                 .contains("密钥、地址或模型名")
         );
-        assert!(refused.resting());
+    }
+
+    // REQ: LLM-009
+    #[test]
+    fn llm_009_lanes_that_fail_together_do_not_stop_the_queue_by_themselves() {
+        let outage = Outage::default();
+        outage.set_lanes(4);
+        for _ in 0..5 {
+            assert!(!outage.note(TASK, "a", Some(Fault::Unreachable)));
+        }
+        assert!(outage.note(TASK, "a", Some(Fault::Unreachable)));
+    }
+
+    // REQ: LLM-009
+    #[test]
+    fn llm_009_rejections_stop_only_when_nothing_was_ever_answered() {
+        let wrong = Outage::default();
+        assert!(!wrong.note(TASK, "a", Some(Fault::Rejected)));
+        assert!(!wrong.note(TASK, "a", Some(Fault::BadResponse)));
+        assert!(wrong.note(TASK, "a", Some(Fault::Rejected)));
+        assert!(
+            wrong
+                .report(0)
+                .unwrap()
+                .message
+                .contains("模型名或参数不对")
+        );
+        let long = Outage::default();
+        assert!(!long.note(TASK, "a", None));
+        for _ in 0..5 {
+            assert!(!long.note(TASK, "a", Some(Fault::Rejected)));
+        }
+    }
+
+    // REQ: LLM-009
+    #[test]
+    fn llm_009_background_fails_a_job_only_when_the_service_answers_others() {
+        let outage = Outage::default();
+        assert!(outage.requeue("slow") && outage.requeue("slow"));
+        outage.note(TASK, "other", None);
+        assert_eq!(outage.tripped(), ["slow"]);
+        assert!(!outage.requeue("slow"));
+        assert!(outage.tripped().is_empty());
     }
 }

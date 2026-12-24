@@ -208,6 +208,9 @@
           {/if}
         </div>
       {/if}
+      {#if (segment.partial ?? 0) > 0}
+        <div class="muted small">{t("pipeline.partial", { count: segment.partial ?? 0 })}</div>
+      {/if}
       {#if segment.summary_pending && (segment.segment === "extract" || segment.segment === "graph")}
         <div class="muted small">{t(`pipeline.upkeep.${segment.segment}`)}</div>
       {/if}

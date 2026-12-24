@@ -144,6 +144,14 @@ pub(crate) fn hit_judge_ready(global: &Query<'_>) -> Result<bool, SqlError> {
     Ok(route::choose_for_scope(&configs, LlmTask::HitJudge, None, None, false).is_ok())
 }
 
+/// 命中判断试过多轮仍答不出的资料，见 [`gaps::unanswered`]。
+pub(crate) fn unanswered_documents(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    gaps::unanswered(view, &store::global::list(global)?)
+}
+
 pub(crate) fn judgement_revisions(
     view: &crate::infra::db::Query<'_>,
 ) -> Result<Vec<String>, crate::infra::db::SqlError> {
@@ -237,11 +245,25 @@ pub(crate) fn candidates_of_document(
         let Some(job) = store::project::latest_job_for(view, document_id, task, None, true)? else {
             continue;
         };
-        if lifecycle::readable(view, &job, &input)? {
+        let mut jobs = vec![job];
+        // 命中判断分几次补齐的，前几次判好的也还有效。
+        if task == clairmap_contracts::llm_cmd::LlmTask::HitJudge {
+            jobs.extend(store::project::partial_jobs_before(view, &jobs[0])?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for job in jobs {
+            if !lifecycle::readable(view, &job, &input)? {
+                break;
+            }
             candidates.extend(
                 store::project::candidates_of_job(view, &job.job_id)?
                     .into_iter()
-                    .map(run::candidate_view),
+                    .map(run::candidate_view)
+                    .filter(|c| {
+                        c.mention_id
+                            .as_ref()
+                            .is_none_or(|id| seen.insert(id.clone()))
+                    }),
             );
         }
     }

@@ -279,7 +279,7 @@ fn llm_009_partial_failed_and_stopped_receipts_say_what_took_effect() {
 
     // 试过两轮的不再给重跑的命令；整份没生效的只说原因，不写通过几条。
     report["stopped"] = serde_json::Value::Null;
-    report["results"][0]["job"]["gaps"]["tries"] = serde_json::json!(2);
+    report["results"][0]["job"]["gaps"]["exhausted"] = serde_json::json!(true);
     assert!(!crate::render::text("llm.run", &report).contains(rerun));
     report["results"][0]["job"]["state"] = serde_json::json!("failed");
     let shown = crate::render::text("llm.run", &report);

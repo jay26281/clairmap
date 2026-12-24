@@ -205,21 +205,26 @@ fn llm_006_good_judgements_survive_a_bad_group_and_only_it_is_asked_again() {
     assert_eq!(queue["jobs"][1]["gaps"]["unjudged"], 1);
     let listed: Value = ok(&engine, "llm.candidates", json!({"document": doc}));
     assert_eq!(listed["candidates"].as_array().unwrap().len(), 1);
-    let status: Value = ok(&engine, "pipeline.status", json!({}));
-    let row = status["segments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["segment"] == "llm")
-        .unwrap();
+    let row = llm_segment(&engine);
     assert_eq!((&row["partial"], &row["done"]), (&json!(1), &json!(1)));
 
     // 模型好了以后补上，状态才是完成。
     broken.store(false, Ordering::SeqCst);
     let report = judge(&engine, &doc);
     assert_eq!(report["results"][0]["job"]["state"], "done");
+    // 补齐以后，流水线不再说只判好一部分；两次判好的都还列得出来。
+    assert_eq!(llm_segment(&engine).get("partial"), None);
+    let listed: Value = ok(&engine, "llm.candidates", json!({"document": doc}));
+    assert_eq!(listed["candidates"].as_array().unwrap().len(), 2);
     let after = scores(&engine, &doc);
     assert!(before.iter().zip(&after).all(|(old, new)| new.2 > old.2));
+}
+
+fn llm_segment(engine: &Engine) -> Value {
+    let status: Value = ok(engine, "pipeline.status", json!({}));
+    let segments = status["segments"].as_array().unwrap();
+    let row = segments.iter().find(|s| s["segment"] == "llm").unwrap();
+    row.clone()
 }
 
 /// 判好一部分以后、写入之前资料被重新解析：整份作废，不把旧判断落到新内容上。
@@ -598,4 +603,229 @@ fn llm_009_retry_after_is_followed_up_to_a_minute() {
         recovery(HttpError::Status(404)),
         Recovery::Stop(Fault::Refused)
     );
+}
+
+/// 一处答不合规试满两轮，另一处是断开：再跑还有用，不劝人放弃。
+// REQ: LLM-006
+#[test]
+fn llm_006_nobody_is_told_to_give_up_while_other_hits_were_not_answered() {
+    let low = FakeServer::start(|r, _| {
+        if is_hash(&r.user()) {
+            openai_stream(BAD)
+        } else {
+            hang_up()
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    let model = json!({"tier": 2, "model": format!("{IMPATIENT}-fixture")});
+    add_config(&engine, "low", &low.base_url(), model);
+    let doc = note_with_text(
+        &engine,
+        &format!("{HASH}\n\npassword: FictionOnly7Z_Kept82"),
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    judge(&engine, &doc);
+    let report = judge(&engine, &doc);
+    let gaps = &report["results"][0]["job"]["gaps"];
+    assert_eq!((&gaps["tries"], gaps.get("exhausted")), (&json!(2), None));
+    let message = gaps["message"].as_str().unwrap();
+    assert!(
+        message.contains("再跑一次只补没判成的") && !message.contains("就这样用"),
+        "{message}"
+    );
+}
+
+/// 高档没答上来，不写成答得不合规，也不算试过一轮；停着的高档一个任务里只等一次。
+// REQ: LLM-006、LLM-009
+#[test]
+fn llm_009_a_higher_model_that_is_down_is_not_blamed_on_the_answer() {
+    let low = FakeServer::start(|_, _| openai_stream(BAD));
+    let high = FakeServer::start(|_, _| status(500, ""));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    add_config(&engine, "high", &high.base_url(), json!({"tier": 3}));
+    let doc = note_with_text(
+        &engine,
+        &format!("{HASH}\n\npassword: FictionOnly7Z_Kept82"),
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    let report = judge(&engine, &doc);
+    let gaps = &report["results"][0]["job"]["gaps"];
+    assert_eq!(
+        gaps["reasons"],
+        json!([{"reason": "higher_unavailable", "count": 2}])
+    );
+    assert_eq!(gaps.get("tries"), None);
+    assert_eq!((low.seen().len(), high.seen().len()), (4, 1));
+}
+
+/// 高档不支持结构化输出，退回普通解析再问一次，和低档一样。
+// REQ: LLM-003、LLM-006
+#[test]
+fn llm_003_a_higher_model_without_structured_output_is_asked_in_plain_form() {
+    let low = FakeServer::start(|_, _| openai_stream(BAD));
+    let high = FakeServer::start(|r, _| {
+        if r.body.get("response_format").is_some() {
+            status(400, "")
+        } else {
+            openai_stream(T)
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    add_config(&engine, "high", &high.base_url(), json!({"tier": 3}));
+    let doc = note_with_text(&engine, HASH);
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    assert_eq!(judge(&engine, &doc)["results"][0]["job"]["state"], "done");
+    assert_eq!(high.seen().len(), 2);
+}
+
+/// 评测里服务断开不能算完成，成绩会少几块；答得不合规的照旧容忍。
+// REQ: LLM-010
+#[test]
+fn llm_010_an_evaluation_fails_when_the_service_did_not_answer() {
+    for (answer, state) in [
+        (hang_up as fn() -> Answer, "failed"),
+        (|| openai_stream(BAD), "done"),
+    ] {
+        let (_server, _env, engine, doc) = ten_blocks(move |at, _| (at == 7).then(answer));
+        let report: Value = ok(
+            &engine,
+            "llm.run",
+            json!({"document": doc, "task": "block_extract", "config": "low", "compact_eval": true}),
+        );
+        assert_eq!(report["results"][0]["job"]["state"], state);
+    }
+}
+
+/// 模型名写错、每块都回 400：不逐块问到底。
+// REQ: LLM-009
+#[test]
+fn llm_009_a_service_that_takes_nothing_is_stopped_early() {
+    let (server, _env, engine, doc) = ten_blocks(|_, _| Some(status(422, "")));
+    let report = extract(&engine, &doc);
+    assert_eq!(report["stopped"]["reason"], "rejected");
+    assert!(asked(&server).len() <= 6, "{:?}", asked(&server));
+}
+
+/// 等着重试时按暂停，马上退回排队，不等重试做完。
+// REQ: LLM-009
+#[test]
+fn llm_009_pausing_takes_effect_while_waiting_to_retry() {
+    let slot: Arc<Mutex<Option<Engine>>> = Arc::default();
+    let inner = Arc::clone(&slot);
+    let server = FakeServer::start(move |_, _| {
+        if let Some(engine) = inner.lock().unwrap().take() {
+            let _: Value = ok(&engine, "llm.queue-pause", json!({}));
+        }
+        status(429, "Retry-After: 50\r\n")
+    });
+    let (env, engine) = env_and_engine();
+    add_config(&engine, "low", &server.base_url(), json!({"tier": 1}));
+    note_with_text(&engine, NOTE);
+    *slot.lock().unwrap() = Some(env.engine());
+    let start = Instant::now();
+    let report: Value = ok(
+        &engine,
+        "llm.run",
+        json!({"notes": true, "task": "note_extract"}),
+    );
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert_eq!(
+        (&report["paused"], &report["remaining"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(server.seen().len(), 1);
+}
+
+/// 开了后台自动处理、模型测过的项目，一份五块的资料在排队。`answer` 同 [`ten_blocks`]。
+fn background(
+    answer: impl Fn(usize, usize) -> Option<Answer> + Send + Sync + 'static,
+) -> (FakeServer, Env, Engine) {
+    let ready = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ready);
+    let counts = Mutex::new([0usize; 11]);
+    let server = FakeServer::start(move |r, _| {
+        if !flag.load(Ordering::SeqCst) {
+            return openai_stream(&obedient(r));
+        }
+        let at = block_of(&r.user());
+        let nth = {
+            let mut counts = counts.lock().unwrap();
+            counts[at] += 1;
+            counts[at]
+        };
+        answer(at, nth)
+            .unwrap_or_else(|| openai_stream(&json!({"entities": [], "relations": []}).to_string()))
+    });
+    let (env, engine) = env_and_engine();
+    let model = json!({"tier": 2, "model": format!("{IMPATIENT}-fixture")});
+    add_config(&engine, "low", &server.base_url(), model);
+    let _: Value = ok(
+        &engine,
+        "config.set",
+        json!({"key": "pipeline.llm_auto", "value": "true"}),
+    );
+    let _: Value = ok(&engine, "llm.test", json!({"quick": true, "tier": 2}));
+    let doc = note_with_text(&engine, "后台夹具");
+    let texts: Vec<String> = NAMES[..5]
+        .iter()
+        .map(|n| format!("{n}负责运维。{}", "示例".repeat(2500)))
+        .collect();
+    let blocks: Vec<_> = texts
+        .iter()
+        .map(|t| ("paragraph", None, t.as_str(), None))
+        .collect();
+    seed_text(&engine, &doc, &blocks);
+    let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+    ready.store(true, Ordering::SeqCst);
+    (server, env, engine)
+}
+
+fn background_asked(server: &FakeServer) -> Vec<usize> {
+    server
+        .seen()
+        .iter()
+        .filter(|r| NAMES.iter().any(|n| r.user().contains(n)))
+        .map(|r| block_of(&r.user()))
+        .collect()
+}
+
+/// 后台问到一半被限流：等过退避再问同一块，不退回排队从头重问。
+// REQ: LLM-009、PLT-019
+#[test]
+fn llm_009_background_waits_out_a_rate_limit_instead_of_starting_over() {
+    let (server, _env, engine) =
+        background(|at, nth| (at == 3 && nth == 1).then(|| status(429, "")));
+    let _: Value = ok(&engine, "pipeline.run", json!({"segment": ["llm"]}));
+    assert_eq!(background_asked(&server), [1, 2, 3, 3, 4, 5]);
+    let row = llm_segment(&engine);
+    assert_eq!(
+        (&row["done"], &row["failed"], &row["pending"]),
+        (&json!(1), &json!(0), &json!(0))
+    );
+}
+
+/// 后台碰到服务停了：不记失败，退回排队并说明在歇着；歇着时不再碰它，用户自己来跑就接着做。
+// REQ: LLM-009、PLT-019
+#[test]
+fn llm_009_background_rests_and_keeps_the_job_when_the_service_is_down() {
+    let down = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&down);
+    let (server, _env, engine) = background(move |_, _| flag.load(Ordering::SeqCst).then(hang_up));
+    let _: Value = ok(&engine, "pipeline.run", json!({"segment": ["llm"]}));
+    assert_eq!(background_asked(&server), [1, 1, 1, 2, 2, 2, 3, 3, 3]);
+    let row = llm_segment(&engine);
+    assert_eq!((&row["failed"], &row["pending"]), (&json!(0), &json!(0)));
+    assert_eq!(
+        row["waiting"],
+        json!([{"condition": "llm_resting", "count": 1}])
+    );
+    let _: Value = ok(&engine, "pipeline.run", json!({"segment": ["llm"]}));
+    assert_eq!(background_asked(&server).len(), 9, "歇着时不再问");
+
+    down.store(false, Ordering::SeqCst);
+    let _: Value = ok(&engine, "llm.queue-resume", json!({}));
+    let row = llm_segment(&engine);
+    assert_eq!((&row["done"], row.get("waiting")), (&json!(1), None));
 }

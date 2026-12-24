@@ -387,6 +387,11 @@
           "const": "cache_unreadable",
           "description": "判断记录损坏，读不出来。",
           "type": "string"
+        },
+        {
+          "const": "unanswered",
+          "description": "已经重抽、重判过，剩下的几处现有模型试过多轮一直答得不合规，按未判断处理。换了模型再提示。",
+          "type": "string"
         }
       ]
     },
@@ -494,7 +499,7 @@
       "description": "逐份核对旧版判断的结果，按资料 ID 排。`hits`、`unjudged`、`unpublished` 只合计 `items` 里的资料。",
       "properties": {
         "batch_commands": {
-          "description": "不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份、也没有现在没法重判的资料时才给：\n整批重抽会收回后者靠旧判断发布的提及，再判断补不回来。",
+          "description": "不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份、也没有现在没法重判的资料（`unanswered` 的除外）时才给：\n整批重抽会收回后者靠旧判断发布的提及，再判断补不回来。",
           "items": {
             "type": "string"
           },

@@ -355,6 +355,11 @@
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
           "type": "string"
+        },
+        {
+          "const": "llm_resting",
+          "description": "模型服务连不上或一直没回话，后台先歇着，过几分钟自动再试。",
+          "type": "string"
         }
       ]
     },

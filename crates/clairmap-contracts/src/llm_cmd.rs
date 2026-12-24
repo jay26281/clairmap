@@ -634,7 +634,7 @@ pub struct LlmJobGaps {
     pub unasked: u32,
     /// `unanswered` 按原因分开：`invalid_output`（答得不合规）、`timeout`（超时）、`unreachable`（连不上或断开）、
     /// `busy`（请求太多）、`server_error`（服务报错）、`rejected`（服务不收这一块）、`bad_response`（响应读不懂）、
-    /// `refused`（多半是密钥、地址或模型名不对）。
+    /// `refused`（多半是密钥、地址或模型名不对）、`higher_unavailable`（答得不合规，换的更高档模型又用不了）。
     pub reasons: Vec<LlmGapReason>,
     /// 命中判断：判了几处，已经生效；没生效的不计。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,6 +645,9 @@ pub struct LlmJobGaps {
     /// 命中判断：没判成的里面，答得不合规最多的已经试过几轮。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tries: Option<u32>,
+    /// 命中判断：没判成的都是答得不合规，且都已试过至少两轮，用现有的模型再跑多半还是这样。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exhausted: bool,
     /// 给人看的说明，不含命令。
     pub message: String,
 }

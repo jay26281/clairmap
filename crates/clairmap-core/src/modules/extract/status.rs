@@ -185,7 +185,13 @@ fn outdated_judgements(
 ) -> Result<Option<OutdatedJudgements>, SqlError> {
     let revision = super::rule_version::global_rule_revision(global)?;
     let unavailable = judging_unavailable(global, archived)?;
-    let found = super::judgement::legacy_documents(view, (&revision, options), unavailable)?;
+    let found = super::judgement::legacy_documents(
+        view,
+        (&revision, options),
+        unavailable,
+        &crate::modules::llm::unanswered_documents(view, global)?,
+        &super::ruleset::required_words(global)?,
+    )?;
     if found.open.is_empty() && found.blocked.is_empty() {
         return Ok(None);
     }
@@ -193,7 +199,16 @@ fn outdated_judgements(
     for (_, reason) in &found.blocked {
         *blocked.entry(*reason).or_default() += 1;
     }
-    let held: Vec<_> = found.blocked.into_iter().map(|(doc, _)| doc).collect();
+    // 答不出的已经退回未判断，重抽不会再丢什么；最近一次抽取失败的，出路正是再抽一次，
+    // 只要现在有能重判的模型。
+    let held: Vec<_> = (found.blocked.into_iter())
+        .filter(|(_, reason)| match reason {
+            OutdatedJudgementBlock::Unanswered => false,
+            OutdatedJudgementBlock::ExtractFailed => unavailable.is_some(),
+            _ => true,
+        })
+        .map(|(doc, _)| doc)
+        .collect();
     let hold_extract = store::fingerprints_of(view, &held)?
         .iter()
         .filter(|(used, _)| used != fingerprint)
@@ -224,6 +239,7 @@ pub(crate) fn outdated_judgement_list(
         view,
         (&revision, options),
         unavailable,
+        &crate::modules::llm::unanswered_documents(view, global)?,
         &super::ruleset::required_words(global)?,
         limit,
     )?;
@@ -237,7 +253,12 @@ pub(crate) fn outdated_judgement_list(
         complete: found.unchecked == 0,
         documents,
         // 整批重抽也会碰到没法重判的资料，收回它靠旧判断发布的提及，再判断补不回来。
-        batch_commands: if documents > 1 && found.blocked.is_empty() {
+        batch_commands: if documents > 1
+            && found
+                .blocked
+                .iter()
+                .all(|(_, reason)| *reason == OutdatedJudgementBlock::Unanswered)
+        {
             OutdatedJudgementList::batch(project.as_deref())
         } else {
             Vec::new()

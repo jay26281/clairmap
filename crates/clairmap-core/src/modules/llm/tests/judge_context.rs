@@ -384,6 +384,17 @@ fn assert_only_blocked(fixture: &Upgraded, reason: OutdatedJudgementBlock) {
     assert_eq!(list.blocked[0].reason, reason);
 }
 
+/// 导入一份词典，让全部资料都要重抽。
+fn import_department_dict(engine: &Engine) {
+    crate::modules::extract::import_dict(
+        &engine.runtime().unwrap().global,
+        Via::Cli,
+        "format_version = 1\nid = \"example.hold\"\nname = \"换规则夹具\"\nversion = \"1.0.0\"\nkind = \"keywords\"\nproduces = \"department\"\n[[entries]]\nkey = \"虚构部门甲\"\n",
+        false,
+    )
+    .unwrap();
+}
+
 fn remove_config(engine: &Engine, name: &str) {
     let _: Value = ok(
         engine,
@@ -662,13 +673,7 @@ fn llm_006_without_a_usable_model_nobody_is_told_to_extract_again() {
     // 规则变了，资料要重抽：写明这一份先别重抽。再来一份没有旧判断的，只有它可以重抽。
     let other = note_with_text(&fixture.engine, "值班电话 13927645801");
     let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": other}));
-    crate::modules::extract::import_dict(
-        &fixture.engine.runtime().unwrap().global,
-        Via::Cli,
-        "format_version = 1\nid = \"example.hold\"\nname = \"换规则夹具\"\nversion = \"1.0.0\"\nkind = \"keywords\"\nproduces = \"department\"\n[[entries]]\nkey = \"虚构部门甲\"\n",
-        false,
-    )
-    .unwrap();
+    import_department_dict(&fixture.engine);
     let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
     assert_eq!(status.documents_stale, 2);
     assert_eq!(status.outdated_judgements.unwrap().hold_extract, 1);
@@ -696,6 +701,11 @@ fn llm_006_unsupported_or_failed_documents_are_not_told_to_judge_again() {
         )
     });
     assert_only_blocked(&fixture, OutdatedJudgementBlock::ExtractFailed);
+    // 规则变了要重抽：抽失败的出路正是再抽一次，不能拦。
+    import_department_dict(&fixture.engine);
+    let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
+    assert_eq!(status.documents_stale, 1);
+    assert_eq!(status.outdated_judgements.unwrap().hold_extract, 0);
     // 抽取成功了就能重判。
     let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
     assert_eq!(fixture.outdated().expect("能重判了").documents, 1);
@@ -1218,6 +1228,69 @@ fn llm_006_an_upgraded_project_keeps_only_the_unanswered_hit_in_the_notice() {
     let gaps = report.results[0].job.gaps.as_ref().unwrap();
     assert_eq!((gaps.unjudged, gaps.tries), (Some(1), Some(2)));
     assert!(gaps.message.contains("已试过 2 轮") && gaps.message.contains("就这样用"));
+
+    // 提示不再叫重判，只说明原因；重抽不会再丢什么，不用拦。
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::Unanswered);
+    assert_eq!(notice(engine).unwrap().hold_extract, 0);
+    // 加了更强的模型就再提示，照做即可。
+    let high = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(engine, "high", &high.base_url(), json!({"tier": 3}));
+    let list = fixture.outdated().expect("换了模型，再提示");
+    assert_eq!((list.documents, list.blocked_documents), (1, 0));
+    for command in &list.items[0].commands {
+        follow(engine, command);
+    }
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+}
+
+/// 低档答不出时只换本机或自托管的，在线的一次也收不到，普通命中与放宽候选都一样。
+// REQ: LLM-002、LLM-006
+#[test]
+fn llm_002_judgements_never_escalate_to_an_online_model() {
+    let fixture = upgraded();
+    let engine = &fixture.engine;
+    fixture.healthy.store(false, Ordering::SeqCst);
+    let online = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(
+        engine,
+        "online",
+        &online.base_url(),
+        json!({"tier": null, "kind": "online"}),
+    );
+    let _: Value = ok(engine, "extract.run", json!({"doc": fixture.doc}));
+    let asked = fixture.server.seen().len();
+    fixture.judge();
+    let report = fixture.judge();
+    assert_eq!(
+        fixture.server.seen().len() - asked,
+        8,
+        "两处各问两次，跑了两轮"
+    );
+    let gaps = report.results[0].job.gaps.as_ref().unwrap();
+    assert_eq!(
+        (gaps.unjudged, gaps.tries, gaps.exhausted),
+        (Some(2), Some(2), true)
+    );
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::Unanswered);
+    // 点名用它也不发，和别的任务一样。
+    let named: LlmRunReport = ok(
+        engine,
+        "llm.run",
+        json!({"document": fixture.doc, "task": "hit_judge", "config": "online"}),
+    );
+    assert_eq!(
+        (named.enqueued, named.skipped[0].code.as_str()),
+        (0, "gate")
+    );
+    assert!(online.seen().is_empty(), "资料发给了在线模型");
+
+    // 另有自托管的高档，就换它；一处多问一次。
+    let high = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(engine, "high", &high.base_url(), json!({"tier": 3}));
+    let report = fixture.judge();
+    assert_eq!(report.results[0].job.state, "done");
+    assert_eq!((high.seen().len(), online.seen().len()), (2, 0));
 }
 
 /// 表格列与键值块：列名、键名随样例送出，判断按送出去的那一段缓存，重抽后沿用。

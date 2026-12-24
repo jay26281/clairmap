@@ -1072,6 +1072,8 @@ export interface LlmJobGaps {
   judged?: number;
   unjudged?: number;
   tries?: number;
+  /** 现有模型都试过多轮，再跑多半还是这样。 */
+  exhausted?: boolean;
   message: string;
 }
 

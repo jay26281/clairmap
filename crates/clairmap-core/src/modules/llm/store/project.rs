@@ -300,7 +300,31 @@ pub(crate) fn latest_job_for(
     )
 }
 
-/// 同一份输入在这份文档的命中判断里，有几轮答得不合规。
+/// 这一个之前、紧挨着的一串只判好一部分的命中判断，从新到旧。
+pub(in crate::modules::llm) fn partial_jobs_before(
+    view: &Query<'_>,
+    job: &JobRow,
+) -> Result<Vec<JobRow>, SqlError> {
+    let earlier = view.query_all(
+        &format!(
+            "SELECT {JOB_COLUMNS} FROM llm_job WHERE document_id = ?1 AND task = 'hit_judge' \
+             AND state IN ('done', 'partial') AND (created_hlc, run_id) < (?2, ?3) \
+             ORDER BY created_hlc DESC, run_id DESC"
+        ),
+        &[
+            Param::from(job.document_id.as_str()),
+            Param::from(job.created_hlc),
+            Param::from(job.job_id.as_str()),
+        ],
+        job_row,
+    )?;
+    Ok(earlier
+        .into_iter()
+        .take_while(|job| job.state == PARTIAL)
+        .collect())
+}
+
+/// 同一份输入在这份文档的命中判断里，有几轮答得不合规。换了更高档、对方却没答上来的那一轮不算。
 pub(in crate::modules::llm) fn invalid_rounds(
     view: &Query<'_>,
     document_id: &str,
@@ -309,7 +333,9 @@ pub(in crate::modules::llm) fn invalid_rounds(
     view.query_row(
         "SELECT count(DISTINCT c.run_id) FROM llm_job j JOIN llm_call c ON c.run_id = j.run_id \
          WHERE j.document_id = ?1 AND j.task = 'hit_judge' AND c.input_sha256 = ?2 \
-         AND c.status = 'invalid_output'",
+         AND c.status = 'invalid_output' AND NOT EXISTS (SELECT 1 FROM llm_call n \
+           WHERE n.run_id = c.run_id AND n.chunk = c.chunk AND n.attempt > c.attempt \
+           AND n.status <> 'invalid_output')",
         &[Param::from(document_id), Param::from(input_sha256)],
         |row| row.get_i64(0),
     )
@@ -792,30 +818,38 @@ pub(crate) fn save_header_template(
     )? > 0)
 }
 
+/// `later` 里的排到最后。
 pub(in crate::modules::llm) fn automatic_queued(
     view: &Query<'_>,
     model: &str,
+    later: &[String],
 ) -> Result<Vec<JobRow>, SqlError> {
+    let later = serde_json::to_string(later).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state='queued'
         AND (pinned_config IS NULL OR pinned_config=?1)
-        ORDER BY priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
+        ORDER BY run_id IN (SELECT value FROM json_each(?2)), priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
         ),
-        &[model.into()],
+        &[model.into(), later.as_str().into()],
         job_row,
     )
 }
 
+/// 只判好一部分的，只算每份资料最近一次已生效的；后来补齐了的旧任务算完成。
 pub(in crate::modules::llm) fn pipeline_counts(
     view: &Query<'_>,
     model: Option<&str>,
 ) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
     view.query_all(
         "SELECT CASE WHEN state='queued' AND pinned_config IS NOT NULL AND ?1 IS NOT NULL
-        AND pinned_config<>?1 THEN 'unavailable' ELSE state END,
+        AND pinned_config<>?1 THEN 'unavailable'
+        WHEN state='partial' AND EXISTS (SELECT 1 FROM llm_job n WHERE n.document_id=j.document_id
+          AND n.task=j.task AND n.state IN ('done','partial')
+          AND (n.created_hlc,n.run_id)>(j.created_hlc,j.run_id)) THEN 'done'
+        ELSE state END,
         CASE WHEN state='failed' THEN error_class END,count(*)
-        FROM llm_job GROUP BY 1,2",
+        FROM llm_job j GROUP BY 1,2",
         &[model.into()],
         |r| Ok((r.get_text(0)?, r.get_opt_text(1)?, r.get_i64(2)? as u64)),
     )

@@ -2081,7 +2081,7 @@
           "type": "array"
         },
         "partial": {
-          "description": "模型段：`done` 里只判好一部分的命中判断，还有几处没判成。没有时省略。",
+          "description": "模型段：`done` 里最近一次命中判断只判好一部分、还有几处没判成的资料数。没有时省略。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -2405,6 +2405,11 @@
         {
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
+          "type": "string"
+        },
+        {
+          "const": "llm_resting",
+          "description": "模型服务连不上或一直没回话，后台先歇着，过几分钟自动再试。",
           "type": "string"
         }
       ]

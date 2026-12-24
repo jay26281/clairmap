@@ -2355,6 +2355,9 @@ fn blocked_reason(reason: OutdatedJudgementBlock) -> &'static str {
         OutdatedJudgementBlock::RelaxedIncomplete => "放宽扫描做不完",
         OutdatedJudgementBlock::HitsUnchecked => "命中没有核对全",
         OutdatedJudgementBlock::CacheUnreadable => "判断记录读不出来",
+        OutdatedJudgementBlock::Unanswered => {
+            "模型试过多轮一直答得不合规，换更强的模型再重判，或就这样用"
+        }
     }
 }
 
@@ -2440,7 +2443,12 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
             for (index, command) in list.batch_commands.iter().enumerate() {
                 out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
             }
-        } else if list.documents > 1 && list.blocked_documents > 0 {
+        } else if list.documents > 1
+            && list
+                .blocked
+                .iter()
+                .any(|item| item.reason != OutdatedJudgementBlock::Unanswered)
+        {
             out.push_str("  请逐份做，不要对整个项目重抽：下面没法重判的资料靠旧判断列出的提及会被收回，再判断也补不回来\n");
         }
     }

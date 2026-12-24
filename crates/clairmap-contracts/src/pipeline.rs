@@ -146,6 +146,8 @@ pub enum WaitCondition {
     UpstreamPublication,
     /// 模型队列已持久暂停。
     LlmPaused,
+    /// 模型服务连不上或一直没回话，后台先歇着，过几分钟自动再试。
+    LlmResting,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。
@@ -363,7 +365,7 @@ pub struct SegmentStatus {
     pub total: u64,
     /// 当前代已完成的。
     pub done: u64,
-    /// 模型段：`done` 里只判好一部分的命中判断，还有几处没判成。没有时省略。
+    /// 模型段：`done` 里最近一次命中判断只判好一部分、还有几处没判成的资料数。没有时省略。
     #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
     pub partial: u64,
     /// 进行中的。
