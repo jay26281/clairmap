@@ -678,11 +678,13 @@ pub(super) fn indexed_count(view: &Query<'_>) -> Result<u64, SqlError> {
     Ok(view.query_i64("SELECT count(*) FROM rsk_doc_profile WHERE indexed=1", &[])? as u64)
 }
 
+/// 要指定索引，理由同 [`PII_BY_THESE_RULES`]：状态对每份待办都问一次。
+const PROFILE_INDEXED: &str =
+    "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile INDEXED BY rsk_doc_profile_indexed
+       WHERE document_id=?1 AND indexed=1)";
+
 pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile WHERE document_id=?1 AND indexed=1)",
-        &[doc.into()],
-    )? != 0)
+    Ok(view.query_i64(PROFILE_INDEXED, &[doc.into()])? != 0)
 }
 
 /// 分三段按索引查：都是现在这一版时，三段都是空的，不用逐份翻资料。
@@ -1355,7 +1357,12 @@ pub(super) fn append_decisions(
 #[cfg(test)]
 pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     let mut plans = Vec::new();
-    for sql in [DOCUMENTS_BY_OTHER_RULES, PII_BY_THESE_RULES] {
+    for sql in [
+        DOCUMENTS_BY_OTHER_RULES,
+        PII_BY_THESE_RULES,
+        query::STALE_INDEXED_DOCUMENTS,
+        PROFILE_INDEXED,
+    ] {
         plans.extend(view.query_all(
             &format!("EXPLAIN QUERY PLAN {sql}"),
             &["fingerprint".into()],

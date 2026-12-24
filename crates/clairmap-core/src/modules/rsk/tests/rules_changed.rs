@@ -1203,12 +1203,14 @@ fn grf_008_nfr_002_rule_records_are_read_from_the_index_alone() {
         .iter()
         .filter(|plan| plan.contains("rsk_doc_profile") || plan.contains(" p "))
         .collect();
-    assert_eq!(profile.len(), 4, "{plans:?}");
+    assert_eq!(profile.len(), 7, "{plans:?}");
     for plan in profile {
+        // 按规则版本找的只取用得上的几段；核对分析过没有的走只有资料编号的小索引，扫一遍也不碰长字段。
         assert!(
-            plan.contains("USING COVERING INDEX rsk_doc_profile_rules"),
+            plan.starts_with("SEARCH")
+                && plan.contains("USING COVERING INDEX rsk_doc_profile_rules")
+                || plan.contains("USING COVERING INDEX rsk_doc_profile_indexed"),
             "{plan}"
         );
-        assert!(plan.starts_with("SEARCH"), "{plan}");
     }
 }
