@@ -1515,11 +1515,21 @@
       "description": "内容已存在时：它第一次是什么时候、以什么名字或笔记、从哪里进来的（NTE-002）。"
     },
     "existing_notes": {
-      "description": "记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。没有时省略。",
+      "description": "记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。\n至多列 20 条，总数看 `existing_notes_total`，全部几条用 `doc show` 看。没有时省略。",
       "items": {
         "$ref": "#/$defs/DocumentNote"
       },
+      "maxItems": 20,
       "type": "array"
+    },
+    "existing_notes_total": {
+      "description": "之前已有的、正文相同的随手记一共几条（含没有列出的）；没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "note_id": {
       "description": "笔记 ID（UUIDv7）。`created_note` 为 `false`（`remind` 且内容已存在）时没有新建，这里是已有的几条里最早的一条，\n不一定是调用方要的那条：编辑、删除之前先看 `existing_notes`。内容只作为文件导入过（没有对应笔记）时为空。",

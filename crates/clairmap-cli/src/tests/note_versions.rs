@@ -194,7 +194,8 @@ fn nte_003_doc_show_lists_shared_note_versions_and_omits_deleted_notes() {
         let mut data = data_of(&run(&[
             "clairmap", "doc", "show", &document, "--mask", "--json",
         ]));
-        for note in data["notes"].as_array_mut().into_iter().flatten() {
+        let notes = data.get_mut("notes").and_then(Value::as_array_mut);
+        for note in notes.into_iter().flatten() {
             let current = note["state"] == "current";
             let origin = note.as_object_mut().expect("笔记").remove("origin");
             assert_eq!(origin.is_some(), current);

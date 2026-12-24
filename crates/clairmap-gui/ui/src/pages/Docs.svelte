@@ -157,12 +157,18 @@
    * 有几条时按进来的批次与来源恰好对上一条才选，对不上就是 null，让用户点（#356、#365）。重读不换选着的那条。
    */
   const routeNoteGone = $derived(route?.note !== undefined && choices.length > 0 && !choices.some((entry) => entry.note === route?.note));
-  const chosenNote = $derived<ChosenNote>(
+  /** 面板里还没存上的改动属于哪份资料的哪条。 */
+  let draftNote = $state<{ doc: string | null; note: string } | null>(null);
+  const settledNote = $derived<ChosenNote>(
     route?.note !== undefined
       ? { note: routeNoteGone ? null : route.note, lost: routeNoteGone }
       : notesOfDoc && notesOfDoc.doc === selected
         ? notesOfDoc.chosen
         : { note: null, lost: false },
+  );
+  // 那条在别处没了、这里却有没存上的改动：先不撤面板，等用户自己放弃或选另一条
+  const chosenNote = $derived<ChosenNote>(
+    settledNote.lost && draftNote !== null && draftNote.doc === selected ? { note: draftNote.note, lost: false } : settledNote,
   );
   const noteId = $derived(chosenNote.note);
   const noteChoice = $derived(choices.find((entry) => entry.note === noteId));
@@ -433,14 +439,32 @@
     }
   }
 
-  /** 笔记编辑后当前版本是一份新资料：切过去，带着刚编辑的那条的编号（面板给的，不看现在选着哪条）。 */
-  function noteEdited(document: string, note: string): void {
+  /**
+   * 笔记编辑后当前版本是一份新资料：切过去，带着刚编辑的那条的编号（面板给的，不看现在选着哪条）。
+   * 只切了检视器的分页或关了检视器也照切；等的时候已经换了资料、换了一条或离开这一页的，不拉回来。
+   */
+  function noteEdited(document: string, note: string, from: string): void {
+    if (!alive) {
+      return;
+    }
+    if (selected !== from || noteId !== note) {
+      notesTick += 1;
+      void load(offset);
+      return;
+    }
     navigate({ page: "docs", filters, view, doc: document, note });
     void load(offset);
   }
 
-  async function noteDeleted(): Promise<void> {
-    closeDoc();
+  async function noteDeleted(note: string, from: string): Promise<void> {
+    if (!alive) {
+      return;
+    }
+    if (selected === from && noteId === note) {
+      closeDoc();
+    } else {
+      notesTick += 1;
+    }
     await load(offset);
   }
 
@@ -755,6 +779,7 @@
                 onEdited={noteEdited}
                 onDeleted={noteDeleted}
                 onBusy={(note, busy) => (busyNote = busy ? note : null)}
+                onDraft={(note, unsaved) => (draftNote = unsaved ? { doc: selected, note } : null)}
                 onStale={() => (notesTick += 1)}
               />
             {/key}

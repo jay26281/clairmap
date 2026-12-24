@@ -52,8 +52,9 @@ const third = note("third", "夜班补记", "2026-12-20T15:00:00.000Z");
 
 let notes: ReturnType<typeof note>[];
 let listed: object[];
-/** 为真时 `note.edit` 成功，否则一律报冲突。 */
+/** 为真时 `note.edit` 成功，否则报 `refusal`。 */
 let saving: boolean;
+let refusal: { code: string; message: string };
 /** 挂起的命令：测试放行后才回。 */
 let gates: Map<string, Promise<void>>;
 let root: HTMLElement;
@@ -111,6 +112,7 @@ beforeEach(() => {
   notes = [early, night];
   listed = [];
   saving = false;
+  refusal = { code: "CONFLICT", message: "测试不放行" };
   gates = new Map();
   app.currentId = "project";
   app.inspectorOpen = true;
@@ -134,7 +136,7 @@ beforeEach(() => {
       case "note.edit":
         return saving
           ? ok({ note_id: params.note, previous_version_id: "", current_version_id: "", document_id: MOVED, content_sha256: "", unchanged: false })
-          : { ok: false, notices: [], suggestions: [], error: { code: "CONFLICT", message: "测试不放行" } };
+          : { ok: false, notices: [], suggestions: [], error: refusal };
       case "note.show":
         return ok({ project_id: "project", version: {}, window: { text: "同样的正文", offset: 0, end: 15, total_bytes: 15 } });
       default:
@@ -319,5 +321,85 @@ describe("同一段正文有几条随手记", () => {
     choices()[0]!.click();
     await settle();
     expect(app.notices.slice(before).map((notice) => notice.text)).toEqual([t("note.edit.dropped")]);
+  });
+
+  /** 从现在起新出的提示。 */
+  function newNotices(): () => string[] {
+    const before = new Set(app.notices.map((notice) => notice.id));
+    return () => app.notices.filter((notice) => !before.has(notice.id)).map((notice) => notice.text);
+  }
+
+  test("保存还没回来就切到别的分页：不说“没有保存”；存上了照实说，并切到新资料", async () => {
+    await enter({ filters: { batch: "batch-night" } });
+    await editNight("夜班改过的正文");
+    const texts = newNotices();
+    const edit = hold("note.edit");
+    await press("note.edit.save");
+    await press("inspector.tab.provenance");
+    expect(texts()).toEqual([]);
+    edit.open();
+    await settle();
+    expect(texts()).toEqual([t("note.edit.saved")]);
+    expect(app.route).toMatchObject({ page: "docs", doc: MOVED, note: "note-night" });
+  });
+
+  test("保存还没回来就换了资料，结果没存上：写明原因，不拉回来", async () => {
+    await enter({ filters: { batch: "batch-night" } });
+    await editNight("夜班改过的正文");
+    saving = false;
+    refusal = { code: "INTERNAL", message: "磁盘写满" };
+    const texts = newNotices();
+    const edit = hold("note.edit");
+    await press("note.edit.save");
+    replaceRoute({ page: "docs", filters: {}, doc: OTHER });
+    await settle();
+    expect(texts()).toEqual([]);
+    edit.open();
+    await settle();
+    expect(texts()).toEqual([t("note.edit.failed", { message: "磁盘写满" })]);
+    expect(app.route).toMatchObject({ page: "docs", doc: OTHER });
+  });
+
+  test("保存收尾时只切了分页：阅读器照样切到新资料", async () => {
+    await enter({ filters: { batch: "batch-night" } });
+    await editNight("夜班改过的正文");
+    const history = hold("note.history");
+    await press("note.edit.save");
+    await press("inspector.tab.provenance");
+    history.open();
+    await settle();
+    expect(app.route).toMatchObject({ page: "docs", doc: MOVED, note: "note-night" });
+  });
+
+  test("保存收尾时已经离开资料页：不拉回来", async () => {
+    await enter({ filters: { batch: "batch-night" } });
+    await editNight("夜班改过的正文");
+    const history = hold("note.history");
+    await press("note.edit.save");
+    replaceRoute({ page: "overview" });
+    await unmount(page!);
+    page = null;
+    history.open();
+    await settle();
+    expect(app.route).toEqual({ page: "overview" });
+  });
+
+  test("保存时那条刚被别处删掉：写的内容与报错都留着，放弃编辑后才请重新选", async () => {
+    await enter({ filters: { batch: "batch-night" } });
+    await editNight("还没存上的正文");
+    saving = false;
+    refusal = { code: "NOT_FOUND", message: "找不到笔记" };
+    notes = [early];
+    const texts = newNotices();
+    await press("note.edit.save");
+    const box = elements(inspector()).find((element) => element.tagName === "TEXTAREA") as HTMLTextAreaElement;
+    expect(box.value).toBe("还没存上的正文");
+    expect(inspector().textContent).toContain("找不到笔记");
+    expect(choices()).toHaveLength(1);
+    expect(chosen()).toEqual([]);
+    expect(texts()).toEqual([]);
+    await press("note.edit.cancel");
+    expect(inspector().textContent).toContain(t("note.choose.lost"));
+    expect(button(t("note.delete"))).toBeUndefined();
   });
 });

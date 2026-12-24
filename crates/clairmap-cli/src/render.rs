@@ -1950,11 +1950,10 @@ fn note_add(result: &NoteAddResult) -> String {
     {
         text.push_str(&format!("笔记 ID：{note}\n"));
     }
-    if !result.existing_notes.is_empty() {
-        text.push_str(&format!(
-            "已有同样内容的 {} 条随手记：\n",
-            result.existing_notes.len()
-        ));
+    let listed = result.existing_notes.len() as u64;
+    let total = result.existing_notes_total.unwrap_or(listed).max(listed);
+    if total > 0 {
+        text.push_str(&format!("已有同样内容的 {total} 条随手记：\n"));
         for entry in &result.existing_notes {
             let origin = entry
                 .origin
@@ -1963,6 +1962,13 @@ fn note_add(result: &NoteAddResult) -> String {
             text.push_str(&format!(
                 "  {origin}，编号 {}\n",
                 safe_display(&entry.note_id)
+            ));
+        }
+        if total > listed {
+            text.push_str(&format!(
+                "  另有 {} 条没有列出，全部几条看 clairmap doc show {}\n",
+                total - listed,
+                safe_display(&result.document_id)
             ));
         }
     }

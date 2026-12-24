@@ -250,6 +250,8 @@ export interface NoteAddResult {
   created_note: boolean;
   /** 之前已有的、正文相同的几条（不含新建的这条），各带来源与时间。 */
   existing_notes?: NonNullable<DocDetail["notes"]>;
+  /** 上面那几条一共有多少（至多列 20 条）。 */
+  existing_notes_total?: number;
   size: number;
   duplicate?: { first_imported_at: string } | null;
   parse?: ParseSummary | null;

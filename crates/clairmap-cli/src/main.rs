@@ -4217,6 +4217,7 @@ mod tests {
             batch_id: None,
             provenance_id: None,
             created_note: false,
+            existing_notes_total: Some(3),
             existing_notes: vec![DocumentNote {
                 note_id: HOSTILE.to_string(),
                 version_id: HOSTILE.to_string(),
@@ -5054,6 +5055,7 @@ mod tests {
                 provenance_id: None,
                 created_note: false,
                 existing_notes: Vec::new(),
+                existing_notes_total: None,
                 created_document: false,
                 size: 5,
                 duplicate: Some(info),

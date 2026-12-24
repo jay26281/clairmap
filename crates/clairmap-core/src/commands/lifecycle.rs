@@ -853,9 +853,27 @@ mod tests {
                 (added[1]["note_id"].clone(), json!("夜班交接")),
             ]
         );
+        assert_eq!(reminded["existing_notes_total"], 2);
         for note in reminded["existing_notes"].as_array().unwrap() {
             assert_eq!(note["state"], "current");
             assert!(note["origin"]["recorded_at"].is_string());
+        }
+    }
+
+    // 同样的内容记过很多条：只列前 20 条，另给总数。
+    #[test]
+    fn nte_002_duplicate_reply_caps_the_list_and_reports_the_total() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let sources: Vec<_> = (1..=22).map(|index| format!("第{index}班")).collect();
+        let names: Vec<_> = sources.iter().map(String::as_str).collect();
+        let added = same_body(&engine, &names);
+        let last = added.last().unwrap();
+        assert_eq!(last["existing_notes_total"], 21);
+        let listed = last["existing_notes"].as_array().unwrap();
+        assert_eq!(listed.len(), 20);
+        for (note, source) in listed.iter().zip(&sources) {
+            assert_eq!(note["origin"]["source"], source.as_str(), "先记下的在前");
         }
     }
 

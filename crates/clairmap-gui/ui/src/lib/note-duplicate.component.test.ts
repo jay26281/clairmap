@@ -4,10 +4,11 @@ import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import NoteDialog from "./components/NoteDialog.svelte";
 import { t } from "./i18n";
+import { app } from "./state.svelte";
 
 const { call, navigate } = vi.hoisted(() => ({ call: vi.fn(), navigate: vi.fn() }));
 vi.mock("./state.svelte", () => ({
-  app: { notePrefill: "同样的交接正文", overlay: "note" },
+  app: { notePrefill: "", overlay: "note" },
   call,
   closeOverlay: vi.fn(),
   currentRules: () => ({ names: [], content: [] }),
@@ -50,6 +51,8 @@ const open = (): void => all(root).find((element) => element.tagName === "BUTTON
 beforeEach(() => {
   navigate.mockReset();
   call.mockReset();
+  // 对话框打开时会取走预填的文字，每条都要重新给，不然正文是空的、点不了保存
+  app.notePrefill = "同样的交接正文";
   root = document.body.appendChild(document.createElement("div"));
 });
 afterEach(async () => {
@@ -71,6 +74,12 @@ test("记下了、已有同样的两条：打开的是刚记下的这条", async
   expect(root.textContent).toContain(t("notes.duplicate.added", { count: 2 }));
   open();
   expect(navigate).toHaveBeenCalledWith({ page: "docs", filters: {}, doc: "doc_1", note: "note-new" });
+});
+
+test("同样的有很多条：写总数，说明只列出前几条", async () => {
+  await save({ created_note: false, note_id: "note-early", existing_notes_total: 500 });
+  expect(root.textContent).toContain(t("notes.duplicate.none", { count: 500 }));
+  expect(root.textContent).toContain(t("notes.duplicate.more", { count: 2 }));
 });
 
 test("只作为文件入库过：没有随手记可列", async () => {

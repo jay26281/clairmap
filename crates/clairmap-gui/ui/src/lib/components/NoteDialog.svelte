@@ -85,12 +85,15 @@
       {@const result = last.data}
       <div class="box warn">
         {#if result.existing_notes?.length}
-          <div>{t(result.created_note ? "notes.duplicate.added" : "notes.duplicate.none", { count: result.existing_notes.length })}</div>
+          <div>{t(result.created_note ? "notes.duplicate.added" : "notes.duplicate.none", { count: result.existing_notes_total ?? result.existing_notes.length })}</div>
           {#each result.existing_notes as entry (entry.note_id)}
             <div>
               {#if entry.origin}<SafeText value={originSource(entry.origin)} /> · {timeText(entry.origin.recorded_at)} · {/if}<span class="mono">{shortId(entry.note_id)}</span>
             </div>
           {/each}
+          {#if (result.existing_notes_total ?? 0) > result.existing_notes.length}
+            <div class="muted small">{t("notes.duplicate.more", { count: result.existing_notes.length })}</div>
+          {/if}
         {:else}
           {t(result.created_note ? "notes.duplicate.file.added" : "notes.duplicate.file")}
           {t("notes.duplicate")} <SafeText value={timeText(result.duplicate?.first_imported_at)} />

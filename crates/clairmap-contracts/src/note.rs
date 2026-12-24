@@ -65,9 +65,14 @@ pub struct NoteAddResult {
     pub provenance_id: Option<String>,
     /// 本次新建了笔记；为 `false` 时没有新记一条。
     pub created_note: bool,
-    /// 记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。没有时省略。
+    /// 记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。
+    /// 至多列 20 条，总数看 `existing_notes_total`，全部几条用 `doc show` 看。没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 20))]
     pub existing_notes: Vec<DocumentNote>,
+    /// 之前已有的、正文相同的随手记一共几条（含没有列出的）；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_notes_total: Option<u64>,
     /// 内容是第一次进库（本次新建了文档与加密对象）。
     pub created_document: bool,
     /// 正文大小（UTF-8 字节数）。
@@ -327,6 +332,7 @@ mod tests {
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             created_note: true,
             existing_notes: Vec::new(),
+            existing_notes_total: None,
             created_document: true,
             size: 21,
             duplicate: None,
@@ -347,6 +353,7 @@ mod tests {
             provenance_id: None,
             created_note: false,
             existing_notes: Vec::new(),
+            existing_notes_total: None,
             created_document: false,
             size: 21,
             duplicate: Some(DuplicateInfo {

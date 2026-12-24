@@ -24,6 +24,7 @@
     onEdited,
     onDeleted,
     onBusy,
+    onDraft,
     onStale,
   }: {
     note: string;
@@ -33,12 +34,17 @@
     origin?: NoteOrigin | undefined;
     /** 另有几条正文相同的笔记（不受影响）。 */
     others?: number;
-    /** 编辑提交后笔记的当前版本是一份新文档：页面据此切到它。编号用面板自己的，页面这时选着的可能已是另一条。 */
-    onEdited: (document: string, note: string) => void;
-    onDeleted: () => void;
+    /**
+     * 编辑提交后笔记的当前版本是一份新文档：页面据此切到它。编号与旧资料（`from`）用保存那一刻的，
+     * 页面这时选着的可能已是别的：要不要切由页面判断。 */
+    onEdited: (document: string, note: string, from: string) => void;
+    /** 删掉了：同样由页面判断要不要关掉这份资料。 */
+    onDeleted: (note: string, from: string) => void;
     /** 正在读写：这时页面不让换到另一条。 */
     onBusy?: (note: string, busy: boolean) => void;
-    /** 别处改过（冲突、那条没了），或写完时已经换到别处：页面重读有哪几条。 */
+    /** 有没有还没存上的改动：有的时候那条就算没了，页面也先不撤面板。 */
+    onDraft?: (note: string, unsaved: boolean) => void;
+    /** 别处改过（冲突、那条没了）：页面重读有哪几条。 */
     onStale?: () => void;
   } = $props();
 
@@ -59,6 +65,9 @@
   /** 提交时核心说笔记已被改过。 */
   let conflict = $state(false);
   let gone = false;
+  /** 正在保存：结果回来之前不能说“没有保存”。 */
+  let saving = false;
+  const unsaved = $derived(editing !== null && editing.text !== editing.original);
 
   const current = $derived(history?.versions.find((version) => version.state === "current") ?? null);
 
@@ -134,21 +143,26 @@
       error = { code: "USAGE", message: t("note.edit.empty") };
       return;
     }
+    // 面板可能在等的时候就撤下了，那时再读到的是页面现在的
+    const at = { note, doc };
     busy = true;
+    saving = true;
     const outcome = await call<NoteEditResult>("note.edit", withProject({ note, base_version: editing.base, text: editing.text }));
-    if (gone) {
-      onStale?.();
-      return;
-    }
+    saving = false;
     // 收尾的几次读取做完之前一直算在忙，不让换到另一条
-    await settleEdit(outcome);
+    await settleEdit(outcome, at);
     busy = false;
   }
 
-  async function settleEdit(outcome: Outcome<NoteEditResult>): Promise<void> {
+  async function settleEdit(outcome: Outcome<NoteEditResult>, at: { note: string; doc: string }): Promise<void> {
     const ending = writeEnding(outcome);
     if (ending !== "done") {
       onStale?.();
+      if (gone) {
+        // 面板已经不在，报错没处显示
+        pushNotice(t("note.edit.failed", { message: ending === "conflict" ? t("note.edit.conflict.short") : (outcome.error?.message ?? "") }));
+        return;
+      }
     }
     if (ending === "conflict") {
       conflict = true;
@@ -168,12 +182,7 @@
     }
     pushNotice(t("note.edit.saved"), { sticky: false });
     await Promise.all([loadHistory(), refreshStats()]);
-    if (gone) {
-      // 等的时候用户已经换到别处：不拉回来
-      onStale?.();
-      return;
-    }
-    onEdited(result.document_id, note);
+    onEdited(result.document_id, at.note, at.doc);
   }
 
   /** 冲突之后重新载入：取最新的历史与当前版本的原文作为新的编辑起点；放弃刚才的草稿。 */
@@ -185,19 +194,20 @@
       return;
     }
     if (current && current.document_id !== doc) {
-      onEdited(current.document_id, note);
+      onEdited(current.document_id, note, doc);
     }
     await startEdit();
   }
 
   async function remove(): Promise<void> {
+    const at = { note, doc };
     busy = true;
     const outcome = await call<DeleteResult>("note.delete", withProject({ note }));
-    await settleDelete(outcome);
+    await settleDelete(outcome, at);
     busy = false;
   }
 
-  async function settleDelete(outcome: Outcome<DeleteResult>): Promise<void> {
+  async function settleDelete(outcome: Outcome<DeleteResult>, at: { note: string; doc: string }): Promise<void> {
     const ending = writeEnding(outcome);
     if (ending === "cancelled") {
       pushNotice(outcome.error?.message ?? "", { sticky: false });
@@ -206,23 +216,24 @@
     if (ending !== "done" || !outcome.data) {
       error = outcome.error ?? null;
       onStale?.();
+      if (gone) {
+        pushNotice(t("note.delete.failed", { message: outcome.error?.message ?? "" }));
+      }
       return;
     }
     pushNotice(t("note.deleted", { summary: deleteSummary(outcome.data) }), { sticky: true });
     await refreshStats();
-    if (gone) {
-      onStale?.();
-      return;
-    }
-    onDeleted();
+    onDeleted(at.note, at.doc);
   }
 
   untrack(() => void loadHistory());
   $effect(() => onBusy?.(note, busy));
+  $effect(() => onDraft?.(note, unsaved));
   onDestroy(() => {
     gone = true;
-    // 换到另一条或离开时，写到一半的改动不留：说一声，免得以为存上了
-    if (editing && editing.text !== editing.original) {
+    onDraft?.(note, false);
+    // 换到另一条或离开时，写到一半的改动不留：说一声，免得以为存上了。正在保存的等结果回来再说
+    if (!saving && editing && editing.text !== editing.original) {
       pushNotice(t("note.edit.dropped"), { sticky: false });
     }
   });

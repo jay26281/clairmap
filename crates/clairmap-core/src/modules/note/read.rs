@@ -186,6 +186,38 @@ fn origin(
     }))
 }
 
+/// 正文相同的已有笔记至多列几条。
+pub(crate) const EXISTING_LISTED: usize = 20;
+
+/// 一份资料下当前版本的几条笔记（`except` 除外），先记下的在前：至多 [`EXISTING_LISTED`] 条的说明与总数。
+/// 在写事务里调用，只逐条核对要列出的几条。
+pub(super) fn existing_notes(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    document: &str,
+    except: &str,
+) -> Result<(Vec<DocumentNote>, u64), SqlError> {
+    let mut rows: Vec<_> = store::versions_for_document(view, document)?
+        .into_iter()
+        .filter(|(note, version, current)| note != except && version.version_id == *current)
+        .collect();
+    rows.sort_by(|(_, a, _), (_, b, _)| a.order_key().cmp(&b.order_key()));
+    let total = rows.len() as u64;
+    let mut notes = Vec::new();
+    for (note, version, current_id) in rows.into_iter().take(EXISTING_LISTED) {
+        let origin = origin(view, &note, &version)?;
+        if let Some((info, _)) = verified_facts(view, ids, &note, version, &current_id)? {
+            notes.push(DocumentNote {
+                note_id: info.note_id,
+                version_id: info.version_id,
+                state: info.state,
+                origin,
+            });
+        }
+    }
+    Ok((notes, total))
+}
+
 /// 笔记当前版本的来源、时间与第几版。
 pub(crate) fn current_origin(view: &Query<'_>, note: &str) -> Result<Option<NoteOrigin>, SqlError> {
     match store::current_version(view, note)? {
