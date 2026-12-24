@@ -14,7 +14,7 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        extract, ingest, parse,
+        extract, ingest, parse, project,
         resolve::{ReadError, Snapshot},
         search::location::MentionAvailability,
     },
@@ -98,6 +98,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         };
         let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
+        let rules_changed =
+            super::pipeline::OtherRules::load(view, approved, self.fingerprint)?.changed(&work);
         let unpublished = super::unpublished::hint(view, self.project)?;
         let oversized = unpublished.as_ref().is_some_and(UnpublishedHint::unsettled);
         let risk = if due || failed != 0 {
@@ -112,7 +114,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             };
             if backfill || state.project_pii_recheck {
                 RiskCoverage::BackfillRequired
-            } else if stale_findings != 0 {
+            } else if rules_changed.is_some() {
                 RiskCoverage::RulesChanged
             } else if oversized {
                 RiskCoverage::Pending
@@ -120,12 +122,16 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 RiskCoverage::Current
             }
         };
+        // 归档项目不能重算，也不能重试：不提示做不了的事，风险段的状态照实给。
+        let archived = project::archived_in(self.global, self.project)?;
         Ok(FindingCoverage {
             projection,
             risk,
             pending_documents: work.ready_documents,
             waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
+            failed: (failed != 0 && !archived).then_some(failed),
+            rules_changed: rules_changed.filter(|_| !archived),
             unpublished,
         })
     }

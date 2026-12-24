@@ -57,6 +57,9 @@ describe("后台流水线的换算", () => {
     // 不是指定读法造成的，核心照旧算追平，界面也不写已全部处理完
     const other = overall({ caught_up: true, segments, unpublished: { ...unpublished, tables: 0 } });
     expect(overallMessage(other, false).key).toBe("pipeline.held");
+    // 风险规则也变了时，两个原因都写
+    const rules = seg({ segment: "risk" as PipelineSegment, total: 3, done: 0, state: "waiting", waiting: [{ condition: "rules_changed", count: 3 }] });
+    expect(overallMessage(overall({ caught_up: false, segments: [...segments, rules], unpublished }), false).key).toBe("pipeline.held_and_rules");
     // 别的段还有活时照旧写处理中
     expect(overall({ ...status, unpublished }).active).toBe(true);
     const text = unpublishedText(unpublished);
@@ -238,6 +241,9 @@ describe("后台推进的节奏", () => {
     expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("disabled")] })).toBe(false);
     expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("waiting", [{ condition: "backfill_required", count: 9 }])] })).toBe(false);
     expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("idle", [{ condition: "rules_changed", count: 9 }])] })).toBe(false);
+    // 全部重算中途停下：剩下的都在待办里，后台会接着做；另有要用户点的就不会
+    expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("queued", [{ condition: "rules_changed", count: 0 }])] })).toBe(true);
+    expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("queued", [{ condition: "rules_changed", count: 0 }, { condition: "backfill_required", count: 2 }])] })).toBe(false);
   });
 
   it("plt_019 让行是等待、不是失败：收到让行不马上重发，等前台写命令结束（BUG-11）", () => {
@@ -374,6 +380,16 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
 
   it("plt_019_risk_waits_raise_no_notice：风险段的规则更新不触发“规则已变、待重抽”的提示", () => {
     expect(rulesChanged({ caught_up: false, segments: [risk({ waiting: [{ condition: "rules_changed", count: 5 }] })] })).toBe(0);
+  });
+
+  it("grf_008_changed_risk_rules_are_not_all_done：风险规则变了，面板不写“已全部处理完”，也不多出风险行和按钮", () => {
+    const parse = seg({ segment: "parse", total: 9, done: 9, state: "idle" });
+    const changed: PipelineStatus = { caught_up: true, segments: [parse, risk({ state: "waiting", pending: 0, waiting: [{ condition: "rules_changed", count: 9 }] })] };
+    expect(overallMessage(overall(changed), false).key).toBe("pipeline.risk_rules");
+    expect(overall(changed).consent).toBe(0);
+    expect(shownSegments(changed)).toEqual([parse]);
+    const done: PipelineStatus = { caught_up: true, segments: [parse, risk({ state: "idle", pending: 0, waiting: [] })] };
+    expect(overallMessage(overall(done), false).key).toBe("pipeline.caught_up");
   });
 
   it("plt_019_background_still_advances_risk：只有风险段有活时，后台照常推进（不带 segment）", () => {
