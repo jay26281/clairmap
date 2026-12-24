@@ -968,6 +968,20 @@ describe("点击不排在补名字、补片段后面，没轮到的旧读取不�
     expect(pending("finding.show").map((request) => request.params.id)).toEqual(["f1"]);
   });
 
+  test("正在读时关掉详情，处置回执到了再点回来：处置前发出的那次不能用，重新读", async () => {
+    await start(page(["f1"]));
+    await pick("f1");
+    await batchSubmit(1);
+    await open("f1");
+    await goTo({ page: "findings", filters: {} });
+    await answer("finding.decide", decided("f1"));
+    await open("f1");
+    await answer("finding.show", ok(show("f1")));
+    expect(pending("finding.show").map((request) => request.params.id)).toEqual(["f1"]);
+    await answer("finding.show", ok(show("f1", { finding: { state: "confirmed" } })));
+    expect(rowOf("f1").textContent).toContain(label("finding.state", "confirmed"));
+  });
+
   test("切回的列表重读已经开始、摘不掉时换筛选：旧结果晚到也不显示", async () => {
     await start(page(["f1"]));
     await leaveAndReturn();

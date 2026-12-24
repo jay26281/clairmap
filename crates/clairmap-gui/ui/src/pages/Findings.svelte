@@ -301,7 +301,11 @@
       detailClicks.drop();
       return flying.reading;
     }
-    flying = null;
+    if (!reuse) {
+      // 要的是此刻之后的状态：正在读的那次不能再接着用
+      flying = null;
+    }
+    // 点的是别的一条：先留着正在读的那次，轮到这条真正开始读时才替换
     return detailClicks.run(() => {
       const mine = { id, reading: callUrgent<FindingShow>("finding.show", withProject({ id })) };
       flying = mine;
