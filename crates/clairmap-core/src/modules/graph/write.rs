@@ -493,11 +493,11 @@ pub(in crate::modules) fn rehearse_decision(
 ) -> Result<(), EntityDecisionError> {
     let ids = HmacIds::new(session.keys.id_key());
     let view = tx.query_view();
-    let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
+    let rules = super::rule_version::valid(global, &view)?;
     let prior = resolve::load_replay(&view, &session.id, key, &[])?;
     let mut identities = Vec::new();
     for doc in resolve::decision_documents(&view, &ids, &intent, &prior, false)? {
-        let generation = maintenance::document_current(&view, &doc, &ruleset)?
+        let generation = maintenance::document_current(&view, &doc, &rules)?
             .ok_or(EntityDecisionError::Conflict)?;
         identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
     }
@@ -505,7 +505,7 @@ pub(in crate::modules) fn rehearse_decision(
     let prepared = resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, false)?;
     let mut docs = Vec::new();
     for doc in &prepared.affected_documents {
-        let generation = maintenance::document_current(&view, doc, &ruleset)?
+        let generation = maintenance::document_current(&view, doc, &rules)?
             .ok_or(EntityDecisionError::Conflict)?;
         docs.push((doc, generation));
     }
