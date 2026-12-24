@@ -218,7 +218,10 @@ impl Unpublished {
         if self.reason == OVER_LIMIT {
             return Ok(true);
         }
-        if !matches!(self.reason.as_str(), "partial_parse" | "truncated_extraction") {
+        if !matches!(
+            self.reason.as_str(),
+            "partial_parse" | "truncated_extraction"
+        ) {
             return Ok(false);
         }
         let Some(head) = parse::current_ir(view, &self.document)? else {
