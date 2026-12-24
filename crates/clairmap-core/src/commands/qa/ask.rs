@@ -1059,8 +1059,21 @@ impl PromptHistory {
             let mut prior = seen.clone();
             let mut records = Vec::new();
             for (mut source, mut window) in sources.into_iter().zip(windows) {
-                // 换了选中的资料之后，范围外的历史证据不发给模型，也不再作为本轮的依赖。
-                if !narrow(result.scope.as_ref(), &mut source.proof) {
+                // 换了选中的资料之后，范围外的历史证据不发给模型，也不能引用。但那一轮的问题
+                // 仍在复用，原来的证据照旧是本轮的依赖（ADR-0050 第 6 节），不带句柄记下。
+                let original = source.proof.clone();
+                let original_key = proof_key(&original)?;
+                let covered = narrow(result.scope.as_ref(), &mut source.proof);
+                if (!covered || proof_key(&source.proof)? != original_key)
+                    && !prior.contains_key(&original_key)
+                {
+                    prior.insert(original_key, false);
+                    inherited.push(Source {
+                        citation: None,
+                        proof: original,
+                    });
+                }
+                if !covered {
                     continue;
                 }
                 if let (Some(scope), Some(window)) = (result.scope.as_ref(), window.as_mut()) {

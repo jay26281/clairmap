@@ -1523,8 +1523,12 @@ fn llm_007_qa_no_request_carries_a_turn_whose_source_is_no_longer_valid() {
         Change::ReadAsChanged,
     ];
     for seed in seeds {
-        for change in changes {
-            let label = format!("{seed:?}/{change:?}");
+        // `switched`：第二轮改选了乙，甲的证据没有发出去。
+        for (change, switched) in changes
+            .iter()
+            .flat_map(|&change| [(change, false), (change, true)])
+        {
+            let label = format!("{seed:?}/{change:?}/{switched}");
             let pair = Pair::new(2);
             let third = pair.add("third.txt", THIRD);
             let (about, tool, cite) = match seed {
@@ -1533,19 +1537,27 @@ fn llm_007_qa_no_request_carries_a_turn_whose_source_is_no_longer_valid() {
                 Seed::SearchedOnly => (None, show(&pair.first), vec![FIRST]),
             };
             pair.ask_question(RETIRED_QUESTION, about, Script { tool, cite });
-            // 第二轮接着用第一轮的历史证据，因此也依赖甲。
-            let (second, _) = pair.ask_question(
-                FOLLOW_UP,
-                None,
-                Script {
-                    tool: None,
-                    cite: vec![FIRST],
-                },
-            );
+            // 第二轮复用了第一轮，因此也依赖甲，改选了别的也一样。
+            let (narrowed, tool, cite) = if switched {
+                (document(&pair.second), show(&pair.second), vec![SECOND])
+            } else {
+                (None, None, vec![FIRST])
+            };
+            let (second, requests) = pair.ask_question(FOLLOW_UP, narrowed, Script { tool, cite });
             assert!(
                 dependencies(&pair, &second).contains(&pair.first),
                 "{label}"
             );
+            if switched {
+                for request in &requests {
+                    assert!(!request.to_string().contains(FIRST), "{label}");
+                }
+                assert_eq!(
+                    cited_documents(&second),
+                    std::slice::from_ref(&pair.second),
+                    "{label}"
+                );
+            }
             match change {
                 Change::Nothing => {}
                 Change::Retired => retire(&pair, &pair.first),
