@@ -206,9 +206,85 @@ pub struct PipelineStatus {
     pub caught_up: bool,
     /// 各段的状态，按推进顺序。
     pub segments: Vec<SegmentStatus>,
+    /// 规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reextract: Option<ReextractHint>,
     /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
+}
+
+/// 哪些资料值得重抽、为什么（由用户启动 `extract run --stale`，做完即消失）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReextractHint {
+    /// 规则或词表在抽取之后变过，重抽才能发布最新结果的资料数。
+    pub rules_changed: u64,
+    /// 规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。
+    pub missing_model_terms: u64,
+    /// 在那些资料抽取之后变过的词典、规则包与规则。程序自带的规则随升级变化时可为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<ChangedRuleSource>,
+    /// 风险在等旧资料重抽的资料数。
+    pub waiting_risk: u64,
+    /// 模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dictionary_unreadable: bool,
+}
+
+/// 变过的一份词典、规则包或一条规则。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedRuleSource {
+    /// 词典 ID、规则包 ID 或规则引用。
+    pub id: String,
+    /// 模型词表的中文名，其余省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ReextractHint {
+    /// 说明里最多列出的名称数，多的只写总数。
+    const MAX_NAMES: usize = 3;
+
+    /// 与入口无关的中文说明，不含命令。
+    #[must_use]
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        if self.rules_changed != 0 {
+            let sources: Vec<_> = self
+                .changed
+                .iter()
+                .take(Self::MAX_NAMES)
+                .map(|source| source.name.as_ref().unwrap_or(&source.id).as_str())
+                .collect();
+            let mut sources = if sources.is_empty() {
+                "规则".to_owned()
+            } else {
+                sources.join("、")
+            };
+            if self.changed.len() > Self::MAX_NAMES {
+                sources.push_str(&format!("等 {} 项", self.changed.len()));
+            }
+            out.push_str(&format!(
+                "{sources}变过，{} 份资料要重抽",
+                self.rules_changed
+            ));
+            if self.waiting_risk != 0 {
+                out.push_str(&format!("，{} 份资料的风险在等它们", self.waiting_risk));
+            }
+            out.push('。');
+        }
+        if self.dictionary_unreadable {
+            out.push_str("模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。");
+        } else if self.missing_model_terms != 0 {
+            out.push_str(&format!(
+                "还有 {} 份没用上模型词表，重抽后可能认出更多。",
+                self.missing_model_terms
+            ));
+        }
+        out
+    }
 }
 
 /// 图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。
@@ -365,6 +441,9 @@ pub struct PipelineRun {
     pub segments: Vec<SegmentRun>,
     /// 结束时各段都没有可做的待办。
     pub caught_up: bool,
+    /// 同 `pipeline status` 的 `reextract`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reextract: Option<ReextractHint>,
     /// 同 `pipeline status` 的 `unpublished`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
@@ -620,6 +699,66 @@ mod tests {
         }
     }
 
+    // REQ: PLT-019、LLM-006
+    #[test]
+    fn plt_019_llm_006_reextract_hint_names_what_changed_and_who_waits() {
+        let hint = ReextractHint {
+            rules_changed: 12,
+            missing_model_terms: 2,
+            changed: vec![
+                ChangedRuleSource {
+                    id: "clairmap.model-dictionary.person".into(),
+                    name: Some("模型词表（姓名）".into()),
+                },
+                ChangedRuleSource {
+                    id: "example.systems".into(),
+                    name: None,
+                },
+            ],
+            waiting_risk: 1,
+            dictionary_unreadable: false,
+        };
+        assert_eq!(
+            hint.message(),
+            "模型词表（姓名）、example.systems变过，12 份资料要重抽，1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。"
+        );
+        let only_missing = ReextractHint {
+            missing_model_terms: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            only_missing.message(),
+            "还有 3 份没用上模型词表，重抽后可能认出更多。"
+        );
+        let changed = |count: usize| ReextractHint {
+            rules_changed: 1,
+            changed: (1..=count)
+                .map(|n| ChangedRuleSource {
+                    id: format!("example.d{n}"),
+                    name: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            changed(3).message(),
+            "example.d1、example.d2、example.d3变过，1 份资料要重抽。"
+        );
+        assert_eq!(
+            changed(5).message(),
+            "example.d1、example.d2、example.d3等 5 项变过，1 份资料要重抽。"
+        );
+        let unreadable = ReextractHint {
+            missing_model_terms: 3,
+            dictionary_unreadable: true,
+            ..changed(1)
+        };
+        assert_eq!(
+            unreadable.message(),
+            "example.d1变过，1 份资料要重抽。模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。"
+        );
+    }
+
     // REQ: PLT-019
     #[test]
     fn plt_019_run_output_omits_false_flags_and_empty_lists() {
@@ -634,6 +773,7 @@ mod tests {
                 waiting: Vec::new(),
             }],
             caught_up: true,
+            reextract: None,
             unpublished: None,
             budget_reached: false,
             yielded: false,

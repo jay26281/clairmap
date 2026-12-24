@@ -20,7 +20,7 @@ use clairmap_contracts::config_cmd::{
 };
 use clairmap_contracts::extract_cmd::{
     ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
-    MentionList, MentionShowOutput,
+    MentionList, MentionShowOutput, StaleReasons,
 };
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
@@ -2278,6 +2278,24 @@ fn trigger_label_extract(trigger: ExtractTrigger) -> &'static str {
     }
 }
 
+/// 要重抽的资料按原因分开写，没有的那一种不写。
+fn stale_reasons(reasons: &StaleReasons) -> String {
+    let mut parts = Vec::new();
+    if reasons.rules_changed > 0 {
+        parts.push(format!(
+            "{} 份的规则或词表在抽取之后变过",
+            reasons.rules_changed
+        ));
+    }
+    if reasons.missing_model_terms > 0 {
+        parts.push(format!(
+            "{} 份没用上模型词表，重抽后可能认出更多",
+            reasons.missing_model_terms
+        ));
+    }
+    parts.join("；")
+}
+
 /// 一次抽取运行的结果数据。只有计数、枚举与指纹。
 fn extract_summary(summary: &ExtractSummary) -> String {
     if let Some(unavailable) = summary.unavailable {
@@ -2301,6 +2319,9 @@ fn extract_summary(summary: &ExtractSummary) -> String {
         summary.timeout,
         summary.truncated
     );
+    if let Some(reasons) = &summary.stale_reasons {
+        out.push_str(&format!("  重抽之前：{}\n", stale_reasons(reasons)));
+    }
     out.push_str(&format!(
         "  新增提及 {}，更新 {}，退役 {}，降噪压掉 {}；文档标签新增 {}，退役 {}\n",
         summary.mentions_new,
@@ -2412,10 +2433,18 @@ fn extract_status(status: &ExtractStatus) -> String {
                 .join("，")
         ));
     }
-    out.push_str(&format!(
-        "已抽取的文档：{}；按旧规则集抽取：{}",
-        status.documents_extracted, status.documents_stale
-    ));
+    match &status.stale_reasons {
+        Some(reasons) if status.documents_stale > 0 => out.push_str(&format!(
+            "已抽取的文档：{}；可以重抽：{}，其中 {}",
+            status.documents_extracted,
+            status.documents_stale,
+            stale_reasons(reasons)
+        )),
+        _ => out.push_str(&format!(
+            "已抽取的文档：{}；按旧规则集抽取：{}",
+            status.documents_extracted, status.documents_stale
+        )),
+    }
     if status.documents_stale > 0 {
         out.push_str("（运行 clairmap extract run --stale 重抽取）");
     }
@@ -5064,6 +5093,22 @@ mod tests {
                 "抽取没有开始（自动）：库由更新的程序写入；运行 clairmap doctor 查看原因\n"
             ) && !shown.contains("抽取（自动）"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn llm_006_stale_reasons_are_written_apart_and_empty_ones_left_out() {
+        let shown = |rules_changed, missing_model_terms| {
+            stale_reasons(&StaleReasons {
+                rules_changed,
+                missing_model_terms,
+            })
+        };
+        assert_eq!(shown(2, 0), "2 份的规则或词表在抽取之后变过");
+        assert_eq!(shown(0, 3), "3 份没用上模型词表，重抽后可能认出更多");
+        assert_eq!(
+            shown(2, 3),
+            "2 份的规则或词表在抽取之后变过；3 份没用上模型词表，重抽后可能认出更多"
         );
     }
 }

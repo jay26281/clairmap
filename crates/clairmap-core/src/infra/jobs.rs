@@ -1941,6 +1941,26 @@ pub(crate) fn pipeline_counts(
     pipeline_counts_for(view, kinds, None)
 }
 
+/// 当前代次有抽取或分类任务不是做完的资料：在排队、在做、失败、在等，或已退役。
+pub(crate) fn pipeline_unsettled_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    if !crate::infra::db::has_migration(view, "job", 1)? {
+        return Ok(Vec::new());
+    }
+    let Some(kinds) = kinds_sql(&[JobKind::Extract, JobKind::Classify]) else {
+        return Ok(Vec::new());
+    };
+    // 没做完的通常很少，按状态取。不指定时会改走资料索引，把做完的也逐行看一遍。
+    view.query_all(
+        &format!(
+            "SELECT DISTINCT subject_id FROM job_task t INDEXED BY job_task_queue
+             WHERE state IN ('queued','running','failed','blocked','held','retired')
+               AND {kinds} AND {CURRENT_GENERATION}"
+        ),
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
 /// 已完成并且没有其它抽取或分类任务优先处理的资料数。
 pub(crate) fn pipeline_completed_extractions(
     view: &Query<'_>,

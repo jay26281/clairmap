@@ -19,6 +19,8 @@ impl RiskRead for RiskFixture<'_> {
 }
 
 #[cfg(test)]
+// 暂时保留位置，避免和在改这个文件的分支冲突。
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use crate::infra::crypto::keystore::Secret32;

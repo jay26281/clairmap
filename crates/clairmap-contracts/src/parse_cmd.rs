@@ -939,6 +939,7 @@ mod tests {
             canon_v: 1,
             interrupted: false,
             remaining: 0,
+            stale_reasons: None,
             unavailable: None,
             registered_loss: None,
         });

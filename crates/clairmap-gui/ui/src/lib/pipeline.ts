@@ -24,7 +24,8 @@ export type WaitCondition =
   | "rules_changed"
   | "registered_entities"
   | "registered_ocr_disabled"
-  | "registered_ocr_unavailable";
+  | "registered_ocr_unavailable"
+  | "upstream_publication";
 
 export interface ReasonCount {
   reason: string;
@@ -55,8 +56,47 @@ export interface SegmentStatus {
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
+  /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
+  reextract?: ReextractHint;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
+}
+
+export interface ReextractHint {
+  rules_changed: number;
+  missing_model_terms: number;
+  /** 变过的词典与规则：ID 是用户自己起的，只经 SafeText 显示；模型词表另有中文名。 */
+  changed?: { id: string; name?: string }[];
+  waiting_risk: number;
+  /** 模型词表读不出来，现在重抽一定失败。 */
+  dictionary_unreadable?: boolean;
+}
+
+/** 提示里最多列出的名称数，多的只写总数；与命令行一致。 */
+const MAX_REEXTRACT_NAMES = 3;
+
+/** 重抽提示的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
+export function reextractText(hint: ReextractHint | undefined): string {
+  if (!hint) {
+    return "";
+  }
+  const count = (value: number): string => value.toLocaleString();
+  const parts: string[] = [];
+  if (hint.rules_changed > 0) {
+    const changed = hint.changed ?? [];
+    const listed = changed.slice(0, MAX_REEXTRACT_NAMES).map((source) => source.name ?? source.id).join("、");
+    const names = changed.length > MAX_REEXTRACT_NAMES ? t("reextract.more", { names: listed, count: changed.length }) : listed;
+    parts.push(t("reextract.changed", { names: names === "" ? t("reextract.rules") : names, count: count(hint.rules_changed) }));
+    if (hint.waiting_risk > 0) {
+      parts.push(t("reextract.waiting", { count: count(hint.waiting_risk) }));
+    }
+  }
+  if (hint.dictionary_unreadable) {
+    parts.push(t("reextract.unreadable"));
+  } else if (hint.missing_model_terms > 0) {
+    parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
+  }
+  return parts.join("");
 }
 
 /** 太大的表怎么拆；还没读完时只有 `cells`。 */
@@ -235,7 +275,8 @@ export function overall(status: PipelineStatus): Overall {
     done += segment.done;
     total += segment.total;
     failed += segment.failed;
-    consent += countOf(segment, CONSENT_WAITS);
+    // 图谱段等重抽的资料已经数在抽取段里。
+    consent += countOf(segment, segment.segment === "graph" ? CONSENT_WAITS.filter((wait) => wait !== "rules_changed") : CONSENT_WAITS);
     unread += countOf(segment, UNREAD_WAITS);
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
@@ -351,8 +392,11 @@ export function attemptTime(value: string): string | null {
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
 export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "registered" | "llm_settings";
 
-export function waitAction(condition: WaitCondition): WaitAction {
+export function waitAction(condition: WaitCondition): WaitAction | null {
   switch (condition) {
+    case "upstream_publication":
+      // 等别的资料发布，用户没有要做的。
+      return null;
     case "awaiting_password":
       return "password";
     case "held":

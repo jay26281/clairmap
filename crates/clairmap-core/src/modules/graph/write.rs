@@ -26,6 +26,10 @@ pub(crate) struct GraphMaintenance {
     pub(crate) published: u64,
     pub(crate) failed: u64,
     pub(crate) xref_worked: bool,
+    /// 写下过新的进展。
+    pub(crate) advanced: bool,
+    /// 补过规则证明。
+    pub(crate) certified: bool,
     pub(crate) projection: clairmap_contracts::entity::ProjectionStatus,
 }
 
@@ -58,7 +62,7 @@ pub(crate) fn maintain_batch(
     maintain_with_mode(
         session,
         runtime,
-        Some(extract::RulesetOptions::default()),
+        None,
         stopped,
         maintenance::MaintenanceMode::Pipeline { deadline },
     )
@@ -137,17 +141,18 @@ fn maintain_with_mode(
     let expired = || stopped() || Instant::now() >= deadline;
     let mut xref_worked = false;
     if !expired() && (session.db.read(xref::due)? || explicit) {
-        let fingerprint = runtime.global.read(|global| {
+        // 缺一份证明就会漏算另一半资料的关联，等补齐再算。
+        let rules = runtime.global.read(|global| {
             Ok(session
                 .db
-                .read(|view| super::rule_version::current(global, view)))
+                .read(|view| super::rule_version::complete(global, view)))
         })??;
-        if let Some(fingerprint) = fingerprint {
+        if let Some(rules) = rules {
             xref_worked = xref::maintain(
                 &session.db,
                 session.via,
                 &session.id,
-                &fingerprint,
+                &rules,
                 explicit,
                 &expired,
                 |tx, document, generation| {
@@ -174,6 +179,8 @@ fn maintain_with_mode(
         failed: run.failed,
         projection: run.projection,
         xref_worked,
+        advanced: run.advanced || xref_worked,
+        certified: run.certified,
     })
 }
 
@@ -324,8 +331,12 @@ pub(crate) struct DecisionNotices {
 }
 
 /// 图谱还没跟上这份资料：写明等的是哪一步，不一律叫人推进流水线。
-fn unsettled(view: &Query<'_>, document: &str, ruleset: &str) -> EntityDecisionError {
-    match maintenance::unsettled_need(view, document, ruleset) {
+fn unsettled(
+    view: &Query<'_>,
+    document: &str,
+    rules: &super::rule_version::ValidRules,
+) -> EntityDecisionError {
+    match maintenance::unsettled_need(view, document, rules) {
         Ok(needs) => EntityDecisionError::Unsettled {
             document: document.to_owned(),
             needs,
@@ -335,12 +346,16 @@ fn unsettled(view: &Query<'_>, document: &str, ruleset: &str) -> EntityDecisionE
 }
 
 /// 只知道资料没跟上的，补上等的是哪一步。
-fn named(view: &Query<'_>, error: EntityDecisionError, ruleset: &str) -> EntityDecisionError {
+fn named(
+    view: &Query<'_>,
+    error: EntityDecisionError,
+    rules: &super::rule_version::ValidRules,
+) -> EntityDecisionError {
     match error {
         EntityDecisionError::Unsettled {
             document,
             needs: None,
-        } => unsettled(view, &document, ruleset),
+        } => unsettled(view, &document, rules),
         error => error,
     }
 }
@@ -364,13 +379,13 @@ pub(crate) fn apply_entity_decision(
             let result = session.db.write(spec, |tx| {
                 let view = tx.query_view();
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
-                let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
+                let rules = super::rule_version::valid(global, &view)?;
                 let mut identities = Vec::new();
                 for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)
-                    .map_err(|error| named(&view, error, &ruleset))?
+                    .map_err(|error| named(&view, error, &rules))?
                 {
-                    let generation = maintenance::document_current(&view, &doc, &ruleset)?
-                        .map_or_else(|| Err(unsettled(&view, &doc, &ruleset)), Ok)?;
+                    let generation = maintenance::document_current(&view, &doc, &rules)?
+                        .map_or_else(|| Err(unsettled(&view, &doc, &rules)), Ok)?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
                 }
                 let before = if identities.is_empty() {
@@ -380,10 +395,10 @@ pub(crate) fn apply_entity_decision(
                 };
                 let prepared =
                     resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)
-                        .map_err(|error| named(&view, error, &ruleset))?;
+                        .map_err(|error| named(&view, error, &rules))?;
                 let mut docs = Vec::new();
                 for doc in &prepared.affected_documents {
-                    if let Some(generation) = maintenance::document_current(&view, doc, &ruleset)? {
+                    if let Some(generation) = maintenance::document_current(&view, doc, &rules)? {
                         docs.push((doc, generation));
                         continue;
                     }
@@ -391,7 +406,7 @@ pub(crate) fn apply_entity_decision(
                     if matches!(op, EntityDecisionOperation::ClearCandidateSelection) {
                         continue;
                     }
-                    return Err(unsettled(&view, doc, &ruleset));
+                    return Err(unsettled(&view, doc, &rules));
                 }
                 let decision = resolve::append_local(tx, key, Source::Human, prepared.payload)
                     .map_err(resolve::decision_error)?;
