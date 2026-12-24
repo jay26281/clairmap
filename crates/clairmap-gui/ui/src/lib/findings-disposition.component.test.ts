@@ -32,8 +32,14 @@ const { call, callUrgent, navigated, pushNotice, readRound } = vi.hoisted(() => 
 vi.mock("./state.svelte", async () => {
   const { fromStore, writable } = await import("svelte/store");
   const route = fromStore(writable<Route>({ page: "findings", filters: {} }));
+  const findingRun = fromStore(writable<unknown>(null));
   return {
-    app: { currentId: "project", job: null, findingRun: null, get route() { return route.current; } },
+    app: {
+      currentId: "project", job: null,
+      get findingRun() { return findingRun.current; },
+      set findingRun(next: unknown) { findingRun.current = next; },
+      get route() { return route.current; },
+    },
     available: () => true,
     availableAll: () => true,
     call,
@@ -197,6 +203,12 @@ async function goTo(route: Route): Promise<void> {
   replaceRoute(route);
   await settle();
 }
+/** 前台的风险分析跑完一次（null 为没有跑过）。 */
+async function finishRun(stamp: number | null): Promise<void> {
+  const { app } = await import("./state.svelte");
+  app.findingRun = (stamp === null ? null : { projectId: "project", stamp, text: "", ok: true }) as unknown as typeof app.findingRun;
+  await settle();
+}
 /** 挂上页面并放行第一次的列表与计数。 */
 async function start(first: FindingList): Promise<void> {
   component = mount(Findings, { target: root });
@@ -239,6 +251,7 @@ beforeEach(async () => {
     };
   });
   await goTo({ page: "findings", filters: {} });
+  await finishRun(null);
   root = document.body.appendChild(document.createElement("div"));
   component = null;
 });
@@ -617,6 +630,20 @@ describe("证据的分页与重读（#303）", () => {
     expect(docs()).toEqual(["d1", "d2", "d3"]);
   });
 
+  test("“再加载一些”在途时处置回执先到：这一页不接在旧的后面，三页由处置后的重读读回来", async () => {
+    await twoPages();
+    await pressKey(detailPane(), "findings.detail.evidence.more");
+    await pressKey(detailPane(), "findings.decide.submit.one");
+    await answer("finding.decide", decided("f1"));
+    expect(cursors()).toEqual(["E3"]);
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d9")] })));
+    expect(docs()).toEqual(["d1", "d2"]);
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")], next_cursor: "N2" })));
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d2")], next_cursor: "N3" })));
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d3")] })));
+    expect(docs()).toEqual(["d1", "d2", "d3"]);
+  });
+
   test("只是拿回焦点：已展开的两页不收回", async () => {
     await twoPages();
     await refocus();
@@ -862,5 +889,104 @@ describe("点击不排在补名字、补片段后面，没轮到的旧读取不�
     await answer("finding.list", ok(page(["f2"])));
     expect(listed()).toEqual(["f2"]);
     expect(pending("finding.list").map((request) => [request.lane, request.params.cursor])).toEqual([["normal", "P2"]]);
+  });
+
+  test("风险分析刚跑完、列表还没回来就离开：列表回来后不再读详情、名字与片段", async () => {
+    await start(page(["f1"]));
+    await open("f1");
+    await answer("finding.show", many("f1", ["d1", "d2", "d3"]));
+    await finishRun(1);
+    const [list] = pending("finding.list");
+    await unmount(component!);
+    component = null;
+    await settle();
+    const before = sent.length;
+    await answer("finding.list", ok(page(["f1"])), list);
+    expect(sent).toHaveLength(before);
+    expect(waiting).toEqual([]);
+  });
+
+  test("点回来那次没读到、留着旧详情：没补完的名字照样补上", async () => {
+    await start(page(["f1", "f2"]));
+    await open("f1");
+    await answer("finding.show", many("f1", ["d1", "d2"]));
+    await open("f2");
+    await open("f1");
+    await answer("finding.show", failed("读不到"));
+    await answer("finding.show", failed("读不到"));
+    expect(title()).toBe("标题 f1");
+    await drainNames();
+    expect(names()).toEqual(["d1.txt", "d2.txt"]);
+  });
+
+  test("连着点几条证据：只读第一条和最后一条的位置，只跳最后一条", async () => {
+    await start(page(["f1"]));
+    await open("f1");
+    await answer("finding.show", many("f1", ["d1", "d2", "d3"]));
+    navigated.mockReset();
+    for (const entry of all((element) => hasClass(element, "evid"), detailPane())) entry.click();
+    await settle();
+    const urgent = (): Request[] => pending("doc.locate").filter((request) => request.lane === "urgent");
+    expect(urgent()).toHaveLength(1);
+    await answer("doc.locate", ok({ state: "superseded" }), urgent()[0]);
+    expect(navigated).not.toHaveBeenCalled();
+    await answer("doc.locate", ok({ state: "superseded" }), urgent()[0]);
+    expect(navigated).toHaveBeenCalledTimes(1);
+    expect(navigated).toHaveBeenCalledWith({ page: "docs", filters: {}, doc: "d3" });
+  });
+
+  test("切回窗口后马上点“再加载一些”：摘掉还排着的重读，改走高优先", async () => {
+    await start(page(["f1"]));
+    await open("f1");
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")], next_cursor: "E2" })));
+    await leaveAndReturn();
+    expect(pending("finding.show").map((request) => request.lane)).toEqual(["normal"]);
+    await pressKey(detailPane(), "findings.detail.evidence.more");
+    expect(pending("finding.show").map((request) => [request.lane, request.params.cursor])).toEqual([["urgent", undefined]]);
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")], next_cursor: "N2" })));
+    expect(pending("finding.show").map((request) => [request.lane, request.params.cursor])).toEqual([["urgent", "N2"]]);
+  });
+
+  test("点 f1、点 f2、又点回 f1：正在读的那次接着用，不读两次", async () => {
+    await start(page(["f1", "f2"]));
+    for (const id of ["f1", "f2", "f1"]) await open(id);
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")] })));
+    expect(title()).toBe("标题 f1");
+    expect(pending("finding.show")).toEqual([]);
+    expect(sent.filter((request) => request.name === "finding.show").map((request) => request.params.id)).toEqual(["f1"]);
+  });
+
+  test("点回来之前处置过：处置前发出的那次不能用，重新读", async () => {
+    await start(page(["f1", "f2"]));
+    await pick("f1");
+    await batchSubmit(1);
+    await open("f1");
+    await answer("finding.decide", decided("f1"));
+    await open("f2");
+    await open("f1");
+    await answer("finding.show", ok(show("f1")));
+    expect(pending("finding.show").map((request) => request.params.id)).toEqual(["f1"]);
+  });
+
+  test("切回的列表重读已经开始、摘不掉时换筛选：旧结果晚到也不显示", async () => {
+    await start(page(["f1"]));
+    await leaveAndReturn();
+    const [late] = pending("finding.list");
+    late!.begun = true;
+    await filterState("confirmed");
+    await answer("finding.list", ok(page(["g1"])), pending("finding.list").find((request) => request.lane === "urgent"));
+    await answer("finding.list", ok(page(["f1"])), late);
+    expect(listed()).toEqual(["g1"]);
+  });
+
+  test("名字没补完时换筛选：没轮到的摘掉", async () => {
+    await start(page(["f1"]));
+    await open("f1");
+    await answer("finding.show", many("f1", ["d1", "d2", "d3"]));
+    const read = docsRead().length;
+    await filterState("confirmed");
+    await answer("finding.list", ok(page(["f1"])));
+    expect([...pending("doc.show"), ...pending("doc.locate")]).toEqual([]);
+    expect(docsRead()).toHaveLength(read);
   });
 });

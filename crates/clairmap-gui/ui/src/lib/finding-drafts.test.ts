@@ -179,8 +179,8 @@ describe("#284 换详情的读取期间，旧详情不能提交、不能跳原�
     expect(source).toMatch(/\{#if decideOn && current\}/);
     expect(source).toMatch(/\{#if current\}\s*\{#each detail\.evidence as item/);
     const open = source.slice(source.indexOf("async function openEvidence"), source.indexOf("function openSubject"));
-    const afterLocate = open.slice(open.indexOf('await callUrgent<DocLocate>("doc.locate"'));
-    expect(afterLocate).toMatch(/if \(!alive \|\| !jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
+    const afterLocate = open.slice(open.indexOf('callUrgent<DocLocate>("doc.locate"'));
+    expect(afterLocate).toMatch(/if \(!outcome \|\| !alive \|\| !jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
   });
 });
 

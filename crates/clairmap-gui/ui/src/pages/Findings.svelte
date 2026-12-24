@@ -235,7 +235,8 @@
   });
   async function reloadAfterRun(): Promise<void> {
     await Promise.all([loadList(), loadStats()]);
-    if (selected) {
+    // 等的时候可能已离开这一页：高优先的读取摘不掉、照常做完，之后不再接着读
+    if (alive && selected) {
       await loadDetail(selected);
     }
   }
@@ -277,8 +278,8 @@
   let detail = $state<FindingShow | null>(null);
   let detailError = $state<Failure>(null);
   let detailSeq = 0;
-  /** 有一次整份的详情读取没回来（换详情或重读）。 */
-  let detailReading = false;
+  /** 有一次整份的详情读取没回来：用户点出来的，还是切回窗口的重读。 */
+  let detailReading: "clicked" | "reread" | null = null;
   const detailClicks = latestOnly();
   let detailRound = readRound();
   /** 用户点出来、还没回来的那次详情读取（换一条、再加载一些）。 */
@@ -293,24 +294,43 @@
     return reading;
   }
   const showUrgent = (params: object): Promise<Outcome<FindingShow> | null> => detailClicks.run(() => callUrgent<FindingShow>("finding.show", params));
+  /** 正在读的那条的第一页：点了别的又点回来，接着用它，不读两次。之后有过写操作的不能用。 */
+  let flying: { id: string; reading: Promise<Outcome<FindingShow>> } | null = null;
+  function firstPage(id: string, reuse: boolean): Promise<Outcome<FindingShow> | null> {
+    if (reuse && flying?.id === id) {
+      detailClicks.drop();
+      return flying.reading;
+    }
+    flying = null;
+    return detailClicks.run(() => {
+      const mine = { id, reading: callUrgent<FindingShow>("finding.show", withProject({ id })) };
+      flying = mine;
+      void mine.reading.finally(() => {
+        if (flying === mine) {
+          flying = null;
+        }
+      });
+      return mine.reading;
+    });
+  }
   let moreLoading = $state(false);
   /** 详情里已展开几页证据，与想要展开几页：重读把想要的页数一起读回来，不收回第 1 页、不漏中间的页。 */
   let evidencePages = 1;
   let wantedPages = 1;
 
-  function loadDetail(id: string): Promise<void> {
-    return clickedDetail(readDetail(id, true));
+  function loadDetail(id: string, reuse = false): Promise<void> {
+    return clickedDetail(readDetail(id, true, reuse));
   }
-  async function readDetail(id: string, clicked: boolean): Promise<void> {
+  async function readDetail(id: string, clicked: boolean, reuse = false): Promise<void> {
     detailSeq += 1;
     const mine = detailSeq;
-    detailReading = true;
+    detailReading = clicked ? "clicked" : "reread";
     detailRound.drop();
     const round = readRound();
     detailRound = round;
-    // 切回窗口的重读走普通道；读的途中用户点了“再加载一些”，余下的几页就是用户在等的
-    const read = (params: object): Promise<Outcome<FindingShow> | null> => (clicked || moreLoading ? showUrgent(params) : round.call<FindingShow>("finding.show", params));
-    const outcome = await read(withProject({ id }));
+    // 切回窗口的重读走普通道
+    const read = (params: object): Promise<Outcome<FindingShow> | null> => (clicked ? showUrgent(params) : round.call<FindingShow>("finding.show", params));
+    const outcome = await (clicked ? firstPage(id, reuse) : read(withProject({ id })));
     if (!outcome || mine !== detailSeq) {
       return;
     }
@@ -330,7 +350,7 @@
       shown = { ...shown, evidence: [...shown.evidence, ...more.data.evidence], next_cursor: more.data.next_cursor };
       pages += 1;
     }
-    detailReading = false;
+    detailReading = null;
     moreLoading = false;
     if (shown) {
       evidencePages = pages;
@@ -343,27 +363,33 @@
       // 列表行与详情一致：同编号的行改成详情里的状态与处置（#303）
       syncRowFromDetail(list?.items, shown);
       noteChanges([shown.finding]);
-      loadEvidence(shown.evidence, shown.evidence_counts);
+    }
+    if (detail) {
+      // 没读到而留着旧详情时也补：换走时没读到的名字让出了位置
+      loadEvidence(detail.evidence, detail.evidence_counts);
     }
   }
 
-  function moreEvidence(): Promise<void> {
-    // 正在重读时由重读一起读回来，不另算一次点击
-    const reading = readMore();
-    return detailReading ? reading : clickedDetail(reading);
-  }
-  async function readMore(): Promise<void> {
+  async function moreEvidence(): Promise<void> {
     if (!detail?.next_cursor || !selected || moreLoading) {
       return;
     }
     moreLoading = true;
     wantedPages = evidencePages + 1;
-    if (detailReading) {
-      // 正在重读：手里的游标是重读之前的，多要的这一页由重读一起读回来
+    if (detailReading === "clicked") {
+      // 正在整份地读：手里的游标是之前的，多要的这一页由它一起读回来
       return;
     }
+    if (detailReading === "reread") {
+      // 切回窗口的重读排在普通道：摘掉它，改走高优先，连同多要的这一页一起读
+      await loadDetail(selected);
+      return;
+    }
+    await clickedDetail(readMore(selected, detail.next_cursor));
+  }
+  async function readMore(id: string, cursor: string): Promise<void> {
     const mine = detailSeq;
-    const outcome = await showUrgent(withProject({ id: selected, cursor: detail.next_cursor }));
+    const outcome = await showUrgent(withProject({ id, cursor }));
     if (!outcome || mine !== detailSeq) {
       // 等的时候开始了重读或换了详情：重读按 wantedPages 读，这一页不再接上去
       return;
@@ -389,13 +415,14 @@
       wantedPages = 1;
       moreLoading = false;
       newEvidenceRound();
+      jumpClicks.drop();
       if (id) {
-        void loadDetail(id);
+        void loadDetail(id, true);
       } else {
         detailSeq += 1;
         detailClicks.drop();
         detailRound.drop();
-        detailReading = false;
+        detailReading = null;
         detail = null;
         detailError = null;
       }
@@ -425,11 +452,14 @@
     }
     away = false;
     rereading = true;
-    do {
-      rereadAgain = false;
-      await Promise.all([rereadList(), loadStats(), rereadDetail()]);
-    } while (rereadAgain && alive);
-    rereading = false;
+    try {
+      do {
+        rereadAgain = false;
+        await Promise.all([rereadList(), loadStats(), rereadDetail()]);
+      } while (rereadAgain && alive);
+    } finally {
+      rereading = false;
+    }
   }
   // 用户点的那次还没回来：等它读到再重读，不顶掉点击
   async function rereadList(): Promise<void> {
@@ -478,7 +508,7 @@
     }
   }
 
-  // 离开发现页后，没轮到的读取都不再做（BUG-10：从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
+  // 离开发现页后，没轮到的读取都不再做（从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
   let alive = true;
   onDestroy(() => {
     alive = false;
@@ -486,10 +516,11 @@
     detailSeq += 1;
     listClicks.drop();
     detailClicks.drop();
-    for (const round of [statsRound, listRound, detailRound]) {
+    jumpClicks.drop();
+    newEvidenceRound();
+    for (const round of [statsRound, listRound, detailRound, evidenceRound]) {
       round.drop();
     }
-    newEvidenceRound();
     invalidateExportConfirmation();
   });
 
@@ -546,6 +577,9 @@
   }
 
   function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): void {
+    if (!alive) {
+      return;
+    }
     const docs = [...new Set([...evidence.flatMap((item) => evidenceDocument(item) ?? []), ...counts.map((entry) => entry.document_id)])];
     const wanted = docs.filter((doc) => names[doc] === undefined);
     const located = available("doc.locate") ? evidence.map((item, index) => ({ item, key: evidenceKey(item, index) })).filter((entry) => snippets[entry.key] === undefined) : [];
@@ -562,6 +596,8 @@
   }
 
   let jumpStep = 0;
+  /** 连着点几条证据：只有最后一条要跳，中间的位置不读。 */
+  const jumpClicks = latestOnly();
   /**
    * 跳到原文：提及证据用 doc locate 核对过的锚点（解析代、块、区间）在阅读器里高亮；片段还没取到时先取一次。
    * 资料已换代或找不到时只打开资料，不猜位置。其余证据打开资料（有块时滚到那一块）。
@@ -575,8 +611,8 @@
       let snippet = snippets[key];
       const params = evidenceLocateParams(item, app.currentId);
       if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
-        const outcome = await callUrgent<DocLocate>("doc.locate", params);
-        if (!alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
+        const outcome = await jumpClicks.run(() => callUrgent<DocLocate>("doc.locate", params));
+        if (!outcome || !alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
           return;
         }
         snippet = snippetFrom(outcome.data ?? undefined);
@@ -672,6 +708,8 @@
     }
     // 等回执时用户可能已换详情、改了草稿、另勾了几条：只收走这次提交的，后写的、后勾的不动
     const count = outcome.data?.items.length ?? ids.length;
+    // 处置之前发出的详情读取不能再接着用
+    flying = null;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
     const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
     applyDecided(list?.items, detail, states);
