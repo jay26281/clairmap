@@ -54,6 +54,8 @@ struct Doc {
     /// 用户选的读法。
     table: bool,
     deleted: bool,
+    /// 这一代有识别没做的字，等着补做。
+    skipped: bool,
 }
 
 /// 名单里的程度。
@@ -200,7 +202,7 @@ impl World {
                     // 主机靠模型认出表头：那一格空着、名字写在备注里的，才只有词典认得。
                     name: names[self.rng.below(3)],
                     beside,
-                    ocr: self.rng.chance(30),
+                    ocr: self.rng.chance(40),
                 }
             })
             .collect();
@@ -246,6 +248,7 @@ impl World {
             lines,
             table,
             deleted: false,
+            skipped: false,
         });
         self.stage(n, true);
     }
@@ -346,6 +349,7 @@ impl World {
         if headers && table && !person {
             self.model(n);
         }
+        self.docs[n].skipped = !ocr && self.docs[n].lines.iter().any(|line| line.ocr);
     }
 
     /// 模型重跑完：表头“所在机子”认作主机。
@@ -363,7 +367,7 @@ impl World {
                 ))
             })
             .unwrap();
-        if !matches!(blocks[0].kind, BlockKind::Table { .. }) {
+        if !matches!(blocks.first(), Some(b) if matches!(b.kind, BlockKind::Table { .. })) {
             return;
         }
         let header = blocks[1].block_id.clone();
@@ -820,12 +824,13 @@ impl World {
             self.decide();
         }
         for _ in 0..2 + self.rng.below(4) {
-            if self.rng.chance(20) {
+            if self.rng.chance(35) {
                 self.ocr = !self.ocr;
                 crate::commands::set_test_ocr(self.ocr);
                 let _ = writeln!(self.story, "识别能用={}", self.ocr);
             }
-            if self.ocr && self.rng.chance(35) {
+            let skipped = self.live().iter().any(|n| self.docs[*n].skipped);
+            if self.ocr && self.rng.chance(if skipped { 75 } else { 10 }) {
                 self.batch();
             } else {
                 let docs = self.live();
