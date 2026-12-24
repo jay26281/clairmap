@@ -50,7 +50,7 @@ impl Filter {
 
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
-    global: &'a Query<'a>,
+    pub global: &'a Query<'a>,
     mention_availability: MentionAvailability<'a, 'view, 'db>,
     pub ids: &'a HmacIds,
     pub project: &'a str,
@@ -60,6 +60,10 @@ pub(crate) struct ReadContext<'a, 'view, 'db> {
 }
 
 impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
+    pub fn view(&self) -> &Query<'db> {
+        self.graph.view
+    }
+
     pub fn new(
         graph: &'a Snapshot<'view, 'db>,
         global: &'a Query<'a>,

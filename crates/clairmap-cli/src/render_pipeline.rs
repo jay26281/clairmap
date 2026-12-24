@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use clairmap_contracts::pipeline::{
     PipelineFailures, PipelineRetryResult, PipelineRun, PipelineSegment, PipelineStatus,
-    SegmentState, UnpublishedHint, WaitCondition, WaitCount,
+    ReextractHint, SegmentState, UnpublishedHint, WaitCondition, WaitCount,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -73,7 +73,14 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
     }
 }
 
-fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount], pending: u64) {
+fn waiting(
+    out: &mut String,
+    segment: PipelineSegment,
+    items: &[WaitCount],
+    pending: u64,
+    reextract: Option<&ReextractHint>,
+) {
+    let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
     for item in items {
         if segment == PipelineSegment::Risk && item.condition == WaitCondition::RulesChanged {
             // 计数为 0：要重算的都在待办里，或只差项目级的。
@@ -88,8 +95,22 @@ fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount], pend
                 ("等待开始风险分析", "clairmap finding run --all")
             }
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
+            WaitCondition::RulesChanged if unreadable => {
+                ("规则已变，模型词表读不出来，不能重抽", "clairmap doctor")
+            }
             WaitCondition::RulesChanged => {
                 ("规则已变，等待确认重抽", "clairmap extract run --stale")
+            }
+            WaitCondition::UpstreamPublication
+                if segment == PipelineSegment::Risk
+                    && reextract.is_some_and(|hint| hint.waiting_risk != 0) =>
+            {
+                let command = if unreadable {
+                    "clairmap doctor"
+                } else {
+                    "clairmap extract run --stale"
+                };
+                ("等待有关联的旧资料重抽", command)
             }
             WaitCondition::UpstreamPublication => {
                 ("等待抽取或图谱重新发布", "clairmap pipeline status")
@@ -144,6 +165,7 @@ fn render_status(data: &Value) -> Option<String> {
             row.segment,
             &row.waiting,
             row.pending + row.running,
+            result.reextract.as_ref(),
         );
     }
     unpublished(&mut out, result.unpublished.as_ref());
@@ -174,7 +196,13 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment.as_str()
             );
         }
-        waiting(&mut out, row.segment, &row.waiting, row.remaining);
+        waiting(
+            &mut out,
+            row.segment,
+            &row.waiting,
+            row.remaining,
+            run.reextract.as_ref(),
+        );
     }
     unpublished(&mut out, run.unpublished.as_ref());
     for (flag, text) in [
@@ -228,4 +256,41 @@ fn render_retry(data: &Value) -> Option<String> {
         stage(result.segment),
         result.requeued
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: PLT-019
+    #[test]
+    fn plt_019_risk_wait_says_when_reextraction_is_what_it_waits_for() {
+        let render_with = |segment, waiting_risk, dictionary_unreadable| {
+            let mut out = String::new();
+            let hint = ReextractHint {
+                rules_changed: 1,
+                waiting_risk,
+                dictionary_unreadable,
+                ..Default::default()
+            };
+            let wait = WaitCount {
+                condition: WaitCondition::UpstreamPublication,
+                count: 1,
+            };
+            waiting(&mut out, segment, &[wait], 0, Some(&hint));
+            out
+        };
+        let render = |segment, waiting_risk| render_with(segment, waiting_risk, false);
+        assert_eq!(
+            render_with(PipelineSegment::Risk, 1, true),
+            "  等待有关联的旧资料重抽 1 项 · clairmap doctor\n"
+        );
+        assert_eq!(
+            render(PipelineSegment::Risk, 1),
+            "  等待有关联的旧资料重抽 1 项 · clairmap extract run --stale\n"
+        );
+        let generic = "  等待抽取或图谱重新发布 1 项 · clairmap pipeline status\n";
+        assert_eq!(render(PipelineSegment::Risk, 0), generic);
+        assert_eq!(render(PipelineSegment::Graph, 1), generic);
+    }
 }
