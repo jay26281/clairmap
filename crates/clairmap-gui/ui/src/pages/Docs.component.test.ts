@@ -399,7 +399,25 @@ describe("同一段正文有几条随手记", () => {
     expect(chosen()).toEqual([]);
     expect(texts()).toEqual([]);
     await press("note.edit.cancel");
+    expect(choices()).toHaveLength(1);
     expect(inspector().textContent).toContain(t("note.choose.lost"));
     expect(button(t("note.delete"))).toBeUndefined();
+  });
+
+  test("那条没了、改动没存上时改选剩下那条：换得过去，说一句没有保存，之后动的是剩下那条", async () => {
+    await enter({ filters: { batch: "batch-night" } });
+    await editNight("还没存上的正文");
+    saving = false;
+    refusal = { code: "NOT_FOUND", message: "找不到笔记" };
+    notes = [early];
+    await press("note.edit.save");
+    const texts = newNotices();
+    choices()[0]!.click();
+    await settle();
+    expect(texts()).toEqual([t("note.edit.dropped")]);
+    expect(app.route).toMatchObject({ page: "docs", doc: DOC, note: "note-early" });
+    expect(elements(inspector()).filter((element) => element.tagName === "TEXTAREA")).toEqual([]);
+    await press("note.delete");
+    expect(sent("note.delete")).toEqual([expect.objectContaining({ note: "note-early" })]);
   });
 });

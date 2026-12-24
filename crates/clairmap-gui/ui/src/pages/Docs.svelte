@@ -750,7 +750,8 @@
       <div class="ibody">
         <ErrorBox error={inspectorError} />
         {#if inspTab === "note" && (noteId || choices.length > 0)}
-          {#if choices.length > 1 || !noteId}
+          <!-- 只有一条而选着的不是它：还没选，或选着的那条没了、面板因没存上的改动还留着。都要列出来，不然换不过去 -->
+          {#if choices.length > 1 || (choices.length === 1 && !noteChoice)}
             <div class="section-title">{t("note.choose", { count: choices.length })}</div>
             {#each choices as entry (entry.note)}
               <button type="button" class="prov note-version note-choice" class:on={entry.note === noteId} aria-pressed={entry.note === noteId} disabled={busyNote !== null && busyNote === noteId} onclick={() => chooseNote(entry.note)}>
