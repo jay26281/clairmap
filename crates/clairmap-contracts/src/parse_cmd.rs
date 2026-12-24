@@ -919,6 +919,7 @@ mod tests {
             canon_v: 1,
             interrupted: false,
             remaining: 0,
+            stale_reasons: None,
             unavailable: None,
         });
         let value = serde_json::to_value(&run).expect("序列化");

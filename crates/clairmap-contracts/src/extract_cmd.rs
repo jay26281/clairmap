@@ -77,6 +77,15 @@ pub struct ClassifySummary {
     pub engine_available: bool,
 }
 
+/// 要重抽的资料按原因分开计数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StaleReasons {
+    /// 规则、词典或词表在抽取之后变过的资料数。
+    pub rules_changed: u64,
+    /// 规则没变、只是抽取时没用上模型词表的资料数。
+    pub missing_model_terms: u64,
+}
+
 /// 一次抽取运行的结果数据（D93 第 10 点）。只有整数、字符串与枚举，不含任何匹配到的值。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtractSummary {
@@ -120,6 +129,9 @@ pub struct ExtractSummary {
     /// 中止或达到限制后，队列里还排着的抽取任务数（分类阶段被中断时另加还排着的分类任务数）。
     #[serde(default)]
     pub remaining: u64,
+    /// `--stale` 开始之前要重抽的资料，按原因分开。项目没有生效的模型词表时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_reasons: Option<StaleReasons>,
     /// 抽取没有开始的原因；开始了（含没有任务可做）为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<ExtractUnavailable>,
@@ -151,6 +163,9 @@ pub struct ExtractStatus {
     pub documents_extracted: u64,
     /// 上次抽取所用规则集指纹与当前指纹不同的文档数（提醒：`extract run --stale`）。
     pub documents_stale: u64,
+    /// `documents_stale` 按原因分开。没有要重抽的资料，或项目没有生效的模型词表时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_reasons: Option<StaleReasons>,
     /// 当前规则集的指纹（64 位小写十六进制）。
     #[schemars(pattern(r"^[0-9a-f]{64}$"))]
     pub ruleset: String,
@@ -566,6 +581,7 @@ mod tests {
             canon_v: 1,
             interrupted: false,
             remaining: 0,
+            stale_reasons: None,
             unavailable: None,
         }
     }
@@ -579,6 +595,7 @@ mod tests {
         assert!(value.get("classify").is_none());
         assert!(value.get("interrupted").is_none());
         assert!(value.get("unavailable").is_none());
+        assert!(value.get("stale_reasons").is_none());
         assert_eq!(value["remaining"], 0);
         assert_eq!(value["trigger"], "manual");
         assert_eq!(
@@ -597,6 +614,10 @@ mod tests {
         });
         full.interrupted = true;
         full.remaining = 5;
+        full.stale_reasons = Some(StaleReasons {
+            rules_changed: 1,
+            missing_model_terms: 2,
+        });
         full.unavailable = Some(ExtractUnavailable::MetaNewer);
         let value = serde_json::to_value(&full).expect("序列化");
         assert_eq!(value["trigger"], "auto");
@@ -669,6 +690,7 @@ mod tests {
             }],
             documents_extracted: 5,
             documents_stale: 1,
+            stale_reasons: None,
             ruleset: "cd".repeat(32),
             canon_v: 1,
             ontology_revision: 1,

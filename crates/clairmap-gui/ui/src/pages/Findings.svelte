@@ -5,6 +5,7 @@
   import { onDestroy, untrack } from "svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import UnpublishedBox from "../lib/components/UnpublishedBox.svelte";
   import type { DocDetail, DocLocate } from "../lib/commands";
@@ -642,6 +643,7 @@
       </div>
     {/if}
     <UnpublishedBox />
+    <ReextractBox />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}

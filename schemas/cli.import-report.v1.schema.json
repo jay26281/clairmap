@@ -172,6 +172,27 @@
       ],
       "type": "object"
     },
+    "ChangedRuleSource": {
+      "additionalProperties": false,
+      "description": "变过的一份词典、规则包或一条规则。",
+      "properties": {
+        "id": {
+          "description": "词典 ID、规则包 ID 或规则引用。",
+          "type": "string"
+        },
+        "name": {
+          "description": "模型词表的中文名，其余省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "ClassifySummary": {
       "additionalProperties": false,
       "description": "一次抽取运行里分类（YARA）阶段的结果（D92 第 4 点）。只有计数与布尔。",
@@ -344,6 +365,17 @@
           "description": "本次所用规则集的指纹（64 位小写十六进制）。",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "stale_reasons": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StaleReasons"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`--stale` 开始之前要重抽的资料，按原因分开。项目没有生效的模型词表时为空。"
         },
         "suppressed": {
           "description": "被降噪压掉、不落库的候选数。",
@@ -1316,6 +1348,17 @@
           "description": "被中断（CLI 第一次 Ctrl+C）后在批边界收尾。",
           "type": "boolean"
         },
+        "reextract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReextractHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "同 `pipeline status` 的 `reextract`。"
+        },
         "segments": {
           "description": "各段本次的推进结果，按推进顺序；没有推进的段也列出（处理数为 0）。",
           "items": {
@@ -1567,6 +1610,47 @@
       ],
       "type": "object"
     },
+    "ReextractHint": {
+      "additionalProperties": false,
+      "description": "哪些资料值得重抽、为什么（由用户启动 `extract run --stale`，做完即消失）。",
+      "properties": {
+        "changed": {
+          "description": "在那些资料抽取之后变过的词典、规则包与规则。程序自带的规则随升级变化时可为空。",
+          "items": {
+            "$ref": "#/$defs/ChangedRuleSource"
+          },
+          "type": "array"
+        },
+        "dictionary_unreadable": {
+          "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
+          "type": "boolean"
+        },
+        "missing_model_terms": {
+          "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_changed": {
+          "description": "规则或词表在抽取之后变过，重抽才能发布最新结果的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "风险在等旧资料重抽的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rules_changed",
+        "missing_model_terms",
+        "waiting_risk"
+      ],
+      "type": "object"
+    },
     "SegmentRun": {
       "additionalProperties": false,
       "description": "一段本次的推进结果。",
@@ -1687,6 +1771,28 @@
       },
       "required": [
         "cells"
+      ],
+      "type": "object"
+    },
+    "StaleReasons": {
+      "description": "要重抽的资料按原因分开计数。",
+      "properties": {
+        "missing_model_terms": {
+          "description": "规则没变、只是抽取时没用上模型词表的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_changed": {
+          "description": "规则、词典或词表在抽取之后变过的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rules_changed",
+        "missing_model_terms"
       ],
       "type": "object"
     },
