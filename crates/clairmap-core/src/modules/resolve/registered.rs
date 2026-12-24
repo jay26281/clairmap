@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::entity::{DecisionPayload, ProjectionState};
 use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::ontology::Status;
 use clairmap_contracts::registered::ImpactKind;
@@ -13,6 +13,7 @@ use clairmap_contracts::registered::ImpactKind;
 use super::intent::{EntityDecisionError, Recovery};
 use super::manual::{load_replay, recovery};
 use super::read::{ReadResult, Snapshot};
+use super::{decision, decision_error};
 use crate::infra::crypto::keystore::ClientIdentity;
 use crate::infra::db::{Query, SqlError, parse_enum};
 use crate::modules::{extract, ingest, parse};
@@ -438,14 +439,27 @@ pub(crate) fn recoveries<'a>(
     signer: &ClientIdentity,
     registrations: impl IntoIterator<Item = &'a String>,
 ) -> Result<BTreeMap<String, Recovery>, EntityDecisionError> {
-    let replay = load_replay(view, project, signer, &[])?;
-    registrations
-        .into_iter()
+    let mut known = load_replay(view, project, signer, &[])?.identities;
+    let ids: Vec<_> = registrations.into_iter().collect();
+    // 登记那处的内容在新的一代里变了样，这条登记暂时核对不上，重放结果里就没有它：按决定里记着的证据说。
+    if ids.iter().any(|id| !known.contains_key(*id)) {
+        let signed = decision::load(view, project, |client| {
+            (client == signer.client_id()).then(|| signer.signing_public_key())
+        })
+        .map_err(decision_error)?;
+        for item in &signed {
+            if let DecisionPayload::CreateSoft { entity: born }
+            | DecisionPayload::Split {
+                new_entity: born, ..
+            } = &item.envelope().payload
+            {
+                known.entry(born.id.clone()).or_insert_with(|| born.clone());
+            }
+        }
+    }
+    ids.into_iter()
         .map(|id| {
-            let basis = replay
-                .identities
-                .get(id)
-                .ok_or(EntityDecisionError::Integrity)?;
+            let basis = known.get(id).ok_or(EntityDecisionError::Integrity)?;
             Ok((id.clone(), recovery(view, basis)?))
         })
         .collect()

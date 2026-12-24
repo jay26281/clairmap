@@ -1122,3 +1122,40 @@ fn ext_010_prs_008_reading_is_compared_with_the_one_in_use() {
     assert_eq!(impact(json!({})), "retired", "改读法还排着");
     assert_eq!(impact(json!({"read_as":"table"})), "possible", "又改回来了");
 }
+
+/// 编号没变、内容变了的登记，重放时核对不上：回执和 `entity show` 照样写明怎么找回，不当成库坏了。
+#[test]
+fn ext_010_a_registration_whose_place_changed_its_text_still_tells_how_to_recover() {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    let lines = (0..5).map(|_| Line {
+        name: NAMES[0],
+        beside: String::new(),
+        ocr: false,
+    });
+    world.import(0, lines.collect(), true);
+    world.publish();
+    let made: Vec<_> = world
+        .mentions(0)
+        .iter()
+        .map(|m| ok(&world.engine, "entity.create", json!({"mention":m.id})))
+        .map(|done| done["canonical_entity_ids"][0].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(made.len(), 5);
+    let list = held(&world, json!({"read_as":"auto"}));
+    assert_eq!(
+        redo(&world, json!({"read_as":"auto"}), &list["confirmation"]),
+        None
+    );
+    world.docs[0].table = false;
+    world.stage(0, true);
+    let done = ok(&world.engine, "extract.run", json!({}));
+    let loss = &done["registered_loss"];
+    assert_eq!(loss["total"], 5, "{done}");
+    for entity in loss["entities"].as_array().unwrap() {
+        assert!(entity["next"][0]["action"].is_string(), "{entity}");
+    }
+    for id in made {
+        let shown = ok(&world.engine, "entity.show", json!({"id":id}));
+        assert!(shown["recovery"][0]["action"].is_string(), "{shown}");
+    }
+}
