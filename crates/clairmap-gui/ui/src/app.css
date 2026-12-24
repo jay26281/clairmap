@@ -4904,3 +4904,12 @@ button.cand-main:not(:disabled):hover {
   align-items: center;
   gap: 4px;
 }
+
+/* 很快就会换掉的说明：晚一点才显出来，免得一闪 */
+.appear-late {
+  animation: appear-late 0s 0.4s both;
+}
+@keyframes appear-late {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}

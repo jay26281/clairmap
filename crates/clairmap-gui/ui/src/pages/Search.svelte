@@ -382,6 +382,10 @@
         error = switched.error ?? null;
         return;
       }
+      // 等升级的时候又换到了别的项目：不再跳过去。
+      if (app.currentId !== hit.project_id) {
+        return;
+      }
     }
     const at =
       hit.kind === "body" && hit.location.type === "block"

@@ -512,6 +512,10 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       await deps.sleep(IDLE_MS);
       continue;
     }
+    // 取状态的时候可能换到了要升级的项目，或开始了前台写命令：再核一次，回到开头等。
+    if (deps.stopped() || !deps.ready()) {
+      continue;
+    }
     const outcome = await deps.run();
     if (deps.stopped()) {
       break;
