@@ -1,12 +1,12 @@
 {
   "no_ocr": true,
   "overall": {
-    "hits": 8492,
-    "matched": 14320,
-    "mentions": 103308,
+    "hits": 8495,
+    "matched": 14324,
+    "mentions": 103312,
     "planted": 13775,
-    "precision": 13.861462810237349,
-    "recall": 61.64791288566243
+    "precision": 13.86479789375871,
+    "recall": 61.669691470054445
   },
   "types": [
     {
@@ -82,12 +82,12 @@
       "type": "connection_string"
     },
     {
-      "hits": 1486,
-      "matched": 1684,
-      "mentions": 1992,
+      "hits": 1489,
+      "matched": 1688,
+      "mentions": 1996,
       "planted": 2149,
-      "precision": 84.53815261044177,
-      "recall": 69.14844113541182,
+      "precision": 84.5691382765531,
+      "recall": 69.28804094927874,
       "type": "credential"
     },
     {
