@@ -725,9 +725,12 @@ pub(crate) fn rule_hit_counts(
     ).map(|rows| rows.into_iter().collect())
 }
 
+/// [`rule_hit_rows`] 一次至多取的行数。
+pub(crate) const RULE_HIT_LIMIT: usize = 20_000;
+
 pub(crate) fn rule_hit_rows(view: &Query<'_>, doc: &str) -> Result<Vec<StoredMention>, SqlError> {
     view.query_all(
-        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT 20000"),
+        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT {RULE_HIT_LIMIT}"),
         &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID)], mention_from_row,
     )
 }
@@ -1011,18 +1014,42 @@ pub(crate) fn children_of(
     Ok(visible)
 }
 
+// 三条计数各分“全项目”和“一份资料”两条语句。合成一条 `?1 IS NULL OR document_id = ?1` 时
+// SQLite 用不上按资料的索引，查一份资料也要扫全项目的行。
+const TYPE_COUNTS: &str = "SELECT entity_type, count(*) FROM ext_mention \
+     WHERE deleted = 0 GROUP BY entity_type ORDER BY entity_type";
+const TYPE_COUNTS_OF_DOCUMENT: &str = "SELECT entity_type, count(*) FROM ext_mention \
+     WHERE deleted = 0 AND document_id = ?1 GROUP BY entity_type ORDER BY entity_type";
+const FLAG_COUNTS: &str = "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
+     FROM ext_mention WHERE deleted = 0";
+const FLAG_COUNTS_OF_DOCUMENT: &str = "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
+     FROM ext_mention WHERE deleted = 0 AND document_id = ?1";
+const TAG_COUNTS: &str = "SELECT tag, count(DISTINCT document_id) FROM ext_doc_tag \
+     WHERE deleted = 0 GROUP BY tag ORDER BY tag";
+const TAG_COUNTS_OF_DOCUMENT: &str = "SELECT tag, count(DISTINCT document_id) FROM ext_doc_tag \
+     WHERE deleted = 0 AND document_id = ?1 GROUP BY tag ORDER BY tag";
+
+/// 有资料 ID 时用按资料的语句并绑定它，没有时用全项目的语句。
+fn scoped<'a>(
+    project: &'static str,
+    of_document: &'static str,
+    document_id: Option<&'a str>,
+) -> (&'static str, Vec<Param<'a>>) {
+    match document_id {
+        Some(id) => (of_document, vec![Param::from(id)]),
+        None => (project, Vec::new()),
+    }
+}
+
 /// 生效的提及按实体类型的计数（墓碑不算）；`document_id` 为 `Some` 时只数那份文档。
 pub(crate) fn count_mentions_by_type(
     view: &Query<'_>,
     document_id: Option<&str>,
 ) -> Result<Vec<(String, u64)>, SqlError> {
-    view.query_all(
-        "SELECT entity_type, count(*) FROM ext_mention \
-         WHERE deleted = 0 AND (?1 IS NULL OR document_id = ?1) \
-         GROUP BY entity_type ORDER BY entity_type",
-        &[Param::from(document_id)],
-        |row| Ok((row.get_text(0)?, count_of(row.get_i64(1)?))),
-    )
+    let (sql, params) = scoped(TYPE_COUNTS, TYPE_COUNTS_OF_DOCUMENT, document_id);
+    view.query_all(sql, &params, |row| {
+        Ok((row.get_text(0)?, count_of(row.get_i64(1)?)))
+    })
 }
 
 /// 带保留标记的生效提及数：（示例值，掩码值，裸端口）。
@@ -1030,18 +1057,14 @@ pub(crate) fn flag_counts(
     view: &Query<'_>,
     document_id: Option<&str>,
 ) -> Result<(u64, u64, u64), SqlError> {
-    view.query_row(
-        "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
-         FROM ext_mention WHERE deleted = 0 AND (?1 IS NULL OR document_id = ?1)",
-        &[Param::from(document_id)],
-        |row| {
-            Ok((
-                count_of(row.get_i64(0)?),
-                count_of(row.get_i64(1)?),
-                count_of(row.get_i64(2)?),
-            ))
-        },
-    )
+    let (sql, params) = scoped(FLAG_COUNTS, FLAG_COUNTS_OF_DOCUMENT, document_id);
+    view.query_row(sql, &params, |row| {
+        Ok((
+            count_of(row.get_i64(0)?),
+            count_of(row.get_i64(1)?),
+            count_of(row.get_i64(2)?),
+        ))
+    })
 }
 
 /// 生效的文档标签按标签的计数（墓碑不算；每个标签的文档数）；`document_id` 为 `Some` 时只数那份文档。
@@ -1049,12 +1072,10 @@ pub(crate) fn tag_counts(
     view: &Query<'_>,
     document_id: Option<&str>,
 ) -> Result<Vec<(String, u64)>, SqlError> {
-    view.query_all(
-        "SELECT tag, count(DISTINCT document_id) FROM ext_doc_tag \
-         WHERE deleted = 0 AND (?1 IS NULL OR document_id = ?1) GROUP BY tag ORDER BY tag",
-        &[Param::from(document_id)],
-        |row| Ok((row.get_text(0)?, count_of(row.get_i64(1)?))),
-    )
+    let (sql, params) = scoped(TAG_COUNTS, TAG_COUNTS_OF_DOCUMENT, document_id);
+    view.query_all(sql, &params, |row| {
+        Ok((row.get_text(0)?, count_of(row.get_i64(1)?)))
+    })
 }
 
 /// INTEGER 列读回 `u64`：负数（约束不允许，实际不可能）按 0。
@@ -1200,5 +1221,152 @@ mod tests {
         assert_eq!(confidence_of(-0.5), 0.0);
         assert_eq!(confidence_of(f32::NAN), 0.0);
         assert_eq!(MENTION_RAW_MAX_BYTES, 16 * 1024);
+    }
+
+    /// 给了资料 ID 的三条计数只按资料索引查，用时不随全项目的提及数涨。
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_document_counts_seek_the_document_index() {
+        use crate::modules::ingest::test_support::TestProject;
+        let p = TestProject::new();
+        for (sql, table, index) in [
+            (TYPE_COUNTS_OF_DOCUMENT, "ext_mention", "ext_mention_doc"),
+            (FLAG_COUNTS_OF_DOCUMENT, "ext_mention", "ext_mention_doc"),
+            (TAG_COUNTS_OF_DOCUMENT, "ext_doc_tag", "ext_doc_tag_doc"),
+        ] {
+            let plan = p
+                .session
+                .db
+                .read(|view| {
+                    view.query_all(
+                        &format!("EXPLAIN QUERY PLAN {sql}"),
+                        &["doc_12345678901234567890123456789012".into()],
+                        |row| row.get_text(3),
+                    )
+                })
+                .unwrap();
+            let access: Vec<&String> = plan
+                .iter()
+                .filter(|line| line.starts_with("SCAN") || line.starts_with("SEARCH"))
+                .collect();
+            assert_eq!(access.len(), 1, "{plan:?}");
+            assert_eq!(
+                access[0],
+                &format!("SEARCH {table} USING INDEX {index} (document_id=?)"),
+                "{plan:?}"
+            );
+        }
+    }
+
+    /// 三条计数分资料与全项目两种口径：墓碑都不算，三种标记分开数，不存在的资料为零。
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_document_counts_match_project_scope_rules() {
+        use crate::modules::ingest::test_support::{TestProject, write_tx};
+        use clairmap_contracts::ontology::EntityType;
+        let p = TestProject::new();
+        let (a, b, gone) = (
+            "doc_11111111111111111111111111111111",
+            "doc_22222222222222222222222222222222",
+            "doc_33333333333333333333333333333333",
+        );
+        let mention = |n: u32, entity_type, example, partial, unbound| CandidateMention {
+            description: None,
+            id: format!("men_{n:032}"),
+            block_id: "blk_00000000000000000000000000000001".into(),
+            span: clairmap_contracts::common::Span {
+                start: n * 4,
+                end: n * 4 + 3,
+            },
+            parts: Vec::new(),
+            entity_type,
+            raw: "abc".into(),
+            normalized: Some("abc".into()),
+            canon_v: Some(1),
+            rule: "fixture/test".into(),
+            pack_version: "1".into(),
+            confidence: 0.9,
+            attributes: Vec::new(),
+            example,
+            partial,
+            unbound,
+            parent: None,
+        };
+        let tag = |n: u32, tag: &str| DocTagHit {
+            id: format!("dtg_{n:032}"),
+            tag: tag.into(),
+            rule: "fixture/test".into(),
+            pack_version: "1".into(),
+        };
+        write_tx(&p.session, |tx| {
+            write_mentions(
+                tx,
+                a,
+                &[
+                    mention(1, EntityType::Host, true, false, false),
+                    mention(2, EntityType::Ip, false, true, false),
+                    mention(3, EntityType::Ip, false, false, true),
+                ],
+            )?;
+            write_mentions(tx, b, &[mention(4, EntityType::Ip, true, false, false)])?;
+            write_mentions(tx, gone, &[mention(5, EntityType::Ip, true, true, true)])?;
+            write_doc_tags(tx, a, &[tag(1, "x/one"), tag(2, "x/two")])?;
+            write_doc_tags(tx, b, &[tag(3, "x/one")])?;
+            write_doc_tags(tx, gone, &[tag(4, "x/gone")])?;
+            retire_mentions(tx, gone, None, None)?;
+            retire_tags(tx, gone, None)?;
+            Ok::<_, SqlError>(())
+        });
+        let pair = |text: &str, count: u64| (text.to_owned(), count);
+        p.session
+            .db
+            .read(|view| {
+                assert_eq!(
+                    count_mentions_by_type(view, Some(a))?,
+                    [pair("host", 1), pair("ip", 2)]
+                );
+                assert_eq!(
+                    count_mentions_by_type(view, None)?,
+                    [pair("host", 1), pair("ip", 3)]
+                );
+                assert_eq!(flag_counts(view, Some(a))?, (1, 1, 1));
+                assert_eq!(flag_counts(view, None)?, (2, 1, 1));
+                assert_eq!(
+                    tag_counts(view, Some(a))?,
+                    [pair("x/one", 1), pair("x/two", 1)]
+                );
+                assert_eq!(
+                    tag_counts(view, None)?,
+                    [pair("x/one", 2), pair("x/two", 1)]
+                );
+                for empty in [gone, "doc_44444444444444444444444444444444", "doc_bad"] {
+                    assert!(count_mentions_by_type(view, Some(empty))?.is_empty());
+                    assert_eq!(flag_counts(view, Some(empty))?, (0, 0, 0));
+                    assert!(tag_counts(view, Some(empty))?.is_empty());
+                }
+                Ok::<_, SqlError>(())
+            })
+            .unwrap();
+    }
+
+    /// 全项目按类型数提及（`extract status` 用）只读值索引，不逐条回表。
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_project_type_counts_read_only_the_value_index() {
+        use crate::modules::ingest::test_support::TestProject;
+        let p = TestProject::new();
+        let plan = p
+            .session
+            .db
+            .read(|view| {
+                view.query_all(&format!("EXPLAIN QUERY PLAN {TYPE_COUNTS}"), &[], |row| {
+                    row.get_text(3)
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            plan,
+            ["SCAN ext_mention USING COVERING INDEX ext_mention_value"]
+        );
     }
 }

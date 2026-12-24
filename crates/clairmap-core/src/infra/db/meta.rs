@@ -20,21 +20,24 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
-/// 读以 `prefix` 开头的全部键，按键排序。`prefix` 须以冒号结尾，范围查询才能走主键。
-pub(crate) fn meta_prefix(
+/// 按键的顺序看前缀下的每个键，列出 `pick` 对值给出结果的那些。值逐个看过就放掉，不一起留在内存里。
+/// 前缀以 `:` 结尾。
+pub(crate) fn meta_scan<T>(
     view: &Query<'_>,
     prefix: &str,
-) -> Result<Vec<(String, String)>, SqlError> {
-    let Some(head) = prefix.strip_suffix(':') else {
-        return Err(SqlError::invalid_input("元信息键的前缀须以冒号结尾"));
-    };
-    // 分号是冒号的下一个字符。
-    let end = format!("{head};");
-    view.query_all(
-        "SELECT key, value FROM sys_meta WHERE key >= ?1 AND key < ?2 ORDER BY key",
+    pick: impl Fn(&str) -> Result<Option<T>, SqlError>,
+) -> Result<Vec<(String, T)>, SqlError> {
+    // `;` 是 `:` 的下一个字符，这样范围两头都走主键。
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    let rows = view.query_all(
+        "SELECT key, value FROM sys_meta WHERE key > ?1 AND key < ?2 ORDER BY key",
         &[Param::from(prefix), Param::from(end.as_str())],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
-    )
+        |row| match pick(&row.get_text(1)?)? {
+            Some(found) => Ok(Some((row.get_text(0)?, found))),
+            None => Ok(None),
+        },
+    )?;
+    Ok(rows.into_iter().flatten().collect())
 }
 
 /// 写一个键：已有且值相同则什么也不写（返回 `false`）；否则写入并返回 `true`。

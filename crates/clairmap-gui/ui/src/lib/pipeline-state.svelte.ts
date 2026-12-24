@@ -183,7 +183,7 @@ export function startRunner(): () => void {
   const loop = (): Promise<void> =>
     runLoop({
       stopped: () => stopped,
-      ready: () => pipelineSource() !== null && app.currentId !== null && !allPaused() && !foregroundBusy(),
+      ready: () => pipelineSource() !== null && app.currentId !== null && !app.opening && !allPaused() && !foregroundBusy(),
       refresh: async () => {
         await refreshPipeline();
       },

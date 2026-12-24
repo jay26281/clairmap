@@ -101,6 +101,8 @@ export interface SplitTable {
   cells: number;
   columns?: number;
   rows?: number;
+  /** 还没抽取完，到时可能要再少一些；算准了的不带。 */
+  estimated?: boolean;
 }
 
 /** 拆表的一句话；没有办法的为空。 */
@@ -108,19 +110,22 @@ export function splitText(split: SplitTable | null | undefined): string {
   if (!split) {
     return "";
   }
-  return split.columns !== undefined && split.rows !== undefined
+  const text = split.columns !== undefined && split.rows !== undefined
     ? t("split.rows", { columns: split.columns.toLocaleString(), rows: split.rows.toLocaleString() })
     : t("split.cells", { cells: split.cells.toLocaleString() });
+  return split.estimated ? `${text}${t("split.estimated")}` : text;
 }
 
 export interface UnpublishedHint {
   total: number;
-  /** 其中用户指定按表格读的，改回文本就能恢复。 */
+  /** 其中用户指定按表格读、图谱放不下的，改回文本就能恢复。 */
   tables: number;
+  /** 其中正在重新处理的；没有时不带。 */
+  reprocessing?: number;
   /** 风险也跟着停住的别的资料数。 */
   waiting_risk: number;
   /** 文件名是资料里的文字，只经 SafeText 显示。 */
-  documents: { document_id: string; file_name?: string; reason: string; command?: string; split?: SplitTable }[];
+  documents: { document_id: string; file_name?: string; reason: string; reprocessing?: boolean; command?: string }[];
 }
 
 /** 上面这种资料的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
@@ -129,10 +134,14 @@ export function unpublishedText(hint: UnpublishedHint | undefined): string {
     return "";
   }
   const count = (value: number): string => value.toLocaleString();
-  const rest = hint.total - hint.tables;
+  const reprocessing = hint.reprocessing ?? 0;
+  const rest = hint.total - hint.tables - reprocessing;
   const parts: string[] = [];
   if (hint.tables > 0) {
     parts.push(t("unpublished.tables", { count: count(hint.tables) }));
+  }
+  if (reprocessing > 0) {
+    parts.push(t("unpublished.reprocessing", { count: count(reprocessing) }));
   }
   if (rest > 0) {
     parts.push(t("unpublished.rest", { count: count(rest) }));
@@ -279,7 +288,7 @@ export function overall(status: PipelineStatus): Overall {
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
   const riskRules = status.segments.some((segment) => isRisk(segment) && segment.waiting?.some((wait) => wait.condition === "rules_changed"));
   const working = busy || upkeep.length > 0 || status.segments.some((segment) => isRisk(segment) && (segment.state === "queued" || segment.state === "running"));
-  if (status.unpublished && !status.caught_up && !working) {
+  if (status.unpublished && !working) {
     return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
   return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep };
@@ -501,6 +510,10 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     if (!deps.hasWork()) {
       backoff = 0;
       await deps.sleep(IDLE_MS);
+      continue;
+    }
+    // 取状态的时候可能换到了要升级的项目，或开始了前台写命令：再核一次，回到开头等。
+    if (deps.stopped() || !deps.ready()) {
       continue;
     }
     const outcome = await deps.run();

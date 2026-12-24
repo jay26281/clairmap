@@ -831,7 +831,7 @@
         {#if runRetry}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
-    <UnpublishedBox />
+    <UnpublishedBox hint={coverage.unpublished} />
     <ReextractBox />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>

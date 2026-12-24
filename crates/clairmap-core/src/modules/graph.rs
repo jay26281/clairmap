@@ -24,12 +24,15 @@ pub(crate) use tests::{
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
-pub(crate) use limit::{may_exceed, over_limit, split_table, unpublished};
+#[cfg(test)]
+pub(crate) use limit::set_failure_for_tests;
+pub(crate) use limit::{OVER_LIMIT, Unpublished, may_exceed, over_limit, unpublished};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, refresh_rule_proof, refresh_rule_proof_step,
     retry_pipeline_document, risk_input, risk_republishing_documents,
-    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, waiting_publications,
+    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, settled_among,
+    waiting_publications,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{

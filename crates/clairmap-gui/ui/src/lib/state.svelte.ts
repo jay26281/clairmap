@@ -197,6 +197,16 @@ function store(key: string, value: boolean): void {
   }
 }
 
+/** 打开项目的进度（见 `openProject`）。 */
+export interface ProjectOpening {
+  projectId: string;
+  /** `waiting`：别的程序正占着项目库，过一会儿自动再试。 */
+  phase: "checking" | "upgrading" | "waiting" | "failed";
+  /** 没打开的原因：项目库比程序新、项目已被删除、其余。 */
+  reason?: "newer" | "gone" | "error";
+  error: { code: string; message: string; hint?: string } | null;
+}
+
 export const app = $state({
   /** 显示规则、命令清单与项目列表都取到之后为真；之前不渲染任何来自资料的文本。 */
   ready: false,
@@ -207,6 +217,8 @@ export const app = $state({
   currentId: null as string | null,
   /** 当前项目的统计（概览、左栏的待处理数）；没有取到时为 null。 */
   stats: null as ProjectStats | null,
+  /** 当前项目还没放出页面：在核项目库的版本、在升级，或升级失败。为 null 时各页照常显示。 */
+  opening: null as ProjectOpening | null,
   notices: [] as Notice[],
   overlay: null as Overlay,
   /** 遮挡模式的生效值；还没取到时为 null。 */
@@ -378,6 +390,9 @@ export function lastDocsRoute(): Route {
 }
 
 export function openOverlay(overlay: Overlay): void {
+  if (!overlayAllowed(overlay)) {
+    return;
+  }
   app.overlay = overlay;
 }
 
@@ -794,6 +809,8 @@ export async function refreshProjects(): Promise<Outcome<ProjectList>> {
     const coreCurrent = outcome.data.current_id ?? null;
     if (app.currentId === null) {
       app.currentId = coreCurrent;
+      // 同一步就标上“还没放出来”：后台推进一见到当前项目就会动手，不能抢在升级前面。
+      opening = openProject(coreCurrent);
     } else if (!app.projects.some((project) => project.id === app.currentId)) {
       enterProject(coreCurrent);
     }
@@ -817,18 +834,160 @@ function enterProject(id: string | null): void {
   docsMemory.offset = 0;
   docsMemory.scroll = 0;
   retireProjectNotices(id);
+  app.stats = null;
   app.currentId = id;
   app.historyTick += 1;
+  opening = openProject(id);
+}
+
+/** 最近一次打开项目；又换了项目时，前一次的结果作废。 */
+let opening: Promise<void> = Promise.resolve();
+let openSeq = 0;
+/** 核版本用的资料编号：不对应任何资料。 */
+const NO_DOCUMENT = `doc_${"0".repeat(32)}`;
+/** 项目库被别的程序占着时：先隔 2 秒试几次，之后每半分钟一次，直到打开或换走。 */
+const BUSY_RETRY_MS = 2000;
+const BUSY_LATER_MS = 30_000;
+const QUICK_TRIES = 6;
+/** 核心等写锁至多 5 秒（crates/clairmap-core/src/infra/db），留一点起步的时间。 */
+const LOCK_WAIT_MS = 7000;
+
+/** 正在跑的升级，按项目记：切走再切回时接着等同一次。同一个库升级两次，后一次等不到写锁，会误报失败。 */
+const upgrades = new Map<string, Promise<Outcome<ProjectStats>>>();
+
+/**
+ * 升级项目库：`project.stats` 打开项目库时升级。带上进度标记就不从引擎池借位子（crates/clairmap-gui/src/app.rs 的
+ * `run_command`）：普通读取只有一个位子，升级占住它，换到别的项目也什么都读不出来。
+ */
+function upgradeProject(id: string): Promise<Outcome<ProjectStats>> {
+  const running = upgrades.get(id);
+  if (running) {
+    return running;
+  }
+  const started = call<ProjectStats>("project.stats", { project: id }, newToken()).finally(() => upgrades.delete(id));
+  upgrades.set(id, started);
+  return started;
+}
+
+/**
+ * 换新版后头一次打开旧项目，先升级项目库再放出页面：发现、实体、检索这些只读命令不升级，版本旧就报冲突，各页也不会自己重取。
+ * 平时只多核一次版本（`finding.marks` 先核版本，再按主键查一行），排在高优先的一道，不等上一页没读完的，也不等统计；
+ * 报冲突的才用 `project.stats` 升级并等它做完。
+ */
+async function openProject(id: string | null): Promise<void> {
+  openSeq += 1;
+  const mine = openSeq;
+  if (id === null || !availableAll(["finding.marks", "project.stats"])) {
+    app.opening = null;
+    return;
+  }
+  // 这个项目正在升级（切走又切回）：不必再核。
+  let phase: "checking" | "upgrading" = "upgrading";
+  if (!upgrades.has(id)) {
+    app.opening = { projectId: id, phase: "checking", error: null };
+    const checked = await callUrgent("finding.marks", { project: id, doc: [NO_DOCUMENT] });
+    if (mine !== openSeq) {
+      return;
+    }
+    if (checked.ok || checked.error?.code !== "CONFLICT") {
+      app.opening = null;
+      return;
+    }
+    // 能升级的才带“怎么升级”的建议；没有建议的是库比程序新或正忙，不先写“正在升级”。
+    phase = checked.error.hint === undefined ? "checking" : "upgrading";
+  }
+  app.opening = { projectId: id, phase, error: null };
+  closeBlockedOverlay();
+  // 启动时直接打开旧项目：界面先出来，升级期间也能换到别的项目。
+  app.ready = true;
+  for (let tries = 1; ; tries += 1) {
+    // 等不到写锁的几秒就报忙；过了还没回来，就是轮到自己在升级了。
+    const turn = setTimeout(() => {
+      if (mine === openSeq) {
+        app.opening = { projectId: id, phase: "upgrading", error: null };
+      }
+    }, LOCK_WAIT_MS);
+    const upgraded = await upgradeProject(id);
+    clearTimeout(turn);
+    if (mine !== openSeq) {
+      return;
+    }
+    if (upgraded.ok) {
+      app.stats = upgraded.data ?? null;
+      app.opening = null;
+      return;
+    }
+    const error = upgraded.error ?? { code: "INTERNAL", message: t("error.ipc") };
+    // 冲突有两种：被别的程序占着，或项目正在别处删除。看项目清单分清，不按说明文字猜。
+    const gone = error.code === "NOT_FOUND" || (error.code === "CONFLICT" && !(await stillListed(id)));
+    if (mine !== openSeq) {
+      return;
+    }
+    if (gone) {
+      app.opening = { projectId: id, phase: "failed", reason: "gone", error: null };
+      return;
+    }
+    if (error.code !== "CONFLICT") {
+      // 核版本时校验和对得上，打开却报完整性：库里有这个程序不认识的版本，不是损坏，不附“运行 doctor”的建议。
+      const newer = error.code === "INTEGRITY";
+      app.opening = { projectId: id, phase: "failed", reason: newer ? "newer" : "error", error: newer ? { code: error.code, message: error.message } : error };
+      return;
+    }
+    app.opening = { projectId: id, phase: "waiting", error: null };
+    await new Promise((resolve) => setTimeout(resolve, tries < QUICK_TRIES ? BUSY_RETRY_MS : BUSY_LATER_MS));
+    if (mine !== openSeq) {
+      return;
+    }
+  }
+}
+
+/** 项目还在清单里、没有在删除。清单读不到时当作还在。 */
+async function stillListed(id: string): Promise<boolean> {
+  const listed = (await callUrgent<ProjectList>("project.list", {})).data;
+  return !listed || listed.projects.some((project) => project.id === id && project.status !== "deleting");
+}
+
+/** 项目库没升级好之前打不开的浮层：都要读写当前项目，这时只会报忙或版本不匹配。 */
+const PROJECT_OVERLAYS: readonly Overlay[] = ["import", "note", "palette", "classify"];
+
+/** 这个浮层现在能不能开；不能时说明原因。核版本只要一小会儿，不拦。 */
+function overlayAllowed(overlay: Overlay): boolean {
+  if (app.opening === null || app.opening.phase === "checking" || !PROJECT_OVERLAYS.includes(overlay)) {
+    return true;
+  }
+  pushNotice(t("opening.blocked"), { key: "opening.blocked", sticky: false });
+  return false;
+}
+
+function closeBlockedOverlay(): void {
+  if (PROJECT_OVERLAYS.includes(app.overlay)) {
+    app.overlay = null;
+  }
+}
+
+/** 升级失败后重试。 */
+export function retryOpening(): Promise<void> {
+  opening = openProject(app.currentId);
+  return opening;
 }
 
 /** 重新取当前项目的统计（概览与左栏的待处理数）。命令不可用或取不到时为 null。 */
 export async function refreshStats(): Promise<void> {
-  if (!available("project.stats") || !app.currentId) {
+  let seen: Promise<void>;
+  do {
+    seen = opening;
+    await seen;
+  } while (seen !== opening);
+  const id = app.currentId;
+  if (!available("project.stats") || !id || app.opening) {
     app.stats = null;
     return;
   }
   const outcome = await call<ProjectStats>("project.stats", withProject({}));
-  app.stats = outcome.data ?? null;
+  // 等的时候换了项目：旧项目的数字不盖过去。
+  if (app.currentId === id) {
+    app.stats = outcome.data ?? null;
+  }
 }
 
 /** 待处理的总数（左栏的角标）。 */
@@ -864,7 +1023,7 @@ export async function setMask(enabled: boolean): Promise<Outcome<ConfigChange>> 
   return outcome;
 }
 
-/** 启动：先取显示规则与命令清单，再取项目、遮挡模式与统计。 */
+/** 启动：先取显示规则与命令清单，再取遮挡模式、项目（旧项目先升级）与统计。 */
 export async function start(): Promise<void> {
   try {
     rules = await displayRules();
@@ -877,12 +1036,14 @@ export async function start(): Promise<void> {
     app.fatal = t("error.start");
     return;
   }
+  // 升级可能要等很久，设置页这期间能打开：遮挡设置先取，它不看项目。
+  await refreshMask();
   const projects = await refreshProjects();
   if (!projects.ok) {
     app.fatal = projects.error?.message ?? t("error.start");
     return;
   }
-  await refreshMask();
+  // 统计先等项目打开完。
   await refreshStats();
   app.ready = true;
 }
@@ -1166,6 +1327,9 @@ export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> 
 
 /** 把路径加入待导入列表（去重，保持先后），并打开导入面板（D131：先出面板，点“开始导入”才导入）。 */
 export function stage(paths: string[]): void {
+  if (paths.length > 0 && !overlayAllowed("import")) {
+    return;
+  }
   for (const path of paths) {
     if (!app.staged.includes(path)) {
       app.staged.push(path);
@@ -1178,6 +1342,9 @@ export function stage(paths: string[]): void {
 
 /** 打开“记一条”，可以预填内容（粘贴的文字）。 */
 export function openNote(prefill = ""): void {
+  if (!overlayAllowed("note")) {
+    return;
+  }
   app.notePrefill = prefill;
   app.overlay = "note";
 }

@@ -105,6 +105,18 @@
           "description": "被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。",
           "type": "boolean"
         },
+        "judgements_unjudged": {
+          "description": "只有旧版判断、重抽后按未判断处理的命中数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "judgements_unpublished": {
+          "description": "其中原先判真、因此暂不发布的放宽命中数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "mentions_new": {
           "description": "新增的提及数。",
           "format": "uint64",
@@ -899,7 +911,7 @@
           "type": "integer"
         },
         "columns": {
-          "description": "这份表有几列；还没读完时省略。",
+          "description": "这份表多数行有几列，只用来显示；还没读完时省略。",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -907,8 +919,12 @@
             "null"
           ]
         },
+        "estimated": {
+          "description": "只是估算：还没抽取完（只按单元格算），或没读完整、抽取被截断（没读到的部分可能更密），到时可能要再少一些；算准了的省略。",
+          "type": "boolean"
+        },
         "rows": {
-          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "description": "按内容最密的一段算，每份大约多少行以内（不含表头）；还没读完时省略。",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -969,7 +985,7 @@
       "description": "图谱放不下新结果的一份资料。",
       "properties": {
         "command": {
-          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "description": "改回来的完整命令；不是因为指定了读法放不下的没有。",
           "type": [
             "string",
             "null"
@@ -991,6 +1007,10 @@
           "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
           "type": "string"
         },
+        "reprocessing": {
+          "description": "正在重新处理，上面的原因是上一次的。",
+          "type": "boolean"
+        },
         "split": {
           "anyOf": [
             {
@@ -1000,7 +1020,7 @@
               "type": "null"
             }
           ],
-          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
+          "description": "不再给出：算行数要读内容，而状态会被反复查。拆法见 `doc show` 与导入回执的 `over_limit.split`。"
         }
       },
       "required": [
@@ -1020,8 +1040,14 @@
           },
           "type": "array"
         },
+        "reprocessing": {
+          "description": "其中正在重新处理的（解析或抽取任务还没做完），处理完才知道结果；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "tables": {
-          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "description": "其中用户指定按表格读、图谱放不下的，改回原来的读法就能恢复。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
