@@ -637,6 +637,339 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     assert_eq!(refreshed["total_relations"], 2);
 }
 
+const TOTALS_KEY: &str = "grf_overview_totals_v1";
+
+/// 一个口令连着 300 个账号的小项目，图谱已发布，总数还没算。
+fn totals_project() -> TestProject {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let lines: Vec<_> = (0..300)
+        .map(|n| format!("username=slice-{n:03} password=SyntheticOnly-Lane9c-Example"))
+        .collect();
+    let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+    let note = ok(
+        &engine,
+        "note.add",
+        json!({"text":"很多账号同一个虚构口令","no_parse":true}),
+    );
+    let doc = note["document_id"].as_str().unwrap();
+    stage_paragraphs(&p.session, doc, 1, false, &lines);
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(600), || {
+        ok(&engine, "extract.run", json!({}))
+    });
+    p
+}
+
+fn saved_totals(p: &TestProject) -> serde_json::Value {
+    let text = p
+        .session
+        .db
+        .read(|view| crate::infra::db::meta_get(view, TOTALS_KEY));
+    serde_json::from_str(&text.unwrap().unwrap()).unwrap()
+}
+
+/// 算一片：问到第 `limit + 1` 次“停不停”时叫停；`at` 在第几次问时插一件别的事。
+fn totals_slice(p: &TestProject, limit: u32, at: impl Fn(u32)) -> serde_json::Value {
+    let calls = std::cell::Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        at(calls.get());
+        calls.get() > limit
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    crate::modules::graph::with_test_save_every_stop(|| {
+        crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &stop).unwrap()
+    });
+    saved_totals(p)
+}
+
+fn totals_done(saved: &serde_json::Value) -> bool {
+    saved["nodes"].is_null() && saved["edges"].is_null()
+}
+
+fn finish_totals(p: &TestProject) -> serde_json::Value {
+    (0..1_000)
+        .map(|_| totals_slice(p, 60, |_| ()))
+        .find(totals_done)
+        .expect("每片都要有进展")
+}
+
+/// 算出来的总数与逐页列出来的条数一样，`graph summary` 给的也是它。
+fn totals_match_lists(p: &TestProject, saved: &serde_json::Value) {
+    let engine = p.env.engine();
+    for (name, field) in [("entity.list", "entities"), ("relation.list", "relations")] {
+        let (mut count, mut cursor) = (0, serde_json::Value::Null);
+        loop {
+            let page = ok(&engine, name, json!({"limit":1000,"cursor":cursor}));
+            count += page["items"].as_array().unwrap().len();
+            cursor = page["next_cursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        assert_eq!(saved[field], count, "{name}");
+        let shown = ok(&engine, "graph.summary", json!({}));
+        assert_eq!(shown[format!("total_{field}")], count, "{name}");
+    }
+}
+
+/// 只改总数的进度记录，不算图谱数据变动。
+fn put_totals(p: &TestProject, saved: &serde_json::Value) {
+    use crate::infra::db::{AuditDetail, OpSpec, meta_set};
+    let spec = OpSpec::new(
+        clairmap_contracts::audit::AuditAction::GraphProject,
+        p.session.via,
+    )
+    .detail(AuditDetail::new().label("op", "overview_summary"));
+    p.session
+        .db
+        .write(spec, |tx| meta_set(tx, TOTALS_KEY, &saved.to_string()))
+        .unwrap();
+}
+
+fn forget_checked_documents(p: &TestProject) {
+    crate::modules::graph::forget_counting(p.session.db.path());
+}
+
+/// 总数分很多片算、资料状态沿用前面各片核过的结果时，与一次算完、与逐页列出来的数一样。
+#[test]
+fn grf_005_totals_in_many_slices_match_a_single_pass() {
+    let p = totals_project();
+    let mut slices = 0;
+    let many = loop {
+        let saved = totals_slice(&p, 60, |_| ());
+        slices += 1;
+        assert!(slices < 1_000, "每片都要有进展");
+        if totals_done(&saved) {
+            break saved;
+        }
+    };
+    assert!(slices > 3, "{slices} 片");
+    totals_match_lists(&p, &many);
+    let mut fresh = many.clone();
+    fresh["nodes"] = json!("");
+    fresh["edges"] = json!("");
+    fresh["entities"] = json!(0);
+    fresh["relations"] = json!(0);
+    put_totals(&p, &fresh);
+    assert_eq!(totals_slice(&p, u32::MAX, |_| ()), many);
+}
+
+/// 算到一半撤一份、导入一份、改一次合并：发布的都是新的数，不混旧的。
+#[test]
+fn grf_005_totals_changed_halfway_are_counted_again() {
+    let p = totals_project();
+    let engine = p.env.engine();
+    let text = "节点 198.51.100.77 端口 443/tcp";
+    let extra = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    stage_paragraphs(
+        &p.session,
+        extra["document_id"].as_str().unwrap(),
+        1,
+        false,
+        &[text],
+    );
+    ok(&engine, "extract.run", json!({}));
+    let half = || {
+        let saved = (0..1_000)
+            .map(|_| totals_slice(&p, 60, |_| ()))
+            .find(|saved| saved["nodes"].is_null())
+            .unwrap();
+        assert!(!totals_done(&saved));
+        saved
+    };
+    half();
+    ok(
+        &engine,
+        "note.delete",
+        json!({"note":extra["note_id"],"yes":true}),
+    );
+    ok(&engine, "extract.run", json!({}));
+    let removed = finish_totals(&p);
+    totals_match_lists(&p, &removed);
+
+    document(&p, &engine, "节点 198.51.100.78 端口 8443/tcp");
+    ok(&engine, "extract.run", json!({}));
+    half();
+    document(&p, &engine, "节点 198.51.100.79 端口 9443/tcp");
+    ok(&engine, "extract.run", json!({}));
+    let added = finish_totals(&p);
+    totals_match_lists(&p, &added);
+    assert!(added["entities"].as_u64() > removed["entities"].as_u64());
+
+    let ids = |ty: &str| {
+        let list = ok(&engine, "entity.list", json!({"type":[ty],"limit":2}));
+        let items = list["items"].as_array().unwrap().clone();
+        items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    ok(&engine, "entity.confirm", json!({"id":ids("ip")[0]}));
+    half();
+    let pair = ids("ip");
+    ok(&engine, "entity.merge", json!({"a":pair[0],"b":pair[1]}));
+    let merged = finish_totals(&p);
+    totals_match_lists(&p, &merged);
+    assert_eq!(
+        merged["entities"].as_u64().unwrap() + 1,
+        added["entities"].as_u64().unwrap()
+    );
+}
+
+/// 换了进程：资料状态重核，对得上就接着算，对不上就从头算；核完到发布之间别人提交过就不发布。
+#[test]
+fn grf_005_totals_recheck_documents_before_publishing() {
+    let p = totals_project();
+    let engine = p.env.engine();
+    let mut saved = totals_slice(&p, 60, |_| ());
+    let mut slices = 0;
+    while !totals_done(&saved) {
+        forget_checked_documents(&p);
+        let next = totals_slice(&p, 60, |_| ());
+        assert!(next["entities"].as_u64() >= saved["entities"].as_u64());
+        saved = next;
+        slices += 1;
+        assert!(slices < 1_000, "换了进程也要接着往前");
+    }
+    assert!(slices > 3);
+    totals_match_lists(&p, &saved);
+    let whole = saved.clone();
+
+    // 进度里的资料状态对不上：旧的一半不算数。
+    let mut stale = whole.clone();
+    stale["documents"] = json!("00");
+    stale["nodes"] = json!("");
+    stale["entities"] = json!(7);
+    put_totals(&p, &stale);
+    forget_checked_documents(&p);
+    assert_eq!(finish_totals(&p), whole);
+
+    // 沿用的状态到最后重核时对不上，同样从头算。
+    stale["documents"] = whole["documents"].clone();
+    stale["entities"] = json!(0);
+    stale["edges"] = json!("");
+    stale["relations"] = json!(0);
+    put_totals(&p, &stale);
+    assert!(!totals_done(&totals_slice(&p, 60, |_| ())));
+    crate::modules::graph::set_counting_digest(p.session.db.path(), "00");
+    assert_eq!(totals_slice(&p, u32::MAX, |_| ()), whole);
+
+    // 最后重核时又有人提交：即使与图谱无关，这一片也不发布，下一片再核。
+    stale["nodes"] = json!("");
+    put_totals(&p, &stale);
+    forget_checked_documents(&p);
+    let blocked = totals_slice(&p, u32::MAX, |call| {
+        if call == 2 {
+            ok(&engine, "search.index-run", json!({}));
+        }
+    });
+    assert!(!totals_done(&blocked));
+    assert_eq!(finish_totals(&p), whole);
+}
+
+/// 数了很多片也只在被叫停、隔够时间和发布时写库，不是每片记一条审计；没重核完不当成已发布。
+#[test]
+fn grf_005_totals_do_not_audit_every_slice() {
+    let p = totals_project();
+    let events = || {
+        let page = ok(
+            &p.env.engine(),
+            "log.query",
+            json!({"action":["graph_project"],"limit":1000}),
+        );
+        let events = page["events"].as_array().unwrap().clone();
+        events
+            .iter()
+            .filter(|event| event["detail"]["op"] == "overview_summary")
+            .count()
+    };
+    let published = || {
+        let text = p
+            .session
+            .db
+            .read(|view| crate::infra::db::meta_get(view, TOTALS_KEY));
+        text.unwrap()
+            .is_some_and(|text| totals_done(&serde_json::from_str(&text).unwrap()))
+    };
+    let before = events();
+    let mut slices = 0;
+    while !published() {
+        // 时限很短，但没有人叫停。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &|| false)
+            .unwrap();
+        slices += 1;
+        assert!(slices < 5_000);
+    }
+    assert!(slices > 1, "{slices} 片");
+    assert_eq!(events(), before + 1, "{slices} 片只记发布那一条");
+    totals_match_lists(&p, &saved_totals(&p));
+}
+
+/// 每次只跑几秒、跑完就退出的进程，也一次比一次往前。
+#[test]
+fn grf_005_totals_advance_across_short_runs() {
+    let p = totals_project();
+    let mut runs = 0;
+    loop {
+        // 头一片没人叫停，第二片一问就停，随后进程退出。
+        let slice = |stop: bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let calls = std::cell::Cell::new(0);
+            crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &|| {
+                calls.set(calls.get() + 1);
+                stop && calls.get() > 1
+            })
+            .unwrap();
+        };
+        slice(false);
+        slice(true);
+        forget_checked_documents(&p);
+        runs += 1;
+        if totals_done(&saved_totals(&p)) {
+            break;
+        }
+        assert!(runs < 100, "短跑也要数得完");
+    }
+    totals_match_lists(&p, &saved_totals(&p));
+}
+
+/// 大项目刚有变动时先等一等再数；数过一部分的接着数；小项目随时数。等着的时候不算追平。
+#[test]
+fn grf_005_large_totals_wait_until_changes_settle() {
+    use crate::modules::graph::{SummaryTiming, summary_timing};
+
+    let p = totals_project();
+    let engine = p.env.engine();
+    let timing = || p.session.db.read(summary_timing).unwrap();
+    assert!(matches!(timing(), SummaryTiming::Now));
+    let whole = finish_totals(&p);
+    let mut large = whole.clone();
+    large["entities"] = json!(5_000);
+    put_totals(&p, &large);
+    document(&p, &engine, "节点 198.51.100.90 端口 443/tcp");
+    ok(&engine, "extract.run", json!({}));
+    assert!(matches!(timing(), SummaryTiming::Settling));
+    let status = ok(&engine, "pipeline.status", json!({}));
+    assert_eq!(status["caught_up"], false);
+    let shown = ok(&engine, "graph.summary", json!({}));
+    assert!(shown["total_entities"].is_null());
+
+    // 等够了就开始，数到一半也不再等。
+    let started = std::time::Instant::now();
+    while matches!(timing(), SummaryTiming::Settling) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(matches!(timing(), SummaryTiming::Long));
+    totals_slice(&p, 60, |_| ());
+    assert!(matches!(timing(), SummaryTiming::Long));
+    let done = finish_totals(&p);
+    totals_match_lists(&p, &done);
+    assert_eq!(done["size"], 0);
+}
+
 #[test]
 fn grf_005_neighbors_batches_roots_with_shared_neighbors_and_parallel_evidence() {
     let f = fixture();
