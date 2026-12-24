@@ -721,7 +721,7 @@ pub(super) fn documents_by_other_rules(
     }
     // 资料算过而发现还是旧的，也要重算。项目级的发现看上面那一列。
     if query::stale(view, fingerprint)? != 0 {
-        documents.extend(query::stale_indexed_documents(view, fingerprint)?);
+        documents.extend(query::stale_current_documents(view, fingerprint)?);
     }
     Ok(documents)
 }
@@ -1360,7 +1360,8 @@ pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlErro
     for sql in [
         DOCUMENTS_BY_OTHER_RULES,
         PII_BY_THESE_RULES,
-        query::STALE_INDEXED_DOCUMENTS,
+        query::STALE,
+        query::STALE_CURRENT_DOCUMENTS,
         PROFILE_INDEXED,
     ] {
         plans.extend(view.query_all(

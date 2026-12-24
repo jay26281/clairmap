@@ -220,12 +220,11 @@ pub(in crate::modules::rsk) fn counts(
     )
 }
 
+pub(super) const STALE: &str = "SELECT (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<?1)
+         + (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint>?1)";
+
 pub(in crate::modules::rsk) fn stale(view: &Query<'_>, fp: &str) -> Result<u64, SqlError> {
-    Ok(view.query_i64(
-        "SELECT (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<?1)
-         + (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint>?1)",
-        &[fp.into()],
-    )? as u64)
+    Ok(view.query_i64(STALE, &[fp.into()])? as u64)
 }
 
 pub(in crate::modules::rsk) fn stale_documents(
@@ -238,19 +237,23 @@ pub(in crate::modules::rsk) fn stale_documents(
         &[fp.into()], |r| r.get_text(0))
 }
 
-/// 要指定索引：按主键查会把整行读出来比对，每份都翻过资料的长字段。
-pub(super) const STALE_INDEXED_DOCUMENTS: &str =
-    "SELECT DISTINCT p.document_id FROM rsk_finding f
-       JOIN rsk_finding_evidence e ON e.finding_id=f.id AND e.deleted=0
-       JOIN rsk_doc_profile p INDEXED BY rsk_doc_profile_indexed ON p.document_id=e.document_id AND p.indexed=1
-     WHERE f.id=f.canonical_id AND f.active=1 AND f.fingerprint<>?1 AND f.anchor_kind<>'project'
-     UNION SELECT p.document_id FROM rsk_finding f
-       JOIN rsk_doc_profile p INDEXED BY rsk_doc_profile_indexed ON p.document_id=f.anchor_key AND p.indexed=1
-     WHERE f.id=f.canonical_id AND f.active=1 AND f.fingerprint<>?1 AND f.anchor_kind='document'";
+/// 从按这一版算过的资料找起，全程只读索引：旧发现可以有上万条，逐条或逐份取整行都会翻过长字段。
+/// `+` 不让优化器拿发现编号去查证据，那样要试遍资料与发现的每一对。
+pub(super) const STALE_CURRENT_DOCUMENTS: &str = "WITH stale(id) AS MATERIALIZED (
+       SELECT id FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<?1 AND anchor_kind<>'project'
+       UNION ALL SELECT id FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint>?1 AND anchor_kind<>'project')
+     SELECT DISTINCT p.document_id FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
+       CROSS JOIN rsk_finding_evidence e INDEXED BY rsk_finding_evidence_document
+         ON e.document_id=p.document_id AND e.deleted=0
+      WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND +e.finding_id IN (SELECT id FROM stale)
+     UNION SELECT p.document_id FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
+       CROSS JOIN rsk_finding f INDEXED BY rsk_finding_anchor
+         ON f.anchor_kind='document' AND f.anchor_key=p.document_id
+      WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND +f.id IN (SELECT id FROM stale)";
 
-/// 旧规则的发现涉及的已分析资料，不含项目级的发现。
-pub(super) fn stale_indexed_documents(view: &Query<'_>, fp: &str) -> Result<Vec<String>, SqlError> {
-    view.query_all(STALE_INDEXED_DOCUMENTS, &[fp.into()], |r| r.get_text(0))
+/// 资料按这一版规则算过，它的发现却还是旧规则的，不含项目级的发现。
+pub(super) fn stale_current_documents(view: &Query<'_>, fp: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(STALE_CURRENT_DOCUMENTS, &[fp.into()], |r| r.get_text(0))
 }
 
 pub(in crate::modules::rsk) fn affected(
