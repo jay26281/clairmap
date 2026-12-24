@@ -83,15 +83,17 @@ fn cells_only() -> SplitTable {
 /// 与是不是用户指定的读法无关，哪种表格都能问。
 ///
 /// 行数按最密的一段算：从哪一行起取连续这么多行、加上表头都放得下。按整份平均算，内容集中在一处的表拆出来仍会超过。
-pub(crate) fn split_table(
-    view: &Query<'_>,
-    document: &str,
-) -> Result<Option<SplitTable>, SqlError> {
+fn split_table(view: &Query<'_>, document: &str) -> Result<Option<SplitTable>, SqlError> {
     let Some(head) = parse::current_ir(view, document)? else {
         return Ok(None);
     };
-    let (extracted, mentions) = extracted_mentions(view, document, &head)?;
-    if !too_large(&head, mentions) {
+    let extracted = extract::graph_input(view, document, head.generation)?.latest_done;
+    let mentions = if extracted {
+        extract::mention_count(view, document)?
+    } else {
+        0
+    };
+    if head.blocks <= extract::MAX_BLOCKS && mentions <= extract::MAX_MENTIONS.into() {
         return Ok(None);
     }
     let Some(shape) = parse::table_shape(view, document, head.generation)? else {
@@ -126,25 +128,6 @@ pub(crate) fn split_table(
             estimated: !extracted,
         }),
     })
-}
-
-/// 这一代抽取完了没有，认出几条提及；没抽取完的记 0 条。
-fn extracted_mentions(
-    view: &Query<'_>,
-    document: &str,
-    head: &parse::IrHead,
-) -> Result<(bool, u64), SqlError> {
-    let extracted = extract::graph_input(view, document, head.generation)?.latest_done;
-    let mentions = if extracted {
-        extract::mention_count(view, document)?
-    } else {
-        0
-    };
-    Ok((extracted, mentions))
-}
-
-fn too_large(head: &parse::IrHead, mentions: u64) -> bool {
-    head.blocks > extract::MAX_BLOCKS || mentions > extract::MAX_MENTIONS.into()
 }
 
 /// 任取连续多少行，里面的格子（或提及）都不超过 `fits` 个；怎么取都超不过时为 `None`，一行就超过时为 0。
@@ -214,6 +197,7 @@ pub(crate) struct Unpublished {
 
 impl Unpublished {
     /// 是不是因为太大。大到读不完整、抽取被截断的，登记的是那两种原因，拆开或改回来一样能好。
+    /// 流水线状态会反复问：只看已登记的块数与提及数，不逐条读。
     pub(crate) fn oversized(&self, view: &Query<'_>) -> Result<bool, SqlError> {
         if self.reason == OVER_LIMIT {
             return Ok(true);
@@ -227,8 +211,9 @@ impl Unpublished {
         let Some(head) = parse::current_ir(view, &self.document)? else {
             return Ok(false);
         };
-        let (_, mentions) = extracted_mentions(view, &self.document, &head)?;
-        Ok(too_large(&head, mentions))
+        Ok(head.blocks > extract::MAX_BLOCKS
+            || extract::recorded_mentions(view, &self.document, head.generation)?
+                > extract::MAX_MENTIONS.into())
     }
 }
 
@@ -490,6 +475,27 @@ mod tests {
                     })
                     .expect("读");
             }
+        }
+    }
+
+    // REQ: ING-001（D201：格数没超、抽取被提及上限截断的，按登记的提及数认）
+    #[test]
+    fn ing_001_a_table_truncated_by_its_mentions_counts_as_oversized() {
+        let (project, doc) = staged_table(&vec![vec![0]; 3]);
+        for (mentions, expected) in [
+            (extract::MAX_MENTIONS, false),
+            (extract::MAX_MENTIONS + 1, true),
+        ] {
+            write_tx(&project.session, |tx| {
+                extract::set_recorded_mentions_for_tests(tx, &doc, 1, mentions)?;
+                set_failure_for_tests(tx, &doc, "truncated_extraction", None)
+            });
+            let oversized = project
+                .session
+                .db
+                .read(|view| unpublished(view)?[0].oversized(view))
+                .expect("读");
+            assert_eq!(oversized, expected, "{mentions}");
         }
     }
 

@@ -85,7 +85,7 @@ export interface UnpublishedHint {
   /** 风险也跟着停住的别的资料数。 */
   waiting_risk: number;
   /** 文件名是资料里的文字，只经 SafeText 显示。 */
-  documents: { document_id: string; file_name?: string; reason: string; reprocessing?: boolean; command?: string; split?: SplitTable }[];
+  documents: { document_id: string; file_name?: string; reason: string; reprocessing?: boolean; command?: string }[];
 }
 
 /** 上面这种资料的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */

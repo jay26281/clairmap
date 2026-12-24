@@ -248,7 +248,7 @@ pub struct UnpublishedDocument {
     /// 改回来的完整命令；不是因为指定了读法放不下的没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// 按表格读的太大时怎么拆；拆了没用的省略。
+    /// 不再给出：算行数要读内容，而状态会被反复查。拆法见 `doc show` 与导入回执的 `over_limit.split`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<crate::read_as::SplitTable>,
 }

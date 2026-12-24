@@ -499,6 +499,7 @@ export const zhCN = {
   "unpublished.waiting": "写着同一口令等内容的另外 {count} 份资料，风险也停住了。",
   "unpublished.revert": "打开资料，点“改回文本”",
   "unpublished.open": "打开资料",
+  "unpublished.split": "也可以拆开再导入，按多少行拆见资料详情。",
   "unpublished.other": "不是指定读法造成的，可能是新加的词典或规则让提及变多。",
   "split.rows": "这份表有 {columns} 列，可以拆成每份大约 {rows} 行以内的几个文件再导入。",
   "split.cells": "可以拆成几个文件再导入，每份不超过 {cells} 格（行数乘列数）。",

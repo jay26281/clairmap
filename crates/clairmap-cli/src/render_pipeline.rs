@@ -67,8 +67,17 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
                 "  {name}：原因见 clairmap pipeline failures --segment graph"
             ),
         };
-        if let Some(split) = item.split {
-            let _ = writeln!(out, "    {}", split.message());
+        if let Some((_, project)) = item
+            .command
+            .as_deref()
+            .and_then(|command| command.rsplit_once(" --project "))
+        {
+            let _ = writeln!(
+                out,
+                "    按多少行拆，见 clairmap doc show {} --project {}",
+                safe_display(&item.document_id),
+                safe_display(project)
+            );
         }
     }
     let more = hint.total.saturating_sub(hint.documents.len() as u64);

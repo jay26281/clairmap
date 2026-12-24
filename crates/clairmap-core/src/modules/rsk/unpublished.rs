@@ -64,11 +64,8 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
     {
         hint.documents.push(UnpublishedDocument {
             file_name: ingest::pipeline_file_name(view, &row.document)?,
-            split: if table {
-                graph::split_table(view, &row.document)?
-            } else {
-                None
-            },
+            // 算行数要读内容，状态会被反复查，只在 `doc show` 与导入回执里算。
+            split: None,
             command: table.then(|| {
                 format!(
                     "clairmap doc reparse {} --read-as auto --project {project}",

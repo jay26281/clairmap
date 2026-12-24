@@ -26,7 +26,7 @@ mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 #[cfg(test)]
 pub(crate) use limit::set_failure_for_tests;
-pub(crate) use limit::{OVER_LIMIT, Unpublished, may_exceed, over_limit, split_table, unpublished};
+pub(crate) use limit::{OVER_LIMIT, Unpublished, may_exceed, over_limit, unpublished};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, refresh_rule_proof, retry_pipeline_document,

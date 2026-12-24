@@ -2180,7 +2180,7 @@
               "type": "null"
             }
           ],
-          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
+          "description": "不再给出：算行数要读内容，而状态会被反复查。拆法见 `doc show` 与导入回执的 `over_limit.split`。"
         }
       },
       "required": [

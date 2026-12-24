@@ -704,6 +704,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
         assert_eq!(hint["waiting_risk"], waiting, "{value}");
         assert_eq!(hint["documents"][0]["file_name"], "big.txt");
         assert_eq!(hint["documents"][0]["command"], revert.as_str());
+        assert!(hint["documents"][0].get("split").is_none(), "状态不算行数");
     };
     let status = run(&["pipeline", "status"]);
     assert_eq!(status["caught_up"], false);
@@ -719,17 +720,19 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     let analyzed = run(&["finding", "run", "--all"]);
     assert_eq!(analyzed["caught_up"], false);
     held(&analyzed, 2);
+    let show = format!("按多少行拆，见 clairmap doc show {document} --project {id}");
+    let shown = sandbox
+        .run(&["doc", "show", &document, "--project", &id])
+        .success()
+        .combined();
+    assert!(shown.contains("每份大约 1900 行以内"), "{shown}");
     for args in [&["pipeline", "status"][..], &["finding", "list"]] {
         let args: Vec<&str> = args.iter().copied().chain(scope).collect();
         let text = sandbox.run(&args).success().combined();
-        for part in [
-            "big.txt",
-            "另外 2 份资料",
-            "有 10 列，可以拆成每份大约 1900 行以内",
-            revert.as_str(),
-        ] {
+        for part in ["big.txt", "另外 2 份资料", show.as_str(), revert.as_str()] {
             assert!(text.contains(part), "{part}\n{text}");
         }
+        assert!(!text.contains("每份大约"), "{text}");
         assert!(!text.contains("图谱 · 已追平") && !text.contains("风险 · 已追平"));
     }
 

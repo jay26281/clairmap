@@ -32,6 +32,44 @@ pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, Sql
     .map(i64::unsigned_abs)
 }
 
+/// 这一代最近一次抽取登记的提及数，不逐条数；没有抽取过的是 0。
+pub(crate) fn recorded_mentions(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+) -> Result<u64, SqlError> {
+    view.query_opt(
+        "SELECT mentions FROM ext_doc_state
+         WHERE document_id=?1 AND parse_generation=?2 AND task_id<>''",
+        &[document.into(), generation.into()],
+        |row| row.get_i64(0),
+    )
+    .map(|count| count.map_or(0, i64::unsigned_abs))
+}
+
+/// 直接登记一次抽取的提及数，测大小判断用。
+#[cfg(test)]
+pub(crate) fn set_recorded_mentions_for_tests(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    generation: u32,
+    mentions: u32,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "INSERT INTO ext_doc_state (document_id,parse_generation,extract_generation,ruleset_fp,canon_v,
+           engine_version,mentions,truncated,task_id,extracted_hlc)
+         VALUES (?1,?2,0,?3,1,'1',?4,1,'task',1)
+         ON CONFLICT (document_id) DO UPDATE SET mentions=excluded.mentions",
+        &[
+            document.into(),
+            generation.into(),
+            "0".repeat(64).as_str().into(),
+            mentions.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 /// 每条生效提及所在的块；一块有几条就出现几次。
 pub(crate) fn mention_blocks(view: &Query<'_>, document: &str) -> Result<Vec<String>, SqlError> {
     view.query_all(
