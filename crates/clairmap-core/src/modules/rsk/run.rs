@@ -19,7 +19,7 @@ use super::{Error, decision, store};
 use crate::{
     infra::{
         crypto::keystore::ClientIdentity,
-        db::{AuditDetail, Db, OpHandle, OpSpec, Query, SqlError, Tx},
+        db::{AuditDetail, Db, OpHandle, OpSpec, Query, SqlError, Tx, now_unix_ms},
         ids::HmacIds,
     },
     modules::{
@@ -31,6 +31,14 @@ use crate::{
 };
 
 const BATCH_SIZE: u32 = 32;
+/// 一个值的出处到这么多，含它的资料每批都要把它的全部出处重判一遍；拆小批只会多算几遍。
+const SHARED_PLACES: u32 = 1024;
+/// 找同一个热门值的待办时，往后最多看这么多项。
+const SHARED_SCAN: u32 = 256;
+/// 含热门值的资料最多让别的资料先算这么久。
+const SHARED_WAIT: Duration = Duration::from_secs(5 * 60);
+/// 热门资料插队一批以后，至少让别的资料算这么久。
+const SHARED_GAP: Duration = Duration::from_secs(60);
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -54,6 +62,48 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    static TEST_SHARED_PLACES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_shared_places<T>(least: u32, f: impl FnOnce() -> T) -> T {
+    let before = TEST_SHARED_PLACES.replace(Some(least));
+    let result = f();
+    TEST_SHARED_PLACES.set(before);
+    result
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SHARED_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_shared_wait<T>(time: Duration, f: impl FnOnce() -> T) -> T {
+    let before = TEST_SHARED_WAIT.replace(Some(time));
+    let result = f();
+    TEST_SHARED_WAIT.set(before);
+    result
+}
+
+fn shared_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(time) = TEST_SHARED_WAIT.get() {
+        return time;
+    }
+    SHARED_WAIT
+}
+
+fn shared_places() -> u32 {
+    #[cfg(test)]
+    if let Some(least) = TEST_SHARED_PLACES.get() {
+        return least;
+    }
+    SHARED_PLACES
+}
+
+#[cfg(test)]
 pub(super) fn with_test_pipeline_attempts<T>(limit: u32, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<u32>);
     impl Drop for Reset {
@@ -71,6 +121,8 @@ pub(crate) struct RunOptions<'a> {
     pub interrupt: Option<&'a AtomicBool>,
     pub yield_now: &'a dyn Fn() -> bool,
     pub pipeline_batch_size: Option<u32>,
+    /// 图谱还在发布资料：含热门值的先攒着，等发布完合起来算一次。
+    pub graph_busy: bool,
 }
 
 struct Prepared {
@@ -540,11 +592,8 @@ fn process(
         let ready = match batches.pop() {
             Some(batch) => batch,
             None => {
-                let limit = if std::mem::take(&mut single_next) {
-                    1
-                } else {
-                    batch_size
-                };
+                let single = std::mem::take(&mut single_next);
+                let limit = if single { 1 } else { batch_size };
                 let mut batch = session
                     .db
                     .read(|view| store::pending(view, approved, limit, after.as_ref(), waiting))?;
@@ -555,6 +604,21 @@ fn process(
                     // 旧规则授权与正常增量不共用写入范围。
                     if let Some(end) = batch.iter().position(|item| item.stale != first.stale) {
                         batch.truncate(end);
+                    }
+                    if pipeline && !single {
+                        let position = after.as_ref();
+                        let grouped = session.db.read(|view| {
+                            group_shared(view, approved, waiting, position, batch, options)
+                        })?;
+                        if grouped.jumped {
+                            op.write(|tx| {
+                                store::save_shared_run(tx, now_unix_ms()).map_err(Error::from)
+                            })?;
+                        }
+                        batch = grouped.batch;
+                        if batch.is_empty() {
+                            break;
+                        }
                     }
                     after = batch.last().map(store::Pending::position);
                 } else {
@@ -848,6 +912,109 @@ fn refresh_project_pii(
     } else {
         Ok(Some((0, 0, u64::from(store::retire(tx, &id)?))))
     }
+}
+
+/// 这一轮先算哪些。
+#[derive(Default)]
+struct Grouped {
+    batch: Vec<store::Pending>,
+    /// 含热门值的插在别的资料前面算，要记下时刻，下次隔一会儿才轮到。
+    jumped: bool,
+}
+
+/// 一批里有热门值时：队里别的资料先算，不在它后面干等；只剩含它的，就尽量凑成一大批只算一次。
+/// 图谱还在发布、又没凑满时给空批，等下一轮。没有热门值时原样返回。
+///
+/// 一直有新资料进来时也要轮到它们：凑满一批，或最早一份等够 [`SHARED_WAIT`]，就先算一批；
+/// 两批之间至少隔 [`SHARED_GAP`]，让别的资料也有得算。
+fn group_shared(
+    view: &Query<'_>,
+    approved: bool,
+    waiting: Option<&str>,
+    after: Option<&store::QueuePosition>,
+    batch: Vec<store::Pending>,
+    options: &RunOptions<'_>,
+) -> Result<Grouped, SqlError> {
+    let keep = |batch| Grouped {
+        batch,
+        jumped: false,
+    };
+    let documents = |items: &[store::Pending]| {
+        items
+            .iter()
+            .filter(|item| item.kind == "document")
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let hot_values = |items: &[store::Pending]| -> Result<Vec<String>, SqlError> {
+        let ids = documents(items);
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shared = resolve::risk_shared_entities(view, &ids, shared_places())?;
+        store::input_entities(view, &shared)
+    };
+    let shared = hot_values(&batch)?;
+    if shared.is_empty() {
+        return Ok(keep(batch));
+    }
+    let stale = batch.first().is_some_and(|item| item.stale);
+    let size = batch.len().max(1);
+    let mut others = store::pending(view, approved, SHARED_SCAN, after, waiting)?;
+    if let Some(end) = others.iter().position(|item| item.stale != stale) {
+        others.truncate(end);
+    }
+    let mut hot = Vec::new();
+    let mut found = shared;
+    // 挪开一个热门值以后，排在前面的可能含另一个热门值；一并攒着，不当成无关资料小批小批地算。
+    while !found.is_empty() {
+        let ids = documents(&others);
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        let with: BTreeSet<_> = resolve::risk_documents_with(view, &ids, &found)?
+            .into_iter()
+            .collect();
+        let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|item| {
+            with.contains(&item.id) || (item.kind == "entity" && found.contains(&item.id))
+        });
+        others = rest;
+        if more.is_empty() {
+            break;
+        }
+        hot.extend(more);
+        found = hot_values(&others[..others.len().min(size)])?;
+    }
+    hot.sort_unstable_by(|a, b| (a.stamp, &a.kind, &a.id).cmp(&(b.stamp, &b.kind, &b.id)));
+    let full = hot.len() >= BATCH_SIZE as usize;
+    let now = now_unix_ms();
+    let passed = |since: u64, time: Duration| {
+        // 本机时钟往回拨过时不无限等。
+        now.checked_sub(since)
+            .is_none_or(|passed| passed >= time.as_millis() as u64)
+    };
+    let waited = hot
+        .iter()
+        .map(|item| item.stamp >> 16)
+        .min()
+        .and_then(|at| u64::try_from(at).ok())
+        .is_none_or(|at| passed(at, shared_wait()));
+    if !others.is_empty() {
+        let rested = store::shared_run(view)?.is_none_or(|at| passed(at, SHARED_GAP));
+        if rested && (full || waited) {
+            hot.truncate(BATCH_SIZE as usize);
+            return Ok(Grouped {
+                batch: hot,
+                jumped: true,
+            });
+        }
+        others.truncate(size);
+        return Ok(keep(others));
+    }
+    if options.graph_busy && !full && !waited {
+        return Ok(Grouped::default());
+    }
+    hot.truncate(BATCH_SIZE as usize);
+    Ok(keep(hot))
 }
 
 fn split_batch(batches: &mut Vec<Vec<store::Pending>>, mut batch: Vec<store::Pending>) {

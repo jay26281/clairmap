@@ -1646,6 +1646,7 @@ fn doc_locate(engine: &Engine, params: DocLocateParams) -> Result<Reply<DocLocat
                 }
                 let (data, next, graph) =
                     crate::modules::graph::with_snapshot(view, global, |snapshot| {
+                        snapshot.limit_checking(structured::CHECK_TIME);
                         if previous
                             .as_ref()
                             .is_some_and(|c| c.graph != snapshot.generation)

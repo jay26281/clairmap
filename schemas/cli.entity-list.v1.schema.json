@@ -45,6 +45,10 @@
           "maxItems": 3,
           "type": "array"
         },
+        "counts_incomplete": {
+          "description": "相连的边太多，时限内没数完；此时两个总数都是“至少”。",
+          "type": "boolean"
+        },
         "host_count": {
           "format": "uint64",
           "minimum": 0,
@@ -86,7 +90,7 @@
           "type": "number"
         },
         "degree": {
-          "description": "活跃候选与确认的相连聚合边数。",
+          "description": "活跃候选与确认的相连聚合边数；太多、没数完时不给。",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -94,10 +98,18 @@
             "null"
           ]
         },
+        "degree_incomplete": {
+          "description": "相连的边太多，时限内没数完；此时不给 `degree`，不能当作 0。",
+          "type": "boolean"
+        },
         "evidence_count": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "evidence_count_incomplete": {
+          "description": "出处太多，时限内没逐条核完；此时 `evidence_count` 是图谱发布时登记的处数。",
+          "type": "boolean"
         },
         "id": {
           "type": "string"
@@ -555,6 +567,10 @@
     "RelationEndpoint": {
       "additionalProperties": false,
       "properties": {
+        "evidence_incomplete": {
+          "description": "出处太多，时限内没逐条核完；它的资料都逐份查过仍在。",
+          "type": "boolean"
+        },
         "id": {
           "description": "端点的规范实体 ID。",
           "type": "string"
@@ -664,8 +680,19 @@
         "null"
       ]
     },
+    "order_estimated": {
+      "description": "按相连关系数排序时，关系太多、来不及逐个数，先后是按估数排的；每行的 `degree` 仍是现数的。",
+      "type": "boolean"
+    },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
+    },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次没核完而没给出的实体。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

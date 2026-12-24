@@ -6,7 +6,7 @@ use clairmap_contracts::entity::{EntityAlias, EntityAliasValue, EntityMember};
 use clairmap_contracts::ontology::{EntityType, Source, Status};
 use serde::de::DeserializeOwned;
 
-use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
+use super::read::{MAX_SCAN, Support, full_id, sources};
 use crate::infra::db::{Query, Row, SqlError, parse_enum};
 
 pub(super) mod split_successor;
@@ -157,6 +157,7 @@ pub(super) fn stats_candidates(
 }
 
 // 历史支持沿最后分区或基础身份查，避免为每个实体扫一遍全库的空归属行。
+// 不设条数上限：常见的口令、网关地址全项目归一个实体，处数随资料一直涨，截断会把数报错。
 pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
         &format!(
@@ -167,10 +168,9 @@ pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>
             AND s.partition_entity_id IN (SELECT id FROM ers_entity WHERE canonical_id=?1)
           UNION ALL
           SELECT {SUPPORT} FROM ers_entity e JOIN ers_entity_mention s ON s.basis_entity_id=e.id
-            WHERE e.canonical_id=?1 AND s.partition_entity_id IS NULL AND +s.effective_entity_id IS NULL
-          LIMIT ?2"
+            WHERE e.canonical_id=?1 AND s.partition_entity_id IS NULL AND +s.effective_entity_id IS NULL"
         ),
-        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        &[canonical.into()],
         support,
     )
 }
@@ -179,9 +179,96 @@ pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Sup
     view.query_all(
         &format!(
             "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                  WHERE s.effective_entity_id=?1 AND s.deleted=0 LIMIT ?2"
+                  WHERE s.effective_entity_id=?1 AND s.deleted=0"
         ),
-        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        &[canonical.into()],
+        support,
+    )
+}
+
+/// 从第 `skip` 处起的 `limit` 处活跃证据；处数极多时先认一认有没有要找的。
+pub(super) fn live_supports_page(
+    view: &Query<'_>,
+    canonical: &str,
+    skip: u32,
+    limit: u32,
+) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                  WHERE s.effective_entity_id=?1 AND s.deleted=0 LIMIT {limit} OFFSET {skip}"
+        ),
+        &[canonical.into()],
+        support,
+    )
+}
+
+pub(super) struct SupportDocument {
+    pub(super) document: String,
+    pub(super) first_generation: u32,
+    pub(super) last_generation: u32,
+    pub(super) count: u64,
+}
+
+/// 活跃证据分布在哪些资料里，每份是哪一代、有几处；按资料编号分页。
+pub(super) fn live_support_documents(
+    view: &Query<'_>,
+    canonical: &str,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<SupportDocument>, SqlError> {
+    view.query_all(
+        "SELECT document_id,min(evidence_generation),max(evidence_generation),count(*)
+         FROM ers_entity_mention INDEXED BY ers_entity_mention_effective
+         WHERE effective_entity_id=?1 AND document_id>?2 AND deleted=0
+         GROUP BY document_id ORDER BY document_id LIMIT ?3",
+        &[canonical.into(), after.into(), i64::from(limit).into()],
+        |r| {
+            let number = |i| {
+                r.get_i64(i)
+                    .and_then(|n| u32::try_from(n).map_err(|_| SqlError::row_shape(i)))
+            };
+            Ok(SupportDocument {
+                document: r.get_text(0)?,
+                first_generation: number(1)?,
+                last_generation: number(2)?,
+                count: number(3)?.into(),
+            })
+        },
+    )
+}
+
+/// 只取一份资料里的活跃证据，同样分批。
+pub(super) fn live_supports_in(
+    view: &Query<'_>,
+    canonical: &str,
+    document: &str,
+    skip: u32,
+    limit: u32,
+) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_document
+                  WHERE s.document_id=?2 AND s.effective_entity_id=?1 AND s.deleted=0
+                  LIMIT {limit} OFFSET {skip}"
+        ),
+        &[canonical.into(), document.into()],
+        support,
+    )
+}
+
+/// 只取一条提及对一个实体的活跃证据。
+pub(super) fn live_supports_at(
+    view: &Query<'_>,
+    canonical: &str,
+    mention: &str,
+) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_mention
+                  WHERE s.mention_id=?2 AND s.effective_entity_id=?1 AND s.deleted=0"
+        ),
+        &[canonical.into(), mention.into()],
         support,
     )
 }
@@ -403,9 +490,9 @@ pub(super) fn live_supports_for(
             "SELECT {SUPPORT}, s.effective_entity_id
                   FROM json_each(?1) j
                   CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT ?2"
+                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT {LIMIT}+1"
         ),
-        &[ids.as_str().into(), ((LIMIT + 1) as u32).into()],
+        &[ids.as_str().into()],
         |row| Ok((row.get_text(10)?, support(row)?)),
     )?;
     if rows.len() > LIMIT {
@@ -467,6 +554,7 @@ pub(super) fn matching_member_values(
 }
 
 /// 任何失效的活跃支持都会使整行退出普通列表。通过详情复核的条目，其排序键就是这个计数。
+/// 发布时墓碑的有效身份一律置空，只数索引就够，不必逐条回表看 `deleted`。
 pub(super) fn ranking_support_counts(
     view: &Query<'_>,
     ids: &[&str],
@@ -474,11 +562,48 @@ pub(super) fn ranking_support_counts(
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         "SELECT j.value, (SELECT count(*) FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                         WHERE s.effective_entity_id=j.value AND s.deleted=0)
+                         WHERE s.effective_entity_id=j.value)
          FROM json_each(?1) j",
         &[ids.as_str().into()],
         |r| Ok((r.get_text(0)?, u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?)),
     ).map(|rows| rows.into_iter().collect())
+}
+
+/// 这些资料里的实体，哪些的活跃出处不少于 `least` 处。
+pub(super) fn shared_entities(
+    view: &Query<'_>,
+    documents: &str,
+    least: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!(
+            "WITH ids(id) AS (
+               SELECT DISTINCT s.effective_entity_id FROM json_each(?1) j
+                 CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_document
+                   ON s.document_id=j.value AND s.effective_entity_id IS NOT NULL)
+             SELECT id FROM ids WHERE {least}=(SELECT count(*) FROM (
+               SELECT 1 FROM ers_entity_mention x INDEXED BY ers_entity_mention_effective
+                WHERE x.effective_entity_id=ids.id LIMIT {least}))"
+        ),
+        &[documents.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 这些资料里，哪些含有所给实体中的任何一个。
+pub(super) fn documents_with_entities(
+    view: &Query<'_>,
+    documents: &str,
+    entities: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT j.value FROM json_each(?1) j WHERE EXISTS(
+           SELECT 1 FROM json_each(?2) e
+             CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_document
+               ON s.document_id=j.value AND s.effective_entity_id=e.value)",
+        &[documents.into(), entities.into()],
+        |row| row.get_text(0),
+    )
 }
 
 pub(super) fn aliases(
@@ -526,7 +651,6 @@ pub(super) fn entities_at_mention(
 
 /// 派生索引只用于发现候选文档，身份见证仍从当前仲裁和签名决定重新取得。
 pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<String>, SqlError> {
-    const LIMIT: u32 = 64;
     let mut docs = std::collections::BTreeSet::new();
     for id in ids {
         if !full_id(id, "ent_") {
@@ -538,14 +662,11 @@ pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<S
         let found = view.query_all(
             "SELECT DISTINCT s.document_id FROM ers_entity_mention s \
              JOIN ers_entity e ON e.id=coalesce(s.partition_entity_id,s.basis_entity_id) \
-             WHERE e.canonical_id=?1 AND s.deleted=0 ORDER BY s.document_id LIMIT ?2",
-            &[(&basis.canonical_id).into(), (LIMIT + 1).into()],
+             WHERE e.canonical_id=?1 AND s.deleted=0",
+            &[(&basis.canonical_id).into()],
             |r| r.get_text(0),
         )?;
         docs.extend(found);
-        if docs.len() > LIMIT as usize {
-            break;
-        }
     }
     Ok(docs.into_iter().collect())
 }

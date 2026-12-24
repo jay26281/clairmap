@@ -1,11 +1,15 @@
 //! 后台按图谱读口径统计项目总量。读首页只取已完成且仍与发布快照相符的计数。
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::graph::GraphTotalsMissing;
 use serde::{Deserialize, Serialize};
 
+use super::limit::unpublished;
+use super::maintenance::pipeline_due;
 use super::read::{RelationFilter, with_page_budget};
 use super::{overview, store};
 use crate::infra::db::{
@@ -36,6 +40,9 @@ struct Summary {
     relations: u64,
     /// 当前代有失效证据或超过单项核对上限，等输入变化再尝试。
     unavailable: bool,
+    /// 前面各片核过的、出处最多的实体。算关系时直接用，不必每片都把几千处证据重核一遍。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    heavy: BTreeMap<String, u64>,
 }
 
 impl Summary {
@@ -47,6 +54,7 @@ impl Summary {
             entities: 0,
             relations: 0,
             unavailable: false,
+            heavy: BTreeMap::new(),
         }
     }
 
@@ -96,19 +104,40 @@ fn input(view: &Query<'_>, generation: u64) -> Result<Input, SqlError> {
     })
 }
 
-pub(crate) fn totals(snap: &Snapshot<'_, '_>) -> Result<Option<(u64, u64)>, SqlError> {
+/// 全项目总数；没有时给原因。
+pub(crate) fn totals(
+    snap: &Snapshot<'_, '_>,
+) -> Result<Result<(u64, u64), GraphTotalsMissing>, SqlError> {
+    let (_, projection) = store::coverage(snap.view)?;
+    if projection.state != ProjectionState::Current {
+        let failed = projection.state != ProjectionState::BackfillRequired
+            && !pipeline_due(snap.view)?
+            && !unpublished(snap.view)?.is_empty();
+        return Ok(Err(if failed {
+            GraphTotalsMissing::GraphFailed
+        } else {
+            GraphTotalsMissing::GraphPending
+        }));
+    }
+    if snap.generation != 0 && (snap.ruleset_fingerprint.is_none() || snap.uses_old_rules()) {
+        return Ok(Err(GraphTotalsMissing::OutdatedRules));
+    }
+    // 图谱本身是全的，只是这一页核到了刚变动的证据。
     if snap.projection().state != ProjectionState::Current {
-        return Ok(None);
+        return Ok(Err(GraphTotalsMissing::GraphPending));
     }
     if snap.generation == 0 {
-        return Ok(Some((0, 0)));
+        return Ok(Ok((0, 0)));
     }
-    if snap.ruleset_fingerprint.is_none() {
-        return Ok(None);
-    }
-    Ok(saved(snap.view, &input(snap.view, snap.generation)?)?
-        .filter(|summary| summary.finished() && !summary.unavailable)
-        .map(|summary| (summary.entities, summary.relations)))
+    Ok(
+        match saved(snap.view, &input(snap.view, snap.generation)?)?
+            .filter(|summary| summary.finished())
+        {
+            None => Err(GraphTotalsMissing::Counting),
+            Some(summary) if summary.unavailable => Err(GraphTotalsMissing::Unavailable),
+            Some(summary) => Ok((summary.entities, summary.relations)),
+        },
+    )
 }
 
 pub(crate) fn summary_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {
@@ -152,6 +181,7 @@ pub(crate) fn summarize_batch(
                 let input = input(view, snap.generation)?;
                 let mut summary = saved(view, &input)?.unwrap_or_else(|| Summary::new(input));
                 let before = summary.clone();
+                snap.resume_checked(std::mem::take(&mut summary.heavy));
                 while !summary.finished() && !expired() {
                     match summary.step(snap) {
                         Ok(()) => summary.unavailable |= !snap.current_supports(),
@@ -161,6 +191,9 @@ pub(crate) fn summarize_batch(
                     if snap.page_yielded() {
                         break;
                     }
+                }
+                if !summary.finished() {
+                    summary.heavy = snap.checked_heavy();
                 }
                 Ok((summary != before).then_some(summary))
             })

@@ -901,6 +901,13 @@
       },
       "type": "array"
     },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次没核完而没给出的实体。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "state": {
       "$ref": "#/$defs/LocateState"
     },

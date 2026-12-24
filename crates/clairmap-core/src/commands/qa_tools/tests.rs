@@ -286,6 +286,18 @@ fn llm_005_qa_lists_live_entities_and_pages_current_document_text() {
         json!({"type":"ip","limit":1,"cursor":cursor}),
     )
     .unwrap();
+    // 相连关系太多、没数完时，模型看到的是“没数完”，不是 0，也不是少算的数。
+    let partial = crate::modules::resolve::with_test_counting(0, 0, || {
+        call(&mut tools, "entity_list", json!({"type":"ip","limit":1})).unwrap()
+    });
+    let summary = partial.evidence[0].object.as_ref().unwrap();
+    assert!(summary.get("degree").is_none());
+    assert_eq!(summary["degree_incomplete"], true);
+    assert!(
+        partial
+            .gaps
+            .contains(&clairmap_contracts::qa_cmd::QaGap::ResultsTruncated)
+    );
     let mut counts = Vec::new();
     for result in [found, next_page] {
         let summary = result.evidence[0].object.as_ref().unwrap();

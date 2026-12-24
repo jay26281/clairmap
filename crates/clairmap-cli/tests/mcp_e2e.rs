@@ -462,6 +462,56 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
     client.finish();
 }
 
+/// 资料注销以后，MCP 的各个读取都不再给出它的内容。它们调的就是命令行那几条命令，图谱没跟上时的各种情形在核心里测。
+// REQ: MCP-005, ERS-002
+#[test]
+fn mcp_005_ers_002_deleted_document_is_not_readable() {
+    let sandbox = Sandbox::new("mcp-deleted-document");
+    let (project, _) = setup(&sandbox);
+    enable(&sandbox);
+    let secret = "SyntheticOnly-Mcp-Deleted";
+    let text = format!("节点 198.51.100.41 端口 8443/tcp\npassword = {secret}");
+    let engine = sandbox.engine();
+    let note = engine
+        .run_command(
+            "note.add",
+            json!({"project":project,"text":text,"no_parse":true}),
+        )
+        .expect("记笔记")
+        .data;
+    clairmap_core::test_support::stage_graph_fixture_note(
+        &engine,
+        note["document_id"].as_str().unwrap(),
+        &text,
+    );
+    sandbox.json_data(&["pipeline", "run", "--project", &project]);
+    let mut client = Client::start(&sandbox, PROFILE, false);
+    client.handshake();
+    let reads = |client: &mut Client| {
+        ["get_entities", "get_relations", "get_findings"]
+            .map(|tool| client.data(tool, json!({"project":project})).to_string())
+            .into_iter()
+            .chain([
+                client.data("search", json!({"project":project,"query":secret}))["hits"]
+                    .to_string(),
+            ])
+            .collect::<Vec<_>>()
+    };
+    let before = reads(&mut client);
+    assert!(before[0].contains(secret), "{}", before[0]);
+    assert!(before[3].contains(secret), "{}", before[3]);
+    engine
+        .run_command(
+            "note.delete",
+            json!({"project":project,"note":note["note_id"],"yes":true}),
+        )
+        .expect("撤掉笔记");
+    for text in reads(&mut client) {
+        assert!(!text.contains(secret));
+    }
+    client.finish();
+}
+
 fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
     let deadline = Instant::now() + TIMEOUT;
     loop {

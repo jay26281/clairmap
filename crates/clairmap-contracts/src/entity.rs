@@ -354,6 +354,12 @@ pub struct EntityCategoryCount {
 #[serde(deny_unknown_fields)]
 pub struct EntityList {
     pub items: Vec<EntitySummary>,
+    /// 按相连关系数排序时，关系太多、来不及逐个数，先后是按估数排的；每行的 `degree` 仍是现数的。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_estimated: bool,
+    /// 出处太多、这次没核完而没给出的实体。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     /// `--descendants` 时，本页中由根资料提供证据的实体数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_count: Option<u64>,
@@ -406,19 +412,25 @@ pub struct EntitySummary {
     #[schemars(range(min = 0.0, max = 1.0))]
     pub confidence: f32,
     pub evidence_count: u64,
+    /// 出处太多，时限内没逐条核完；此时 `evidence_count` 是图谱发布时登记的处数。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub evidence_count_incomplete: bool,
     /// `--descendants` 时，本条实体是否由根资料提供证据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_document: Option<bool>,
     pub retired: bool,
-    /// 活跃候选与确认的相连聚合边数。
+    /// 活跃候选与确认的相连聚合边数；太多、没数完时不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degree: Option<u64>,
+    /// 相连的边太多，时限内没数完；此时不给 `degree`，不能当作 0。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub degree_incomplete: bool,
     /// 凭据类实体的关联主机和账号，按规范实体 ID 去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related: Option<EntityRelated>,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityRelated {
     #[schemars(length(max = 3))]
@@ -427,6 +439,9 @@ pub struct EntityRelated {
     #[schemars(length(max = 3))]
     pub accounts: Vec<RelationEndpoint>,
     pub account_count: u64,
+    /// 相连的边太多，时限内没数完；此时两个总数都是“至少”。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub counts_incomplete: bool,
 }
 
 /// 基础实体 ID 的生成方式，不是实体状态。

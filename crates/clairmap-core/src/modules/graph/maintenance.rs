@@ -421,6 +421,9 @@ fn write_document(
         .as_ref()
         .map(ProjectionInput::encode)
         .transpose()?;
+    if next.reason == Some(ProjectionReason::BudgetExceeded) {
+        requeue_old_limits(tx)?;
+    }
     let reason = next.reason.map(reason_code);
     // 复核发现输入不能发布时也是一次失败。相同输入与原因的重复登记在上方直接返回。
     let failed_at = next
@@ -465,6 +468,40 @@ fn write_document(
         &[delta(|s| s != DocState::Removed).into(), delta(|s| s == DocState::Current).into(),
           delta(|s| s == DocState::Pending).into()],
     )?;
+    Ok(())
+}
+
+/// 旧版把常见的值超过四千多处也登记成超限。放开以后，旧的超限失败自动重来一次；
+/// 重来仍超限的照常登记，不再自动重来。为放开哪几道上限重来过记在项目里，不改失败码，
+/// 旧版照样认得。以后再放开一道，在 [`LIFTED_LIMITS`] 末尾加一个名字即可。
+const LIMITS_RETRIED: &str = "grf_limits_retried";
+/// 历版放开过的上限。名字写进项目，只增不改。
+const LIFTED_LIMITS: &[&str] = &["value_supports_4096"];
+
+fn limits_retried(view: &Query<'_>) -> Result<bool, SqlError> {
+    let done = meta_get(view, LIMITS_RETRIED)?.unwrap_or_default();
+    Ok(LIFTED_LIMITS
+        .iter()
+        .all(|limit| done.split(',').any(|name| name == *limit)))
+}
+
+fn limit_retry_due(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(!limits_retried(view)?
+        && view.query_i64(
+            "SELECT EXISTS (SELECT 1 FROM grf_doc_projection WHERE state='pending' AND reason='budget_exceeded')",
+            &[],
+        )? != 0)
+}
+
+fn requeue_old_limits(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    if limits_retried(&tx.query_view())? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE grf_doc_projection SET reason='queued' WHERE state='pending' AND reason='budget_exceeded'",
+        &[],
+    )?;
+    meta_set(tx, LIMITS_RETRIED, &LIFTED_LIMITS.join(","))?;
     Ok(())
 }
 
@@ -1240,6 +1277,9 @@ fn consume(
     if needs_proof {
         save_current_proof(project, global, via, id, &target)?;
     }
+    if project.read(limit_retry_due)? {
+        project.write(progress_spec(via, id), requeue_old_limits)?;
+    }
     let mut cp = project.read(checkpoint)?;
     if mode == MaintenanceMode::Backfill
         && (cp.scan_complete
@@ -1457,7 +1497,7 @@ pub(crate) fn pipeline_due(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(super::xref::due(view)? || (cp.phase != ProjectionState::BackfillRequired && (!cp.scan_complete || view.query_i64(
         "SELECT EXISTS (SELECT 1 FROM grf_doc_projection WHERE state='pending' AND reason='queued')",
         &[],
-    )? != 0)))
+    )? != 0 || limit_retry_due(view)?)))
 }
 
 pub(super) fn xref_backfill_due(view: &Query<'_>) -> Result<bool, SqlError> {
@@ -1493,9 +1533,19 @@ pub(super) fn xref_backfill_complete(tx: &mut Tx<'_>) -> Result<(), SqlError> {
 pub(super) const FAILED_PROJECTION: &str =
     "'partial_parse','truncated_extraction','budget_exceeded','failed'";
 
+/// 当作失败的原因。还没自动重来过的旧超限失败算待办，不算失败。
+fn failed_projection(view: &Query<'_>) -> Result<&'static str, SqlError> {
+    Ok(if limit_retry_due(view)? {
+        "'partial_parse','truncated_extraction','failed'"
+    } else {
+        FAILED_PROJECTION
+    })
+}
+
 fn queued_and_failed(
     view: &Query<'_>,
 ) -> Result<(u64, Vec<clairmap_contracts::parse_cmd::ReasonCount>), SqlError> {
+    let retry = limit_retry_due(view)?;
     let counts = view.query_all(
         &format!(
             "SELECT reason, count(*) FROM grf_doc_projection WHERE state='pending'
@@ -1512,8 +1562,8 @@ fn queued_and_failed(
     let mut queued = 0;
     let mut failed = Vec::new();
     for count in counts {
-        if count.reason == "queued" {
-            queued = count.count;
+        if count.reason == "queued" || retry && count.reason == "budget_exceeded" {
+            queued += count.count;
         } else {
             failed.push(count);
         }
@@ -1590,7 +1640,8 @@ pub(crate) fn risk_waiting_documents(
                ON p.document_id=j.value
              WHERE (p.state='current' AND p.published_ruleset IS NOT ?2)
                 OR (p.state='pending' AND (p.published_input IS NOT NULL
-                    OR coalesce(p.reason, 'queued') NOT IN ({FAILED_PROJECTION})))"
+                    OR coalesce(p.reason, 'queued') NOT IN ({})))",
+            failed_projection(view)?
         ),
         &[docs.as_str().into(), fingerprint.into()],
         |row| row.get_text(0),
@@ -1677,7 +1728,7 @@ pub(crate) fn pipeline_failures(view: &Query<'_>) -> Result<Vec<jobs::FailureRow
         "0, 0"
     };
     view.query_all(
-        &format!("SELECT document_id, reason, {attempt_columns} FROM grf_doc_projection WHERE state='pending' AND reason IN ({FAILED_PROJECTION})"),
+        &format!("SELECT document_id, reason, {attempt_columns} FROM grf_doc_projection WHERE state='pending' AND reason IN ({})", failed_projection(view)?),
         &[],
         |r| {
             let document = r.get_text(0)?;
@@ -1978,6 +2029,74 @@ mod tests {
         .expect("重复消费无写入");
         assert_eq!(run.documents, 0);
         assert_eq!(successful_publications(&p), 1);
+    }
+
+    /// 旧版登记的超限失败换新版自动重来一次；仍超限的照常登记，不再反复试。
+    #[test]
+    fn grf_001_old_limit_failures_are_retried_once() {
+        let _budget = test_run_budget(Duration::MAX);
+        let p = TestProject::new();
+        for label in ["旧版超限甲", "旧版超限乙"] {
+            let doc = insert_document(&p, label);
+            let text = format!("{label} 节点 198.51.100.42:8443");
+            stage_paragraphs(&p.session, &doc, 1, false, &[&text]);
+        }
+        extract_documents(&p);
+        write_tx(&p.session, |tx| {
+            tx.execute(
+                "UPDATE grf_doc_projection SET reason='budget_exceeded'",
+                &[],
+            )
+        });
+        let counts = || p.session.db.read(pipeline_counts).unwrap();
+        let due = || p.session.db.read(pipeline_due).unwrap();
+        assert_eq!((counts().pending, counts().failed.len()), (2, 0));
+        assert!(p.session.db.read(pipeline_failures).unwrap().is_empty());
+        assert!(due());
+        let calls = std::cell::Cell::new(0);
+        let run = || {
+            maintain(
+                &p.session.db,
+                &p.runtime.global,
+                Via::Cli,
+                MaintenanceMode::Pipeline {
+                    deadline: Instant::now() + Duration::from_secs(600),
+                },
+                Default::default(),
+                || false,
+                |_, _, _| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 1 {
+                        Err(ProjectionFailure::BudgetExceeded)
+                    } else {
+                        Ok(ProjectionChanges::default())
+                    }
+                },
+            )
+            .unwrap()
+        };
+        run();
+        assert_eq!(calls.get(), 2, "一份仍超限，一份补上");
+        let after = counts();
+        assert_eq!((after.done, after.pending), (1, 0));
+        assert_eq!(after.failed[0].reason, "budget_exceeded");
+        assert_eq!(p.session.db.read(pipeline_failures).unwrap().len(), 1);
+        assert!(!due());
+        // 记的是放开过哪几道上限：以后再放开一道，还会再自动重来一次。
+        write_tx(&p.session, |tx| {
+            meta_set(tx, LIMITS_RETRIED, "another_limit")
+        });
+        assert!(due());
+        write_tx(&p.session, |tx| {
+            meta_set(
+                tx,
+                LIMITS_RETRIED,
+                &format!("another_limit,{}", LIFTED_LIMITS[0]),
+            )
+        });
+        assert!(!due());
+        run();
+        assert_eq!(calls.get(), 2, "重来过仍超限的不再自动重试");
     }
 
     #[test]

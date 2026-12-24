@@ -222,7 +222,7 @@
           <button type="button" class="activity-pill" class:failed={!bgTotal.active && bgTotal.consent === 0} onclick={() => openOverlay("activity")} title={t("action.activity")}>
             {#if bgTotal.active && !allPaused()}<span class="spin"><Icon name="loader" size={14} /></span>{:else if bgTotal.active}<Icon name="pause" size={14} />{/if}
             <span>{bgMessage ? t(bgMessage.key, bgMessage.vars) : ""}</span>
-            {#if bgTotal.active && bgTotal.total > 0 && bgTotal.upkeep.length === 0}<span class="mini-bar"><i style:width="{Math.floor((bgTotal.done / bgTotal.total) * 100)}%"></i></span>{/if}
+            {#if bgTotal.active && bgTotal.total > 0 && bgTotal.upkeep.length === 0 && bgTotal.risk === undefined}<span class="mini-bar"><i style:width="{Math.floor((bgTotal.done / bgTotal.total) * 100)}%"></i></span>{/if}
             {#if bgTotal.failed > 0}<span class="pill-failed">{t("pipeline.failed", { count: bgTotal.failed })}</span>{/if}
           </button>
         {:else}

@@ -101,7 +101,11 @@ fn maintain_with_mode(
             },
         ) {
             Ok((changes, _)) => Ok(changes),
-            Err(EntityDecisionError::Budget) => Err(ProjectionFailure::BudgetExceeded),
+            Err(
+                EntityDecisionError::Budget
+                | EntityDecisionError::OverLimit(_)
+                | EntityDecisionError::ProjectFull(_),
+            ) => Err(ProjectionFailure::BudgetExceeded),
             Err(EntityDecisionError::Sql(ref error))
                 if extract::graph_mention_budget_exceeded(error)
                     || resolve::projection_budget_exceeded(error)

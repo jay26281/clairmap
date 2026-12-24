@@ -311,6 +311,7 @@ fn render_query(data: &Value) -> Option<String> {
                 "达到本页工作预算；可以接续。\n",
         });
     }
+    super::entity::write_skipped(&mut out, &result.skipped_entity_ids);
     for item in &result.items {
         let _ = writeln!(
             out,
@@ -325,6 +326,7 @@ fn render_query(data: &Value) -> Option<String> {
             &item.sources,
             item.confidence,
             item.evidence_count,
+            item.evidence_count_incomplete,
         );
         if let Some(normalized) = &item.normalized {
             let _ = writeln!(out, "  规范值：{}", safe_display(normalized));

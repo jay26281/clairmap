@@ -354,6 +354,95 @@ fn grf_007_acceptance_rejects_past_until_and_accepts_today() {
     assert_eq!(show.data["decisions"].as_array().unwrap().len(), 1);
 }
 
+/// 一条发现涉及几千个账号时，清理旧对象只能展开名单一次；逐行重扫是平方级。
+#[test]
+fn grf_007_retiring_subjects_expands_the_list_once_and_keeps_the_rest() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let plan = session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                Ok::<_, Error>(tx.query_view().query_all(
+                    &format!("EXPLAIN QUERY PLAN {}", store::RETIRE_SUBJECTS),
+                    &["f".into(), "c".into(), 1_i64.into(), "[]".into()],
+                    |row| row.get_text(3),
+                )?)
+            },
+        )
+        .unwrap();
+    assert!(
+        plan.iter().all(|step| !step.contains("CORRELATED")),
+        "{plan:?}"
+    );
+
+    let account = |n: u32, role| ImpactRef {
+        id: format!("ent_{n:032x}"),
+        entity_type: Some(clairmap_contracts::ontology::EntityType::Account),
+        role,
+        client_asset: true,
+    };
+    let mut finding = draft();
+    finding.evidence.push(evidence("doc_test"));
+    finding.impact = (0..40)
+        .map(|n| account(n, ImpactRole::Account))
+        .chain([account(0, ImpactRole::Target)])
+        .collect();
+    let live = |finding: &FindingDraft| {
+        session
+            .db
+            .write(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+                |tx| {
+                    store::persist(tx, finding, "test")?;
+                    Ok::<_, Error>(tx.query_view().query_all(
+                        "SELECT entity_id,role FROM rsk_finding_subject
+                         WHERE finding_id=?1 AND deleted=0 ORDER BY entity_id,role",
+                        &[finding.id.as_str().into()],
+                        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+                    )?)
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(live(&finding).len(), 41);
+    // 同一个账号换了角色也算离开：只留名单里的那一种。
+    finding.impact.retain(|item| {
+        item.role == ImpactRole::Account
+            && item.id.as_str() < "ent_00000000000000000000000000000003"
+    });
+    let kept: Vec<_> = finding
+        .impact
+        .iter()
+        .map(|item| (item.id.clone(), item.role.as_str().to_owned()))
+        .collect();
+    assert_eq!(kept.len(), 3);
+    assert_eq!(live(&finding), kept);
+    // 没变的对象与证据不重写。
+    let rewritten = |table: &str| {
+        session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    &format!(
+                        "SELECT count(*) FROM {table} WHERE deleted=0 AND updated_hlc IS NOT NULL"
+                    ),
+                    &[],
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(rewritten("rsk_finding_subject"), 0);
+    assert_eq!(rewritten("rsk_finding_evidence"), 0);
+    finding.impact.clear();
+    assert!(live(&finding).is_empty());
+}
+
 #[test]
 fn grf_007_signed_disposition_survives_recalculation_and_merge_and_detects_tampering() {
     let env = Env::new();
@@ -897,12 +986,16 @@ fn assert_merged_account_waits_for_support(extracted: bool, failed: bool) {
     assert_eq!(result["waiting_upstream"], 1);
     assert!(stored() == before, "等待时必须保留发现、严重度和证据引用");
     if failed {
-        let retry = command(
-            &engine,
-            "pipeline.retry",
-            json!({"segment":"graph","all":true}),
-        );
-        assert_eq!(retry["requeued"], 1);
+        // 超限的重来还是超，全部重试不带它；点名的照办。
+        for (params, requeued) in [
+            (json!({"segment":"graph","all":true}), 0),
+            (json!({"segment":"graph","reason":["budget_exceeded"]}), 1),
+        ] {
+            assert_eq!(
+                command(&engine, "pipeline.retry", params)["requeued"],
+                requeued
+            );
+        }
     }
     pipeline(&["extract", "graph"]);
     assert_eq!(
@@ -1241,6 +1334,7 @@ fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
                     interrupt: None,
                     yield_now: &|| false,
                     pipeline_batch_size: Some(1),
+                    graph_busy: false,
                 },
                 lock,
             )
@@ -1889,7 +1983,7 @@ fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
             command(
                 &engine,
                 "pipeline.retry",
-                json!({"segment":"graph","all":true})
+                json!({"segment":"graph","reason":["budget_exceeded"]})
             )["requeued"],
             1
         );
@@ -2069,6 +2163,7 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
                 interrupt: None,
                 yield_now: &|| false,
                 pipeline_batch_size: Some(1),
+                graph_busy: false,
             },
             lock,
         )
@@ -2081,6 +2176,152 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
         !result.budget_reached,
         "回到队首发现阻塞后应收尾，不能重复回绕耗尽预算"
     );
+}
+
+/// 热门值一动就要把含它的资料全部重判：别的资料先算，含它的攒成一批只算一次。
+#[test]
+fn plt_019_grf_008_documents_sharing_a_hot_value_wait_for_each_other_not_the_rest() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    for n in [10, 13] {
+        stage_risk_document(&engine, &session, n);
+    }
+    command(&engine, "finding.run", json!({}));
+    // 第 16、19 份与前面两份同一个虚构口令；第 2、3 份各用各的。
+    let docs = [16, 2, 19, 3].map(|n| stage_risk_document(&engine, &session, n));
+    let waiting = || waiting_risk_documents(&session);
+    assert_eq!(waiting(), docs.iter().cloned().collect());
+    let batch = |size, graph_busy| shared_risk_batch(&engine, &session, size, graph_busy, None);
+    let hot: std::collections::BTreeSet<_> = [docs[0].clone(), docs[2].clone()].into();
+    assert_eq!(batch(2, true), 2);
+    assert_eq!(waiting(), hot, "排在前面的热门资料不挡住别的资料");
+    assert_eq!(batch(2, true), 0);
+    assert_eq!(waiting(), hot, "图谱还在发布时先攒着");
+    let coverage = command(&engine, "finding.list", json!({}))["coverage"].clone();
+    assert_eq!(coverage["risk"], "pending", "还没算的热门资料要看得出来");
+    assert_eq!(coverage["pending_documents"], 2);
+    assert_eq!(batch(1, false), 2, "发布完合成一批，不逐份重算");
+    assert!(waiting().is_empty());
+    assert_findings_match_full_run(&engine);
+}
+
+/// 两个热门值一起攒；一直有别的资料进来时，等够了也要轮到，但不会反过来一直占着。
+#[test]
+fn plt_019_grf_008_hot_values_get_their_turn_while_documents_keep_coming() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    for n in [10, 13, 12, 15] {
+        stage_risk_document(&engine, &session, n);
+    }
+    command(&engine, "finding.run", json!({}));
+    let waiting = || waiting_risk_documents(&session);
+    let batch = |size, wait| shared_risk_batch(&engine, &session, size, true, wait);
+    let set = |docs: &[&String]| {
+        docs.iter()
+            .map(|doc| (*doc).clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    // 第 16、18 份各含一个热门值，第 3 份不含。
+    let [first, second, other] = [16, 18, 3].map(|n| stage_risk_document(&engine, &session, n));
+    assert_eq!(batch(1, None), 1);
+    assert_eq!(
+        waiting(),
+        set(&[&first, &second]),
+        "两个热门值都不挡住别的资料 {other}"
+    );
+    assert_eq!(batch(1, None), 0, "没等够，图谱还在发布，先攒着");
+    let now = Some(Duration::ZERO);
+    assert_eq!(batch(1, now), 2, "等够了，两个热门值合成一批");
+    assert!(waiting().is_empty());
+
+    let [hot, other] = [19, 4].map(|n| stage_risk_document(&engine, &session, n));
+    assert_eq!(batch(1, now), 1);
+    assert_eq!(waiting(), set(&[&other]), "等够了就排到别的资料前面 {hot}");
+    let hot = stage_risk_document(&engine, &session, 21);
+    assert_eq!(batch(1, now), 1);
+    assert_eq!(waiting(), set(&[&hot]), "刚插过队，这回轮到别的资料");
+    assert_eq!(batch(1, now), 1);
+    assert!(waiting().is_empty());
+    assert_findings_match_full_run(&engine);
+}
+
+fn waiting_risk_documents(session: &project::ProjectSession) -> std::collections::BTreeSet<String> {
+    session
+        .db
+        .read(|view| store::pending(view, true, 16, None, None))
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.kind == "document")
+        .map(|item| item.id)
+        .collect()
+}
+
+/// 一个值有两处就算热门，只推进一批；`wait` 是热门资料最多让别的资料先算多久。
+fn shared_risk_batch(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+    size: u32,
+    graph_busy: bool,
+    wait: Option<std::time::Duration>,
+) -> u64 {
+    use std::time::Duration;
+
+    let runtime = engine.runtime().unwrap();
+    let env = runtime.project_env();
+    let lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30)).unwrap();
+    let run = || {
+        super::run(
+            session,
+            &runtime.global,
+            &runtime.client,
+            RunOptions {
+                mode: RiskRunMode::Incremental,
+                budget: None,
+                interrupt: None,
+                yield_now: &|| false,
+                pipeline_batch_size: Some(size),
+                graph_busy,
+            },
+            lock,
+        )
+        .unwrap()
+        .summary
+        .documents
+    };
+    super::run::with_test_shared_places(2, || {
+        super::run::with_test_shared_wait(wait.unwrap_or(Duration::from_secs(3600)), || {
+            super::run::with_test_pipeline_attempts(1, run)
+        })
+    })
+}
+
+fn assert_findings_match_full_run(engine: &crate::Engine) {
+    use serde_json::json;
+
+    let findings = || {
+        let mut items = command(engine, "finding.list", json!({"limit":100}))["items"].clone();
+        for item in items.as_array_mut().unwrap() {
+            // 全部重算会更新最近核对的时刻，与内容无关。
+            item.as_object_mut().unwrap().remove("last_seen");
+        }
+        items
+    };
+    let incremental = findings();
+    command(engine, "finding.run", json!({"all":true}));
+    assert_eq!(findings(), incremental);
 }
 
 #[test]

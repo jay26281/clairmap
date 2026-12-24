@@ -24,7 +24,7 @@ pub(crate) use tests::{
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
-pub(crate) use limit::{may_exceed, over_limit, split_table, unpublished};
+pub(crate) use limit::{exceeded_limit, may_exceed, over_limit, split_table, unpublished};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, refresh_rule_proof, retry_pipeline_document,
@@ -38,9 +38,9 @@ pub(crate) use maintenance::{
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, RiskReadError, degree, enrich_entity_list, incident_relations, list_degrees,
-    relation_detail, relation_page, relations_at_mention, relations_for_documents, risk_relations,
-    with_page_budget,
+    RelationFilter, RiskReadError, count_heavy_entities, degree, degrees_rankable,
+    enrich_entity_list, incident_relations, list_degrees, relation_detail, relation_page,
+    relations_at_mention, relations_for_documents, risk_relations, rough_degrees, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};

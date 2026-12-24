@@ -22,7 +22,9 @@ use clairmap_rules::engine::support;
 
 use super::decision;
 use super::decision_error;
-use super::intent::{EntityDecisionError as Error, EntityIntent};
+use super::intent::{
+    DecisionLimit, EntityDecisionError as Error, EntityIntent, ProjectFull, ProjectQuota,
+};
 use super::publish::same_payload;
 use super::read::full_id;
 use super::replay::{
@@ -36,11 +38,33 @@ use crate::infra::ids::{HmacIds, is_uuid_v7, uuid_v7_at};
 use crate::modules::extract::{self, GraphMention};
 use crate::modules::{ingest, parse};
 
-const MAX_DOCUMENTS: usize = 64;
-const MAX_FROZEN: usize = 2048;
+const MAX_DOCUMENTS: usize = super::intent::MAX_DECISION_DOCUMENTS;
+const MAX_FROZEN: usize = super::intent::MAX_DECISION_ITEMS;
 const MAX_REFS: usize = 80_000;
 const MAX_WITNESS_PARTS: usize = 250_000;
 const MAX_MENTIONS: u32 = extract::MAX_MENTIONS;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_MAX_REFS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// 测试用小额度走到“全项目攒满”，不必真造八万处。
+#[cfg(test)]
+pub(in crate::modules) fn with_test_max_refs<T>(most: usize, f: impl FnOnce() -> T) -> T {
+    TEST_MAX_REFS.set(Some(most));
+    let value = f();
+    TEST_MAX_REFS.set(None);
+    value
+}
+
+fn max_refs() -> usize {
+    #[cfg(test)]
+    if let Some(most) = TEST_MAX_REFS.get() {
+        return most;
+    }
+    MAX_REFS
+}
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -68,6 +92,7 @@ pub(in crate::modules) fn load_replay(
     .map_err(decision_error)?;
     let mut witnesses = Witnesses::new(view);
     for item in &signed {
+        let before = (witnesses.work, witnesses.parts);
         match &item.envelope().payload {
             DecisionPayload::CreateSoft { entity } => witnesses.identity(entity)?,
             DecisionPayload::Merge { left, right } => {
@@ -130,6 +155,25 @@ pub(in crate::modules) fn load_replay(
                 }
             }
             _ => {}
+        }
+        // 单个决定的大小在签发时已有上限，逐个决定核对即可，这样能说清已用多少、这次要加多少。
+        for (quota, used, now, most) in [
+            (ProjectQuota::Places, before.0, witnesses.work, max_refs()),
+            (
+                ProjectQuota::Parts,
+                before.1,
+                witnesses.parts,
+                MAX_WITNESS_PARTS,
+            ),
+        ] {
+            if now > most {
+                return Err(Error::ProjectFull(ProjectFull {
+                    quota,
+                    used,
+                    adds: now - used,
+                    most,
+                }));
+            }
         }
     }
     let mut replay = replay::replay(
@@ -246,17 +290,11 @@ impl<'a, 'db> Witnesses<'a, 'db> {
         evidence: &DecisionEvidenceRef,
     ) -> Result<Option<&extract::EvidenceLocation>> {
         self.work += 1;
-        if self.work > MAX_REFS {
-            return Err(Error::Budget);
-        }
         let loc = match self.mentions.entry(evidence.mention_id.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let loc = extract::evidence_location(self.view, &evidence.mention_id)?;
                 self.parts += loc.as_ref().map_or(0, |loc| loc.parts.len());
-                if self.parts > MAX_WITNESS_PARTS {
-                    return Err(Error::Budget);
-                }
                 entry.insert(loc)
             }
         };
@@ -509,7 +547,7 @@ fn manual_selections<T>(
     f: impl FnOnce(&ManualSelections<'_>) -> T,
 ) -> Result<T> {
     if locks.len() > MAX_FROZEN {
-        return Err(Error::Budget);
+        return Err(over_items(locks.len()));
     }
     let needed: BTreeSet<_> = locks
         .iter()
@@ -840,10 +878,12 @@ impl Scope<'_> {
         for id in ids {
             let i = self.identity(id)?;
             count += 1 + i.supports.len();
-            if count > MAX_FROZEN {
-                return Err(Error::Budget);
+            if count <= MAX_FROZEN {
+                result.push(i.clone());
             }
-            result.push(i.clone());
+        }
+        if count > MAX_FROZEN {
+            return Err(over_items(count));
         }
         Ok(result)
     }
@@ -869,19 +909,19 @@ impl Prepared {
         }
         self.affected_documents.insert(document.into());
         if self.affected_documents.len() > MAX_DOCUMENTS {
-            return Err(Error::Budget);
+            return Err(over_documents(self.affected_documents.len()));
         }
         Ok(())
     }
 
     fn class_documents(&mut self, view: &Query<'_>, canonical: &str) -> Result<()> {
         let rows = view.query_all(
-            "SELECT DISTINCT document_id FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0 ORDER BY document_id LIMIT ?2",
-            &[canonical.into(), ((MAX_DOCUMENTS + 1) as i64).into()],
+            "SELECT DISTINCT document_id FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0 ORDER BY document_id",
+            &[canonical.into()],
             |row| row.get_text(0),
         )?;
         if rows.len() > MAX_DOCUMENTS {
-            return Err(Error::Budget);
+            return Err(over_documents(rows.len()));
         }
         for doc in rows {
             if ingest::search_document(view, &doc)? {
@@ -890,6 +930,14 @@ impl Prepared {
         }
         Ok(())
     }
+}
+
+fn over_items(count: usize) -> Error {
+    Error::OverLimit(DecisionLimit::Items(count))
+}
+
+fn over_documents(count: usize) -> Error {
+    Error::OverLimit(DecisionLimit::Documents(count))
 }
 
 fn allocate(wall_ms: u64) -> Result<String> {
@@ -1014,7 +1062,7 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
         return Err(Error::Usage);
     }
     if mentions.len() > MAX_FROZEN {
-        return Err(Error::Budget);
+        return Err(over_items(mentions.len()));
     }
     for m in &mentions {
         check_id(m, "men_")?;
@@ -1026,13 +1074,13 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
     let rows = scope.view.query_all(
         "SELECT basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,\
          payload_revision_by,partition_entity_id FROM ers_entity_mention \
-         WHERE effective_entity_id=?1 AND deleted=0 ORDER BY document_id,mention_id,support_role,basis_entity_id LIMIT ?2",
-        &[root.into(), ((MAX_FROZEN + 1) as i64).into()],
+         WHERE effective_entity_id=?1 AND deleted=0 ORDER BY document_id,mention_id,support_role,basis_entity_id",
+        &[root.into()],
         |r| Ok((r.get_text(0)?, r.get_text(1)?, r.get_text(2)?, r.get_text(3)?,
             r.get_i64(4)?, r.get_i64(5)?, r.get_opt_text(6)?, r.get_opt_text(7)?)),
     )?;
     if rows.len() > MAX_FROZEN {
-        return Err(Error::Budget);
+        return Err(over_items(rows.len()));
     }
     let mut locations = Vec::new();
     let mut matched = BTreeSet::new();
@@ -1042,7 +1090,7 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
     for (basis, mention, role, doc, published_generation, packed, by, partition) in rows {
         if !documents.contains(&doc) {
             if documents.len() == MAX_DOCUMENTS {
-                return Err(Error::Budget);
+                return Err(over_documents(documents.len() + 1));
             }
             if !ingest::search_document(scope.view, &doc)? {
                 return Err(Error::Conflict);
@@ -1160,8 +1208,9 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
         moves.push(m.clone());
     }
     // 见证只增不减，补完仍须在冻结上限内，否则签下去以后这一方再也冻结不了。
-    if original.iter().map(|i| 1 + i.supports.len()).sum::<usize>() > MAX_FROZEN {
-        return Err(Error::Budget);
+    let frozen = original.iter().map(|i| 1 + i.supports.len()).sum::<usize>();
+    if frozen > MAX_FROZEN {
+        return Err(over_items(frozen));
     }
     if moves.is_empty() || moves.len() >= locations.len() {
         return Err(Error::Conflict);
@@ -1381,7 +1430,7 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                 }
             }
             if group.len() > MAX_FROZEN {
-                return Err(Error::Budget);
+                return Err(over_items(group.len()));
             }
             let id = allocate(wall_ms)?;
             let supports = group

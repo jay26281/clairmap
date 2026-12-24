@@ -125,7 +125,7 @@ fn reason_text(reason: &str) -> &'static str {
         "partial_output" => "部分模型调用未生成合格结果",
         "partial_parse" => "解析结果不完整，图谱无法发布",
         "truncated_extraction" => "抽取结果已截断，图谱无法发布",
-        "budget_exceeded" => "超出图谱投影预算",
+        "budget_exceeded" => "内容太多，图谱放不下",
         "failed" => "图谱投影失败",
         "interrupted" => "处理已中断",
         _ => "内部处理错误",
@@ -134,7 +134,10 @@ fn reason_text(reason: &str) -> &'static str {
 
 fn retryable(segment: PipelineSegment, reason: &str) -> bool {
     !(segment == PipelineSegment::Graph
-        && matches!(reason, "partial_parse" | "truncated_extraction"))
+        && matches!(
+            reason,
+            "partial_parse" | "truncated_extraction" | "budget_exceeded"
+        ))
 }
 
 pub(super) fn failures(
@@ -184,15 +187,21 @@ pub(super) fn failures(
                         },
                         job_id: (segment == PipelineSegment::Llm || r.document.is_empty())
                             .then_some(r.id),
-                        document_id: r.document,
                         last_attempt_at: u64::try_from(r.stamp >> 16)
                             .ok()
                             .filter(|millis| *millis != 0)
                             .map(rfc3339_utc_ms),
                         attempts: (r.attempts != 0).then_some(r.attempts),
                         retryable: retryable(segment, &r.reason),
-                        reason_text: reason_text(&r.reason).to_string(),
+                        reason_text: if segment == PipelineSegment::Graph
+                            && r.reason == "budget_exceeded"
+                        {
+                            graph::exceeded_limit(view, &r.document)?
+                        } else {
+                            reason_text(&r.reason).to_string()
+                        },
                         reason: r.reason,
+                        document_id: r.document,
                         channel: r.channel,
                     })
                 })
@@ -248,8 +257,12 @@ pub(super) fn retry(
         .iter()
         .map(|doc| parse::resolve_document(&session, doc))
         .collect::<Result<BTreeSet<_>, _>>()?;
+    // 超限的重来还是超，不混在“全部重试”里；点名要重来的照办，例如换过版本。
+    let named = |r: &FailureRow| {
+        segment == PipelineSegment::Graph && !params.all && r.reason == "budget_exceeded"
+    };
     let matches = |r: &FailureRow| {
-        retryable(segment, &r.reason)
+        (retryable(segment, &r.reason) || named(r))
             && (reasons.is_empty() || reasons.contains(&r.reason))
             && (documents.is_empty() || documents.contains(&r.document))
     };

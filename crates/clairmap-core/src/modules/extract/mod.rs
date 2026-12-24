@@ -93,10 +93,10 @@ pub(crate) use self::dict::{
 #[cfg(test)]
 pub(crate) use self::graph_read::set_risk_mention_fixture;
 pub(crate) use self::graph_read::{
-    EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
+    EvidenceLocation, EvidenceRevision, GraphInput, GraphMention, complete_graph_input,
     complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
-    graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
-    near_hosts, risk_account_mentions,
+    evidence_revisions, graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions,
+    has_mentions, near_hosts, risk_account_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]

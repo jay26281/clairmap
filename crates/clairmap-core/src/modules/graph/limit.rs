@@ -56,6 +56,32 @@ pub(crate) fn over_limit(
     }))
 }
 
+/// 图谱放不下的资料超的是哪道上限。
+pub(crate) fn exceeded_limit(view: &Query<'_>, document: &str) -> Result<String, SqlError> {
+    let Some(head) = parse::current_ir(view, document)? else {
+        return Ok("内容太多，图谱放不下".into());
+    };
+    if head.blocks > extract::MAX_BLOCKS {
+        return Ok(format!(
+            "图谱放不下：内容块 {} 个，一份最多 {} 个",
+            head.blocks,
+            extract::MAX_BLOCKS
+        ));
+    }
+    let mentions = extract::mention_count(view, document)?;
+    if mentions > extract::MAX_MENTIONS.into() {
+        return Ok(format!(
+            "图谱放不下：认出的内容 {mentions} 处，一份最多 {} 处",
+            extract::MAX_MENTIONS
+        ));
+    }
+    Ok(
+        "图谱放不下：内容块和认出的内容都没超，是这一份的关系太多，或一次要改动的实体与证据太多；\
+         换过版本的可以点名重试一次"
+            .into(),
+    )
+}
+
 fn cells_only() -> SplitTable {
     SplitTable {
         cells: extract::MAX_BLOCKS,

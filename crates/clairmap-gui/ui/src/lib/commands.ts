@@ -734,6 +734,10 @@ export interface EntitySummary {
   retired: boolean;
   /** 活跃的候选与已确认的相连聚合边数（核心 #61 起）。 */
   degree?: number;
+  /** 相连的边太多，时限内没数完：此时没有 `degree`，不能当作 0。 */
+  degree_incomplete?: boolean;
+  /** 证据太多，没逐条核完；`evidence_count` 是图谱发布时登记的处数。 */
+  evidence_count_incomplete?: boolean;
   /** 凭据类实体关联的主机与账号，各至多 3 个，加总数（`--include_related`，核心 #120）。 */
   related?: EntityRelated | null;
 }
@@ -743,10 +747,16 @@ export interface EntityRelated {
   host_count: number;
   accounts: RelationEndpoint[];
   account_count: number;
+  /** 没数完：两个总数都是“至少”。 */
+  counts_incomplete?: boolean;
 }
 
 export interface EntityList {
   items: EntitySummary[];
+  /** 按相连关系数排序时，先后是按估数排的。 */
+  order_estimated?: boolean;
+  /** 出处太多、这次没核完而没给出的实体。 */
+  skipped_entity_ids?: string[];
   /** `--descendants` 时本页由根资料提供证据的实体数（核心 #139）；按页给，沿游标相加。 */
   document_count?: number;
   /** `--descendants` 时本页仅在子件有证据的实体数（核心 #139）。 */
@@ -821,6 +831,8 @@ export interface RelationEndpoint {
   label: string;
   /** 端点的规范值；账号是 `用户名@系统标识`，作用域定不了时是 `?doc:<文档 ID>#用户名`。核心还没带时为空（见 gui.md 第 13.32 节）。 */
   normalized?: string | null;
+  /** 出处太多，没逐条核完；它的资料都逐份查过仍在。 */
+  evidence_incomplete?: boolean;
 }
 
 export interface RelationSummary {
@@ -852,6 +864,8 @@ export interface RelationRecord {
 
 export interface RelationList {
   items: RelationSummary[];
+  /** 出处太多、这次没核完而没给出的实体。 */
+  skipped_entity_ids?: string[];
   next_cursor?: string;
   projection: ProjectionStatus;
 }
@@ -887,6 +901,8 @@ export interface DocLocate {
   /** 核对过的原文锚点（选区问答把它原样交给发送参数 about）。 */
   location?: import("./qa").SourceLocation;
   windows: LocateWindow[];
+  /** 出处太多、这次没核完而没给出的实体。 */
+  skipped_entity_ids?: string[];
   projection: ProjectionStatus;
   next_cursor?: string;
 }
@@ -1144,11 +1160,17 @@ export interface GraphNodeInfo {
   degree: number;
   /** 满足筛选、但不在这次节点数组里的不同邻居数。 */
   remaining_neighbors: number;
+  /** 相连的边太多，没数完：上面两个数都是“至少”。 */
+  counts_incomplete?: boolean;
+  /** 出处太多，没逐条核完；它的资料都逐份查过仍在。 */
+  evidence_incomplete?: boolean;
 }
 
 export interface GraphNeighbors {
   nodes: GraphNodeInfo[];
   edges: RelationSummary[];
+  /** 出处太多、这次没核完而没给出的实体。 */
+  skipped_entity_ids?: string[];
   /** 节点上限挡住了深度范围内仍可达的节点。 */
   truncated: boolean;
   projection: ProjectionStatus;
@@ -1159,6 +1181,8 @@ export interface GraphSummary {
   by_category: { category: string; count: number }[];
   by_type: { type: string; count: number }[];
   by_relation: { from_category: string; type: string; to_category: string; count: number }[];
+  /** 出处太多、这次没核完而没给出的实体。 */
+  skipped_entity_ids?: string[];
   next_cursor?: string;
   projection: ProjectionStatus;
   /**
@@ -1167,4 +1191,6 @@ export interface GraphSummary {
    */
   total_entities?: number;
   total_relations?: number;
+  /** 没有总数的原因；这时不给旧数，界面沿游标现数。 */
+  totals_missing?: "counting" | "graph_pending" | "graph_failed" | "outdated_rules" | "unavailable";
 }

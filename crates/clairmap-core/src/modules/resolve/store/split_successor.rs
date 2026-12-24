@@ -1,6 +1,6 @@
 //! 按原基础身份或已重放的支持槽查已发布的活支持。
 
-use super::{MAX_SUPPORTS, Query, SUPPORT, SqlError, Support, full_id, support};
+use super::{Query, SUPPORT, SqlError, Support, full_id, support};
 use crate::modules::resolve::replay::SupportSlot;
 
 pub(in crate::modules::resolve) struct SplitSupport {
@@ -23,24 +23,21 @@ pub(in crate::modules::resolve) fn has_splits(view: &Query<'_>) -> Result<bool, 
 pub(in crate::modules::resolve) fn supports(
     view: &Query<'_>,
     basis: &str,
-) -> Result<Option<Vec<SplitSupport>>, SqlError> {
+) -> Result<Vec<SplitSupport>, SqlError> {
     matching_supports(view, "s.basis_entity_id=?1", basis)
 }
 
 pub(in crate::modules::resolve) fn supports_for_effective(
     view: &Query<'_>,
     id: &str,
-) -> Result<Option<Vec<SplitSupport>>, SqlError> {
+) -> Result<Vec<SplitSupport>, SqlError> {
     matching_supports(view, "s.effective_entity_id=?1", id)
 }
 
 pub(in crate::modules::resolve) fn supports_for_slots(
     view: &Query<'_>,
     slots: &[SupportSlot],
-) -> Result<Option<Vec<SplitSupport>>, SqlError> {
-    if slots.len() > MAX_SUPPORTS as usize {
-        return Ok(None);
-    }
+) -> Result<Vec<SplitSupport>, SqlError> {
     let keys: Vec<_> = slots
         .iter()
         .map(|slot| (&slot.basis_entity_id, &slot.mention_id, &slot.role))
@@ -58,15 +55,15 @@ fn matching_supports(
     view: &Query<'_>,
     selector: &str,
     argument: &str,
-) -> Result<Option<Vec<SplitSupport>>, SqlError> {
-    let rows = view.query_all(
+) -> Result<Vec<SplitSupport>, SqlError> {
+    view.query_all(
         &format!(
             "SELECT {SUPPORT}, s.partition_entity_id, s.effective_entity_id, \
              coalesce(e.deleted=0 AND e.id=e.canonical_id, 0), s.basis_entity_id \
              FROM ers_entity_mention s LEFT JOIN ers_entity e ON e.id=s.effective_entity_id \
-             WHERE {selector} AND s.deleted=0 AND s.effective_entity_id IS NOT NULL LIMIT ?2"
+             WHERE {selector} AND s.deleted=0 AND s.effective_entity_id IS NOT NULL"
         ),
-        &[argument.into(), (MAX_SUPPORTS + 1).into()],
+        &[argument.into()],
         |row| {
             let partition = row.get_opt_text(10)?;
             let effective = row.get_text(11)?;
@@ -89,6 +86,5 @@ fn matching_supports(
                 active_target: row.get_i64(12)? != 0,
             })
         },
-    )?;
-    Ok((rows.len() <= MAX_SUPPORTS as usize).then_some(rows))
+    )
 }

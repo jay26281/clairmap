@@ -6,7 +6,10 @@ use std::rc::Rc;
 use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
 use clairmap_contracts::ontology::{OntologyPhase, Status};
 
-use super::{ReadError, ReadResult, Snapshot, Support, inspect_supports_with, store};
+use super::{
+    EvidenceFilter, ReadError, ReadResult, Snapshot, Support, charged_supports, check_entity,
+    inspect_supports_with, registered_supports, store,
+};
 use crate::infra::db::SqlError;
 use crate::modules::parse;
 
@@ -96,7 +99,8 @@ impl Snapshot<'_, '_> {
         let mut cached = self.location_groups.borrow_mut();
         let rows = cached.support_rows + group.rows;
         let group = Rc::new(group);
-        if cached.entities.len() + cached.relations.len() < 512 && rows <= 16_384 {
+        // 按加入前的行数判断：出处很多的那一个正是最不该逐条提及重读的。
+        if cached.entities.len() + cached.relations.len() < 512 && cached.support_rows <= 16_384 {
             cached.support_rows = rows;
             let groups = match kind {
                 LocationGroupKind::Entity => &mut cached.entities,
@@ -196,17 +200,51 @@ pub(in crate::modules) fn entities_at_mention(
     }
     let mut items = Vec::new();
     let kind = LocationGroupKind::Entity;
+    let basis_of = |id: &str| -> ReadResult<store::Basis> {
+        let basis = store::basis(snap.view, id)?.ok_or_else(|| SqlError::row_shape(0))?;
+        if basis.canonical_id != id {
+            return Err(SqlError::row_shape(0).into());
+        }
+        Ok(basis)
+    };
     for id in ids {
-        let group = snap.location_group(kind, &id, charge, |charge| {
-            let basis = store::basis(snap.view, &id)?.ok_or_else(|| SqlError::row_shape(0))?;
-            if basis.canonical_id != id {
-                return Err(SqlError::row_shape(0).into());
+        if registered_supports(snap, &id)?
+            .is_some_and(|count| count > u64::from(snap.plain_edges()))
+        {
+            // 处数极多的不把整组读成定位：实体是否仍有效成批核，定位只取这条提及自己的。
+            let basis = basis_of(&id)?;
+            if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
+                continue;
             }
+            let filter = EvidenceFilter::default();
+            let live = check_entity(
+                snap,
+                &id,
+                &filter,
+                false,
+                true,
+                &mut |supports| charge(charged_supports(supports) * 512),
+                |_, _, eligible| Ok(eligible),
+            )?;
+            if live.is_none() {
+                snap.skip_entity(&id);
+            }
+            if live.is_some_and(|found| found.matched && !found.retired && found.count != 0) {
+                let supports = store::live_supports_at(snap.view, &id, mention)?;
+                let (mut group, _) =
+                    LocationGroup::inspect(snap, &supports, |parts| charge(128 * parts))?;
+                group.state = Some(basis.state);
+                items.extend(group.item(id, mention, kind, charge)?);
+            }
+            continue;
+        }
+        let group = snap.location_group(kind, &id, charge, |charge| {
+            let basis = basis_of(&id)?;
             if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
                 return Ok(LocationGroup::default());
             }
             let supports = store::supports(snap.view, &id)?;
-            charge(supports.len() * 512)?;
+            charge(charged_supports(supports.len()) * 512)?;
             let (mut group, (matched, retired, count)) =
                 LocationGroup::inspect(snap, &supports, |parts| charge(128 * parts))?;
             group.state = (matched && !retired && count != 0).then_some(basis.state);

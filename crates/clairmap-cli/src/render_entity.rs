@@ -135,6 +135,17 @@ fn render_stats(data: &Value) -> Option<String> {
     Some(out)
 }
 
+/// 出处太多、没核完而先没给出的实体。
+pub(super) fn write_skipped(out: &mut String, ids: &[String]) {
+    for id in ids {
+        let _ = writeln!(
+            out,
+            "实体 {0} 的出处太多，这次没核完，先没给出；可用 clairmap entity show {0} 单独看。",
+            safe_display(id)
+        );
+    }
+}
+
 fn render_list(data: &Value) -> Option<String> {
     let result: EntityList = serde_json::from_value(data.clone()).ok()?;
     let mut out = projection_header(result.projection);
@@ -154,6 +165,7 @@ fn render_list(data: &Value) -> Option<String> {
             retirement(entity, result.projection.state),
         );
     }
+    write_skipped(&mut out, &result.skipped_entity_ids);
     write_cursor(&mut out, result.next_cursor.as_deref());
     Some(out)
 }
@@ -323,9 +335,12 @@ fn entity_summary(out: &mut String, entity: &EntitySummary, retirement: Retireme
         &entity.sources,
         entity.confidence,
         entity.evidence_count,
+        entity.evidence_count_incomplete,
     );
     if let Some(degree) = entity.degree {
         let _ = writeln!(out, "  相连关系：{degree} 条");
+    } else if entity.degree_incomplete {
+        out.push_str("  相连关系：太多，没数完\n");
     }
     if let Some(normalized) = &entity.normalized {
         let _ = writeln!(out, "  规范值：{}", safe_display(normalized));
@@ -335,7 +350,11 @@ fn entity_summary(out: &mut String, entity: &EntitySummary, retirement: Retireme
             ("关联主机", related.host_count, &related.hosts),
             ("关联账号", related.account_count, &related.accounts),
         ] {
-            let _ = writeln!(out, "  {label} {count} 个");
+            if related.counts_incomplete {
+                let _ = writeln!(out, "  {label}：太多，没数完（至少 {count} 个）");
+            } else {
+                let _ = writeln!(out, "  {label} {count} 个");
+            }
             for example in examples {
                 let _ = writeln!(
                     out,
@@ -423,8 +442,16 @@ pub(super) fn write_summary_meta(
     sources: &[Source],
     confidence: f32,
     evidence_count: u64,
+    incomplete: bool,
 ) {
-    write_meta(out, state_label(state), sources, confidence, evidence_count);
+    write_meta(
+        out,
+        state_label(state),
+        sources,
+        confidence,
+        evidence_count,
+        incomplete,
+    );
 }
 
 fn write_meta(
@@ -433,6 +460,7 @@ fn write_meta(
     sources: &[Source],
     confidence: f32,
     evidence_count: u64,
+    incomplete: bool,
 ) {
     let sources = if sources.is_empty() {
         "—".to_string()
@@ -446,8 +474,13 @@ fn write_meta(
     };
     let _ = writeln!(
         out,
-        "  状态：{state}；来源：{sources}；置信度 {}；证据 {evidence_count} 条",
+        "  状态：{state}；来源：{sources}；置信度 {}；证据 {evidence_count} 条{}",
         super::extract::score_text(confidence),
+        if incomplete {
+            "（登记的数，太多，没逐条核完）"
+        } else {
+            ""
+        },
     );
 }
 

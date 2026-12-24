@@ -439,6 +439,36 @@
       ],
       "type": "object"
     },
+    "GraphTotalsMissing": {
+      "description": "全项目总数为什么没有。",
+      "oneOf": [
+        {
+          "const": "counting",
+          "description": "图谱已经更新完，总数还在算，流水线会接着算。",
+          "type": "string"
+        },
+        {
+          "const": "graph_pending",
+          "description": "图谱还没更新完，要等它更新完才算。",
+          "type": "string"
+        },
+        {
+          "const": "graph_failed",
+          "description": "有资料没能进图谱，处理好这些资料之前不会算。",
+          "type": "string"
+        },
+        {
+          "const": "outdated_rules",
+          "description": "还有资料是按以前的规则抽取的，按当前规则更新完才算。",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "这一版图谱算不出总数，下次更新后重算。",
+          "type": "string"
+        }
+      ]
+    },
     "ProjectionReason": {
       "description": "未发布的固定原因，不携带原始错误或资料文本。",
       "enum": [
@@ -807,6 +837,13 @@
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
     },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次没核完而没计入的实体；连着它们的关系也没计入。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "total_entities": {
       "description": "无筛选首页上，与当前发布一致的全项目活跃规范实体数。",
       "format": "uint64",
@@ -824,6 +861,17 @@
         "integer",
         "null"
       ]
+    },
+    "totals_missing": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GraphTotalsMissing"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "无筛选首页上没有全项目总数的原因；不给旧数。"
     }
   },
   "required": [

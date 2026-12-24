@@ -115,6 +115,18 @@ pub(super) fn save_scan_checkpoint(
     Ok(())
 }
 
+const SHARED_RUN: &str = "rsk_shared_run_v1";
+
+/// 上一次让热门资料先算是什么时候（Unix 毫秒）。
+pub(super) fn shared_run(view: &Query<'_>) -> Result<Option<u64>, SqlError> {
+    Ok(meta_get(view, SHARED_RUN)?.and_then(|text| text.parse().ok()))
+}
+
+pub(super) fn save_shared_run(tx: &mut Tx<'_>, at: u64) -> Result<(), SqlError> {
+    meta_set(tx, SHARED_RUN, &at.to_string())?;
+    Ok(())
+}
+
 // 授权的重算计划随规则指纹失效。上游提交登记的工作始终可以推进。
 const ELIGIBLE: &str = "(reason NOT IN ('all','stale') OR ?1)";
 
@@ -701,6 +713,23 @@ pub(super) fn input_keys(view: &Query<'_>, docs: &[String]) -> Result<BTreeSet<S
         .collect())
 }
 
+/// 其中真是风险输入的那些。部门名、单位名出现得再多也不牵动别的资料。
+pub(super) fn input_entities(
+    view: &Query<'_>,
+    entities: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if entities.is_empty() {
+        return Ok(Vec::new());
+    }
+    view.query_all(
+        "SELECT j.value FROM json_each(?1) j WHERE EXISTS(
+           SELECT 1 FROM rsk_input_scope s INDEXED BY rsk_input_scope_key
+            WHERE s.scope_key='e:'||j.value)",
+        &[encode(&entities)?.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(super) fn input_documents(
     view: &Query<'_>,
     keys: &BTreeSet<String>,
@@ -1060,6 +1089,13 @@ pub(super) fn persist_fresh(
     Ok(())
 }
 
+/// 名单只展开一次再查集合。写成逐行核对的 EXISTS 会让每个旧对象都重扫整份名单，
+/// 一条发现涉及几千个账号时用时按平方涨。
+pub(super) const RETIRE_SUBJECTS: &str =
+    "UPDATE rsk_finding_subject SET deleted=1,updated_by=?2,updated_hlc=?3
+     WHERE finding_id=?1 AND deleted=0 AND (entity_id,role) NOT IN (
+       SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]') FROM json_each(?4) j)";
+
 pub(super) fn persist(
     tx: &mut Tx<'_>,
     draft: &FindingDraft,
@@ -1076,8 +1112,8 @@ pub(super) fn persist(
         .chain(draft.aliases.iter().map(String::as_str))
         .collect();
     let group = encode(&aliases)?;
-    let mut current_keys = BTreeSet::new();
-    let old_keys: BTreeSet<_> = if prior.is_some() {
+    let mut current_rows = BTreeMap::new();
+    let old_rows: BTreeMap<_, _> = if prior.is_some() {
         let detached = tx.query_all(
             "SELECT id FROM rsk_finding WHERE canonical_id=?1
              AND id NOT IN (SELECT value FROM json_each(?2))",
@@ -1096,7 +1132,7 @@ pub(super) fn persist(
             &[draft.id.as_str().into()], |row| Ok((row.get_text(0)?, row.get_text(1)?)),
         )?.into_iter().collect()
     } else {
-        BTreeSet::new()
+        BTreeMap::new()
     };
     for id in &aliases {
         let anchor = draft.alias_anchors.get(*id).unwrap_or(&draft.anchor.key);
@@ -1126,14 +1162,20 @@ pub(super) fn persist(
             group.as_str().into(),
         ],
     )?;
-    for page in draft.evidence.chunks(256) {
-        let mut rows = Vec::with_capacity(page.len());
-        for evidence in page {
-            let key = evidence_key(evidence)?;
-            let data = encode(evidence)?;
-            rows.push((key, evidence_document(&evidence.reference), data));
-        }
-        let rows_data = serde_json::to_string(&rows).map_err(|_| Error::Integrity)?;
+    for evidence in &draft.evidence {
+        current_rows.insert(
+            evidence_key(evidence)?,
+            (evidence_document(&evidence.reference), encode(evidence)?),
+        );
+    }
+    // 一条发现可能有几万条证据，没变的行不重写。
+    let changed_rows: Vec<_> = current_rows
+        .iter()
+        .filter(|(key, (_, data))| old_rows.get(*key) != Some(data))
+        .map(|(key, (document, data))| (key, document, data))
+        .collect();
+    for rows in changed_rows.chunks(256) {
+        let rows_data = serde_json::to_string(rows).map_err(|_| Error::Integrity)?;
         tx.execute(
             "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
              SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3,
@@ -1147,21 +1189,35 @@ pub(super) fn persist(
                updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0",
             &[draft.id.as_str().into(), now.into(), client.as_str().into(), rows_data.as_str().into(), group.as_str().into()],
         )?;
-        current_keys.extend(rows.into_iter().map(|(key, _, data)| (key, data)));
     }
-    if prior.is_some() && old_keys != current_keys {
-        let live_keys = encode(&current_keys.iter().map(|(key, _)| key).collect::<Vec<_>>())?;
+    let evidence_changed = !changed_rows.is_empty() || old_rows.len() != current_rows.len();
+    if prior.is_some() && evidence_changed {
+        let live_keys = encode(&current_rows.keys().collect::<Vec<_>>())?;
         tx.execute("UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
             WHERE finding_id=?1 AND deleted=0 AND reference_key NOT IN (SELECT value FROM json_each(?4))",
             &[draft.id.as_str().into(), client.as_str().into(), now.into(), live_keys.as_str().into()])?;
     }
     let current_subjects = subjects(draft);
-    let subject_keys = encode(&current_subjects)?;
-    if prior.is_some() {
+    // 同一对象同一角色出现两次时以后一项为准，与按次序写入相同。
+    let latest: BTreeMap<_, _> = current_subjects
+        .iter()
+        .map(|(entity, role, asset)| ((*entity, *role), *asset))
+        .collect();
+    let old_subjects: BTreeMap<_, _> = if prior.is_some() {
+        tx.query_all(
+            "SELECT entity_id,role,client_asset FROM rsk_finding_subject WHERE finding_id=?1 AND deleted=0",
+            &[draft.id.as_str().into()],
+            |row| Ok(((row.get_text(0)?, row.get_text(1)?), row.get_i64(2)? != 0)),
+        )?
+        .into_iter()
+        .collect()
+    } else {
+        BTreeMap::new()
+    };
+    if !old_subjects.is_empty() {
+        let subject_keys = encode(&current_subjects)?;
         tx.execute(
-            "UPDATE rsk_finding_subject SET deleted=1,updated_by=?2,updated_hlc=?3
-        WHERE finding_id=?1 AND deleted=0 AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
-            WHERE json_extract(j.value,'$[0]')=entity_id AND json_extract(j.value,'$[1]')=role)",
+            RETIRE_SUBJECTS,
             &[
                 draft.id.as_str().into(),
                 client.as_str().into(),
@@ -1170,17 +1226,25 @@ pub(super) fn persist(
             ],
         )?;
     }
-    if !current_subjects.is_empty() {
+    let changed_subjects: Vec<_> = latest
+        .iter()
+        .filter(|((entity, role), asset)| {
+            old_subjects.get(&(entity.to_string(), role.to_string())) != Some(*asset)
+        })
+        .map(|((entity, role), asset)| (entity, role, asset))
+        .collect();
+    if !changed_subjects.is_empty() {
+        let subject_rows = encode(&changed_subjects)?;
         tx.execute("INSERT INTO rsk_finding_subject(finding_id,entity_id,role,client_asset,created_by,created_hlc)
             SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3
             FROM json_each(?4) j WHERE 1
             ON CONFLICT(finding_id,entity_id,role) DO UPDATE SET client_asset=excluded.client_asset,
                 updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0",
-            &[draft.id.as_str().into(), client.as_str().into(), now.into(), subject_keys.as_str().into()])?;
+            &[draft.id.as_str().into(), client.as_str().into(), now.into(), subject_rows.as_str().into()])?;
     }
     Ok((
         prior.is_none(),
-        changed || prior.is_some() && old_keys != current_keys,
+        changed || prior.is_some() && evidence_changed,
     ))
 }
 

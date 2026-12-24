@@ -79,6 +79,9 @@ fn sample_neighbors(_engine: &Engine) -> serde_json::Value {
     }
 }
 
+/// 起点的关系数到这时为止，余下的时间留给邻居自己的关系与连线。
+const NEIGHBOR_COUNT_TIME: std::time::Duration = std::time::Duration::from_secs(6);
+
 fn neighbors(
     engine: &Engine,
     p: GraphNeighborsParams,
@@ -110,6 +113,7 @@ fn neighbors(
         request,
         &p.entity,
         |snap, _| {
+            snap.limit_counting(NEIGHBOR_COUNT_TIME);
             let result =
                 graph::neighbors(snap, &p.entity, depth, &types, p.state, max_nodes as usize)?;
             Ok(result.map(|data| (data, None)))
@@ -144,6 +148,8 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             by_relation: Vec::new(),
             total_entities: None,
             total_relations: None,
+            totals_missing: None,
+            skipped_entity_ids: Vec::new(),
             next_cursor: None,
             projection: snap.projection(),
         };
@@ -207,13 +213,15 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             }
         }
         data.projection = snap.projection();
-        if p.cursor.is_none()
-            && p.doc.is_none()
-            && p.state.is_none()
-            && let Some((entities, relations)) = graph::totals(snap)?
-        {
-            data.total_entities = Some(entities);
-            data.total_relations = Some(relations);
+        data.skipped_entity_ids = snap.skipped_entities();
+        if p.cursor.is_none() && p.doc.is_none() && p.state.is_none() {
+            match graph::totals(snap)? {
+                Ok((entities, relations)) => {
+                    data.total_entities = Some(entities);
+                    data.total_relations = Some(relations);
+                }
+                Err(missing) => data.totals_missing = Some(missing),
+            }
         }
         let next = (node_key != "-" || edge_key != "-")
             .then(|| Position::new(if edges_first { 2 } else { 3 }, vec![node_key, edge_key]));

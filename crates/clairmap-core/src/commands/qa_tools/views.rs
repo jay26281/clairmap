@@ -307,6 +307,14 @@ fn entities(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
                 page.mark_gap(QaGap::ResultsTruncated);
             }
             let degree = graph::degree(graph, &item)?;
+            let mut object = json!({"type":item.entity_type, "document_count":docs.len(),
+                "documents":docs, "document_count_exact":exact});
+            if let Some(degree) = degree {
+                object["degree"] = json!(degree);
+            } else {
+                object["degree_incomplete"] = json!(true);
+                page.mark_gap(QaGap::ResultsTruncated);
+            }
             let start = page.rows.len();
             add_support(
                 &mut page,
@@ -314,8 +322,7 @@ fn entities(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
                 graph,
                 QaSourceKind::Entity,
                 &item.id,
-                json!({"type":item.entity_type, "document_count":docs.len(), "documents":docs,
-                    "document_count_exact":exact, "degree":degree}),
+                object,
                 first,
             )?;
             for row in &mut page.rows[start..] {

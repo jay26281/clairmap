@@ -148,6 +148,9 @@ describe("graph view model", () => {
     expect(expandable(view, "h1")).toEqual({ count: 0, exact: true });
     setNodeInfo(view, [{ id: "ip1", category: "network", degree: 4 }]);
     expect(expandable(view, "ip1")).toEqual({ count: 3, exact: true });
+    // 太多没数完：是“至少”，数是 0 也不写成没有
+    setNodeInfo(view, [{ id: "ip1", category: "network", degree: 9, remaining_neighbors: 0, counts_incomplete: true }]);
+    expect(expandable(view, "ip1")).toEqual({ count: 0, exact: false, atLeast: true });
     // 只知道边数时：是关系数，不是邻居数
     const other = emptyView();
     addEntities(other, [{ id: "x", type: "host", label: "x", degree: 3 }]);

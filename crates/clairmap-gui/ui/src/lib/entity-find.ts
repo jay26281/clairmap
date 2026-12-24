@@ -20,6 +20,8 @@ export interface Related {
   moreHosts: number;
   accounts: string[];
   moreAccounts: number;
+  /** 太多，没数完：不写“另 N 个”。 */
+  incomplete: boolean;
 }
 
 /**
@@ -43,5 +45,6 @@ export function relatedOf(related: EntityRelated): Related {
     moreHosts: Math.max(0, related.host_count - related.hosts.length),
     accounts: related.accounts.map(accountText),
     moreAccounts: Math.max(0, related.account_count - related.accounts.length),
+    incomplete: related.counts_incomplete === true,
   };
 }

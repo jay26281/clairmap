@@ -241,12 +241,14 @@ mod tests {
                     entity_type: EntityType::Account,
                     label: String::new(),
                     normalized: None,
+                    evidence_incomplete: false,
                 },
                 to: RelationEndpoint {
                     id: secret.into(),
                     entity_type: EntityType::Credential,
                     label: String::new(),
                     normalized: None,
+                    evidence_incomplete: false,
                 },
                 state: Status::Candidate,
                 sources: vec![Source::Rule],
@@ -1045,8 +1047,10 @@ impl RiskSnapshot {
                 ];
                 for id in ids.into_iter().flatten() {
                     if let Some(item) = self.entities.get_mut(id) {
+                        // 规则只读每个属性名的第一个值，后来的不留：同一个口令配几千个账号时，
+                        // 留下来会让每次查重和取值都扫一遍几千项。
                         for attribute in &mention.row.attributes {
-                            if !item.attributes.contains(attribute) {
+                            if !item.attributes.iter().any(|a| a.name == attribute.name) {
                                 item.attributes.push(attribute.clone());
                             }
                         }

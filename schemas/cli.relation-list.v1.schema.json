@@ -537,6 +537,10 @@
     "RelationEndpoint": {
       "additionalProperties": false,
       "properties": {
+        "evidence_incomplete": {
+          "description": "出处太多，时限内没逐条核完；它的资料都逐份查过仍在。",
+          "type": "boolean"
+        },
         "id": {
           "description": "端点的规范实体 ID。",
           "type": "string"
@@ -1073,6 +1077,13 @@
     },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
+    },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次没核完的实体；连着它们的关系先没给出。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -196,7 +196,7 @@ fn withdrawn(view: &Query<'_>, replay: &Replay, id: &str) -> Result<Option<Withd
         return Ok(None);
     }
     let mut remaining = BTreeSet::new();
-    for row in supports_for_slots(view, &pending.slots)?.unwrap_or_default() {
+    for row in supports_for_slots(view, &pending.slots)? {
         if active_support(view, replay, &row)? {
             remaining.insert(row.effective);
         }
@@ -243,9 +243,8 @@ pub(super) fn classify(
     };
 
     let mut current_empty = root.is_none();
-    if let Some(root) = root
-        && let Some(rows) = supports_for_effective(view, root)?
-    {
+    if let Some(root) = root {
+        let rows = supports_for_effective(view, root)?;
         current_empty = rows.is_empty();
         for row in rows {
             if active_support(view, replay, &row)? {
@@ -267,9 +266,6 @@ pub(super) fn classify(
     let rows = match required {
         Some(slots) => supports_for_slots(view, slots)?,
         None => supports(view, id)?,
-    };
-    let Some(rows) = rows else {
-        return Ok(Some(state));
     };
     state.no_support = current_empty && rows.is_empty();
     state.restorable = state.no_support && restorable(view, replay, id)?;
@@ -299,8 +295,7 @@ pub(super) fn classify(
     let complete = !present.is_empty()
         && required.is_none_or(|slots| slots.iter().all(|slot| present.contains(slot)));
     // 没有登记或划入过支持的编号，不能凭现有支持认定没换指向。
-    // `complete` 保证至少有一条有效支持，`former` 为空时它们就都在当前一方。
-    // 一类支持超过 MAX_SUPPORTS（4096）条时查不出当前一方，只有这时 `current` 单独起作用。
+    // `complete` 保证至少有一条有效支持，`former` 为空时它们就都在当前一方；`current` 另核一次。
     state.retained =
         required.is_some() && state.current.is_some() && complete && state.former.is_empty();
     let start = SupportSlot {
@@ -342,7 +337,7 @@ pub(crate) fn check_split_id(
 
 fn read_error(error: Error) -> ReadError {
     match error {
-        Error::Budget => ReadError::Budget,
+        Error::Budget | Error::ProjectFull(_) => ReadError::Budget,
         Error::Sql(error) => ReadError::Sql(error),
         Error::Conflict => ReadError::StaleCursor,
         _ => SqlError::row_shape(0).into(),

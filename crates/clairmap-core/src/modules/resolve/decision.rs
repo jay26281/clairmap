@@ -15,6 +15,7 @@ use clairmap_rules::engine::arbitration::{MAX_DEPENDENCY_DEPTH, MAX_PARTS};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::intent::{ProjectFull, ProjectQuota};
 use super::read::full_id;
 use crate::infra::crypto::keystore::{ClientIdentity, verify_signature};
 use crate::infra::db::{MAX_SAFE_INTEGER, OpError, Query, Row, SqlError, Tx, enum_text};
@@ -32,6 +33,8 @@ pub(in crate::modules) enum DecisionError {
     Signature,
     Integrity,
     Budget,
+    /// 日志合计到了上限，与单个决定的大小无关。
+    Full(ProjectFull),
     Storage,
     RandomUnavailable,
 }
@@ -44,6 +47,7 @@ impl std::fmt::Display for DecisionError {
             Self::Signature => "决定签名无法验证",
             Self::Integrity => "决定日志完整性校验失败",
             Self::Budget => "决定重放超出预算",
+            Self::Full(_) => "全项目的人工决定攒满了",
             Self::Storage => "决定日志访问失败",
             Self::RandomUnavailable => "无法分配决定 ID",
         })
@@ -60,6 +64,7 @@ impl OpError for DecisionError {
             Self::Signature => "decision_signature",
             Self::Integrity => "decision_integrity",
             Self::Budget => "decision_budget",
+            Self::Full(_) => "decision_project_full",
             Self::Storage => "decision_storage",
             Self::RandomUnavailable => "decision_id_unavailable",
         }
@@ -267,8 +272,15 @@ pub(in crate::modules) fn load(
             n += 1;
             let raw = row.get_blob(10)?;
             bytes += raw.len();
-            let result = if n > MAX_DECISIONS || bytes > MAX_REPLAY_BYTES || raw.is_empty() {
+            let full = |quota, used, adds, most| {
+                Err(DecisionError::Full(ProjectFull { quota, used, adds, most }))
+            };
+            let result = if raw.is_empty() {
                 Err(DecisionError::Budget)
+            } else if n > MAX_DECISIONS {
+                full(ProjectQuota::Decisions, n - 1, 1, MAX_DECISIONS)
+            } else if bytes > MAX_REPLAY_BYTES {
+                full(ProjectQuota::Bytes, bytes - raw.len(), raw.len(), MAX_REPLAY_BYTES)
             } else {
                 read_signed(&raw, project_id, &mut public_key)
             };

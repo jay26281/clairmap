@@ -19,7 +19,9 @@ mod store;
 mod test_support;
 pub(super) use alias_write::project_aliases;
 pub(super) use decision::{DecisionError, append_local};
-pub(crate) use intent::{EntityDecisionError, EntityIntent};
+pub(crate) use intent::{DecisionLimit, EntityDecisionError, EntityIntent};
+#[cfg(test)]
+pub(super) use manual::with_test_max_refs;
 pub(super) use manual::{load_replay, prepare, selection, with_manual_selections};
 pub(super) use publish::{
     Assignment, DocProjectionInput, VerifiedAnchor, current_identities, project_document,
@@ -27,22 +29,24 @@ pub(super) use publish::{
 };
 pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
-    EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
-    PageBudget, Position, ReadError, ReadResult, RiskAccountSupport, Snapshot, canonical_id,
-    entity_detail, entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels,
-    ranked_entity_page, risk_account_supports, risk_assignments, risk_edited_accounts, risk_label,
-    risk_members,
+    EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter,
+    MAX_PLAIN_EDGES, Page, PageBudget, Position, ReadError, ReadResult, RiskAccountSupport,
+    Snapshot, canonical_id, entity_detail, entity_page_with, fold_entity_query, live_entity_page,
+    prime_risk_labels, ranked_entity_page, risk_account_supports, risk_assignments,
+    risk_documents_with, risk_edited_accounts, risk_label, risk_members, risk_shared_entities,
 };
 pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(super) use read::{
-    MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support, collect_page, endpoint,
-    full_id, inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources,
+    MAX_SCAN, MAX_SUMMARY_SCAN, PublishedDocument, Support, collect_page, endpoint, full_id,
+    inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources,
     unique_normalized, valid_role,
 };
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
+#[cfg(test)]
+pub(crate) use read::{with_test_check_time, with_test_counting, with_test_proof_time};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]
 pub(crate) use same_payload_tests::people_restored_after_column_revoke;
@@ -81,6 +85,7 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 pub(super) fn decision_error(error: DecisionError) -> EntityDecisionError {
     match error {
         DecisionError::Budget => EntityDecisionError::Budget,
+        DecisionError::Full(full) => EntityDecisionError::ProjectFull(full),
         DecisionError::Storage | DecisionError::RandomUnavailable => {
             EntityDecisionError::Sql(crate::infra::db::SqlError::row_shape(0))
         }
@@ -119,8 +124,10 @@ pub(super) fn decision_documents(
         }
     }
     let docs = store::decision_documents(view, &requested)?;
-    if docs.len() > 64 {
-        return Err(EntityDecisionError::Budget);
+    if docs.len() > intent::MAX_DECISION_DOCUMENTS {
+        return Err(EntityDecisionError::OverLimit(DecisionLimit::Documents(
+            docs.len(),
+        )));
     }
     Ok(docs)
 }

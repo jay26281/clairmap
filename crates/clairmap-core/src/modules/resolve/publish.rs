@@ -12,7 +12,7 @@ use clairmap_contracts::ontology::{
 };
 use clairmap_rules::engine::support;
 
-use super::read::{MAX_SUPPORTS, full_id, valid_role};
+use super::read::{full_id, valid_role};
 use super::replay::{Replay, SupportSlot};
 use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, hex_lower, parse_enum};
 use crate::infra::ids::HmacIds;
@@ -20,7 +20,10 @@ use crate::modules::extract::{self, GraphMention};
 
 const MAX_DOCUMENT_MENTIONS: usize = extract::MAX_MENTIONS as usize;
 const MAX_AFFECTED: usize = 40_000;
+/// 本资料自己的支持与人工决定的见证。别的资料里同一个值有多少处不计在内：
+/// 那是全项目的数，计进来会让一份很小的资料因为别人而发布不了。
 const MAX_WORK_SUPPORTS: usize = 160_000;
+const BASIS_PAGE: u32 = 4096;
 const DIRECT: &str = "direct";
 const ANCHOR: &str = "anchor";
 
@@ -652,16 +655,33 @@ fn by_document(view: &Query<'_>, document: &str) -> Result<Vec<Stored>, SqlError
     Ok(rows)
 }
 
-fn by_basis(view: &Query<'_>, id: &str) -> Result<Vec<Stored>, SqlError> {
-    let rows = view.query_all(
-        &format!("SELECT {STORED} FROM ers_entity_mention WHERE basis_entity_id=?1 LIMIT ?2"),
-        &[id.into(), (MAX_SUPPORTS + 1).into()],
+/// 一个基础身份名下的下一页支持，按主键接续。常见的值处数没有上限，分页只为不把它们都放进内存；
+/// 边读边改分区与有效 ID 不动主键，不会漏行或重读。
+fn basis_page(view: &Query<'_>, id: &str, after: Option<&Key>) -> Result<Vec<Stored>, SqlError> {
+    let (mention, role) = after.map_or(("", ""), |key| (&key.mention, &key.role));
+    view.query_all(
+        &format!(
+            "SELECT {STORED} FROM ers_entity_mention
+             WHERE basis_entity_id=?1 AND (mention_id,support_role)>(?2,?3)
+             ORDER BY mention_id,support_role LIMIT ?4"
+        ),
+        &[id.into(), mention.into(), role.into(), BASIS_PAGE.into()],
         stored,
-    )?;
-    if rows.len() > MAX_SUPPORTS as usize {
-        return Err(budget());
-    }
-    Ok(rows)
+    )
+}
+
+/// 这条提及直接支持该基础身份、且仍在发布的解析代次。
+fn published_generation(
+    view: &Query<'_>,
+    basis: &str,
+    mention: &str,
+) -> Result<Option<u32>, SqlError> {
+    view.query_opt(
+        "SELECT evidence_generation FROM ers_entity_mention
+         WHERE basis_entity_id=?1 AND mention_id=?2 AND support_role=?3 AND deleted=0",
+        &[basis.into(), mention.into(), DIRECT.into()],
+        |row| u32::try_from(row.get_i64(0)?).map_err(|_| SqlError::row_shape(0)),
+    )
 }
 
 fn partition<'a>(replay: &'a Replay, key: &Key) -> Option<&'a str> {
@@ -934,7 +954,7 @@ fn signed_moves<'r>(
     view: &Query<'_>,
     witnesses: &mut Witnesses<'r>,
     basis: &str,
-    published: impl Fn(&str) -> Option<u32>,
+    published: impl Fn(&str) -> Result<Option<u32>, SqlError>,
     work: &mut Work,
 ) -> Result<Vec<SignedMove<'r>>, SqlError> {
     let first = SupportSlot {
@@ -954,7 +974,7 @@ fn signed_moves<'r>(
         let destination = assignment.entity_id.as_str();
         work.charge(1)?;
         let mut generations = witnesses.generations(destination, &slot.mention_id, work)?;
-        generations.extend(published(&slot.mention_id));
+        generations.extend(published(&slot.mention_id)?);
         if let Some(fact) = extract::graph_mention(view, &slot.mention_id)? {
             moves.push(SignedMove {
                 fact,
@@ -1026,65 +1046,13 @@ impl<'a> SlotChoices<'a> {
     }
 }
 
-/// 已出版的同格副证不能凭旧分区继承决定，只从签名的搬移推出去向；`None` 表示不归任何一方。
-fn same_slot_partitions(
-    view: &Query<'_>,
-    witnesses: &mut Witnesses<'_>,
-    basis: &str,
-    rows: &[Stored],
-    skip: Option<&str>,
-    work: &mut Work,
-) -> Result<BTreeMap<Key, Option<String>>, SqlError> {
-    let published: BTreeMap<_, _> = rows
-        .iter()
-        .filter(|r| !r.deleted && r.key.role == DIRECT)
-        .map(|r| (r.key.mention.as_str(), r.generation))
-        .collect();
-    let replay = witnesses.replay;
-    let moves = signed_moves(
-        view,
-        witnesses,
-        basis,
-        |mention| published.get(mention).copied(),
-        work,
-    )?;
-    if moves.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let choices = SlotChoices::new(&moves);
-    let mut inherited = BTreeMap::new();
-    for row in rows.iter().filter(|r| {
-        !r.deleted
-            && skip != Some(r.document.as_str())
-            && r.key.role == DIRECT
-            && partition(replay, &r.key).is_none()
-    }) {
-        let Some(fact) = extract::graph_mention(view, &row.key.mention)? else {
-            continue;
-        };
-        if fact.document_id != row.document {
-            return Err(SqlError::row_shape(0));
-        }
-        match choices.follow(&fact, row.generation) {
-            Follow::Stay => {}
-            Follow::To(destination) => {
-                inherited.insert(row.key.clone(), Some(destination.into()));
-            }
-            Follow::Unowned => {
-                inherited.insert(row.key.clone(), None);
-            }
-        }
-    }
-    Ok(inherited)
-}
-
 /// 对已存支持只修改分区/有效 ID；它们是重放的输出缓存，不能为重放提供事实。
 fn remap_affected(
     tx: &mut Tx<'_>,
     witnesses: &mut Witnesses<'_>,
     work: &mut Work,
     skip: Option<&str>,
-) -> Result<Vec<Stored>, SqlError> {
+) -> Result<(), SqlError> {
     let replay = witnesses.replay;
     let mut ids = replay.witnessed.clone();
     // 原先参与、这次重放回到自身的类也必须刷新其支持。
@@ -1105,34 +1073,68 @@ fn remap_affected(
     if ids.len() > MAX_AFFECTED {
         return Err(budget());
     }
-    let mut locations = Vec::new();
     for id in ids {
-        let rows = by_basis(&tx.query_view(), &id)?;
-        work.charge(rows.len())?;
-        let inherited = same_slot_partitions(&tx.query_view(), witnesses, &id, &rows, skip, work)?;
-        for mut row in rows {
-            if skip == Some(row.document.as_str()) && !row.deleted {
-                continue;
+        let moves = {
+            let view = tx.query_view();
+            signed_moves(
+                &view,
+                witnesses,
+                &id,
+                |mention| published_generation(&view, &id, mention),
+                work,
+            )?
+        };
+        let choices = (!moves.is_empty()).then(|| SlotChoices::new(&moves));
+        let mut after = None;
+        loop {
+            let rows = basis_page(&tx.query_view(), &id, after.as_ref())?;
+            let Some(last) = rows.last() else {
+                break;
+            };
+            after = Some(last.key.clone());
+            let full = rows.len() == BASIS_PAGE as usize;
+            for row in rows {
+                if skip == Some(row.document.as_str()) && !row.deleted {
+                    continue;
+                }
+                remap_support(tx, replay, choices.as_ref(), &row, work)?;
             }
-            let followed = inherited.get(&row.key);
-            if followed.is_some_and(Option::is_none) {
-                set_location(tx, &row, None, None, true, work)?;
-                continue;
-            }
-            let part = partition(replay, &row.key)
-                .or_else(|| followed.and_then(|destination| destination.as_deref()));
-            let basis = part.unwrap_or(row.key.basis.as_str());
-            let effective = (!row.deleted)
-                .then(|| published_endpoint(tx, basis))
-                .transpose()?;
-            set_location(tx, &row, part, effective.as_deref(), row.deleted, work)?;
-            if !row.deleted {
-                row.effective = effective;
-                locations.push(row);
+            if !full {
+                break;
             }
         }
     }
-    Ok(locations)
+    Ok(())
+}
+
+fn remap_support(
+    tx: &mut Tx<'_>,
+    replay: &Replay,
+    choices: Option<&SlotChoices<'_>>,
+    row: &Stored,
+    work: &mut Work,
+) -> Result<(), SqlError> {
+    let mut part = partition(replay, &row.key);
+    // 已出版的同格副证不能凭旧分区继承决定，只从签名的搬移推出去向。
+    if part.is_none()
+        && !row.deleted
+        && row.key.role == DIRECT
+        && let Some(choices) = choices
+        && let Some(fact) = extract::graph_mention(&tx.query_view(), &row.key.mention)?
+    {
+        if fact.document_id != row.document {
+            return Err(SqlError::row_shape(0));
+        }
+        match choices.follow(&fact, row.generation) {
+            Follow::Stay => {}
+            Follow::To(destination) => part = Some(destination),
+            Follow::Unowned => return set_location(tx, row, None, None, true, work),
+        }
+    }
+    let effective = (!row.deleted)
+        .then(|| published_endpoint(tx, part.unwrap_or(row.key.basis.as_str())))
+        .transpose()?;
+    set_location(tx, row, part, effective.as_deref(), row.deleted, work)
 }
 
 fn retire_document_rows(
@@ -1174,13 +1176,14 @@ fn apply_document<'r>(
                 && !moves.contains_key(key.basis.as_str())
             {
                 let published = |mention: &str| {
-                    plan.supports
+                    Ok(plan
+                        .supports
                         .contains_key(&Key {
                             basis: key.basis.clone(),
                             mention: mention.into(),
                             role: DIRECT.into(),
                         })
-                        .then_some(input.generation)
+                        .then_some(input.generation))
                 };
                 let signed =
                     signed_moves(&tx.query_view(), witnesses, &key.basis, published, work)?;
@@ -1312,6 +1315,7 @@ impl Summary {
     }
 }
 
+/// 分数取最高、标签取同一把固定的键最小的一条、来源取并集：读的先后不影响结果。
 fn reaggregate(tx: &mut Tx<'_>, replay: Option<&Replay>, work: &mut Work) -> Result<(), SqlError> {
     // 保留旧、新规范 ID；若受影响的是成员，把同类作为单位核对，不把牵涉多类的操作部分提交。
     let mut classes = BTreeSet::new();
@@ -1323,21 +1327,11 @@ fn reaggregate(tx: &mut Tx<'_>, replay: Option<&Replay>, work: &mut Work) -> Res
     let by = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     for class in classes {
-        let (members, supports) = {
-            let view = tx.query_view();
-            let members = view.query_all(
-                "SELECT id FROM ers_entity WHERE canonical_id=?1 ORDER BY id LIMIT ?2",
-                &[(&class).into(), (MAX_SUPPORTS + 1).into()],
-                |r| r.get_text(0),
-            )?;
-            let supports = view.query_all(&format!("SELECT {STORED} FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0 LIMIT ?2"),
-                &[(&class).into(), (MAX_SUPPORTS + 1).into()], stored)?;
-            (members, supports)
-        };
-        if members.len() > MAX_SUPPORTS as usize || supports.len() > MAX_SUPPORTS as usize {
-            return Err(budget());
-        }
-        work.charge(members.len() + supports.len())?;
+        let members = tx.query_view().query_all(
+            "SELECT id FROM ers_entity WHERE canonical_id=?1 ORDER BY id",
+            &[(&class).into()],
+            |r| r.get_text(0),
+        )?;
         let mut summary = Summary::default();
         let mut by_member = BTreeMap::<String, Summary>::new();
         let mut supported_members = BTreeSet::new();
@@ -1348,30 +1342,48 @@ fn reaggregate(tx: &mut Tx<'_>, replay: Option<&Replay>, work: &mut Work) -> Res
                 .copied()
                 .unwrap_or(Status::Candidate)
         });
-        for row in supports {
-            let owner = row.partition.as_deref().unwrap_or(row.key.basis.as_str());
-            supported_members.insert(owner.to_string());
-            let Some(fact) = extract::graph_mention(&tx.query_view(), &row.key.mention)? else {
-                continue;
-            };
-            if fact.document_id != row.document {
-                return Err(SqlError::row_shape(0));
-            }
-            if fact.retired
-                || fact.revision != row.revision
-                || row.revision_by.as_deref() != Some(fact.revision_by.as_str())
-                || fact.source != row.source
-            {
-                // 不拿现提及冒充旧载荷。是否过期/覆盖完整由图快照读接口判定。
-                continue;
-            }
-            let base = entity_row(tx, &row.key.basis)?;
-            summary.add(&base, &fact, &row.key)?;
-            by_member
-                .entry(owner.to_string())
-                .or_default()
-                .add(&base, &fact, &row.key)?;
-        }
+        let mut bases = BTreeMap::<String, EntityRow>::new();
+        let view = tx.query_view();
+        // 逐条读、逐条并入，不把一个常见值的全部出处放进内存。
+        view.for_each(
+            &format!(
+                "SELECT {STORED} FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0"
+            ),
+            &[(&class).into()],
+            |row| {
+                let row = stored(row)?;
+                let owner = row.partition.as_deref().unwrap_or(row.key.basis.as_str());
+                if !supported_members.contains(owner) {
+                    supported_members.insert(owner.to_string());
+                }
+                let Some(fact) = extract::graph_mention(&view, &row.key.mention)? else {
+                    return Ok(true);
+                };
+                if fact.document_id != row.document {
+                    return Err(SqlError::row_shape(0));
+                }
+                if fact.retired
+                    || fact.revision != row.revision
+                    || row.revision_by.as_deref() != Some(fact.revision_by.as_str())
+                    || fact.source != row.source
+                {
+                    // 不拿现提及冒充旧载荷。是否过期/覆盖完整由图快照读接口判定。
+                    return Ok(true);
+                }
+                if !bases.contains_key(&row.key.basis) {
+                    bases.insert(row.key.basis.clone(), entity_row(tx, &row.key.basis)?);
+                }
+                let base = &bases[&row.key.basis];
+                summary.add(base, &fact, &row.key)?;
+                if !by_member.contains_key(owner) {
+                    by_member.insert(owner.to_string(), Summary::default());
+                }
+                if let Some(member) = by_member.get_mut(owner) {
+                    member.add(base, &fact, &row.key)?;
+                }
+                Ok(true)
+            },
+        )?;
         for id in members {
             let (has_support, s) = if id == class {
                 (!supported_members.is_empty(), Some(&summary))
@@ -1458,13 +1470,12 @@ pub(crate) fn project_document(
 }
 
 /// 已投影文档的归并、拆分、状态刷新。新增无锚出生或胜负变化还须重投影相关文档。
-pub(crate) fn refresh_replay(tx: &mut Tx<'_>, replay: &Replay) -> Result<EntityDelta, SqlError> {
+pub(crate) fn refresh_replay(tx: &mut Tx<'_>, replay: &Replay) -> Result<(), SqlError> {
     let mut work = Work::default();
     ensure_witnesses(tx, replay, &mut work)?;
     sync_canonicals(tx, replay, &mut work)?;
-    let rows = remap_affected(tx, &mut Witnesses::new(replay), &mut work, None)?;
-    reaggregate(tx, Some(replay), &mut work)?;
-    Ok(work.assignments(assignments(tx, rows)?))
+    remap_affected(tx, &mut Witnesses::new(replay), &mut work, None)?;
+    reaggregate(tx, Some(replay), &mut work)
 }
 
 #[cfg(test)]

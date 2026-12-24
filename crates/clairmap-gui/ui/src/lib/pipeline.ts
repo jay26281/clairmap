@@ -197,6 +197,8 @@ export interface Overall {
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
    */
   upkeep: PipelineSegment[];
+  /** 画出来的段都做完了、只剩风险没算时，还有多少份资料；同一个值出现几万处时这一步要算上一会儿。 */
+  risk?: number;
   /** 没有活可做了，但有资料图谱放不下、风险停住（`unpublished`）：既不是处理中，也不是已全部处理完。没有时不带。 */
   held?: boolean;
 }
@@ -237,7 +239,8 @@ export function overall(status: PipelineStatus): Overall {
   if (status.unpublished && !status.caught_up && !working) {
     return { done, total, failed, active: false, consent, upkeep, held: true };
   }
-  return { done, total, failed, active: !status.caught_up, consent, upkeep };
+  const risk = busy || status.caught_up ? 0 : status.segments.filter((segment) => isRisk(segment) && segment.state !== "disabled" && segment.state !== "waiting").reduce((sum, segment) => sum + remainingOf(segment), 0);
+  return { done, total, failed, active: !status.caught_up, consent, upkeep, ...(risk > 0 ? { risk } : {}) };
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -251,6 +254,9 @@ function isUpkeep(segment: SegmentStatus): boolean {
 
 /** 顶栏与面板顶上的一句话：键与参数（文案在 zh-CN 里）。 */
 export function overallMessage(total: Overall, paused: boolean): { key: MessageKey; vars: Record<string, string> } {
+  if (total.active && total.risk !== undefined && !paused) {
+    return { key: "pipeline.risk", vars: { count: total.risk.toLocaleString() } };
+  }
   if (total.active && total.upkeep.length > 0 && !paused) {
     const only = total.upkeep.length === 1 ? total.upkeep[0]! : null;
     return { key: only === "extract" || only === "graph" || only === "index" ? `pipeline.upkeep.${only}` : "pipeline.upkeep.many", vars: {} };

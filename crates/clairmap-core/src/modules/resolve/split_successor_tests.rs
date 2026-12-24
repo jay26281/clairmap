@@ -900,6 +900,41 @@ fn ers_005_split_later_duplicate_ip_keeps_original_value_writable() {
     assert_eq!(detail(&engine, &root)["entity"]["state"], "rejected");
 }
 
+/// 出处再多也要读完才判断去向；读不完会把仍在用的编号说成“去向无法确认”。
+#[test]
+fn ers_005_split_number_stays_certain_after_its_value_spreads_to_thousands_of_places() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let [(a, _, ip), (b, _, _)] = ip_pair(&project, &engine);
+    let root = merge(&engine, &a, &b, false);
+    let (later, _) = ip_note(&project, &engine, "新增资料", ip);
+    let successor = split(&engine, &root, &later.mentions);
+    let notices = |id: &str| {
+        engine.take_notices();
+        assert_eq!(detail(&engine, id)["entity"]["id"], id);
+        engine.take_notices()
+    };
+    let before = (notices(&root), notices(&successor));
+    assert!(before.0.iter().any(|n| n.contains("拆出过 1 条")));
+
+    let line = format!("常见节点 {ip}");
+    let note = ok(&engine, "note.add", json!({"text":line,"no_parse":true}));
+    graph::stage_paragraphs(
+        &project.session,
+        note["document_id"].as_str().unwrap(),
+        1,
+        false,
+        &vec![line.as_str(); 4_100],
+    );
+    recompute(&engine);
+    assert_eq!(
+        detail(&engine, &root)["entity"]["evidence_count"],
+        4_102,
+        "合并后的两处与新来的四千多处"
+    );
+    assert_eq!((notices(&root), notices(&successor)), before);
+}
+
 #[test]
 fn ers_005_split_omits_current_side_when_its_evidence_is_retired() {
     let project = TestProject::new();

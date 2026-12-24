@@ -54,6 +54,9 @@ pub struct GraphNeighborsParams {
 pub struct GraphNeighbors {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<RelationSummary>,
+    /// 出处太多、这次没核完的邻居；连着它们的边先没给出。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     /// 节点上限是否挡住了深度范围内仍可达的节点。
     pub truncated: bool,
     pub projection: ProjectionStatus,
@@ -73,6 +76,12 @@ pub struct GraphNode {
     pub degree: u64,
     /// 满足本次筛选、但未列入节点数组的不同邻居数。
     pub remaining_neighbors: u64,
+    /// 相连的边太多，时限内没数完；此时 `degree` 与 `remaining_neighbors` 都是“至少”。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counts_incomplete: bool,
+    /// 出处太多，时限内没逐条核完；它的资料都逐份查过仍在。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence_incomplete: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -104,9 +113,31 @@ pub struct GraphSummary {
     /// 无筛选首页上，与关系列表同口径的全项目活跃聚合边数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_relations: Option<u64>,
+    /// 无筛选首页上没有全项目总数的原因；不给旧数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals_missing: Option<GraphTotalsMissing>,
+    /// 出处太多、这次没核完而没计入的实体；连着它们的关系也没计入。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,
+}
+
+/// 全项目总数为什么没有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphTotalsMissing {
+    /// 图谱已经更新完，总数还在算，流水线会接着算。
+    Counting,
+    /// 图谱还没更新完，要等它更新完才算。
+    GraphPending,
+    /// 有资料没能进图谱，处理好这些资料之前不会算。
+    GraphFailed,
+    /// 还有资料是按以前的规则抽取的，按当前规则更新完才算。
+    OutdatedRules,
+    /// 这一版图谱算不出总数，下次更新后重算。
+    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

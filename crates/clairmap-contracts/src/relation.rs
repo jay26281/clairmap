@@ -77,6 +77,9 @@ pub struct RelationShowParams {
 #[serde(deny_unknown_fields)]
 pub struct RelationList {
     pub items: Vec<RelationSummary>,
+    /// 出处太多、这次没核完的实体；连着它们的关系先没给出。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,
@@ -242,6 +245,9 @@ pub struct RelationEndpoint {
     #[schemars(extend("x-untrusted" = true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalized: Option<String>,
+    /// 出处太多，时限内没逐条核完；它的资料都逐份查过仍在。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence_incomplete: bool,
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

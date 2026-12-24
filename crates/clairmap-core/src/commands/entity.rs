@@ -392,7 +392,8 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
             };
             let enrich =
                 |item: &mut EntitySummary| graph::enrich_entity_list(snap, item, p.include_related);
-            let page = if p.category.is_some() && types.is_empty() {
+            snap.limit_counting(LIST_COUNT_TIME);
+            let mut page = if p.category.is_some() && types.is_empty() {
                 resolve::Page {
                     items: Vec::new(),
                     next: None,
@@ -408,6 +409,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                     p.category.is_some() && limit > 32 && !p.include_related && !p.include_retired;
                 resolve::entity_page_with(snap, &filter, start, limit, batch_degrees, enrich)?
             };
+            graph::count_heavy_entities(snap, &mut page.items, p.include_related)?;
             let document_count = p.descendants.then(|| {
                 page.items
                     .iter()
@@ -420,6 +422,8 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                         .map(|count| page.items.len() as u64 - count),
                     document_count,
                     items: page.items,
+                    order_estimated: snap.order_estimated(),
+                    skipped_entity_ids: snap.skipped_entities(),
                     next_cursor: None,
                     projection: snap.projection(),
                 }),
@@ -518,7 +522,8 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
             let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
                 return Ok(None);
             };
-            item.entity.degree = Some(graph::degree(snap, &item.entity)?);
+            item.entity.degree = graph::degree(snap, &item.entity)?;
+            item.entity.degree_incomplete = item.entity.degree.is_none();
             item.projection = snap.projection();
             Ok(Some((Ok(item), next)))
         },
@@ -1022,6 +1027,7 @@ fn inspect_target(
         .id;
     let db = project::open_project_db_inspect(master, &loc.data_dir.path, &project)
         .map_err(project_error)?;
+    db.keep_pages(READ_PAGES_KIB);
     let dir = project::project_dir(&loc.data_dir.path, &project);
     let keys = open_project_keys(master, &dir, &project).map_err(|e| project_error(e.into()))?;
     let modules = modules::project_db_modules(&DbKind::Project {
@@ -1045,7 +1051,13 @@ fn inspect_target(
     })
 }
 
+/// 一个值有几万处出处时，核对它要翻遍全项目的提及；缺省的 2 MB 装不下，同一页会解密很多遍。
+const READ_PAGES_KIB: u32 = 64 * 1024;
 const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
+/// 列表要先出来：相连关系极多的实体，数到这时还没数完就标明，不让整页等它。
+const LIST_COUNT_TIME: Duration = Duration::from_millis(1800);
+/// 库还没读进内存、磁盘又慢时，几万处证据核不完；到这时不再逐条核，留足时间把整页给出来。
+const GRAPH_CHECK_TIME: Duration = Duration::from_secs(6);
 const PAGE_RESERVE: Duration = Duration::from_millis(200);
 
 #[cfg(test)]
@@ -1214,11 +1226,12 @@ fn read_target_with_documents<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
-                let ((data, next), graph, complete, old_rules) = graph::with_page_budget(
+                let ((data, next), graph, complete, old_rules, skipped) = graph::with_page_budget(
                     view,
                     global_view,
                     request.list.then_some(&page_budget),
                     |snap| {
+                        snap.limit_checking(GRAPH_CHECK_TIME);
                         if previous.as_ref().is_some_and(|p| {
                             p.graph != snap.generation
                                 || p.project_revision != project_revision
@@ -1235,12 +1248,18 @@ fn read_target_with_documents<T>(
                             snap.generation,
                             snap.projection().state == ProjectionState::Current,
                             snap.uses_old_rules(),
+                            !snap.skipped_entities().is_empty(),
                         ))
                     },
                 )
                 .map_err(read_error)?;
                 let Some(data) = data else {
-                    return Err(if complete {
+                    return Err(if skipped {
+                        CommandError::new(
+                            ErrorCode::Conflict,
+                            "出处太多，这次没核完，先不给出；稍后重试",
+                        )
+                    } else if complete {
                         CommandError::new(ErrorCode::NotFound, "没有此图谱条目")
                     } else {
                         CommandError::new(ErrorCode::Conflict, "图谱未完成，暂不能确定条目是否存在")
@@ -1268,15 +1287,15 @@ fn read_target_with_documents<T>(
     });
     db.clear_deadline().map_err(fixed_error)?;
     global.clear_deadline().map_err(fixed_error)?;
-    let completed_list = request.list && matches!(&result, Ok(Ok(Ok(_))));
+    // 已经算出来的照给：到时限没数完的，结果里自己标着。
+    let completed = matches!(&result, Ok(Ok(Ok(_))));
     #[cfg(test)]
     let force_show_timeout = !request.list && injected == Some(Some(0));
     #[cfg(not(test))]
     let force_show_timeout = false;
-    if !completed_list
-        && (force_show_timeout
-            || budget.load(Ordering::Relaxed)
-            || deadline.is_some_and(|at| Instant::now() > at))
+    if force_show_timeout
+        || !completed
+            && (budget.load(Ordering::Relaxed) || deadline.is_some_and(|at| Instant::now() > at))
     {
         return Err(CommandError::new(
             ErrorCode::Conflict,
@@ -1347,7 +1366,10 @@ fn read_target_detail<T>(
         |snap, ids, _, _, start| {
             let (item, next) =
                 query(snap, ids, start)?.map_or((None, None), |(item, next)| (Some(item), next));
-            Ok((Some((item, snap.projection())), next))
+            // 太多、没核完的不说成“没有”，由上层写明。
+            let data = (item.is_some() || snap.skipped_entities().is_empty())
+                .then(|| (item, snap.projection()));
+            Ok((data, next))
         },
     )?;
     if let Some(mut item) = item {

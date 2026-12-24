@@ -529,11 +529,19 @@
         "category": {
           "$ref": "#/$defs/EntityCategory"
         },
+        "counts_incomplete": {
+          "description": "相连的边太多，时限内没数完；此时 `degree` 与 `remaining_neighbors` 都是“至少”。",
+          "type": "boolean"
+        },
         "degree": {
           "description": "满足本次关系筛选的所有相连聚合边数。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "evidence_incomplete": {
+          "description": "出处太多，时限内没逐条核完；它的资料都逐份查过仍在。",
+          "type": "boolean"
         },
         "id": {
           "type": "string"
@@ -640,6 +648,10 @@
     "RelationEndpoint": {
       "additionalProperties": false,
       "properties": {
+        "evidence_incomplete": {
+          "description": "出处太多，时限内没逐条核完；它的资料都逐份查过仍在。",
+          "type": "boolean"
+        },
         "id": {
           "description": "端点的规范实体 ID。",
           "type": "string"
@@ -1176,6 +1188,13 @@
     },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
+    },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次没核完的邻居；连着它们的边先没给出。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "truncated": {
       "description": "节点上限是否挡住了深度范围内仍可达的节点。",

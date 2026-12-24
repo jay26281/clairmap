@@ -284,6 +284,9 @@ pub struct DocLocate {
     pub mentions: Vec<LocatedMention>,
     pub entities: Vec<LocatedGraphItem>,
     pub relations: Vec<LocatedGraphItem>,
+    /// 出处太多、这次没核完而没给出的实体。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     pub projection: ProjectionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,

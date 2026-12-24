@@ -489,6 +489,7 @@ fn output(
         mentions: Vec::new(),
         entities: Vec::new(),
         relations: Vec::new(),
+        skipped_entity_ids: Vec::new(),
         next_cursor: None,
     }
 }
@@ -728,6 +729,7 @@ pub(crate) fn locate(
     {
         return Err(ReadError::Budget);
     }
+    out.skipped_entity_ids = snap.skipped_entities();
     Ok((Some(out), next))
 }
 
