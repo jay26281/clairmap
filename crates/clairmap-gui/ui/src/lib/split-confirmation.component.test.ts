@@ -24,6 +24,8 @@ vi.mock("./state.svelte", async () => {
     availableAll: () => true,
     call,
     callBackground,
+    callUrgent: call,
+    readRound: () => ({ call, drop: vi.fn() }),
     hasProjectOutput: () => true,
     withStreamNotices: streamNotices,
     cancelCall: vi.fn(),
