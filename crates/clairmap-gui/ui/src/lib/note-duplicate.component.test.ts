@@ -86,3 +86,18 @@ test("只作为文件入库过：没有随手记可列", async () => {
   await save({ created_note: false, existing_notes: undefined });
   expect(root.textContent).toContain(t("notes.duplicate.file"));
 });
+
+test("以前注销过的重新登记：说明重新登记，不说成文件；打开的是刚记下的这条", async () => {
+  await save({ created_note: true, note_id: "note-new", restored: true, existing_notes: undefined });
+  expect(root.textContent).toContain(t("notes.saved.restored"));
+  expect(root.textContent).toContain(t("notes.duplicate"));
+  expect(root.textContent).not.toContain(t("notes.duplicate.file.added"));
+  open();
+  expect(navigate).toHaveBeenCalledWith({ page: "docs", filters: {}, doc: "doc_1", note: "note-new" });
+});
+
+test("重新登记又有同样内容的几条：两句都写", async () => {
+  await save({ created_note: true, note_id: "note-new", restored: true, duplicate: undefined });
+  expect(root.textContent).toContain(t("notes.saved.restored"));
+  expect(root.textContent).toContain(t("notes.duplicate.added", { count: 2 }));
+});

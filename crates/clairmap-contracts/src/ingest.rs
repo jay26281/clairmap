@@ -723,8 +723,15 @@ pub struct BatchCounts {
     pub files_seen: u64,
     /// 新增的文件数（内容第一次进库）。
     pub imported: u64,
-    /// 重复的文件数。
+    /// 内容已在库里登记过的文件数，含 `restored`。
     pub duplicate: u64,
+    /// `duplicate` 里重新登记的份数：资料以前注销过，或只剩历史版本，这次交回后又能查到了。它是 `duplicate` 的一部分，
+    /// 不要再加一次；真正只是重复的是 `duplicate - restored`，命令行与桌面显示的“重复”就是这个数。为 0 时不输出。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub restored: u64,
+    /// 这一批有重复项是旧版程序记下的，其中有没有重新登记的没有记录：没有 `restored` 不等于 0。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restored_unknown: bool,
     /// 被跳过的文件数。
     pub skipped: u64,
     /// 失败的文件数；续导时重试。
@@ -788,6 +795,10 @@ pub struct ImportItem {
     /// 出处 ID（`imported`；`duplicate` 在策略为 `append` 时有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance_id: Option<String>,
+    /// 这一条把注销过或只剩历史版本的资料重新登记了（只有 `duplicate` 会有）。批次的 `counts.restored_unknown` 为真时，
+    /// 没有这一项不等于没有重新登记。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restored: bool,
     /// 重复项的首次出现（`duplicate`）：首次导入时间、原文件名、批次与来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<DuplicateInfo>,
@@ -1147,7 +1158,7 @@ pub struct DocumentProvenance {
     pub page: PageInfo,
 }
 
-fn is_zero(value: &u64) -> bool {
+pub(crate) fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
@@ -1314,6 +1325,7 @@ mod tests {
 
     fn sample_item(status: &str) -> ImportItem {
         ImportItem {
+            restored: false,
             status: status.into(),
             entry: codes::entry::FILE.into(),
             reason: None,

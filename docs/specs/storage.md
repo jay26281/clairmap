@@ -248,9 +248,9 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 | `ing_document` | S | 是 | 内容事实：`document_id`（`doc_` + `object_id` 前 32 位十六进制）、`object_id`（唯一）、`sha256`、`size`；合并时这四项必须一致，不一致按完整性错误告警 |
 | `ing_object` | L | 否 | 本机对象文件事实：`object_id`（主键）、`document_id`、`key_id`（取自对象头部，DEK 轮换据此找对象）、`stored_size` |
 | `ing_batch` | S | 是 | 批次身份：`batch_id`（UUIDv7）、`kind`（`import` / `note` / `expand`：解析时展开容器懒建的批次，切片 5 起，一次消费运行里第一次发布子文件时建、运行结束时记 `done`，ADR-0036 D61 第 4 点）、`source`（`NULL` = 没填）、`on_duplicate`；导入时间由 `created_hlc` 的墙钟毫秒显示 |
-| `ing_batch_run` | L | 否 | 本机运行结果：`batch_id`（主键）、`state`（**只存** `running` / `done`，“中断”是派生状态）、`request`（规范化请求 JSON，含绝对路径）、`request_key`、`runs`、`started_ms`、`finished_ms`、计数（`files_seen`、`imported`、`duplicate`、`skipped`、`failed`、`dirs_skipped`、`dirs_not_recursive`、`bytes_new`、`bytes_dup`、`repaired`、`omitted_skipped`、`streams`）；索引 `(request_key, state)`；`dirs_not_recursive` 是切片 2 发布前直接加进迁移 `ing` v1 的列，没有另起版本；`streams`（切片 5 收口，`ing` 第 3 步）是本批次读到内容并登记的 NTFS 备用数据流个数（新增与重复都算；ADR-0036 D67），条目表不区分文件与流，所以由导入过程累计、收尾时不从条目重算（与 `repaired` 同），升级前的批次为 0 |
+| `ing_batch_run` | L | 否 | 本机运行结果：`batch_id`（主键）、`state`（**只存** `running` / `done`，“中断”是派生状态）、`request`（规范化请求 JSON，含绝对路径）、`request_key`、`runs`、`started_ms`、`finished_ms`、计数（`files_seen`、`imported`、`duplicate`、`skipped`、`failed`、`dirs_skipped`、`dirs_not_recursive`、`bytes_new`、`bytes_dup`、`repaired`、`omitted_skipped`、`streams`、`restored`）；索引 `(request_key, state)`；`dirs_not_recursive` 是切片 2 发布前直接加进迁移 `ing` v1 的列，没有另起版本；`streams`（切片 5 收口，`ing` 第 3 步）是本批次读到内容并登记的 NTFS 备用数据流个数（新增与重复都算；ADR-0036 D67），条目表不区分文件与流，所以由导入过程累计、收尾时不从条目重算（与 `repaired` 同），升级前的批次为 0 |
 | `ing_provenance` | S | 是 | 出处：`provenance_id`（`prv_` + 32 位十六进制）、`batch_id`、`document_id`、`method`（`file` / `folder` / `note` / `member` / `stream`）、`ordinal`（批内遍历序号，决定同一组事务内的“首次出现”）、`rel_path`、`abs_path`（展示形式）、`path_raw`（有损时的无损字节）、`file_name`、`size`、`file_modified_ms`、`file_created_ms`、`source`、`origin_url`、`referrer_url`、`zone_id`、`zone_raw`（Zone.Identifier 原始字节，至多 4096 字节，原样保存作为证据；导入时填写）、`parent_document_id`、`relation`（后两列是切片 5 `ing` 第 2 步加的可空列：成员出处 `method = member` 的 `parent_document_id` 是所在容器的文档、`relation` 是 `archive_member` / `attachment` / `embedded_object` / `embedded_image`；备用数据流出处 `method = stream` 的 `parent_document_id` 是宿主文件的文档、`relation` 恒为 `stream`；其余出处两列都为空。文本引用 `ing_document.document_id`，不建外键，引用是否存在由应用层与 `check` 保证，同步时按文档 ID 合并）；`origin_url`（`HostUrl`）、`referrer_url`（`ReferrerUrl`）、`zone_id`（`ZoneId`）也在导入时由核心按 ingest.md 第 9 节的边界解析填写（D31），没有该数据流（含非 Windows 平台）或格式异常时为空；`source` 不存自动取得的下载地址，保持 `NULL` |
-| `ing_item` | L | 否 | 批内条目结果：`(batch_id, item_key)` 主键、`seq`、`entry`（`file` / `dir` / `link`）、`status`、`reason`、`provenance_id`、`document_id`、`path`、`path_raw`、`size`、`finished_ms`；索引 `(batch_id, status, seq)` 与 `(batch_id, finished_ms)`；续导据此跳过已完成的条目 |
+| `ing_item` | L | 否 | 批内条目结果：`(batch_id, item_key)` 主键、`seq`、`entry`（`file` / `dir` / `link`）、`status`、`reason`、`provenance_id`、`document_id`、`path`、`path_raw`、`size`、`finished_ms`、`restored`；索引 `(batch_id, status, seq)` 与 `(batch_id, finished_ms)`；续导据此跳过已完成的条目 |
 
 要点：
 
@@ -261,7 +261,9 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 - 估算：每个文件约 1 KB（10 万文件约 100 MB，百万文件约 1 GB）；路径列受 `MAX_PATH_STORED` 限制。
 - 路径、文件名、来源、URL 是资料里的文本（不可信），只存在这个加密库里，不进审计、日志与错误信息。
 
-`ing` 迁移：v1 `ingest`，第 2 步 `children`（切片 5：出处的 `parent_document_id`、`relation` 与索引 `ing_provenance_parent`，ADR-0036 D61 第 2 点、D67），第 3 步 `streams`（切片 5 收口：`ing_batch_run.streams`），第 4 步 `lifecycle`，第 5 步 `read_as`（D201）。
+`ing` 迁移：v1 `ingest`，第 2 步 `children`（切片 5：出处的 `parent_document_id`、`relation` 与索引 `ing_provenance_parent`，ADR-0036 D61 第 2 点、D67），第 3 步 `streams`（切片 5 收口：`ing_batch_run.streams`），第 4 步 `lifecycle`，第 5 步 `read_as`（D201），第 6 步 `restored`。
+
+**第 6 步 `restored`**：`ing_item.restored`（重复项是不是重新登记了资料：1 / 0；不是重复项、或旧版记下分不出来的为 `NULL`）与 `ing_batch_run.restored`（份数，`duplicate` 的一部分；`NULL` = 分不出来）。升级时补上旧批次能判断的：没有重复项的为 0；`remind` 的按重复项有没有出处；`append` 有重复项的留 `NULL`；没有收尾的批次一律留 `NULL`（旧版程序可能还在写它），续导收尾时按条目重算。续完旧版留下的批次时，只要有一条重复项没有标记，整批仍是 `NULL`。
 
 **D201 的升级步骤**（`ing` 第 5 步 `read_as`）：
 
@@ -430,11 +432,11 @@ ADR-0050 D167 增加项目库独立模块 `qa` v1，迁移位于 `modules/qa/mig
 | `rsk_exclusion_scope` | X | 按资料、实体、外链和项目作用域登记派生的排除计数 |
 | `rsk_finding_totals` | X | 按基础发现类型、级别、档位、显示状态和接受到期日维护的计数。统计时按 UTC 日期计算到期 |
 | `rsk_project_exclusion_totals` | X | 项目级排除计数的汇总。旧库在首次风险重算时从现有风险派生记录装入这两张汇总表 |
-| `rsk_doc_profile` | X | 每份资料的个人信息、秘密、隐藏位置敏感值、外部引用的去重计数 |
+| `rsk_doc_profile` | X | 每份资料的个人信息、秘密、隐藏位置敏感值、外部引用的去重计数；这份资料现在的结果所用的风险规则集指纹（空值按旧规则处理） |
 | `rsk_value_ref` | X | （个人信息实体 ID、文档 ID）的成员关系与每个实体的资料数，增量维护项目级的去重计数 |
 | `rsk_decision` | O | 人工处置的签名操作（`rsk.decision-envelope`），只追加，（客户端 ID、序号）唯一 |
 | `rsk_pending` | L | 风险段的待办（文档 ID 或实体 ID、原因、登记 HLC）；相关资料阻塞时可记录阻塞资料 ID、入队戳、图谱代次和规则指纹 |
-| `rsk_state` | L | 风险规则集指纹、重算模式、风险及来源图谱代次、续跑使用的目标指纹及图谱代次、项目个人信息去重计数、升级后待复核标志与排除计数 |
+| `rsk_state` | L | 风险规则集指纹、重算模式、风险及来源图谱代次、续跑使用的目标指纹及图谱代次、项目个人信息去重计数、升级后待复核标志与排除计数；项目级的大量个人信息所用的风险规则集指纹 |
 
 - 表里没有原值：只有 ID、枚举、计数与带密钥的摘要（外部主机键的 HMAC）；处置的备注是唯一的自由文本，只在 `rsk_decision` 里。
 - 风险迁移只改表结构、索引和可重建统计的状态。0007 在风险表里判断旧摘要是否待回填，登记项目级个人信息复核；迁移不读取图谱，也不改发现、证据或处置。已有图谱的项目由风险段报 `backfill_required`，用户启动后分批回填（与 `grf` 的 D155 同一做法）。

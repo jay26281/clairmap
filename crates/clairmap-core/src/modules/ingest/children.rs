@@ -147,6 +147,8 @@ pub(crate) struct ExpandBatch {
     new_documents: u64,
     /// 其中内容已在库里的（只追加了出处）。
     duplicates: u64,
+    /// `duplicates` 里重新登记的。
+    restored: u64,
     /// 其中库里有文档行而对象文件原先不在、这次补上的。
     repaired: u64,
 }
@@ -174,7 +176,7 @@ impl ExpandBatch {
     }
 
     /// 记一个已发布的子文件。
-    fn advance(&mut self, size: u64, new_document: bool, repaired: bool) {
+    fn advance(&mut self, size: u64, new_document: bool, restored: bool, repaired: bool) {
         self.next_ordinal = self.next_ordinal.saturating_add(1);
         self.published = self.published.saturating_add(1);
         if new_document {
@@ -182,6 +184,7 @@ impl ExpandBatch {
             self.new_bytes = self.new_bytes.saturating_add(size);
         } else {
             self.duplicates = self.duplicates.saturating_add(1);
+            self.restored = self.restored.saturating_add(u64::from(restored));
             self.duplicate_bytes = self.duplicate_bytes.saturating_add(size);
         }
         if repaired {
@@ -195,6 +198,7 @@ impl ExpandBatch {
             files_seen: self.published,
             imported: self.new_documents,
             duplicate: self.duplicates,
+            restored: self.restored,
             bytes_new: self.new_bytes,
             bytes_dup: self.duplicate_bytes,
             repaired: self.repaired,
@@ -370,7 +374,7 @@ pub(crate) fn record_children(
 
         let batch_ordinal = batch.next_ordinal();
         let batch_id = expand_batch_id(tx, ids, batch)?;
-        let inserted = store::insert_provenance(
+        let (inserted, restored) = store::insert_provenance(
             tx,
             &NewProvenance {
                 provenance_id: &provenance_id,
@@ -409,7 +413,7 @@ pub(crate) fn record_children(
                 crate::modules::navigation::refresh(tx, &document_id, false)?;
             }
         }
-        batch.advance(size, new_document, repaired);
+        batch.advance(size, new_document, restored, repaired);
         recorded.push(ChildRecorded {
             input_index,
             enqueued,

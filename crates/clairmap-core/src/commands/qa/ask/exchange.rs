@@ -19,7 +19,7 @@ use crate::{
     modules::{
         llm::{
             dispatch::{Dispatch, Lane},
-            qa::{SendError, Usage},
+            qa::{SendError, Usage, idle_limit},
         },
         qa,
         resolve::EntityDecisionError,
@@ -30,6 +30,10 @@ pub(super) struct Exchange {
     id: String,
     started: Instant,
     pub(super) reason: Option<QaReason>,
+    /// 服务以 400 拒绝了请求。
+    pub(super) bad_request: bool,
+    /// 这次请求失败要用自己的话时给出：一直没数据、超出模型上下文。
+    pub(super) own_words: Option<crate::commands::CommandError>,
 }
 
 impl Run<'_> {
@@ -50,6 +54,7 @@ impl Run<'_> {
         &self,
         turn: &QaTurn,
         body: &str,
+        max_body: usize,
         sink: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(Exchange, bool), Failure> {
         self.checkpoint()?;
@@ -203,6 +208,7 @@ impl Run<'_> {
             self.model.send(
                 self.global,
                 body.as_bytes(),
+                max_body,
                 self.deadline,
                 &stop,
                 &mut before,
@@ -232,7 +238,10 @@ impl Run<'_> {
                 SendError::Cancelled => QaReason::Cancelled,
                 SendError::Timeout => QaReason::Timeout,
                 SendError::Online => QaReason::GateOnline,
-                SendError::Invalid | SendError::Rejected => QaReason::InvalidOutput,
+                SendError::Invalid | SendError::Rejected | SendError::BadRequest => {
+                    QaReason::InvalidOutput
+                }
+                SendError::ContextOverflow => QaReason::BudgetExceeded,
                 SendError::RateLimited | SendError::Connection => QaReason::ModelFailed,
             })
         });
@@ -266,11 +275,34 @@ impl Run<'_> {
                 error,
             ));
         }
+        let bad_request =
+            reason == Some(QaReason::InvalidOutput) && outcome == Err(SendError::BadRequest);
+        let idle = idle_limit();
+        let own_words = match (reason, outcome) {
+            // 到整轮期限的不算“没有回应”。
+            (Some(QaReason::Timeout), Err(SendError::Timeout))
+                if started.elapsed() >= idle && Instant::now() < self.deadline =>
+            {
+                Some((
+                    ErrorCode::QaTimeout,
+                    format!("模型服务 {} 秒没有回应", idle.as_secs()),
+                ))
+            }
+            (Some(QaReason::BudgetExceeded), Err(SendError::ContextOverflow)) => Some((
+                ErrorCode::QaLimit,
+                "请求超过了模型的上下文上限，放不下。可缩短问题、新建对话，或换用上下文更大的模型。"
+                    .to_string(),
+            )),
+            _ => None,
+        }
+        .map(|(code, message)| crate::commands::CommandError::new(code, message));
         Ok((
             Exchange {
                 id,
                 started,
                 reason,
+                bad_request,
+                own_words,
             },
             admitted,
         ))

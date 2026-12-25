@@ -139,14 +139,24 @@ fn register(
     Ok((outcome::REGISTERED.to_string(), Some(task.task_id)))
 }
 
-/// 中断期间注销、续导时又恢复的资料：选择已随注销清空，关联的任务也撤下了，本批先前的处置作废，后面的适用条目重新登记。
-/// 恢复它的条目自己适不适用都一样。
-pub(super) fn forget_item_outcomes(
+/// 中断期间注销、续导时又恢复的资料：选择已随注销清空，关联的任务也撤下了，本批先前的处置作废，当场照这次的指定
+/// 重新登记并写回那些条目。恢复它的条目自己适不适用都一样；本批先前没有登记过的不动。
+pub(super) fn renew_item_outcomes(
     tx: &mut Tx<'_>,
     batch: &str,
     document: &str,
+    requested: ReadAs,
+    pending: Option<&ParseEnqueue>,
 ) -> Result<(), SqlError> {
-    columns::clear_dispositions(tx, batch, document)
+    let items = columns::disposed_items(&tx.query_view(), batch, document)?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let disposition = register(tx, document, requested, pending)?;
+    for item in items {
+        columns::set_disposition(tx, batch, &item, &disposition)?;
+    }
+    Ok(())
 }
 
 /// 登记一个适用条目（条目行已写入）。同一批里同一份资料只登记一次，后来的条目沿用首个的处置。

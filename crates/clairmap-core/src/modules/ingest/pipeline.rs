@@ -1404,6 +1404,7 @@ fn apply_ready(
     // 出处引用：`append` 写出处时是这次的（出处 ID 由批次与路径确定，重做时与上次是同一个，`ON CONFLICT DO NOTHING`）；
     // `remind` 对已有内容不写出处，重做时就沿用上次条目的引用，不能把它覆盖成空（出处行还在，条目要继续指向它）。
     let mut provenance_id = recorded.provenance_id.clone();
+    let mut restored = (final_status == status::DUPLICATE).then_some(recorded.restored);
     if let Some(previous) = &redo {
         // 重做：条目沿用上次的状态，计数不重复（`repaired` 照常加）。
         final_status = if previous.status == status::IMPORTED {
@@ -1412,6 +1413,13 @@ fn apply_ready(
             status::DUPLICATE
         };
         counted = false;
+        if final_status == status::DUPLICATE && recorded.restored {
+            // `remind` 的重复项上次没写出处；中断期间资料退出了，这次才写出处、重新登记。
+            delta.restored += u64::from(previous.restored != Some(true));
+        } else {
+            // 上次写过出处的这次不会再判为重新登记：沿用上次的标记（旧版记下的没有标记，仍然没有）。
+            restored = previous.restored;
+        }
         if provenance_id.is_none() {
             provenance_id = previous.provenance_id.clone();
         }
@@ -1431,10 +1439,19 @@ fn apply_ready(
             path_raw: place.path_raw,
             size: Some(ready.size),
             finished_ms: now_ms,
+            restored,
         },
     )?;
-    if recorded.restored && apply.plan.read_as.is_some() {
-        super::read_as::forget_item_outcomes(tx, apply.batch_id, &ready.prepared.document_id)?;
+    if recorded.restored
+        && let Some(requested) = apply.plan.read_as
+    {
+        super::read_as::renew_item_outcomes(
+            tx,
+            apply.batch_id,
+            &ready.prepared.document_id,
+            requested,
+            Some(registration.pending_parse()),
+        )?;
     }
     if let Some(requested) = read_as {
         super::read_as::register_item(
@@ -1454,6 +1471,7 @@ fn apply_ready(
             delta.bytes_new += ready.size;
         } else {
             delta.duplicate += 1;
+            delta.restored += u64::from(recorded.restored);
             delta.bytes_dup += ready.size;
         }
     }
@@ -1484,6 +1502,7 @@ fn mark_source_changed(
             path_raw: place.path_raw,
             size: previous.size,
             finished_ms: now_ms,
+            restored: None,
         },
     )?;
     // 运行中的实时计数里它上次已经算作新增或重复，这里只加失败数；收尾时计数从条目聚合重算，以条目为准。
@@ -1516,6 +1535,7 @@ fn put_plain(
             path_raw: place.path_raw,
             size,
             finished_ms: now_ms,
+            restored: None,
         },
     )?;
     Ok(())

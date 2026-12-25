@@ -12,6 +12,10 @@ pub(crate) struct Counts {
     pub(crate) files_seen: u64,
     pub(crate) imported: u64,
     pub(crate) duplicate: u64,
+    /// `duplicate` 里把查不到的资料重新登记了的份数。
+    pub(crate) restored: u64,
+    /// 有旧版程序记下的重复项，分不出 `restored`（库里存 `NULL`）。
+    pub(crate) restored_unknown: bool,
     pub(crate) skipped: u64,
     pub(crate) failed: u64,
     /// 被跳过的目录数。
@@ -28,6 +32,13 @@ pub(crate) struct Counts {
     pub(crate) omitted_skipped: u64,
     /// 读到内容并登记的备用数据流个数（新增与重复都算；ADR-0036 D67）。条目表不区分文件与流，只能由导入过程累计。
     pub(crate) streams: u64,
+}
+
+impl Counts {
+    /// `restored` 列的值：分不出来时是 `NULL`。
+    fn restored_param(&self) -> Param<'static> {
+        Param::from((!self.restored_unknown).then(|| to_i64(self.restored)))
+    }
 }
 
 /// 新批次的身份。
@@ -112,8 +123,8 @@ pub(crate) fn insert_run(tx: &mut Tx<'_>, new: &NewRun<'_>) -> Result<(), SqlErr
     tx.execute(
         "INSERT INTO ing_batch_run (batch_id, state, request, request_key, runs, started_ms, finished_ms, \
          files_seen, imported, duplicate, skipped, failed, dirs_skipped, bytes_new, bytes_dup, repaired, \
-         omitted_skipped, dirs_not_recursive, streams) \
-         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+         omitted_skipped, dirs_not_recursive, streams, restored) \
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         &[
             Param::from(new.batch_id),
             Param::from(new.state),
@@ -133,12 +144,14 @@ pub(crate) fn insert_run(tx: &mut Tx<'_>, new: &NewRun<'_>) -> Result<(), SqlErr
             Param::from(to_i64(counts.omitted_skipped)),
             Param::from(to_i64(counts.dirs_not_recursive)),
             Param::from(to_i64(counts.streams)),
+            counts.restored_param(),
         ],
     )?;
     Ok(())
 }
 
 /// 把增量加到批次的累计计数上（每个组事务调用一次）。批次的运行记录不存在返回 `false`。
+/// `restored` 已是 `NULL`（续导旧版留下的批次）时加了仍是 `NULL`。
 pub(crate) fn add_counts(
     tx: &mut Tx<'_>,
     batch_id: &str,
@@ -149,7 +162,8 @@ pub(crate) fn add_counts(
          duplicate = duplicate + ?4, skipped = skipped + ?5, failed = failed + ?6, \
          dirs_skipped = dirs_skipped + ?7, bytes_new = bytes_new + ?8, bytes_dup = bytes_dup + ?9, \
          repaired = repaired + ?10, omitted_skipped = omitted_skipped + ?11, \
-         dirs_not_recursive = dirs_not_recursive + ?12, streams = streams + ?13 \
+         dirs_not_recursive = dirs_not_recursive + ?12, streams = streams + ?13, \
+         restored = restored + ?14 \
          WHERE batch_id = ?1",
         &[
             Param::from(batch_id),
@@ -165,6 +179,7 @@ pub(crate) fn add_counts(
             Param::from(to_i64(delta.omitted_skipped)),
             Param::from(to_i64(delta.dirs_not_recursive)),
             Param::from(to_i64(delta.streams)),
+            Param::from(to_i64(delta.restored)),
         ],
     )?;
     Ok(changed == 1)
@@ -192,7 +207,8 @@ pub(crate) fn finish_run(
     let changed = tx.execute(
         "UPDATE ing_batch_run SET state = 'done', finished_ms = ?2, files_seen = ?3, imported = ?4, \
          duplicate = ?5, skipped = ?6, failed = ?7, dirs_skipped = ?8, bytes_new = ?9, bytes_dup = ?10, \
-         repaired = ?11, omitted_skipped = ?12, dirs_not_recursive = ?13, streams = ?14 \
+         repaired = ?11, omitted_skipped = ?12, dirs_not_recursive = ?13, streams = ?14, \
+         restored = ?15 \
          WHERE batch_id = ?1 AND state = 'running'",
         &[
             Param::from(batch_id),
@@ -209,6 +225,7 @@ pub(crate) fn finish_run(
             Param::from(to_i64(totals.omitted_skipped)),
             Param::from(to_i64(totals.dirs_not_recursive)),
             Param::from(to_i64(totals.streams)),
+            totals.restored_param(),
         ],
     )?;
     Ok(changed == 1)
@@ -221,12 +238,13 @@ const COLUMNS: &str = "b.batch_id, b.kind, b.source, b.on_duplicate, b.created_b
      coalesce(r.duplicate, 0), coalesce(r.skipped, 0), coalesce(r.failed, 0), \
      coalesce(r.dirs_skipped, 0), coalesce(r.bytes_new, 0), coalesce(r.bytes_dup, 0), \
      coalesce(r.repaired, 0), coalesce(r.omitted_skipped, 0), coalesce(r.dirs_not_recursive, 0), \
-     coalesce(r.streams, 0)";
+     coalesce(r.streams, 0), r.restored";
 
 const FROM: &str = "FROM ing_batch b LEFT JOIN ing_batch_run r ON r.batch_id = b.batch_id";
 
 fn batch_from_row(row: &Row<'_>) -> Result<BatchRow, SqlError> {
     let run = if row.get_i64(6)? == 1 {
+        let restored = row.get_opt_i64(25)?;
         Some(RunRow {
             state: row.get_text(7)?,
             request: row.get_opt_text(8)?,
@@ -238,6 +256,8 @@ fn batch_from_row(row: &Row<'_>) -> Result<BatchRow, SqlError> {
                 files_seen: to_u64(row.get_i64(13)?),
                 imported: to_u64(row.get_i64(14)?),
                 duplicate: to_u64(row.get_i64(15)?),
+                restored: restored.map_or(0, to_u64),
+                restored_unknown: restored.is_none(),
                 skipped: to_u64(row.get_i64(16)?),
                 failed: to_u64(row.get_i64(17)?),
                 dirs_skipped: to_u64(row.get_i64(18)?),

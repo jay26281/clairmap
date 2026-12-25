@@ -49,7 +49,7 @@
       return;
     }
     await refreshStats();
-    if (result.duplicate) {
+    if (result.duplicate || result.restored) {
       // 重复：留在对话框里，给出原文档的链接。
       return;
     }
@@ -81,9 +81,10 @@
   </div>
   {#if last}
     <ErrorBox error={last.error} />
-    {#if last.data?.duplicate}
+    {#if last.data && (last.data.duplicate || last.data.restored)}
       {@const result = last.data}
       <div class="box warn">
+        {#if result.restored}<div>{t("notes.saved.restored")}</div>{/if}
         {#if result.existing_notes?.length}
           <div>{t(result.created_note ? "notes.duplicate.added" : "notes.duplicate.none", { count: result.existing_notes_total ?? result.existing_notes.length })}</div>
           {#each result.existing_notes as entry (entry.note_id)}
@@ -95,8 +96,9 @@
             <div class="muted small">{t("notes.duplicate.more", { count: result.existing_notes.length })}</div>
           {/if}
         {:else}
-          {t(result.created_note ? "notes.duplicate.file.added" : "notes.duplicate.file")}
-          {t("notes.duplicate")} <SafeText value={timeText(result.duplicate?.first_imported_at)} />
+          <!-- 重新登记的以前可能是文件，也可能是删掉的随手记，不说它是文件 -->
+          {#if !result.restored}{t(result.created_note ? "notes.duplicate.file.added" : "notes.duplicate.file")}{/if}
+          {#if result.duplicate}{t("notes.duplicate")} <SafeText value={timeText(result.duplicate.first_imported_at)} />{/if}
         {/if}
         <button type="button" class="link" onclick={() => navigate(routeTo(result))}>{t("notes.open")}</button>
       </div>

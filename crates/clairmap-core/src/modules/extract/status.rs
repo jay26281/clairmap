@@ -8,7 +8,9 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    StaleReasons, TagCount, TypeCount,
+    OutdatedJudgementBlock, OutdatedJudgementBlockCount, OutdatedJudgementBlocked,
+    OutdatedJudgementDocument, OutdatedJudgementLeftover, OutdatedJudgementList,
+    OutdatedJudgements, StaleReasons, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
@@ -59,7 +61,7 @@ pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<ExtractStat
         model_dictionary: true,
         ..RulesetOptions::default()
     };
-    status_configured(view, global, options)
+    status_configured(view, global, options, false)
 }
 
 /// 各规则集指纹抽过的文档数。
@@ -107,6 +109,7 @@ pub(crate) fn status_configured(
     view: &Query<'_>,
     global: &Query<'_>,
     options: RulesetOptions,
+    archived: bool,
 ) -> Result<ExtractStatus, SqlError> {
     let active = active_ruleset_with_options(global, Some(view), options)?;
     let fingerprint = hex_lower(&active.ruleset.fingerprint());
@@ -154,6 +157,122 @@ pub(crate) fn status_configured(
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
+        outdated_judgements: outdated_judgements(view, global, options, archived)?,
+        outdated_judgement_list: None,
+    })
+}
+
+/// 整个项目现在都不能重判的原因。这时叫用户重抽，只会收回靠旧判断发布的提及，补不回来。
+fn judging_unavailable(
+    global: &Query<'_>,
+    archived: bool,
+) -> Result<Option<OutdatedJudgementBlock>, SqlError> {
+    if archived {
+        return Ok(Some(OutdatedJudgementBlock::ProjectArchived));
+    }
+    let ready = crate::modules::llm::hit_judge_ready(global)?;
+    Ok((!ready).then_some(OutdatedJudgementBlock::NoModel))
+}
+
+/// 旧版提示做的模型判断，只看判断缓存与抽取状态。逐份核对见 [`outdated_judgement_list`]。
+fn outdated_judgements(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+    archived: bool,
+) -> Result<Option<OutdatedJudgements>, SqlError> {
+    let revision = super::rule_version::global_rule_revision(global)?;
+    let unavailable = judging_unavailable(global, archived)?;
+    let found = super::judgement::legacy_documents(view, (&revision, options), unavailable)?;
+    if found.open.is_empty() && found.blocked.is_empty() {
+        return Ok(None);
+    }
+    let mut blocked = std::collections::BTreeMap::new();
+    for (_, reason) in &found.blocked {
+        *blocked.entry(*reason).or_default() += 1;
+    }
+    let project = meta_get(view, "project_id")?;
+    Ok(Some(OutdatedJudgements::new(
+        found.open.len() as u64,
+        blocked
+            .into_iter()
+            .map(|(reason, count)| OutdatedJudgementBlockCount { reason, count })
+            .collect(),
+        project.as_deref(),
+    )))
+}
+
+/// 逐份核对：哪几份要重跑、按什么顺序跑。没有要处理的资料时各项都是空的。
+pub(crate) fn outdated_judgement_list(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+    archived: bool,
+) -> Result<OutdatedJudgementList, SqlError> {
+    let revision = super::rule_version::global_rule_revision(global)?;
+    let limit = OutdatedJudgementList::LISTED;
+    let unavailable = judging_unavailable(global, archived)?;
+    let found = super::judgement::outdated(
+        view,
+        (&revision, options),
+        unavailable,
+        &super::ruleset::required_words(global)?,
+        limit,
+    )?;
+    // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
+    let project = meta_get(view, "project_id")?;
+    let sum = |field: fn(&super::judgement::Outdated) -> u64| {
+        found.items.iter().map(|(_, state)| field(state)).sum()
+    };
+    let documents = found.items.len() as u64 + found.unchecked;
+    Ok(OutdatedJudgementList {
+        complete: found.unchecked == 0,
+        documents,
+        // 整批重抽也会碰到没法重判的资料，收回它靠旧判断发布的提及，再判断补不回来。
+        batch_commands: if documents > 1 && found.blocked.is_empty() {
+            OutdatedJudgementList::batch(project.as_deref())
+        } else {
+            Vec::new()
+        },
+        hits: sum(|state| state.hits),
+        unjudged: sum(|state| state.unjudged),
+        unpublished: sum(|state| state.unpublished),
+        leftover_documents: found.leftovers.len() as u64,
+        blocked_documents: found.blocked.len() as u64,
+        blocked: found
+            .blocked
+            .into_iter()
+            .take(limit)
+            .map(|(document_id, reason)| OutdatedJudgementBlocked {
+                document_id,
+                reason,
+            })
+            .collect(),
+        items: found
+            .items
+            .into_iter()
+            .map(|(doc, state)| OutdatedJudgementDocument {
+                commands: OutdatedJudgementDocument::commands(
+                    &doc,
+                    project.as_deref(),
+                    state.needs_extract,
+                ),
+                document_id: doc,
+                needs_extract: state.needs_extract,
+                hits: state.hits,
+                unjudged: state.unjudged,
+                unpublished: state.unpublished,
+            })
+            .collect(),
+        leftovers: found
+            .leftovers
+            .into_iter()
+            .take(limit)
+            .map(|doc| OutdatedJudgementLeftover {
+                command: OutdatedJudgementDocument::extract_command(&doc, project.as_deref()),
+                document_id: doc,
+            })
+            .collect(),
     })
 }
 

@@ -4072,6 +4072,7 @@ mod tests {
     #[test]
     fn log_004_every_new_renderer_escapes_names_paths_sources_and_urls_from_the_data() {
         let item = |status: &str, reason: Option<&str>| ImportItem {
+            restored: false,
             status: status.to_string(),
             entry: "file".to_string(),
             reason: reason.map(ToString::to_string),
@@ -4212,6 +4213,7 @@ mod tests {
             "doc.provenance",
         );
         let note = NoteAddResult {
+            restored: false,
             note_id: None,
             document_id: format!("doc_{}", "ab".repeat(16)),
             batch_id: None,
@@ -5020,6 +5022,7 @@ mod tests {
                 batch: hostile_batch(),
                 counts: BatchCounts::default(),
                 items: vec![ImportItem {
+                    restored: false,
                     status: "duplicate".to_string(),
                     entry: "file".to_string(),
                     reason: None,
@@ -5049,6 +5052,7 @@ mod tests {
         };
         let note_text = |info: DuplicateInfo| {
             let note = NoteAddResult {
+                restored: false,
                 note_id: None,
                 document_id: format!("doc_{}", "ab".repeat(16)),
                 batch_id: None,

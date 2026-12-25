@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::finding::RiskRulesChanged;
 use clairmap_contracts::parse_cmd::ReasonCount;
 
 use super::store;
@@ -21,9 +22,68 @@ pub(crate) struct PipelineStatus {
     pub pending: u64,
     pub backfill: u64,
     pub upstream: u64,
+    /// 还是旧规则的结果、又没有待办的资料：要用户启动全部重算。
     pub stale: u64,
+    pub rules_changed: Option<RiskRulesChanged>,
     pub failures: Vec<ReasonCount>,
     pub runnable: bool,
+}
+
+/// 分析过而现在的结果不是按这一版规则算的资料。
+///
+/// 等上游和失败的不在内：它们有待办，解除以后就按这一版规则算，另行报告。
+pub(super) struct OtherRules {
+    /// 没有待办，要用户启动全部重算。
+    pub(super) unplanned: u64,
+    /// 待办里的，轮到就按这一版规则算。
+    queued: Vec<String>,
+    /// 资料都算过了，项目级的大量个人信息还排着复核。
+    project: bool,
+}
+
+impl OtherRules {
+    /// `old` 是 [`store::documents_by_other_rules`]。一条命令里几处都要用，只查一遍。
+    pub(super) fn load(
+        view: &Query<'_>,
+        approved: bool,
+        fingerprint: &str,
+        old: &BTreeSet<String>,
+    ) -> Result<Self, SqlError> {
+        let mut unplanned = old.clone();
+        let mut queued = Vec::new();
+        if !unplanned.is_empty() {
+            for row in store::document_queue(view, approved)? {
+                if (row.authorized || row.error.is_some())
+                    && unplanned.remove(&row.document)
+                    && row.error.is_none()
+                {
+                    queued.push(row.document);
+                }
+            }
+        }
+        Ok(Self {
+            unplanned: unplanned.len() as u64,
+            queued,
+            project: store::project_pii_due(view)?
+                && store::project_pii_by_other_rules(view, fingerprint)?,
+        })
+    }
+
+    /// 旧结果要不要重算。状态、覆盖与回执都用这一处的判断。
+    pub(super) fn changed(&self, work: &PendingWork) -> Option<RiskRulesChanged> {
+        let recalculating = self
+            .queued
+            .iter()
+            .any(|doc| !work.waiting_documents.contains(doc))
+            // 剩下的资料都在等上游时复核也只能等，算作等上游：现在没有命令能让它往前走。
+            || (self.project
+                && work.pii.waiting.is_empty()
+                && (work.pii.ready || work.ready_documents != 0));
+        (self.unplanned != 0 || recalculating).then_some(RiskRulesChanged {
+            recalculating: self.unplanned == 0,
+            documents: self.unplanned,
+        })
+    }
 }
 
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineStatus, SqlError> {
@@ -36,12 +96,14 @@ pub(super) fn status_with_fingerprint(
     global: &Query<'_>,
     fingerprint: &str,
 ) -> Result<PipelineStatus, SqlError> {
-    let mut status = status_for(view, fingerprint)?;
+    let old = store::documents_by_other_rules(view, fingerprint, store::stale(view, fingerprint)?)?;
+    let mut status = status_for(view, fingerprint, &old)?;
     let approved = store::state(view)?.approved(fingerprint);
     let work = pending_work(view, global, approved, fingerprint)?;
     status.pending = work.ready_documents;
     status.upstream = work.waiting_document_count();
     status.runnable = work.runnable();
+    status.rules_changed = OtherRules::load(view, approved, fingerprint, &old)?.changed(&work);
     Ok(status)
 }
 
@@ -198,17 +260,23 @@ pub(super) fn pending_work(
     })
 }
 
-pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<PipelineStatus, SqlError> {
+/// `old` 同 [`OtherRules::load`]。
+pub(super) fn status_for(
+    view: &Query<'_>,
+    fingerprint: &str,
+    old: &BTreeSet<String>,
+) -> Result<PipelineStatus, SqlError> {
     let approved = store::state(view)?.approved(fingerprint);
     let queue: BTreeSet<_> = store::document_queue(view, approved)?
         .into_iter()
-        .filter(|row| row.authorized)
+        // 失败的只计入失败，它原来的计划已经作废时也一样。
+        .filter(|row| row.authorized || row.error.is_some())
         .map(|row| row.document)
         .collect();
     let mut state = if queue.len() <= 128
         && crate::infra::db::has_migration(view, "rsk", 2)?
         && graph::projection_status(view)?.state == ProjectionState::Current
-        && store::stale(view, fingerprint)? == 0
+        && old.is_empty()
     {
         // 图谱已追平时只核对队列里的交集，普通增量不展开整个项目的资料 ID。
         let mut done = store::indexed_count(view)?;
@@ -223,7 +291,7 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
             ..Default::default()
         }
     } else {
-        document_progress(view, fingerprint, &queue)?
+        document_progress(view, old, &queue)?
     };
     let mut failure_counts = BTreeMap::new();
     for row in store::failed_queue(view)? {
@@ -242,7 +310,7 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
 
 fn document_progress(
     view: &Query<'_>,
-    fingerprint: &str,
+    old: &BTreeSet<String>,
     queue: &BTreeSet<String>,
 ) -> Result<PipelineStatus, SqlError> {
     let published: BTreeSet<_> = graph::published_risk_inputs(view)?
@@ -252,26 +320,20 @@ fn document_progress(
     let backfill = store::indexed_profiles(view)?
         .into_iter()
         .collect::<BTreeSet<_>>();
-    let stale = store::stale_documents(view, fingerprint)?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-    let mut state = PipelineStatus::default();
+    let mut state = PipelineStatus {
+        // 正在换版、暂时没有发布的也算；已注销的没有分析记录。
+        stale: old.difference(queue).count() as u64,
+        ..Default::default()
+    };
     for id in &published {
         if !queue.contains(id) {
             if !backfill.contains(id) {
                 state.backfill += 1;
-            } else if stale.contains(id) {
-                state.stale += 1;
-            } else {
+            } else if !old.contains(id) {
                 state.done += 1;
             }
         }
     }
-    // 退役资料的旧证据也可授权重算。
-    state.stale += stale
-        .iter()
-        .filter(|id| !published.contains(*id) && !queue.contains(*id))
-        .count() as u64;
     Ok(state)
 }
 
