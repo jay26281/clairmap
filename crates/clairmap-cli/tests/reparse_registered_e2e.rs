@@ -576,7 +576,7 @@ fn prs_008_changing_the_reading_keeps_registered_documents_until_confirmed() {
     .exits(10);
     for part in [
         "林知遥",
-        "多数会自动认回来",
+        "有的会自动认回来，有的要重新登记",
         "--read-as table --registered-confirmation ",
         " --project ",
     ] {
@@ -651,8 +651,12 @@ fn ing_001_too_large_and_registered_are_told_side_by_side() {
 
     // 确认之前：会失效的人和放不下都写明，读法没有改。
     let held = slow(&s, &["import", "--no-ocr", &path, "--read-as", "table"]).exits(10);
-    for part in ["读法没有改", "图谱可能放不下", "林知遥", "多数会自动认回来"]
-    {
+    for part in [
+        "读法没有改",
+        "图谱可能放不下",
+        "林知遥",
+        "有的会自动认回来，有的要重新登记",
+    ] {
         assert!(held.stdout.contains(part), "{part}\n{}", held.stdout);
     }
     assert!(!retired(&s, &entity));
@@ -725,7 +729,7 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
         );
     }
     let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10).stdout;
-    assert!(text.contains("可能要重新登记，多数会自动认回来"), "{text}");
+    assert!(text.contains("有的会自动认回来，有的要重新登记"), "{text}");
     // 整批照做的结果和名单说的一样。
     if models().is_some() {
         let code = held["confirmation"].as_str().unwrap();
@@ -952,7 +956,7 @@ fn prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence() {
     let whole = id(&whole["canonical_entity_ids"][0]);
 
     let same = run(&s, &["doc", "reparse", doc]).exits(2).stdout;
-    assert!(same.contains("可能要重新登记，多数会自动认回来"), "{same}");
+    assert!(same.contains("有的会自动认回来，有的要重新登记"), "{same}");
     let args = ["doc", "reparse", doc, "--read-as", "auto", "--json"];
     let held = run(&s, &args).exits(2).data()["registered_loss"]["held"].clone();
     assert_eq!(
