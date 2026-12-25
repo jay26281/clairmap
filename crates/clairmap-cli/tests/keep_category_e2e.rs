@@ -351,16 +351,39 @@ fn nte_002_a_note_receipt_says_duplicates_restoring_and_category_together() {
     sandbox.init();
     let add = |category: &str, policy: &str| {
         let args = [
-            "note", "add", "--text", "-", "--no-parse", "--category", category, "--on-duplicate", policy,
+            "note",
+            "add",
+            "--text",
+            "-",
+            "--no-parse",
+            "--category",
+            category,
+            "--on-duplicate",
+            policy,
         ];
-        let run = |args: &[&str]| sandbox.run_stdin(args, "虚构的交接记录".as_bytes()).success();
+        let run = |args: &[&str]| {
+            sandbox
+                .run_stdin(args, "虚构的交接记录".as_bytes())
+                .success()
+        };
         run(&[&args[..], &["--json"]].concat()).data()
     };
     let shown = |category: &str, policy: &str| {
         let args = [
-            "note", "add", "--text", "-", "--no-parse", "--category", category, "--on-duplicate", policy,
+            "note",
+            "add",
+            "--text",
+            "-",
+            "--no-parse",
+            "--category",
+            category,
+            "--on-duplicate",
+            policy,
         ];
-        sandbox.run_stdin(&args, "虚构的交接记录".as_bytes()).success().stdout
+        sandbox
+            .run_stdin(&args, "虚构的交接记录".as_bytes())
+            .success()
+            .stdout
     };
     let check = |text: &str, said: &[&str], unsaid: &[&str]| {
         for part in said {
@@ -377,13 +400,22 @@ fn nte_002_a_note_receipt_says_duplicates_restoring_and_category_together() {
     let text = shown(LATER, "append");
     check(
         &text,
-        &["已记下一条笔记", "已有同样内容的 2 条随手记", "类别没有改", "要改过去"],
+        &[
+            "已记下一条笔记",
+            "已有同样内容的 2 条随手记",
+            "类别没有改",
+            "要改过去",
+        ],
         &["没有用上", "重新登记", "没有新记一条"],
     );
     let text = shown(LATER, "remind");
     check(
         &text,
-        &["没有新记一条", "已有同样内容的 3 条随手记", "这次指定的类别没有用上"],
+        &[
+            "没有新记一条",
+            "已有同样内容的 3 条随手记",
+            "这次指定的类别没有用上",
+        ],
         &["类别没有改", "重新登记", "已记下"],
     );
 
