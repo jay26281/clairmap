@@ -786,6 +786,10 @@ impl World {
             let mut ids = Vec::new();
             entity_ids(&logged.payload, &mut ids);
             ids.extend(logged.entity.clone());
+            // 选候选只记提及，算到它现在归的人头上。
+            if logged.kind == "select_candidate" {
+                ids.extend(self.owner_of(logged.mention.as_ref().unwrap()));
+            }
             for id in ids {
                 decided
                     .entry(self.now(&id).0)
@@ -869,7 +873,7 @@ impl World {
             .map(|doc| doc.id.as_str())
             .collect();
         // 应该说到的：人与资料。`maybe` 是说了也不算错的：处理前就暂时没显示、这次换代以后真找不回来的；
-        // 用户自己注销、改掉的那份上的；只加过撤过别名的人（那个别名早没了就不算处理过，由固定测试看住）。
+        // 用户自己注销、改掉的那份上的；只加过撤过别名、选过候选的人（那一样早没了就不算处理过，由固定测试看住）。
         let mut must = BTreeMap::<String, BTreeSet<String>>::new();
         let mut maybe = BTreeMap::<String, BTreeSet<String>>::new();
         for row in &before.rows {
@@ -903,7 +907,9 @@ impl World {
             let Some(kinds) = kinds else {
                 continue;
             };
-            let aliased_only = kinds.iter().all(|kind| kind.starts_with("alias"));
+            let aliased_only = kinds
+                .iter()
+                .all(|kind| kind.starts_with("alias") || kind == "select_candidate");
             if !row.live || !redone.contains(row.document.as_str()) {
                 continue;
             }
