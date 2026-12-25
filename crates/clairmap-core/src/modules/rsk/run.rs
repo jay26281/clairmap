@@ -614,8 +614,9 @@ fn process(
         attempts.set(attempts.get() + 1);
         let stale = ready.first().is_some_and(|item| item.stale);
         let mut upstream_wait = None;
+        // 一批要把同几句 SQL 对几千份资料各跑一遍，读期间只编译一次。
         let prepared = global.read(|global| {
-            Ok(session.db.read(|view| {
+            Ok(session.db.read_repeating(|view| {
                 Ok(prepare(
                     view,
                     global,
