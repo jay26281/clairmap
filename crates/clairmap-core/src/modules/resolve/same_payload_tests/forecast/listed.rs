@@ -778,3 +778,86 @@ fn ext_010_nte_003_an_alias_from_elsewhere_lists_its_owner_while_it_stands() {
         "别名早没了，不再列"
     );
 }
+
+/// 从词典里撤掉、放回第一个名字，全部重抽。
+fn dictionary(world: &World, listed: bool) {
+    let name = World::names(world.kind)[0];
+    let gone = "ebankdb99-欧阳若水";
+    let path = world.project.env.root().join("names.dict.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = if listed {
+        text.replace(gone, name)
+    } else {
+        text.replace(name, gone)
+    };
+    std::fs::write(&path, text).unwrap();
+    ok(
+        &world.engine,
+        "dict.import",
+        json!({"path":path,"to_project":true}),
+    );
+    ok(&world.engine, "extract.run", json!({"stale":true}));
+}
+
+/// 拆出来又确认过的账号，撤掉词条以后重做：列过、回执点过名，他已经失效。
+/// 失效期间再重做一次不再列（他不是现在还管用的）；读法没变，放回词条他自己回来，什么都没丢。
+#[test]
+fn ext_010_nte_003_a_split_party_already_told_gone_may_still_come_back() {
+    for read_as in [None, Some("table")] {
+        let mut world = World::empty(Rng(1), EntityType::Account);
+        let name = World::names(EntityType::Account)[0];
+        world.import(0, vec![line(name, "", false)], false);
+        world.import(1, vec![line(name, "192.0.2.12", false)], false);
+        world.publish();
+        let (a, b) = (
+            world.mentions(0)[0].id.clone(),
+            world.mentions(1)[0].id.clone(),
+        );
+        let (one, two) = (world.owner_of(&a)[0].clone(), world.owner_of(&b)[0].clone());
+        let whole = canonical(&ok(
+            &world.engine,
+            "entity.merge",
+            json!({"a":one,"b":two,"current":true}),
+        ));
+        ok(
+            &world.engine,
+            "entity.split",
+            json!({"id":whole,"mention":[a],"current":true}),
+        );
+        let party = world.owner_of(&a)[0].clone();
+        ok(
+            &world.engine,
+            "entity.confirm",
+            json!({"id":party,"current":true}),
+        );
+        let list = held(&world, json!({}));
+        assert!(has(&listed(&world, json!({})), &party), "第一次列了");
+        assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+        dictionary(&world, false);
+        let loss = done(&mut world, 0);
+        println!("{read_as:?} 第一次的回执 {loss}");
+        let told = has(
+            &loss["entities"].as_array().cloned().unwrap_or_default(),
+            &party,
+        );
+        println!("失效了={}", world.now(&party).1);
+        let mut args = json!({});
+        if let Some(read_as) = read_as {
+            args["read_as"] = read_as.into();
+        }
+        println!("第二次的名单 {}", held(&world, args.clone()));
+        args["document"] = world.docs[0].id.clone().into();
+        args["invalidate_registered"] = true.into();
+        args["until"] = "none".into();
+        ok(&world.engine, "doc.reparse", args);
+        world.docs[0].table = read_as.is_some();
+        println!("第二次的回执 {}", done(&mut world, 0));
+        dictionary(&world, true);
+        let (now, gone) = world.now(&party);
+        println!("放回词条以后 {now} 失效={gone} 第一次点过名={told}");
+        let state = ok(&world.engine, "entity.show", json!({"id":party}));
+        println!("状态 {}", state["entity"]);
+        assert!(told, "第一次失效时点过名");
+        assert_eq!(gone, read_as.is_some(), "读法没变就回来，变了回不来");
+    }
+}

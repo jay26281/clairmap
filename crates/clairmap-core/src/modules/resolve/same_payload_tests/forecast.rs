@@ -637,13 +637,15 @@ impl World {
                     mention,
                     document,
                     counts,
+                    latest: true,
                 },
             ));
         }
         log.into_iter()
             .enumerate()
             .map(|(at, (place, mut logged))| {
-                logged.counts &= place.is_empty() || latest[&place] == at;
+                logged.latest = place.is_empty() || latest[&place] == at;
+                logged.counts &= logged.latest;
                 logged
             })
             .collect()
@@ -704,6 +706,23 @@ impl World {
         }
     }
 
+    /// 别名的出处、选定的候选只是暂时没显示，资料没换过代：恢复以后还管用，列了不算多。
+    fn hidden_for_now(&self, logged: &Logged) -> bool {
+        let evidence = match logged.kind.as_str() {
+            "alias_add" | "alias_remove" => &logged.payload["basis"]["evidence"],
+            "select_candidate" => &logged.payload["interpretation"]["evidence"],
+            _ => return false,
+        };
+        let document = evidence["document_id"].as_str().unwrap();
+        let settled = self
+            .project
+            .session
+            .db
+            .read(|view| parse::settled_generation(view, document))
+            .unwrap();
+        logged.latest && evidence["generation"].as_u64() == settled.map(u64::from)
+    }
+
     /// 提及还在。
     fn shown(&self, mention: &str) -> bool {
         self.project
@@ -728,7 +747,11 @@ impl World {
     /// 名单里的人至少要有一个还算数的决定；从没处理过的、决定都不算数了的不该列。
     fn require_decided(&mut self, listed: &[String]) {
         let mut decided = BTreeSet::new();
-        for logged in self.log().iter().filter(|logged| logged.counts) {
+        for logged in self
+            .log()
+            .iter()
+            .filter(|logged| logged.counts || self.hidden_for_now(logged))
+        {
             let mut ids = Vec::new();
             entity_ids(&logged.payload, &mut ids);
             // 拆分、登记新生的那一方只记在索引列里。
@@ -1477,6 +1500,8 @@ struct Logged {
     mention: Option<String>,
     document: Option<String>,
     counts: bool,
+    /// 没被后来的盖掉。
+    latest: bool,
 }
 
 /// 决定原文里写到的全部实体。
