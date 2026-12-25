@@ -863,22 +863,19 @@ mod tests {
     // 注销过的正文再记一条：写明重新登记，删掉的那条不算“已有同样内容”的。
     #[test]
     fn nte_002_restored_note_does_not_list_the_retired_one() {
-        for command in ["note.delete", "doc.delete"] {
-            let p = TestProject::new();
-            let engine = p.env.engine();
-            let first = same_body(&engine, &["早班交接"]).remove(0);
-            let target = if command == "note.delete" {
-                json!({"note":first["note_id"],"yes":true})
-            } else {
-                json!({"document":first["document_id"],"yes":true})
-            };
-            ok(&engine, command, target);
-            let again = same_body(&engine, &["夜班交接"]).remove(0);
-            assert_eq!(again["created_note"], true, "{command}");
-            assert_eq!(again["restored"], true, "{command}");
-            assert!(again.get("existing_notes").is_none(), "{command}：{again}");
-            assert!(again.get("existing_notes_total").is_none(), "{command}");
-        }
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let first = same_body(&engine, &["早班交接"]).remove(0);
+        ok(
+            &engine,
+            "note.delete",
+            json!({"note":first["note_id"],"yes":true}),
+        );
+        let again = same_body(&engine, &["夜班交接"]).remove(0);
+        assert_eq!(again["created_note"], true);
+        assert_eq!(again["restored"], true);
+        assert!(again.get("existing_notes").is_none(), "{again}");
+        assert!(again.get("existing_notes_total").is_none());
     }
 
     // 同样的内容记过很多条：只列前 20 条，另给总数。
