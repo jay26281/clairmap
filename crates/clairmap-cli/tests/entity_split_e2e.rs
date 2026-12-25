@@ -299,7 +299,7 @@ fn qa_split_during_turn(smaller: bool) -> (Run, String, String) {
         let split_setup = Arc::clone(&split_setup);
         let destination = Arc::clone(&destination);
         LoopbackModel::start(move |request, _| {
-            assert_ne!(request.body["stream"], true);
+            assert!(request.body.get("tools").is_some());
             let [root, note, mention] = split_setup.get().expect("已准备拆分夹具");
             let split = s.json_data(&["entity", "split", root, "--mention", mention]);
             let id = if smaller {
