@@ -185,11 +185,20 @@ pub(crate) struct Loose {
 
 /// 决定里写到的实体，和做过的是哪一种决定；同一种只给一行。索引列只记一个实体，其余的从决定原文里取。
 /// 选定候选只写提及，走决定日志那一路，不在这里。
-const TOUCHED: &str = "touched(id,kind) AS MATERIALIZED (\
-     SELECT e.canonical_id,d.kind FROM ers_decision d CROSS JOIN ers_entity e ON e.id=d.target_entity_id \
+const TOUCHED: &str = "SELECT e.canonical_id,d.kind FROM ers_decision d CROSS JOIN ers_entity e ON e.id=d.target_entity_id \
      UNION SELECT e.canonical_id,d.kind FROM ers_decision d CROSS JOIN json_tree(CAST(d.envelope_jcs AS TEXT)) j \
        CROSS JOIN ers_entity e ON e.id=j.atom \
-       WHERE d.kind IN ('merge','split','cannot_link','confirm','reject') AND j.key='id' AND j.type='text')";
+       WHERE d.kind IN ('merge','split','cannot_link','confirm','reject') AND j.key='id' AND j.type='text'";
+
+fn touched(view: &Query<'_>) -> Result<BTreeMap<String, BTreeSet<String>>, SqlError> {
+    let mut kinds = BTreeMap::<String, BTreeSet<String>>::new();
+    for (id, kind) in
+        view.query_all(TOUCHED, &[], |row| Ok((row.get_text(0)?, row.get_text(1)?)))?
+    {
+        kinds.entry(id).or_default().insert(kind);
+    }
+    Ok(kinds)
+}
 
 /// 有过决定、和这几份资料有关的人，与没有对应实体的候选选择。
 pub(crate) struct People {
@@ -212,20 +221,22 @@ impl People {
             return Ok(found);
         }
         let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+        // 要把决定原文拆开找，一次只算一遍，下面几处共用。
+        let kinds = touched(view)?;
+        let ids: Vec<_> = kinds.keys().collect();
+        let ids = serde_json::to_string(&ids).map_err(|_| SqlError::row_shape(0))?;
         // 乙路：有过决定的人在这几份上的证据，撤下的也先取来，下面再看还算不算。
-        let sql = format!(
-            "WITH {TOUCHED}, here(entity,document_id,basis,manual,source,mention_id,generation,deleted) AS MATERIALIZED (\
+        let sql = "WITH here(entity,document_id,basis,manual,source,mention_id,generation,deleted) AS MATERIALIZED (\
                SELECT m.canonical_id,s.document_id,coalesce(s.partition_entity_id,s.basis_entity_id),\
                  s.partition_entity_id IS NOT NULL OR b.identity_kind='manual_soft',s.source,s.mention_id,\
                  s.evidence_generation,s.deleted \
                FROM json_each(?1) i CROSS JOIN ers_entity_mention s ON s.document_id=i.value \
                JOIN ers_entity b ON b.id=s.basis_entity_id \
                JOIN ers_entity m ON m.id=coalesce(s.effective_entity_id,s.partition_entity_id,s.basis_entity_id)) \
-             SELECT * FROM here WHERE entity IN (SELECT id FROM touched) ORDER BY 1,2,3,6"
-        );
+             SELECT * FROM here WHERE entity IN (SELECT value FROM json_each(?2)) ORDER BY 1,2,3,6";
         let mut generations = BTreeMap::<String, Option<i64>>::new();
         for (entity, mut support, deleted) in
-            view.query_all(&sql, &[docs.as_str().into()], |row| {
+            view.query_all(sql, &[docs.as_str().into(), ids.as_str().into()], |row| {
                 Ok((
                     row.get_text(0)?,
                     Support {
@@ -276,7 +287,7 @@ impl People {
                 found.person(&owner).written.push(written.clone());
             }
         }
-        found.describe(view, &docs)?;
+        found.describe(view, &docs, kinds)?;
         found.mark_aliased(view, current)?;
         found.people.retain(Person::counts);
         Ok(found)
@@ -310,18 +321,15 @@ impl People {
     }
 
     /// 补上每个人做过哪些决定、现在是什么状态、别处还有没有证据。
-    fn describe(&mut self, view: &Query<'_>, docs: &str) -> Result<(), SqlError> {
+    fn describe(
+        &mut self,
+        view: &Query<'_>,
+        docs: &str,
+        mut kinds: BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<(), SqlError> {
         self.people.sort_by(|a, b| a.entity.cmp(&b.entity));
         let ids: Vec<_> = self.people.iter().map(|person| &person.entity).collect();
         let ids = serde_json::to_string(&ids).map_err(|_| SqlError::row_shape(0))?;
-        let mut kinds = BTreeMap::<String, BTreeSet<String>>::new();
-        for (id, kind) in view.query_all(
-            &format!("WITH {TOUCHED} SELECT id,kind FROM touched WHERE id IN (SELECT value FROM json_each(?1))"),
-            &[ids.as_str().into()],
-            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
-        )? {
-            kinds.entry(id).or_default().insert(kind);
-        }
         let mut states = BTreeMap::new();
         for (id, state, fixed) in view.query_all(
             "SELECT id,state,identity_kind='deterministic' AND coalesce(normalized,'?doc:') NOT LIKE '?doc:%' \
@@ -843,8 +851,10 @@ impl Standing {
                 still.insert(written.what);
             }
         }
-        let mut told = BTreeMap::<String, Impact>::new();
-        let mut kept = BTreeSet::new();
+        // 先把这一次少了的收齐，再按人合成一条：同一个人在几份资料上同时少了，每一处都要说到。
+        let mut retired = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut decided = BTreeMap::<String, (BTreeSet<LostDecision>, BTreeSet<String>)>::new();
+        let mut seen = BTreeSet::new();
         for person in &self.found.people {
             let documents: BTreeSet<_> = person
                 .supports
@@ -859,13 +869,17 @@ impl Standing {
                 continue;
             }
             let entity = canonical(view, &person.entity)?.unwrap_or_else(|| person.entity.clone());
-            let mut impact = described(view, &entity)?;
-            impact.documents = documents;
+            seen.insert(entity.clone());
+            // 本来就没显示、现在换了代的登记，图谱里前后都没有，也是这一次才找不回来的。
+            for support in person.supports.iter().filter(|s| s.manual) {
+                let place = (support.basis.clone(), support.document.clone());
+                if redone.contains(&support.document) && !now.contains(&place) {
+                    gone.entry(entity.clone()).or_default().insert(place);
+                }
+            }
             let members = members(view, &entity)?;
             if members.is_empty() {
-                impact.registrations = retired_registrations(view, &entity)?.into_iter().collect();
-                gone.remove(&entity);
-                told.entry(entity).or_insert(impact);
+                retired.entry(entity).or_default().extend(documents);
                 continue;
             }
             let state: String = view.query_row(
@@ -873,67 +887,63 @@ impl Standing {
                 &[entity.as_str().into()],
                 |row| row.get_text(0),
             )?;
+            let mut lost = Vec::new();
             if person.decided_state && person.state != state {
-                impact.lost.push(LostDecision::State);
+                lost.push((LostDecision::State, documents.clone()));
             }
             if person.kinds.contains("merge") && !person.members.is_subset(&members) {
-                impact.lost.push(LostDecision::Merge);
+                lost.push((LostDecision::Merge, documents));
             }
             for written in &person.written {
                 if !redone.contains(&written.document) || still.contains(&written.what) {
                     continue;
                 }
-                let lost = match &written.what {
-                    WrittenKind::AliasAdded(_) => Some(LostDecision::AliasAdded),
+                let kind = match &written.what {
+                    WrittenKind::AliasAdded(_) => LostDecision::AliasAdded,
                     // 只看撤掉的那个名字有没有又出现；本来就还在的不算。
-                    WrittenKind::AliasRemoved(id) => (!self.named.contains(id)
-                        && named(view, &entity, &written.text)?)
-                    .then_some(LostDecision::AliasRemoved),
-                    WrittenKind::Selection(_) => Some(LostDecision::Selection),
+                    WrittenKind::AliasRemoved(id) => {
+                        if self.named.contains(id) || !named(view, &entity, &written.text)? {
+                            continue;
+                        }
+                        LostDecision::AliasRemoved
+                    }
+                    WrittenKind::Selection(_) => LostDecision::Selection,
                 };
-                impact.lost.extend(lost);
+                lost.push((kind, [written.document.clone()].into()));
             }
-            // 登记的那几处：图谱里没有了，或本来就没显示、现在换了代。
-            impact.registrations = person
-                .supports
-                .iter()
-                .filter(|s| s.manual && redone.contains(&s.document))
-                .filter(|s| !now.contains(&(s.basis.clone(), s.document.clone())))
-                .map(|s| s.basis.clone())
-                .collect();
-            impact.lost.sort();
-            impact.lost.dedup();
-            impact.kind = ImpactKind::Partial;
-            if impact.lost.is_empty() && impact.registrations.is_empty() {
-                kept.insert(entity);
-                continue;
+            for (kind, documents) in lost {
+                let found = decided.entry(entity.clone()).or_default();
+                found.0.insert(kind);
+                found.1.extend(documents);
             }
-            gone.remove(&entity);
-            told.entry(entity).or_insert(impact);
         }
-        // 没有重新解析、重抽让登记失效的：同样是这一次少了的。
-        for (entity, places) in gone {
-            if told.contains_key(&entity) {
-                continue;
-            }
+        let told: BTreeSet<String> = gone
+            .keys()
+            .chain(retired.keys())
+            .chain(decided.keys())
+            .cloned()
+            .collect();
+        out.kept = seen.difference(&told).count() as u64;
+        for entity in told {
             let mut impact = described(view, &entity)?;
-            impact.documents = places
-                .iter()
-                .map(|(_, document)| document.clone())
-                .collect();
+            let places = gone.remove(&entity).unwrap_or_default();
+            let (lost, documents) = decided.remove(&entity).unwrap_or_default();
+            impact.documents = documents;
+            impact
+                .documents
+                .extend(places.iter().map(|(_, document)| document.clone()));
+            impact
+                .documents
+                .extend(retired.remove(&entity).unwrap_or_default());
             if members(view, &entity)?.is_empty() {
                 impact.registrations = retired_registrations(view, &entity)?.into_iter().collect();
             } else {
                 impact.kind = ImpactKind::Partial;
                 impact.registrations = places.into_iter().map(|(basis, _)| basis).collect();
+                impact.lost = lost.into_iter().collect();
             }
-            told.insert(entity, impact);
+            out.entities.push(impact);
         }
-        out.kept = kept
-            .iter()
-            .filter(|entity| !told.contains_key(*entity))
-            .count() as u64;
-        out.entities = told.into_values().collect();
         out.selections = self
             .found
             .loose

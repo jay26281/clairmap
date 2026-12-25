@@ -471,9 +471,9 @@ impl World {
     /// 随机决定追到哪一步：全追平、只抽取不更新图谱、什么都不做。
     fn settle(&mut self) {
         match self.rng.below(100) {
-            0..50 => self.publish(),
+            0..50 => self.publish_checked(json!({})),
             50..75 => {
-                graph_behind(|| self.publish());
+                graph_behind(|| self.publish_checked(json!({})));
                 self.tally.saw("抽了没更新图谱");
                 self.story.push_str("只抽取，图谱没跟上\n");
             }
@@ -555,9 +555,13 @@ impl World {
                 "dict.import",
                 json!({"path":path,"to_project":true}),
             );
-            // 还没有解析结果的不能单独重抽。
-            let _ = self.engine.run_command("extract.run", args);
         });
+        // 有时图谱当场跟上：重抽和换代碰在同一次里。
+        if self.rng.chance(50) {
+            self.publish_checked(args);
+        } else {
+            graph_behind(|| self.publish_checked(args));
+        }
         let _ = writeln!(
             self.story,
             "词典里有第一个名字={} 重抽 {only:?}",
@@ -691,9 +695,24 @@ impl World {
         found
     }
 
-    /// 刚排上：记下这份资料上选定过、现在暂时没显示的候选。
+    /// 刚排上：暂时没显示的人要列过；早已失效的（失效那次回执点过名）与没显示的候选不要求列，各自单独数。
     fn note_hidden(&mut self, n: usize) {
         let doc = self.docs[n].id.clone();
+        let mut decided = Vec::new();
+        for logged in self.log().iter().filter(|logged| logged.counts) {
+            entity_ids(&logged.payload, &mut decided);
+        }
+        decided.sort();
+        decided.dedup();
+        for id in decided {
+            let (current, retired) = self.now(&id);
+            if self.dormant_on(&current, n) {
+                self.tally.saw("暂时没显示的人");
+                self.require_listed(&current, n, "暂时没显示，内容还在");
+            } else if retired {
+                self.hidden.insert((current, n));
+            }
+        }
         for logged in self.log() {
             if logged.kind == "select_candidate"
                 && logged.document.as_deref() == Some(doc.as_str())
@@ -721,6 +740,209 @@ impl World {
             .read(|view| parse::settled_generation(view, document))
             .unwrap();
         logged.latest && evidence["generation"].as_u64() == settled.map(u64::from)
+    }
+
+    /// 在这份资料现行一代上有证据，只是暂时没显示；直接查表。
+    fn dormant_on(&self, id: &str, n: usize) -> bool {
+        let doc = &self.docs[n].id;
+        let found = self
+            .project
+            .session
+            .db
+            .read(|view| {
+                let Some(settled) = parse::settled_generation(view, doc)? else {
+                    return Ok(Vec::new());
+                };
+                view.query_all(
+                    "SELECT s.mention_id FROM ers_entity e JOIN ers_entity_mention s \
+                       ON coalesce(s.effective_entity_id,s.partition_entity_id,s.basis_entity_id)=e.id \
+                     WHERE e.canonical_id=?1 AND s.document_id=?2 AND s.deleted=1 \
+                     AND s.evidence_generation=?3",
+                    &[id.into(), doc.as_str().into(), i64::from(settled).into()],
+                    |row| row.get_text(0),
+                )
+            })
+            .unwrap();
+        found.iter().any(|mention| !self.shown(mention))
+    }
+
+    /// 图谱里现在的样子，核对回执用；直接查表，不经被测的代码。
+    fn snapshot(&self) -> Graph {
+        let mut decided = BTreeMap::<String, BTreeSet<String>>::new();
+        for logged in self.log() {
+            // 只加过撤过别名的，那个别名早没了就不算处理过；由固定测试看住。
+            if logged.kind.starts_with("alias") {
+                continue;
+            }
+            let mut ids = Vec::new();
+            entity_ids(&logged.payload, &mut ids);
+            ids.extend(logged.entity.clone());
+            for id in ids {
+                decided
+                    .entry(self.now(&id).0)
+                    .or_default()
+                    .insert(logged.kind.clone());
+            }
+        }
+        let (rows, generations, states) = self
+            .project
+            .session
+            .db
+            .read(|view| {
+                let rows = view.query_all(
+                    "SELECT c.canonical_id,coalesce(s.partition_entity_id,s.basis_entity_id),s.document_id,\
+                       s.partition_entity_id IS NOT NULL OR b.identity_kind='manual_soft',s.deleted,s.evidence_generation \
+                     FROM ers_entity_mention s JOIN ers_entity b ON b.id=s.basis_entity_id \
+                     JOIN ers_entity c ON c.id=coalesce(s.effective_entity_id,s.partition_entity_id,s.basis_entity_id)",
+                    &[],
+                    |row| {
+                        Ok(Row {
+                            entity: row.get_text(0)?,
+                            basis: row.get_text(1)?,
+                            document: row.get_text(2)?,
+                            manual: row.get_i64(3)? != 0,
+                            live: row.get_i64(4)? == 0,
+                            generation: row.get_i64(5)?,
+                        })
+                    },
+                )?;
+                let generations = view.query_all(
+                    "SELECT p.document_id,p.published_generation FROM grf_doc_projection p WHERE p.published_generation IS NOT NULL",
+                    &[],
+                    |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+                )?;
+                let states = view.query_all("SELECT id,state FROM ers_entity", &[], |row| {
+                    Ok((row.get_text(0)?, row.get_text(1)?))
+                })?;
+                Ok((rows, generations, states))
+            })
+            .unwrap();
+        Graph {
+            rows,
+            generations: generations.into_iter().collect(),
+            states: states.into_iter().collect(),
+            decided,
+        }
+    }
+
+    /// 重抽并推进图谱，拿命令给的回执和前后两张表对：这一次少了的都说到，没少的都不说。
+    fn publish_checked(&mut self, args: Value) {
+        let before = self.snapshot();
+        // 还没有解析结果的不能单独重抽。
+        let Ok(reply) = self.engine.run_command("extract.run", args) else {
+            return;
+        };
+        let loss = reply.data["registered_loss"].clone();
+        let after = self.snapshot();
+        let redone: BTreeSet<&str> = after
+            .generations
+            .iter()
+            .filter(|(doc, now)| before.generations.get(*doc).is_some_and(|was| was < *now))
+            .map(|(doc, _)| doc.as_str())
+            .collect();
+        let live: BTreeSet<_> = after
+            .rows
+            .iter()
+            .filter(|row| row.live)
+            .map(|row| (row.basis.as_str(), row.document.as_str()))
+            .collect();
+        let people = |graph: &Graph, id: &str| -> BTreeSet<String> {
+            graph
+                .rows
+                .iter()
+                .filter(|row| row.live && row.entity == id)
+                .map(|row| row.basis.clone())
+                .collect()
+        };
+        // 应该说到的：人与资料。`maybe` 是说了也不算错的：换代以前就没显示的登记。
+        let mut must = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut maybe = BTreeMap::<String, BTreeSet<String>>::new();
+        for row in &before.rows {
+            let stays = live.contains(&(row.basis.as_str(), row.document.as_str()));
+            let entity = self.now(&row.basis).0;
+            if row.manual && !stays {
+                if row.live {
+                    must.entry(entity.clone())
+                        .or_default()
+                        .insert(row.document.clone());
+                } else if redone.contains(row.document.as_str())
+                    && before.generations[&row.document] == row.generation
+                {
+                    maybe
+                        .entry(entity.clone())
+                        .or_default()
+                        .insert(row.document.clone());
+                }
+            }
+            let Some(kinds) = before.decided.get(&row.entity) else {
+                continue;
+            };
+            if !row.live || !redone.contains(row.document.as_str()) {
+                continue;
+            }
+            let (was, now) = (people(&before, &row.entity), people(&after, &entity));
+            let state = &before.states[&row.entity];
+            let lost = now.is_empty()
+                || (kinds.contains("merge") && !was.is_subset(&now))
+                || ((kinds.contains("confirm") || kinds.contains("reject"))
+                    && state != "candidate"
+                    && after.states.get(&entity) != Some(state));
+            if lost {
+                must.entry(entity).or_default().insert(row.document.clone());
+            }
+        }
+        let mut told = BTreeMap::<String, BTreeSet<String>>::new();
+        for entry in loss["entities"].as_array().into_iter().flatten() {
+            // 只少了别名、候选的由固定测试看住，这里不核。
+            let others: Vec<_> = entry["lost"].as_array().into_iter().flatten().collect();
+            let id = entry["entity_id"].as_str().unwrap().to_owned();
+            if !others.is_empty()
+                && others
+                    .iter()
+                    .all(|kind| *kind != "state" && *kind != "merge")
+                && !must.contains_key(&id)
+            {
+                continue;
+            }
+            let retired = entry["impact"] == "retired";
+            if retired != people(&after, &id).is_empty() {
+                self.wrong_receipt(&format!("{id} 写成 {}", entry["impact"]), &loss);
+            }
+            told.entry(id).or_default().extend(
+                entry["documents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|doc| doc.as_str().unwrap().to_owned()),
+            );
+        }
+        for (id, documents) in &must {
+            self.tally.saw("回执该点名");
+            if documents.len() > 1 {
+                self.tally.saw("回执该点名，几份资料一起少");
+            }
+            if !told.get(id).is_some_and(|told| documents.is_subset(told)) {
+                self.wrong_receipt(&format!("{id} 在 {documents:?} 上少了，回执没说全"), &loss);
+            }
+        }
+        for (id, documents) in &told {
+            let none = BTreeSet::new();
+            let (must, maybe) = (must.get(id), maybe.get(id));
+            // 整个失效的写的是他原来靠着的全部换代资料，别名的出处也在内。
+            let gone = people(&after, id).is_empty();
+            let known = must.is_some() || maybe.is_some();
+            let extra = documents.iter().any(|doc| {
+                !must.unwrap_or(&none).contains(doc) && !maybe.unwrap_or(&none).contains(doc)
+            });
+            if !known || (extra && !gone) {
+                self.wrong_receipt(&format!("{id} 在 {documents:?} 上没少，回执却说了"), &loss);
+            }
+        }
+    }
+
+    fn wrong_receipt(&mut self, what: &str, loss: &Value) {
+        let _ = writeln!(self.story, "!! 回执：{what}\n    {loss}");
+        self.tally.broken.push(format!("回执不对\n{}", self.story));
     }
 
     /// 提及还在。
@@ -1359,7 +1581,7 @@ impl World {
         }
         let headers = self.rng.chance(50);
         self.stage(n, headers);
-        self.publish();
+        self.publish_checked(json!({}));
         self.tally.redone += 1;
         let _ = writeln!(self.story, "做完资料{n} 模型重跑={headers}");
         self.note_people();
@@ -1374,7 +1596,7 @@ impl World {
             // “账号”这个表头规则本来就认得，不收模型对它的结果。
             if self.kind != EntityType::Account {
                 self.model(n);
-                self.publish();
+                self.publish_checked(json!({}));
             }
         }
         let told: Vec<_> = self
@@ -1422,12 +1644,16 @@ impl World {
     }
 
     fn require_listed(&mut self, id: &str, n: usize, why: &str) {
-        if self
-            .members(id)
+        let mut ids = self.members(id);
+        ids.push(id.to_owned());
+        if ids
             .iter()
-            .chain([&id.to_owned()])
             .any(|id| self.said.contains_key(&(id.clone(), n)))
         {
+            return;
+        }
+        if ids.iter().any(|id| self.hidden.contains(&(id.clone(), n))) {
+            self.tally.saw("排上时早已失效，后来又回来的（已知限制）");
             return;
         }
         let _ = writeln!(self.story, "!! {id} {why}，名单里没写过");
@@ -1490,6 +1716,24 @@ impl World {
         }
         std::mem::take(&mut self.tally)
     }
+}
+
+/// 一条证据在图谱里的样子。
+struct Row {
+    entity: String,
+    basis: String,
+    document: String,
+    manual: bool,
+    live: bool,
+    generation: i64,
+}
+
+struct Graph {
+    rows: Vec<Row>,
+    generations: BTreeMap<String, i64>,
+    states: BTreeMap<String, String>,
+    /// 做过决定的人，和做过的是哪几种。
+    decided: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// 决定日志里的一条。
