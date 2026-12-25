@@ -510,6 +510,40 @@ fn context_message(tokens: u32) -> String {
     )
 }
 
+/// 模型服务现在答不答得上来：用 `llm test` 的连通样例（虚构）问一次，照样记审计。答得合不合规不管。
+pub(crate) fn reachable(global: &Db, via: Via, row: &ConfigRow) -> Result<bool, LlmError> {
+    let endpoint = config::endpoint(row)?;
+    let key = config::api_key(global, row)?;
+    let mode = row
+        .structured
+        .unwrap_or_else(|| protocol::preferred_mode(row.protocol));
+    let thinking = row.thinking.unwrap_or(Thinking::Omit);
+    let prober = Prober {
+        global,
+        via,
+        row,
+        target: Target {
+            protocol: row.protocol,
+            endpoint: &endpoint,
+            model: &row.model,
+            kind: row.kind,
+            kind_declared: row.kind_declared,
+            thinking,
+            api_key: key.as_ref(),
+        },
+        mode,
+        speeds: Vec::new(),
+        interrupt: None,
+    };
+    let user = chunk_of(CLASSIFY_CASES[0].0).user_message();
+    let template = template::template(LlmTask::Classify, &probe_profile());
+    match prober.request_once("connect", &template, &user, mode, thinking) {
+        Ok(answer) => Ok(answer.is_ok()),
+        Err(ProbeError::Failed(error)) => Err(error),
+        Err(ProbeError::Interrupted) => Ok(false),
+    }
+}
+
 /// `llm test`。
 /// 返回报告与（没连上时的）失败：没连上时报告里只有失败的 `connect`，配置不改。
 pub(crate) fn test(

@@ -175,6 +175,19 @@ fn judging_unavailable(
     Ok((!ready).then_some(OutdatedJudgementBlock::NoModel))
 }
 
+/// 现在重判不了的资料，重抽会不会丢掉靠旧判断列出的提及、又补不回来。答不出的已经退回未判断，不会再丢；
+/// 最近一次抽取失败的，出路正是再抽一次，只要现在有能重判的模型。
+fn loses_on_extract(
+    reason: OutdatedJudgementBlock,
+    unavailable: Option<OutdatedJudgementBlock>,
+) -> bool {
+    match reason {
+        OutdatedJudgementBlock::Unanswered => false,
+        OutdatedJudgementBlock::ExtractFailed => unavailable.is_some(),
+        _ => true,
+    }
+}
+
 /// 旧版提示做的模型判断，只看判断缓存与抽取状态。逐份核对见 [`outdated_judgement_list`]。
 fn outdated_judgements(
     view: &Query<'_>,
@@ -199,14 +212,8 @@ fn outdated_judgements(
     for (_, reason) in &found.blocked {
         *blocked.entry(*reason).or_default() += 1;
     }
-    // 答不出的已经退回未判断，重抽不会再丢什么；最近一次抽取失败的，出路正是再抽一次，
-    // 只要现在有能重判的模型。
     let held: Vec<_> = (found.blocked.into_iter())
-        .filter(|(_, reason)| match reason {
-            OutdatedJudgementBlock::Unanswered => false,
-            OutdatedJudgementBlock::ExtractFailed => unavailable.is_some(),
-            _ => true,
-        })
+        .filter(|(_, reason)| loses_on_extract(*reason, unavailable))
         .map(|(doc, _)| doc)
         .collect();
     let hold_extract = store::fingerprints_of(view, &held)?
@@ -254,10 +261,7 @@ pub(crate) fn outdated_judgement_list(
         documents,
         // 整批重抽也会碰到没法重判的资料，收回它靠旧判断发布的提及，再判断补不回来。
         batch_commands: if documents > 1
-            && found
-                .blocked
-                .iter()
-                .all(|(_, reason)| *reason == OutdatedJudgementBlock::Unanswered)
+            && !(found.blocked.iter()).any(|(_, reason)| loses_on_extract(*reason, unavailable))
         {
             OutdatedJudgementList::batch(project.as_deref())
         } else {

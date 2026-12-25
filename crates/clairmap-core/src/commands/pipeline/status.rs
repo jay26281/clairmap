@@ -241,10 +241,10 @@ pub(super) fn describe(
                         _ => {}
                     }
                 }
-                let resting = super::llm::run::pipeline_resting(view)?;
+                let stopped = super::llm::run::pipeline_stopped(view)?;
                 if let Some(condition) = (model.err())
                     .or(paused.then_some(WaitCondition::LlmPaused))
-                    .or(resting.then_some(WaitCondition::LlmResting))
+                    .or(stopped.then_some(WaitCondition::LlmStopped))
                 {
                     let count = std::mem::take(&mut row.pending);
                     wait(&mut row, condition, count);

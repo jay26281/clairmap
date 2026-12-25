@@ -818,25 +818,35 @@ pub(crate) fn save_header_template(
     )? > 0)
 }
 
-/// `later` 里的排到最后。
 pub(in crate::modules::llm) fn automatic_queued(
     view: &Query<'_>,
     model: &str,
-    later: &[String],
 ) -> Result<Vec<JobRow>, SqlError> {
-    let later = serde_json::to_string(later).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state='queued'
         AND (pinned_config IS NULL OR pinned_config=?1)
-        ORDER BY run_id IN (SELECT value FROM json_each(?2)), priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
+        ORDER BY  priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
         ),
-        &[model.into(), later.as_str().into()],
+        &[model.into()],
         job_row,
     )
 }
 
-/// 只判好一部分的，只算每份资料最近一次已生效的；后来补齐了的旧任务算完成。
+/// 最近一次已生效的命中判断只判好一部分的资料，每份一行。
+pub(in crate::modules::llm) fn partial_documents(
+    view: &Query<'_>,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT j.document_id FROM llm_job j WHERE j.state = 'partial' AND NOT EXISTS (
+         SELECT 1 FROM llm_job n WHERE n.document_id = j.document_id AND n.task = j.task
+         AND n.state IN ('done', 'partial')
+         AND (n.created_hlc, n.run_id) > (j.created_hlc, j.run_id))",
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
 pub(in crate::modules::llm) fn pipeline_counts(
     view: &Query<'_>,
     model: Option<&str>,
@@ -844,9 +854,7 @@ pub(in crate::modules::llm) fn pipeline_counts(
     view.query_all(
         "SELECT CASE WHEN state='queued' AND pinned_config IS NOT NULL AND ?1 IS NOT NULL
         AND pinned_config<>?1 THEN 'unavailable'
-        WHEN state='partial' AND EXISTS (SELECT 1 FROM llm_job n WHERE n.document_id=j.document_id
-          AND n.task=j.task AND n.state IN ('done','partial')
-          AND (n.created_hlc,n.run_id)>(j.created_hlc,j.run_id)) THEN 'done'
+        WHEN state='partial' THEN 'done'
         ELSE state END,
         CASE WHEN state='failed' THEN error_class END,count(*)
         FROM llm_job j GROUP BY 1,2",

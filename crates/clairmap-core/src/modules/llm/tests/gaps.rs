@@ -406,7 +406,7 @@ fn llm_009_a_block_that_keeps_failing_costs_only_itself() {
     lasting(|| status(500, ""), 3, "server_error", "服务报错");
     lasting(hang_up, 3, "unreachable", "连不上或断开");
     lasting(silent, 3, "timeout", "超时");
-    lasting(|| status(413, ""), 1, "rejected", "服务不收这一块");
+    lasting(|| status(413, ""), 1, "too_long", "这一块太长，服务不收");
     lasting(|| openai_stream(BAD), 2, "invalid_output", "答得不合规");
 }
 
@@ -458,11 +458,12 @@ fn llm_009_an_unusable_service_stops_the_whole_queue() {
     );
     down(|| status(429, ""), &three, "busy", "模型服务太忙");
     down(silent, &three[..10], "timeout", "可能太慢或停了");
+    down(|| status(401, ""), &three[..5], "auth", "检查 API Key");
     down(
-        || status(401, ""),
+        || status(404, ""),
         &three[..5],
-        "refused",
-        "密钥、地址或模型名不对",
+        "not_found",
+        "检查模型名和地址",
     );
 }
 
@@ -601,7 +602,7 @@ fn llm_009_retry_after_is_followed_up_to_a_minute() {
     assert_eq!(busy(429, None), Recovery::Retry(Fault::Busy, None));
     assert_eq!(
         recovery(HttpError::Status(404)),
-        Recovery::Stop(Fault::Refused)
+        Recovery::Stop(Fault::NotFound)
     );
 }
 
@@ -688,11 +689,20 @@ fn llm_010_an_evaluation_fails_when_the_service_did_not_answer() {
         (hang_up as fn() -> Answer, "failed"),
         (|| openai_stream(BAD), "done"),
     ] {
-        let (_server, _env, engine, doc) = ten_blocks(move |at, _| (at == 7).then(answer));
+        let (_server, _env, engine, doc) = ten_blocks(move |at, _| {
+            let good = json!({
+                "entities": [{"type": "person", "text": NAMES[at - 1]}], "relations": []
+            });
+            Some(if at == 7 {
+                answer()
+            } else {
+                openai_stream(&good.to_string())
+            })
+        });
         let report: Value = ok(
             &engine,
             "llm.run",
-            json!({"document": doc, "task": "block_extract", "config": "low", "compact_eval": true}),
+            json!({"document": doc, "task": "block_extract", "config": "low", "relation_eval": true}),
         );
         assert_eq!(report["results"][0]["job"]["state"], state);
     }
@@ -738,14 +748,15 @@ fn llm_009_pausing_takes_effect_while_waiting_to_retry() {
     assert_eq!(server.seen().len(), 1);
 }
 
-/// 开了后台自动处理、模型测过的项目，一份五块的资料在排队。`answer` 同 [`ten_blocks`]。
+/// 开了后台自动处理、模型测过的项目，`documents` 份各五块的资料在排队，块号接着数。`answer` 同 [`ten_blocks`]。
 fn background(
+    documents: usize,
     answer: impl Fn(usize, usize) -> Option<Answer> + Send + Sync + 'static,
 ) -> (FakeServer, Env, Engine) {
     let ready = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&ready);
     let counts = Mutex::new([0usize; 11]);
-    let server = FakeServer::start(move |r, _| {
+    let server = FakeServer::start_with_concurrency(true, move |r, _| {
         if !flag.load(Ordering::SeqCst) {
             return openai_stream(&obedient(r));
         }
@@ -767,16 +778,21 @@ fn background(
         json!({"key": "pipeline.llm_auto", "value": "true"}),
     );
     let _: Value = ok(&engine, "llm.test", json!({"quick": true, "tier": 2}));
-    let doc = note_with_text(&engine, "后台夹具");
-    let texts: Vec<String> = NAMES[..5]
-        .iter()
-        .map(|n| format!("{n}负责运维。{}", "示例".repeat(2500)))
-        .collect();
-    let blocks: Vec<_> = texts
-        .iter()
-        .map(|t| ("paragraph", None, t.as_str(), None))
-        .collect();
-    seed_text(&engine, &doc, &blocks);
+    for (note, names) in [("后台夹具一", &NAMES[..5]), ("后台夹具二", &NAMES[5..])]
+        .into_iter()
+        .take(documents)
+    {
+        let doc = note_with_text(&engine, note);
+        let texts: Vec<String> = names
+            .iter()
+            .map(|n| format!("{n}负责运维。{}", "示例".repeat(2500)))
+            .collect();
+        let blocks: Vec<_> = texts
+            .iter()
+            .map(|t| ("paragraph", None, t.as_str(), None))
+            .collect();
+        seed_text(&engine, &doc, &blocks);
+    }
     let _: Value = ok(&engine, "extract.run", json!({"all": true}));
     ready.store(true, Ordering::SeqCst);
     (server, env, engine)
@@ -796,7 +812,7 @@ fn background_asked(server: &FakeServer) -> Vec<usize> {
 #[test]
 fn llm_009_background_waits_out_a_rate_limit_instead_of_starting_over() {
     let (server, _env, engine) =
-        background(|at, nth| (at == 3 && nth == 1).then(|| status(429, "")));
+        background(1, |at, nth| (at == 3 && nth == 1).then(|| status(429, "")));
     let _: Value = ok(&engine, "pipeline.run", json!({"segment": ["llm"]}));
     assert_eq!(background_asked(&server), [1, 2, 3, 3, 4, 5]);
     let row = llm_segment(&engine);
@@ -806,26 +822,121 @@ fn llm_009_background_waits_out_a_rate_limit_instead_of_starting_over() {
     );
 }
 
-/// 后台碰到服务停了：不记失败，退回排队并说明在歇着；歇着时不再碰它，用户自己来跑就接着做。
+/// 换一个进程：本进程记的停机情况都没有了。
+fn next_process(engine: &Engine) {
+    let runtime = engine.runtime().unwrap();
+    let configs = runtime
+        .global
+        .read(super::super::store::global::list)
+        .unwrap();
+    super::super::run::forget_automatic_outage(&configs[0].config_id);
+}
+
+fn run_llm(engine: &Engine) {
+    let _: Value = ok(engine, "pipeline.run", json!({"segment": ["llm"]}));
+}
+
+/// 后台碰到服务停了：只有停在的那一份记失败，别的留着。没恢复时再推进只测连通，不动任何一份；恢复了接着做。
 // REQ: LLM-009、PLT-019
 #[test]
-fn llm_009_background_rests_and_keeps_the_job_when_the_service_is_down() {
+fn llm_009_background_stops_with_one_failure_and_waits_until_the_service_answers() {
     let down = Arc::new(AtomicBool::new(true));
     let flag = Arc::clone(&down);
-    let (server, _env, engine) = background(move |_, _| flag.load(Ordering::SeqCst).then(hang_up));
-    let _: Value = ok(&engine, "pipeline.run", json!({"segment": ["llm"]}));
-    assert_eq!(background_asked(&server), [1, 1, 1, 2, 2, 2, 3, 3, 3]);
-    let row = llm_segment(&engine);
-    assert_eq!((&row["failed"], &row["pending"]), (&json!(0), &json!(0)));
-    assert_eq!(
-        row["waiting"],
-        json!([{"condition": "llm_resting", "count": 1}])
-    );
-    let _: Value = ok(&engine, "pipeline.run", json!({"segment": ["llm"]}));
-    assert_eq!(background_asked(&server).len(), 9, "歇着时不再问");
+    let (server, _env, engine) =
+        background(2, move |_, _| flag.load(Ordering::SeqCst).then(hang_up));
+    let state = || {
+        let row = llm_segment(&engine);
+        (
+            row["done"].clone(),
+            row["failed"].clone(),
+            row["pending"].clone(),
+            row.get("waiting").cloned(),
+        )
+    };
+    let stopped = || {
+        let waiting = json!([{"condition": "llm_stopped", "count": 1}]);
+        (json!(0), json!(1), json!(0), Some(waiting))
+    };
+    run_llm(&engine);
+    assert_eq!(background_asked(&server).len(), 9);
+    assert_eq!(state(), stopped());
+
+    // 同一个进程里先歇着，什么也不发。
+    let sent = server.seen().len();
+    run_llm(&engine);
+    assert_eq!(server.seen().len(), sent);
+    // 服务停一夜，反复起新进程：每次只测一次，不发资料，不多记失败。
+    for round in 1..=3 {
+        next_process(&engine);
+        run_llm(&engine);
+        assert_eq!(server.seen().len(), sent + round);
+        assert_eq!(background_asked(&server).len(), 9, "没通之前不发资料");
+        assert_eq!(state(), stopped());
+    }
 
     down.store(false, Ordering::SeqCst);
-    let _: Value = ok(&engine, "llm.queue-resume", json!({}));
+    next_process(&engine);
+    run_llm(&engine);
+    assert_eq!(state(), (json!(1), json!(1), json!(0), None));
+}
+
+/// 密钥、模型名不对的，写明要改什么，不写会自动再试。
+// REQ: LLM-009、PLT-019
+#[test]
+fn llm_009_background_says_what_to_fix_when_the_service_refuses() {
+    for (code, fix) in [(401, "检查 API Key"), (404, "检查模型名和地址")] {
+        let (_server, _env, engine) = background(1, move |_, _| Some(status(code, "")));
+        run_llm(&engine);
+        assert_eq!(llm_segment(&engine)["failed"], 1);
+        let failures: Value = ok(&engine, "pipeline.failures", json!({"segment": "llm"}));
+        let reason = failures["items"][0]["reason_text"].as_str().unwrap();
+        assert!(reason.contains(fix) && !reason.contains("自动"), "{reason}");
+    }
+}
+
+/// 一份资料总是超时，别的都正常。每次都是新进程，也要轮得到别的资料。
+// REQ: LLM-009、PLT-019
+#[test]
+fn llm_009_a_document_that_always_times_out_does_not_starve_the_others() {
+    // 先问到的那一份当作总超时的。
+    let first = Mutex::new(None);
+    let (server, _env, engine) = background(2, move |at, _| {
+        if at == 0 {
+            return None;
+        }
+        let group = (at - 1) / 5;
+        let slow = *first.lock().unwrap().get_or_insert(group);
+        (group == slow).then(silent)
+    });
+    for _ in 0..2 {
+        run_llm(&engine);
+        next_process(&engine);
+    }
     let row = llm_segment(&engine);
-    assert_eq!((&row["done"], row.get("waiting")), (&json!(1), None));
+    assert_eq!(
+        (&row["done"], &row["failed"]),
+        (&json!(1), &json!(1)),
+        "依次问 {:?}",
+        background_asked(&server)
+    );
+}
+
+/// 只判好一部分的资料注销以后，流水线不再一直说它没判全。
+// REQ: LLM-006、PLT-019
+#[test]
+fn llm_006_deleted_documents_are_not_counted_as_partly_judged() {
+    let low = FakeServer::start(|r, _| openai_stream(if is_hash(&r.user()) { BAD } else { T }));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    let text = format!("{HASH}\n\npassword: FictionOnly7Z_Kept82");
+    let added: Value = ok(&engine, "note.add", json!({"text": text}));
+    let doc = added["document_id"].as_str().unwrap().to_owned();
+    seed_text(&engine, &doc, &[("paragraph", None, &text, None)]);
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    judge(&engine, &doc);
+    let row = llm_segment(&engine);
+    assert_eq!((&row["partial"], &row["done"]), (&json!(1), &json!(1)));
+    let gone = json!({"note": added["note_id"], "yes": true});
+    let _: Value = ok(&engine, "note.delete", gone);
+    assert_eq!(llm_segment(&engine).get("partial"), None);
 }

@@ -107,7 +107,10 @@ impl CallError {
                 retry_after.map(|secs| Duration::from_secs(secs.into()).min(RETRY_AFTER_MAX)),
             ),
             HttpError::Status(500..) => Recovery::Retry(Fault::Server, None),
-            HttpError::Status(400 | 413 | 422) => Recovery::Skip(Fault::Rejected),
+            HttpError::Status(400 | 422) => Recovery::Skip(Fault::Rejected),
+            HttpError::Status(413) => Recovery::Skip(Fault::TooLong),
+            HttpError::Status(401 | 403) => Recovery::Stop(Fault::Auth),
+            HttpError::Status(404) => Recovery::Stop(Fault::NotFound),
             HttpError::Protocol | HttpError::TooLarge => Recovery::Skip(Fault::BadResponse),
             HttpError::Status(_) | HttpError::Tls | HttpError::Redirect { .. } => {
                 Recovery::Stop(Fault::Refused)

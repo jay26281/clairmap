@@ -1343,9 +1343,9 @@ pub(crate) fn consume(
     op.write(|tx| -> Result<(), LlmError> {
         store::requeue_running(tx)?;
         store::close_sending(tx)?;
-        // 用户自己来跑了，后台不用再歇。
+        // 用户自己来跑了，之前停没停都不管。
         if !models.automatic {
-            gaps::set_resting(tx, false)?;
+            gaps::set_stopped(tx, false)?;
         }
         Ok(())
     })?;
@@ -1361,11 +1361,7 @@ pub(crate) fn consume(
                 .db
                 .read(|view| {
                     let queued = if models.automatic {
-                        store::automatic_queued(
-                            view,
-                            &models.configs[0].name,
-                            &models.outage.tripped(),
-                        )?
+                        store::automatic_queued(view, &models.configs[0].name)?
                     } else {
                         store::next_queued(view)?
                     };
@@ -2173,16 +2169,6 @@ fn process(
         }
         Some(_) => (store::FAILED, Some("partial_output")),
     });
-    // 后台停在服务用不了上：不记失败，退回排队，歇一阵自动再做。命中判断已判好的几处先生效。
-    if stopped && models.automatic {
-        let keep = state == store::PARTIAL;
-        if keep || models.outage.requeue(&job.job_id) {
-            op.write(|tx| -> Result<(), LlmError> { Ok(gaps::set_resting(tx, true)?) })?;
-            if !keep {
-                return requeue();
-            }
-        }
-    }
     let gaps = if misses.is_empty() || interrupted || evaluation {
         None
     } else {
@@ -3824,12 +3810,38 @@ pub(crate) fn pipeline_status(
     if !crate::infra::db::has_migration(view, "llm", 1)? {
         return Ok((false, Vec::new()));
     }
-    Ok((store::paused(view)?, store::pipeline_counts(view, model)?))
+    let mut counts = store::pipeline_counts(view, model)?;
+    // 注销了的资料补不了，不算在内。
+    let mut partial = 0;
+    for document in store::partial_documents(view)? {
+        partial += u64::from(ingest::search_document(view, &document)?);
+    }
+    if partial > 0 {
+        if let Some((.., done)) = counts.iter_mut().find(|(state, ..)| state == store::DONE) {
+            *done = done.saturating_sub(partial);
+        }
+        counts.push((store::PARTIAL.into(), None, partial));
+    }
+    Ok((store::paused(view)?, counts))
 }
 
-/// 后台是不是因为模型服务用不了而歇着。
-pub(crate) fn pipeline_resting(view: &Query<'_>) -> Result<bool, SqlError> {
-    gaps::resting(view)
+/// 后台是不是因为模型服务用不了而停着。
+pub(crate) fn pipeline_stopped(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(gaps::halt(view)? == gaps::Halt::Resting)
+}
+
+/// 记下后台处理因为服务用不了而停下，或者又能用了。
+fn mark_stopped(session: &ProjectSession, stopped: bool) -> Result<(), LlmError> {
+    Ok(session.db.write(
+        OpSpec::new(AuditAction::LlmQueueChange, session.via)
+            .target(session.id.clone())
+            .detail(
+                AuditDetail::new()
+                    .label("op", "service")
+                    .label("state", if stopped { "stopped" } else { "answering" }),
+            ),
+        |tx| -> Result<(), LlmError> { Ok(gaps::set_stopped(tx, stopped)?) },
+    )?)
 }
 
 pub(crate) fn pipeline_batch(
@@ -3841,14 +3853,28 @@ pub(crate) fn pipeline_batch(
 ) -> Result<PipelineBatch, LlmError> {
     let mut models = Models::load(global)?;
     models.outage = automatic_outage(&config.0.config_id);
-    if session.db.read(gaps::resting).map_err(db_error)? {
-        return Ok(PipelineBatch::Stopped);
+    if session.db.read(gaps::halt).map_err(db_error)? != gaps::Halt::No {
+        // 上次停下了。先用虚构样例测一次，通了才取下一份，服务停一夜也不会一份份记成失败。
+        // 本进程刚停下的先歇着；新起的进程是用户又来跑，马上就测。
+        if models.outage.paused() {
+            return Ok(PipelineBatch::Stopped);
+        }
+        if !super::probe::reachable(global, session.via, &config.0)? {
+            models.outage.pause();
+            mark_stopped(session, true)?;
+            return Ok(PipelineBatch::Stopped);
+        }
+        models.outage.reset();
+        mark_stopped(session, false)?;
     }
-    models.outage.resume();
     models.configs = vec![config.0];
     models.automatic = true;
     models.on_extract_commit = Some(on_commit);
     let consumed = consume(session, &models, None, progress)?;
+    if models.outage.stopped() {
+        models.outage.pause();
+        mark_stopped(session, true)?;
+    }
     let done = consumed
         .results
         .iter()
@@ -3861,8 +3887,6 @@ pub(crate) fn pipeline_batch(
         .count() as u64;
     Ok(if consumed.busy {
         PipelineBatch::Busy
-    } else if models.outage.stopped() && done == 0 {
-        PipelineBatch::Stopped
     } else {
         PipelineBatch::Done(done, failed)
     })
@@ -3874,15 +3898,22 @@ pub(crate) enum PipelineBatch {
     Done(u64, u64),
     /// 另一个进程正在处理队列。
     Busy,
-    /// 模型服务用不了，歇一阵再试。
+    /// 模型服务用不了，没有取任务。
     Stopped,
+}
+
+static AUTOMATIC_OUTAGES: std::sync::Mutex<BTreeMap<String, Arc<Outage>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// 当作换了一个进程：本进程里记的停机情况都没有了。
+#[cfg(test)]
+pub(super) fn forget_automatic_outage(config: &str) {
+    AUTOMATIC_OUTAGES.lock().unwrap().remove(config);
 }
 
 /// 后台每批只做一项，连着失败的次数要跨批累计，按模型配置分开记在本进程里。
 fn automatic_outage(config: &str) -> Arc<Outage> {
-    static SHARED: std::sync::Mutex<BTreeMap<String, Arc<Outage>>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    let mut shared = SHARED
+    let mut shared = AUTOMATIC_OUTAGES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(shared.entry(config.to_owned()).or_default())

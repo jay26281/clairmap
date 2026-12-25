@@ -1,8 +1,8 @@
 //! 没答好的块：为什么没答好、该不该再试、连着几块都这样就停下整个队列，以及给人看的说明。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::llm_cmd::{LlmGapReason, LlmJobGaps, LlmKind, LlmStopped, LlmTask};
 use serde::{Deserialize, Serialize};
@@ -23,11 +23,17 @@ pub(super) enum Fault {
     /// 408、429。
     Busy,
     Server,
-    /// 服务不收这一块（400、413、422）。
+    /// 服务不收这一块（400、422）。
     Rejected,
+    /// 这一块太长（413）。
+    TooLong,
     /// 响应读不懂或太大。
     BadResponse,
-    /// 其他 4xx、重定向、证书不对：换一块也一样。
+    /// 401、403：密钥或权限不对。
+    Auth,
+    /// 404：模型名或地址不对。
+    NotFound,
+    /// 其他 4xx、重定向、证书不对。和前两种一样，换一块也不会好。
     Refused,
     /// 答得不合规，换的更高档模型又用不了。
     Higher,
@@ -43,6 +49,9 @@ impl Fault {
             Self::Server => "server_error",
             Self::Rejected => "rejected",
             Self::BadResponse => "bad_response",
+            Self::TooLong => "too_long",
+            Self::Auth => "auth",
+            Self::NotFound => "not_found",
             Self::Refused => "refused",
             Self::Higher => "higher_unavailable",
         }
@@ -57,9 +66,33 @@ impl Fault {
             Self::Server => "服务报错",
             Self::Rejected => "服务不收这一块",
             Self::BadResponse => "响应读不懂或太大",
-            Self::Refused => "服务拒绝，多半是密钥、地址或模型名不对",
+            Self::TooLong => "这一块太长，服务不收",
+            Self::Auth => "密钥或权限不对",
+            Self::NotFound => "模型名或地址不对",
+            Self::Refused => "服务拒绝请求",
             Self::Higher => "答得不合规，换的更高档模型又用不了",
         }
+    }
+
+    /// 用户该做什么。
+    fn advice(self) -> &'static str {
+        match self {
+            Self::Invalid => "换更强的模型",
+            Self::Timeout | Self::Unreachable => "确认模型服务在运行，再重试",
+            Self::Busy | Self::Server => "稍后重试",
+            Self::Rejected => "检查模型名与参数",
+            Self::TooLong => "换上下文更长的模型",
+            Self::BadResponse => "检查地址与协议",
+            Self::Auth => "检查 API Key 和权限",
+            Self::NotFound => "检查模型名和地址",
+            Self::Refused => "检查地址和证书",
+            Self::Higher => "确认更高档的模型能用",
+        }
+    }
+
+    /// 换一块也不会好，立刻停。
+    fn refused(self) -> bool {
+        matches!(self, Self::Auth | Self::NotFound | Self::Refused)
     }
 
     /// 服务本身用不了，不是这一块的问题。
@@ -73,10 +106,12 @@ impl Fault {
     fn stopped_text(self) -> &'static str {
         match self {
             Self::Timeout => "模型一直没回话，可能太慢或停了",
-            Self::Busy => "模型服务太忙，请求太多",
+            Self::Busy => "模型服务太忙，请求太多，请稍后再跑",
             Self::Server => "模型服务一直报错",
             Self::Rejected => "模型服务一块也不收，多半是模型名或参数不对",
-            Self::Refused => "模型服务拒绝了请求，多半是密钥、地址或模型名不对",
+            Self::Auth => "模型服务不认密钥或没有权限，请检查 API Key",
+            Self::NotFound => "模型服务上找不到这个模型或地址，请检查模型名和地址",
+            Self::Refused => "模型服务拒绝了请求，请检查地址和证书",
             _ => "模型服务连不上",
         }
     }
@@ -99,19 +134,19 @@ pub(super) enum Recovery {
 const STOP_AFTER: usize = 3;
 /// 每次超时都要空等，两块就停。
 const STOP_AFTER_TIMEOUTS: usize = 2;
-/// 后台自动处理停下之后，隔多久再试一项。
-pub(super) const AUTOMATIC_PAUSE: Duration = Duration::from_secs(300);
+/// 后台自动处理停下之后，隔多久再测一次连不连得通。
+const AUTOMATIC_PAUSE: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 struct Streak {
     faults: Vec<Fault>,
     stopped: Option<(Fault, LlmTask, String)>,
-    /// 服务正常回应过几块。
-    answers: u64,
+    /// 服务正常回应过。
+    answered: bool,
     /// 同时在问的路数。几路一起断开只是同一次故障，不能就算连着几块。
     lanes: usize,
-    /// 后台处理里停在哪几项上，和当时的 `answers`。
-    tripped: HashMap<String, u64>,
+    /// 后台处理在本进程里停下（或测过不通）的时刻。
+    paused: Option<Instant>,
 }
 
 /// 模型服务是不是用不了了。跨任务累计；并行的几路共用一份。
@@ -135,13 +170,13 @@ impl Outage {
         let unreadable = |fault| matches!(fault, Fault::Rejected | Fault::BadResponse);
         let Some(fault) = fault.filter(|fault| {
             fault.outage()
-                || *fault == Fault::Refused
+                || fault.refused()
                 // 答好过别的块，就只是这一块的问题；一块都没答好过，多半是模型名或参数不对。
-                || unreadable(*fault) && streak.answers == 0
+                || unreadable(*fault) && !streak.answered
         }) else {
-            if !fault.is_some_and(unreadable) {
-                streak.answers += 1;
-            }
+            // 说这一块太长、不收这一块，不能证明模型名与参数是对的。
+            streak.answered |=
+                !fault.is_some_and(|fault| unreadable(fault) || fault == Fault::TooLong);
             streak.faults.clear();
             return false;
         };
@@ -149,13 +184,13 @@ impl Outage {
         let count = streak.faults.len();
         let all = |kind| streak.faults.iter().all(|fault| *fault == kind);
         let spare = streak.lanes.saturating_sub(1);
-        if fault != Fault::Refused
+        if !fault.refused()
             && count < STOP_AFTER + spare
             && !(count >= STOP_AFTER_TIMEOUTS + spare && all(Fault::Timeout))
         {
             return false;
         }
-        let shown = if fault == Fault::Refused || all(fault) && fault != Fault::BadResponse {
+        let shown = if fault.refused() || all(fault) && fault != Fault::BadResponse {
             fault
         } else if streak.faults.iter().all(|fault| unreadable(*fault)) {
             Fault::Rejected
@@ -172,28 +207,19 @@ impl Outage {
         self.streak().stopped.is_some()
     }
 
-    /// 后台歇够了，放一项过去试。连着几块的计数留着，这一项还不行就马上再歇。
-    pub(super) fn resume(&self) {
-        self.streak().stopped = None;
+    /// 后台处理停下了，从现在起歇一阵。
+    pub(super) fn pause(&self) {
+        self.streak().paused = Some(Instant::now());
     }
 
-    /// 后台处理停在这一项上：退回排队（真），还是记失败（假）。上次停在它这里之后，服务答好过别的，
-    /// 它却又停住，就是这一项自己的问题，不能一直占着队头。
-    pub(super) fn requeue(&self, job: &str) -> bool {
-        let mut streak = self.streak();
-        let answers = streak.answers;
-        match streak.tripped.insert(job.to_owned(), answers) {
-            Some(before) if answers > before => {
-                streak.tripped.remove(job);
-                false
-            }
-            _ => true,
-        }
+    /// 本进程停下后还没歇够。
+    pub(super) fn paused(&self) -> bool {
+        (self.streak().paused).is_some_and(|at| at.elapsed() < AUTOMATIC_PAUSE)
     }
 
-    /// 后台先做没停住过的，轮完再回头。
-    pub(super) fn tripped(&self) -> Vec<String> {
-        self.streak().tripped.keys().cloned().collect()
+    /// 测过又通了，从头数。
+    pub(super) fn reset(&self) {
+        *self.streak() = Streak::default();
     }
 
     pub(super) fn report(&self, remaining: u32) -> Option<LlmStopped> {
@@ -269,7 +295,11 @@ impl Tally<'_> {
             && self.rounds.len() == self.faults.len()
             && self.rounds.iter().all(|rounds| *rounds >= TRIED_ENOUGH);
         let next = match self.hits {
-            None => String::new(),
+            None => {
+                let mut advice: Vec<_> = counts.iter().map(|(kind, _)| kind.advice()).collect();
+                advice.dedup();
+                format!("{}。", advice.join("；"))
+            }
             _ if exhausted => format!(
                 "答得不合规的已试过 {tries} 轮，再跑多半还是这样：换更强的模型，或就这样用。"
             ),
@@ -346,28 +376,44 @@ pub(super) fn save(
     Ok(())
 }
 
-const RESTING: &str = "llm_resting_until_ms";
+const STOPPED: &str = "llm_stopped_until_ms";
 
-/// 后台自动处理因为模型服务用不了而歇着。记在项目库里，别的进程看状态时也知道。
-pub(super) fn resting(view: &Query<'_>) -> Result<bool, SqlError> {
-    let until = meta_get(view, RESTING)?.and_then(|text| text.parse::<u64>().ok());
+/// 后台自动处理因为模型服务用不了而停下。记在项目库里，别的进程看状态时也知道。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Halt {
+    /// 没有停下。
+    No,
+    /// 停下了，还在歇。
+    Resting,
+    /// 歇够了；先测通了才往下做。
+    Due,
+}
+
+pub(super) fn halt(view: &Query<'_>) -> Result<Halt, SqlError> {
+    let until = meta_get(view, STOPPED)?
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|until| *until != 0);
     let now = now_unix_ms();
     // 时钟往回拨过的，不让它一直歇下去。
     let longest = now.saturating_add(AUTOMATIC_PAUSE.as_millis() as u64);
-    Ok(until.is_some_and(|until| until > now && until <= longest))
+    Ok(match until {
+        None => Halt::No,
+        Some(until) if until > now && until <= longest => Halt::Resting,
+        Some(_) => Halt::Due,
+    })
 }
 
-/// 开始歇，或者（`false`）不用再歇。
-pub(super) fn set_resting(tx: &mut Tx<'_>, rest: bool) -> Result<(), SqlError> {
-    if !rest && meta_get(&tx.query_view(), RESTING)?.is_none_or(|text| text == "0") {
+/// 记下停了（从现在起歇一阵），或者（`false`）又能用了。
+pub(super) fn set_stopped(tx: &mut Tx<'_>, stopped: bool) -> Result<(), SqlError> {
+    if !stopped && halt(&tx.query_view())? == Halt::No {
         return Ok(());
     }
-    let until = if rest {
+    let until = if stopped {
         now_unix_ms().saturating_add(AUTOMATIC_PAUSE.as_millis() as u64)
     } else {
         0
     };
-    meta_set(tx, RESTING, &until.to_string())?;
+    meta_set(tx, STOPPED, &until.to_string())?;
     Ok(())
 }
 
@@ -445,14 +491,8 @@ mod tests {
         let text = slow.report(0).unwrap().message;
         assert!(text.contains("可能太慢或停了") && !text.contains("连不上"));
         let refused = Outage::default();
-        assert!(refused.note(TASK, "a", Some(Fault::Refused)));
-        assert!(
-            refused
-                .report(0)
-                .unwrap()
-                .message
-                .contains("密钥、地址或模型名")
-        );
+        assert!(refused.note(TASK, "a", Some(Fault::Auth)));
+        assert!(refused.report(0).unwrap().message.contains("API Key"));
     }
 
     // REQ: LLM-009
@@ -485,16 +525,10 @@ mod tests {
         for _ in 0..5 {
             assert!(!long.note(TASK, "a", Some(Fault::Rejected)));
         }
-    }
-
-    // REQ: LLM-009
-    #[test]
-    fn llm_009_background_fails_a_job_only_when_the_service_answers_others() {
-        let outage = Outage::default();
-        assert!(outage.requeue("slow") && outage.requeue("slow"));
-        outage.note(TASK, "other", None);
-        assert_eq!(outage.tripped(), ["slow"]);
-        assert!(!outage.requeue("slow"));
-        assert!(outage.tripped().is_empty());
+        // 太长的几块说明不了什么，不停。
+        let tall = Outage::default();
+        for _ in 0..5 {
+            assert!(!tall.note(TASK, "a", Some(Fault::TooLong)));
+        }
     }
 }

@@ -115,7 +115,10 @@ fn waiting(
             WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
             WaitCondition::LlmPaused => ("模型队列已暂停", "clairmap llm queue-resume"),
-            WaitCondition::LlmResting => ("模型服务连不上或没回话，先歇着，过几分钟自动再试", ""),
+            WaitCondition::LlmStopped => (
+                "模型服务用不了，这一轮已停下，还没做的",
+                "clairmap pipeline failures --segment llm",
+            ),
             WaitCondition::LlmUntested => ("模型尚未通过测试", "clairmap llm test"),
             _ => ("等待条件", ""),
         };

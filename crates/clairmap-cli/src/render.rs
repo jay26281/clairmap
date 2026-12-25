@@ -2444,10 +2444,12 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
                 out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
             }
         } else if list.documents > 1
-            && list
-                .blocked
-                .iter()
-                .any(|item| item.reason != OutdatedJudgementBlock::Unanswered)
+            && list.blocked.iter().any(|item| {
+                !matches!(
+                    item.reason,
+                    OutdatedJudgementBlock::Unanswered | OutdatedJudgementBlock::ExtractFailed
+                )
+            })
         {
             out.push_str("  请逐份做，不要对整个项目重抽：下面没法重判的资料靠旧判断列出的提及会被收回，再判断也补不回来\n");
         }

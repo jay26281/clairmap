@@ -20,7 +20,7 @@ export type WaitCondition =
   | "llm_disabled"
   | "llm_unavailable"
   | "llm_paused"
-  | "llm_resting"
+  | "llm_stopped"
   | "llm_untested"
   | "backfill_required"
   | "rules_changed"

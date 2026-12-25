@@ -47,7 +47,7 @@
           "type": "string"
         },
         "reasons": {
-          "description": "`unanswered` 按原因分开：`invalid_output`（答得不合规）、`timeout`（超时）、`unreachable`（连不上或断开）、\n`busy`（请求太多）、`server_error`（服务报错）、`rejected`（服务不收这一块）、`bad_response`（响应读不懂）、\n`refused`（多半是密钥、地址或模型名不对）、`higher_unavailable`（答得不合规，换的更高档模型又用不了）。",
+          "description": "`unanswered` 按原因分开：`invalid_output`（答得不合规）、`timeout`（超时）、`unreachable`（连不上或断开）、\n`busy`（请求太多）、`server_error`（服务报错）、`rejected`（服务不收这一块）、`too_long`（这一块太长）、\n`bad_response`（响应读不懂）、`auth`（密钥或权限不对）、`not_found`（模型名或地址不对）、\n`refused`（其他拒绝，例如证书不对）、`higher_unavailable`（答得不合规，换的更高档模型又用不了）。",
           "items": {
             "$ref": "#/$defs/LlmGapReason"
           },

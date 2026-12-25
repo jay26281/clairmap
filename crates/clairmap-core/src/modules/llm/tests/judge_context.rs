@@ -1164,6 +1164,27 @@ fn llm_006_withdrawn_terms_and_old_judgements_are_told_apart() {
     assert_eq!(status.documents_stale, 0);
 }
 
+/// 最近一次抽取失败的，出路正是再抽一次：同一屏里不能一边叫整批重抽、一边说不要整批重抽。
+#[test]
+fn llm_006_a_failed_extraction_does_not_withhold_the_whole_project_commands() {
+    let fixture = upgraded();
+    for n in 1..=2 {
+        let other = judged_note(&fixture.engine, n);
+        assert_eq!(age(&fixture.engine, &other), 2);
+    }
+    change(&fixture.engine, |tx| {
+        crate::infra::jobs::fail_latest_for_test(
+            tx,
+            crate::infra::jobs::JobKind::Extract,
+            &fixture.doc,
+        )
+    });
+    assert_eq!(notice(&fixture.engine).unwrap().hold_extract, 0);
+    let list = fixture.outdated().unwrap();
+    assert_eq!((list.documents, list.blocked_documents), (2, 1));
+    assert_eq!(list.batch_commands.len(), 2);
+}
+
 /// 旧项目，低档一直答不合规、高档答对：照提示走完两步，分数回来、重抽后还在、提示消失。
 #[test]
 fn llm_006_an_upgraded_project_is_settled_by_the_higher_tier() {

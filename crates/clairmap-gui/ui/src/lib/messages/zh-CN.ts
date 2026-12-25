@@ -552,7 +552,7 @@ export const zhCN = {
   "pipeline.wait.llm_disabled": "未开启自动模型分析",
   "pipeline.wait.llm_unavailable": "没有可用的模型配置（自动分析只用本地或自托管的模型）",
   "pipeline.wait.llm_paused": "模型队列已暂停，{count} 份在排队",
-  "pipeline.wait.llm_resting": "模型服务连不上或没回话，先歇着，过几分钟自动再试（{count} 份在排队）",
+  "pipeline.wait.llm_stopped": "模型服务用不了，这一轮已停下，还有 {count} 份没做；原因见失败项",
   "pipeline.wait.llm_untested": "缺省的模型配置还没有测试",
   "pipeline.wait.backfill_required": "升级后图谱需要回填：等你同意后开始",
   "pipeline.wait.rules_changed": "规则已变，{count} 份已处理的资料待重抽：等你同意后开始",
