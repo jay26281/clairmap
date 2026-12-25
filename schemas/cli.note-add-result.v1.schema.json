@@ -312,6 +312,40 @@
         }
       ]
     },
+    "KeptCategory": {
+      "additionalProperties": false,
+      "description": "保留下来的人工类别。",
+      "properties": {
+        "category": {
+          "description": "现在的类别 ID。",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/KeptSource",
+          "description": "从哪来。"
+        }
+      },
+      "required": [
+        "category",
+        "source"
+      ],
+      "type": "object"
+    },
+    "KeptSource": {
+      "description": "保留下来的人工类别从哪来。",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "手动归的：`doc classify`、界面上设的，以及随手记指定的。",
+          "type": "string"
+        },
+        {
+          "const": "import",
+          "description": "以前导入时指定的。",
+          "type": "string"
+        }
+      ]
+    },
     "Missing": {
       "description": "缺失项代号（规范第 5.2 节的 `missing`）：必备能力、F 的档位、第 3.7 节的加固项（含只记录的项）。\n\n声明顺序就是 `missing` 列表的排列顺序（必备能力 → F → Windows 加固项 → Linux 只记录的项）。",
       "oneOf": [
@@ -1431,6 +1465,13 @@
         "null"
       ]
     },
+    "classify_command": {
+      "description": "与 `kept_category` 同有：改成这次指定的类别的完整命令。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "created_document": {
       "description": "内容是第一次进库（本次新建了文档与加密对象）。",
       "type": "boolean"
@@ -1453,6 +1494,17 @@
         }
       ],
       "description": "内容已存在时：它第一次是什么时候、以什么名字或笔记、从哪里进来的（NTE-002）。"
+    },
+    "kept_category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeptCategory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "本次指定了类别，资料已有别的人工类别，保留原来的没有改。"
     },
     "note_id": {
       "description": "笔记 ID（UUIDv7）。`remind` 且内容已存在时，是已有的那条笔记；内容只作为文件导入过（没有对应笔记）时为空。",

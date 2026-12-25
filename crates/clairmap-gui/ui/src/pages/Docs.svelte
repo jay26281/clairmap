@@ -15,6 +15,7 @@
   import DocClassification from "../lib/components/DocClassification.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import KeptCategories from "../lib/components/KeptCategories.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
   import ReadAsActions from "../lib/components/ReadAsActions.svelte";
@@ -566,6 +567,7 @@
       {/if}
       {#if filters.batch}
         <ReadAsBatch batch={filters.batch} />
+        <KeptCategories batch={filters.batch} />
       {/if}
       {#if !filters.parent}
         <div class="filters">

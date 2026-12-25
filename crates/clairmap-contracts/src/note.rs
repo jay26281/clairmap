@@ -69,6 +69,12 @@ pub struct NoteAddResult {
     /// 内容对应的资料以前注销过，或只剩历史版本，这次重新登记了；此时 `created_document` 为 `false`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restored: bool,
+    /// 本次指定了类别，资料已有别的人工类别，保留原来的没有改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_category: Option<crate::classify::KeptCategory>,
+    /// 与 `kept_category` 同有：改成这次指定的类别的完整命令。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classify_command: Option<String>,
     /// 正文大小（UTF-8 字节数）。
     pub size: u64,
     /// 内容已存在时：它第一次是什么时候、以什么名字或笔记、从哪里进来的（NTE-002）。
@@ -281,6 +287,8 @@ mod tests {
     fn nte_002_result_reports_the_first_appearance_of_a_duplicate() {
         let fresh = NoteAddResult {
             restored: false,
+            kept_category: None,
+            classify_command: None,
             note_id: Some("01900000-0000-7000-8000-000000000002".into()),
             document_id: format!("doc_{}", "ab".repeat(16)),
             batch_id: Some("01900000-0000-7000-8000-000000000001".into()),
@@ -301,6 +309,8 @@ mod tests {
         // remind：内容已存在，没有新建笔记、批次与出处。
         let remind = NoteAddResult {
             restored: false,
+            kept_category: None,
+            classify_command: None,
             note_id: None,
             document_id: fresh.document_id.clone(),
             batch_id: None,

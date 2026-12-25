@@ -4064,6 +4064,7 @@ mod tests {
             provenance_id: None,
             duplicate_of: Some(hostile_info()),
             read_as: None,
+            kept_category: None,
         };
         let lossy = ImportItem {
             path_lossy: true,
@@ -4094,6 +4095,7 @@ mod tests {
             parse: None,
             pipeline: None,
             read_as: None,
+            category: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         for command in ["import", "batch.show"] {
@@ -4193,6 +4195,8 @@ mod tests {
         );
         let note = NoteAddResult {
             restored: false,
+            kept_category: None,
+            classify_command: None,
             note_id: None,
             document_id: format!("doc_{}", "ab".repeat(16)),
             batch_id: None,
@@ -4890,6 +4894,7 @@ mod tests {
             parse: None,
             pipeline: None,
             read_as: None,
+            category: None,
         };
         let shown = render::text(
             "batch.show",
@@ -4998,6 +5003,7 @@ mod tests {
                     provenance_id: None,
                     duplicate_of: Some(info),
                     read_as: None,
+                    kept_category: None,
                 }],
                 omitted: 0,
                 page: PageInfo {
@@ -5011,12 +5017,15 @@ mod tests {
                 parse: None,
                 pipeline: None,
                 read_as: None,
+                category: None,
             };
             render::text("import", &serde_json::to_value(&report).expect("序列化"))
         };
         let note_text = |info: DuplicateInfo| {
             let note = NoteAddResult {
                 restored: false,
+                kept_category: None,
+                classify_command: None,
                 note_id: None,
                 document_id: format!("doc_{}", "ab".repeat(16)),
                 batch_id: None,

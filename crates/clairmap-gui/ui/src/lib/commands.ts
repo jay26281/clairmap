@@ -99,6 +99,19 @@ export interface ImportCounts {
   bytes_new: number;
 }
 
+/** 已有的人工类别从哪来：手动归的（含随手记指定的），或以前导入时指定的。 */
+export type KeptSource = "manual" | "import";
+
+/** 导入指定了类别，而有资料已有人工类别、保留了原来的。 */
+export interface CategoryReceipt {
+  requested: string;
+  kept: number;
+  groups: { category: string; source: KeptSource; count: number }[];
+  documents: { document_id: string; file_name?: string; category: string; source: KeptSource; member?: boolean }[];
+  commands: { source: KeptSource; count: number; command: string }[];
+  not_registered?: number;
+}
+
 export interface ImportReport {
   batch: { batch_id: string; state: string; source?: string | null };
   counts: ImportCounts;
@@ -107,6 +120,7 @@ export interface ImportReport {
   omitted?: number;
   resumed?: boolean;
   parse?: ParseSummary | null;
+  category?: CategoryReceipt | null;
   read_as?: ReadAsSummary | null;
 }
 
@@ -242,6 +256,8 @@ export interface NoteAddResult {
   created_note: boolean;
   /** 内容对应的资料以前注销过或只剩历史版本，这次重新登记了。 */
   restored?: boolean;
+  /** 本次指定了类别，资料已有别的人工类别，没有改。 */
+  kept_category?: { category: string; source: KeptSource } | null;
   size: number;
   duplicate?: { first_imported_at: string } | null;
   parse?: ParseSummary | null;

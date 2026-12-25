@@ -43,7 +43,7 @@
       return;
     }
     await refreshStats();
-    if (result.duplicate || result.restored) {
+    if (result.duplicate || result.restored || result.kept_category) {
       // 重复：留在对话框里，给出原文档的链接。
       return;
     }
@@ -75,10 +75,11 @@
   </div>
   {#if last}
     <ErrorBox error={last.error} />
-    {#if last.data && (last.data.duplicate || last.data.restored)}
+    {#if last.data && (last.data.duplicate || last.data.restored || last.data.kept_category)}
       {@const result = last.data}
       <div class="box warn">
         {t(result.restored ? "notes.saved.restored" : "notes.saved.existing")}
+        {#if result.kept_category}{t("notes.category.kept")}{/if}
         {#if result.duplicate}{t("notes.duplicate")} <SafeText value={timeText(result.duplicate.first_imported_at)} />{/if}
         <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: {}, doc: result.document_id, ...(result.note_id ? { note: result.note_id } : {}) })}>{t("notes.open")}</button>
       </div>

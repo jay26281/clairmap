@@ -13,6 +13,7 @@
 //! `doc show` 的解析摘要、处理链与内容页，以及 `doc list` 的解析状态列（PRV-001、PRV-002、LOG-005；ADR-0035 D55）在
 //! 子模块 [`doc`]（`render_doc.rs`）里。
 
+use clairmap_contracts::classify::category_name;
 use clairmap_contracts::cli::VersionInfo;
 use clairmap_contracts::config_cmd::{
     ConfigChangeResult, ConfigEntry, ConfigList, ConfigSource, ConfigValueType,
@@ -1400,6 +1401,14 @@ fn item_line(item: &ImportItem) -> String {
     } else {
         format!("  {kind}{path}  {detail}\n")
     };
+    let line = match &item.kept_category {
+        Some(kept) => format!(
+            "{line}    类别没有改，现在是“{}”（{}）\n",
+            safe_display(category_name(&kept.category)),
+            kept.source.label()
+        ),
+        None => line,
+    };
     match &item.read_as {
         Some(read_as) => line + &crate::render_read_as::item(read_as),
         None => line,
@@ -1520,6 +1529,9 @@ fn import_report(report: &ImportReport, past: bool) -> String {
     }
     for limit in &report.limits_hit {
         text.push_str(&format!("命中限额：{}\n", limit_label(limit)));
+    }
+    if let Some(category) = &report.category {
+        text.push_str(&doc::category_receipt(category));
     }
     if let Some(read_as) = &report.read_as {
         text.push_str(&crate::render_read_as::summary(
@@ -1992,6 +2004,16 @@ fn note_add(result: &NoteAddResult) -> String {
     }
     if let Some(info) = &result.duplicate {
         text.push_str(&format!("提醒：{}\n", duplicate_text(info)));
+    }
+    if let Some(kept) = &result.kept_category {
+        text.push_str(&format!(
+            "类别没有改：这份资料现在是“{}”（{}）\n",
+            safe_display(category_name(&kept.category)),
+            kept.source.label()
+        ));
+        if let Some(command) = &result.classify_command {
+            text.push_str(&format!("  要改过去：{}\n", safe_display(command)));
+        }
     }
     // 接着解析的结果（ADR-0035 D55 第 1 点）：`--no-parse` 或没有东西可消费时没有。
     if let Some(parse) = &result.parse {

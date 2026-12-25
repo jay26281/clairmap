@@ -513,6 +513,12 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
     let mut result = note::add_note(&session, &body, &options)
         .map(NoteAddResult::from)
         .map_err(note_error)?;
+    if let (Some(_), Some(category)) = (&result.kept_category, &category) {
+        result.classify_command = Some(format!(
+            "clairmap doc classify {} --category {category} --project {}",
+            result.document_id, session.id
+        ));
+    }
     // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
     // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
     result.parse = super::pipeline::note_follow(

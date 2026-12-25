@@ -299,6 +299,7 @@ fn import_item(view: &Query<'_>, row: &ItemRow) -> Result<ImportItem, IngestErro
         restored: row.restored == Some(true),
         duplicate_of,
         read_as: None,
+        kept_category: None,
     })
 }
 
@@ -426,6 +427,7 @@ pub(super) fn import_report(
             parse: None,
             pipeline: None,
             read_as: None,
+            category: None,
         }))
     })?
 }
@@ -475,6 +477,7 @@ pub(super) fn batch_report(
             parse: None,
             pipeline: None,
             read_as: None,
+            category: None,
         }))
     })?
 }

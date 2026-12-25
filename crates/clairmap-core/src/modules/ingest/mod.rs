@@ -57,6 +57,7 @@ mod error;
 #[cfg(test)]
 mod fault;
 mod file;
+pub(crate) mod kept_category;
 mod lifecycle;
 #[allow(unused_imports)]
 mod parse_input;

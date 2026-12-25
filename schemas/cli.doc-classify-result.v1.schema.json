@@ -1,4 +1,47 @@
 {
+  "$defs": {
+    "KeptGroup": {
+      "additionalProperties": false,
+      "description": "没改的一组。",
+      "properties": {
+        "category": {
+          "description": "现在的类别 ID。",
+          "type": "string"
+        },
+        "count": {
+          "description": "资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/KeptSource",
+          "description": "从哪来。"
+        }
+      },
+      "required": [
+        "category",
+        "source",
+        "count"
+      ],
+      "type": "object"
+    },
+    "KeptSource": {
+      "description": "保留下来的人工类别从哪来。",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "手动归的：`doc classify`、界面上设的，以及随手记指定的。",
+          "type": "string"
+        },
+        {
+          "const": "import",
+          "description": "以前导入时指定的。",
+          "type": "string"
+        }
+      ]
+    }
+  },
   "$id": "urn:clairmap:schema:cli.doc-classify-result:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
@@ -15,6 +58,16 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "preview": {
+      "description": "只是预告（`only_kept` 没有带 `yes`）：会改哪些、现在是什么类别；什么都没改。",
+      "items": {
+        "$ref": "#/$defs/KeptGroup"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "sensitivity_changed": {
       "description": "敏感级别有变化的资料数。",

@@ -21,6 +21,7 @@ mod fault;
 mod file;
 mod fixture;
 mod isolation;
+mod kept_category;
 mod locked;
 mod multiprocess;
 mod pipeline;
