@@ -97,6 +97,8 @@ fn total(entry: &str, status: &str, count: u64, bytes: u64) -> StatusTotal {
         status: status.to_string(),
         count,
         bytes,
+        restored: 0,
+        unmarked: 0,
     }
 }
 

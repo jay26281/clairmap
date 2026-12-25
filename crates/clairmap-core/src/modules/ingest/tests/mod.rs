@@ -29,6 +29,7 @@ mod read_as_receipt;
 mod redaction;
 mod report;
 mod request;
+mod restored;
 mod resume;
 mod schema;
 mod store;

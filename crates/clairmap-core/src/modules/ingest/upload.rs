@@ -82,6 +82,7 @@ pub(crate) fn run_upload(
                 codes::status::DUPLICATE,
                 Counts {
                     duplicate: 1,
+                    restored: u64::from(recorded.restored),
                     bytes_dup: prepared.size,
                     ..Counts::default()
                 },
@@ -107,6 +108,7 @@ pub(crate) fn run_upload(
                 path_raw: None,
                 size: Some(prepared.size),
                 finished_ms: now,
+                restored: (!recorded.new_document).then_some(recorded.restored),
             },
         )?;
         let requested = read_as.filter(|_| super::read_as::supports_name(name));

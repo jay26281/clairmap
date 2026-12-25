@@ -16,7 +16,7 @@
 //! - `remind`：内容已存在时不建新笔记、不追加出处、不建批次，只返回已有的笔记 ID（内容只作为文件导入过时没有笔记，为空）与 `duplicate`。
 //!
 //! 本模块不引用 `ing_` 的表（ARC-005），笔记的内容记录全部经 `modules::ingest` 的公开函数；正文只在内存里（调用方用 `Zeroizing`
-//! 持有），不进错误信息、日志与审计：审计 `detail` 只有 `created_document`、`duplicate` 与 `bytes`。剪贴板与标准输入的读取、
+//! 持有），不进错误信息、日志与审计：审计 `detail` 只有 `created_document`、`duplicate`、`bytes` 与重新登记时的 `restored`。剪贴板与标准输入的读取、
 //! 转码在命令层，这里只接收已经解码的文本。
 
 use std::fmt;
@@ -85,6 +85,8 @@ pub(crate) struct NoteAdded {
     pub(crate) created_note: bool,
     /// 内容是第一次进库（本次新建了文档与加密对象）。
     pub(crate) created_document: bool,
+    /// 注销过或只剩历史版本的资料重新登记了。
+    pub(crate) restored: bool,
     /// 正文大小（UTF-8 字节数）。
     pub(crate) size: u64,
     /// 内容已存在时，它第一次出现的信息。
@@ -101,6 +103,7 @@ impl fmt::Debug for NoteAdded {
             .field("provenance_id", &self.provenance_id)
             .field("created_note", &self.created_note)
             .field("created_document", &self.created_document)
+            .field("restored", &self.restored)
             .field("size", &self.size)
             .field("duplicate", &self.duplicate.is_some())
             .finish()
@@ -116,6 +119,7 @@ impl From<NoteAdded> for NoteAddResult {
             provenance_id: added.provenance_id,
             created_note: added.created_note,
             created_document: added.created_document,
+            restored: added.restored,
             size: added.size,
             // 自动消费的结果由命令层（轨道 C）填
             parse: None,
@@ -256,12 +260,15 @@ fn record(
         // 没有新建：内容已经是哪条笔记，就报哪一条（只作为文件导入过时没有）。
         store::note_of_document(&tx.query_view(), &prepared.document_id)?
     };
-    tx.set_detail(
-        AuditDetail::new()
-            .flag("created_document", recorded.new_document)
-            .flag("duplicate", !recorded.new_document)
-            .count("bytes", prepared.size),
-    );
+    let detail = AuditDetail::new()
+        .flag("created_document", recorded.new_document)
+        .flag("duplicate", !recorded.new_document)
+        .count("bytes", prepared.size);
+    tx.set_detail(if recorded.restored {
+        detail.flag("restored", true)
+    } else {
+        detail
+    });
     Ok(NoteAdded {
         note_id,
         document_id: prepared.document_id.clone(),
@@ -269,6 +276,7 @@ fn record(
         provenance_id: recorded.provenance_id,
         created_note,
         created_document: recorded.new_document,
+        restored: recorded.restored,
         size: prepared.size,
         duplicate: recorded.duplicate_of,
     })

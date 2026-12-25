@@ -86,17 +86,22 @@ export interface ReadAsSummary {
   undo_unavailable?: string | null;
 }
 
+/** 一批的份数。`restored` 是 `duplicate` 的一部分，不要再加；`restored_unknown` 是旧版没有记录。 */
+export interface ImportCounts {
+  files_seen: number;
+  imported: number;
+  duplicate: number;
+  restored?: number;
+  restored_unknown?: boolean;
+  failed: number;
+  skipped: number;
+  dirs_not_recursive?: number;
+  bytes_new: number;
+}
+
 export interface ImportReport {
   batch: { batch_id: string; state: string; source?: string | null };
-  counts: {
-    files_seen: number;
-    imported: number;
-    duplicate: number;
-    failed: number;
-    skipped: number;
-    dirs_not_recursive?: number;
-    bytes_new: number;
-  };
+  counts: ImportCounts;
   items: ImportItem[];
   limits_hit?: string[];
   omitted?: number;
@@ -235,6 +240,8 @@ export interface NoteAddResult {
   document_id: string;
   created_document: boolean;
   created_note: boolean;
+  /** 内容对应的资料以前注销过或只剩历史版本，这次重新登记了。 */
+  restored?: boolean;
   size: number;
   duplicate?: { first_imported_at: string } | null;
   parse?: ParseSummary | null;
@@ -392,7 +399,7 @@ export interface BatchSummary {
     source?: string | null;
     runs: number;
   };
-  counts: { files_seen: number; imported: number; duplicate: number; failed: number; skipped: number; bytes_new: number };
+  counts: ImportCounts;
 }
 
 export interface BatchList {

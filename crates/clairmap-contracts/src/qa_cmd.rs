@@ -509,6 +509,16 @@ pub enum QaPhase {
     Generating,
 }
 
+/// 模型服务还在读提示、没开始作答时的进度。不带任何提示内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaReading {
+    /// 读完的百分比；服务只发心跳、没报进度时缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
+    pub percent: Option<u8>,
+}
+
 /// `seq` 由核心在单轮流内严格递增。终态提交后才发送 `finished`。
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -526,6 +536,9 @@ pub enum QaStreamEvent {
         seq: u64,
         phase: QaPhase,
         counts: QaCounts,
+        /// 有值表示模型还在读资料；缺省表示服务没报过，或已经开始回话。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<QaReading>,
     },
     Segment {
         project_id: String,
@@ -670,6 +683,17 @@ mod tests {
         let mut extra_field = event.clone();
         extra_field["provider_output"] = json!("示例文本");
         assert!(serde_json::from_value::<QaStreamEvent>(extra_field).is_err());
+        let counts = json!({"model_attempts":1,"tool_attempts":0,"read_bytes":0,
+            "admitted_bytes":0,"truncated":false,"citation_count":0});
+        for reading in [None, Some(json!({})), Some(json!({"percent":40}))] {
+            let mut phase = json!({"type":"phase","project_id":"p","conversation_id":"c",
+                "turn_id":"t","seq":2,"phase":"waiting","counts":counts});
+            if let Some(reading) = reading {
+                phase["reading"] = reading;
+            }
+            let round_trip = serde_json::from_value::<QaStreamEvent>(phase.clone()).unwrap();
+            assert_eq!(serde_json::to_value(round_trip).unwrap(), phase);
+        }
         let unavailable = serde_json::to_value(QaCitation::Unavailable {
             citation_id: QaCitationId("r1".into()),
             hint: QaCitationHint::SourceUnavailable,

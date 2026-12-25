@@ -25,6 +25,8 @@ pub(crate) struct NewItem<'a> {
     pub(crate) path_raw: Option<&'a [u8]>,
     pub(crate) size: Option<u64>,
     pub(crate) finished_ms: i64,
+    /// 重复项是不是把查不到的资料重新登记了；不是重复项，或由旧版记下、分不出来时为空。
+    pub(crate) restored: Option<bool>,
 }
 
 /// `ing_item` 的一行。
@@ -41,6 +43,8 @@ pub(crate) struct ItemRow {
     pub(crate) path_raw: Option<Vec<u8>>,
     pub(crate) size: Option<u64>,
     pub(crate) finished_ms: i64,
+    /// 重复项是不是把查不到的资料重新登记了；不是重复项，或由旧版记下、分不出来时为空。
+    pub(crate) restored: Option<bool>,
 }
 
 /// 按（种类，状态）分组的合计。
@@ -51,6 +55,10 @@ pub(crate) struct StatusTotal {
     pub(crate) count: u64,
     /// 条目大小之和（没有大小的按 0 计）。
     pub(crate) bytes: u64,
+    /// 其中重新登记的条目数。
+    pub(crate) restored: u64,
+    /// 其中没有记下是不是重新登记的条目数。
+    pub(crate) unmarked: u64,
 }
 
 /// 续导时要复核对象的条目：已完成（新增或重复）、最近提交的。
@@ -68,7 +76,7 @@ pub(crate) struct RecheckRow {
 
 /// 查询的列。末列是 `path_raw` 是否非空的标志（`Row` 没有可空二进制列的读取方法，非空才读取）。
 const COLUMNS: &str = "item_key, seq, entry, status, reason, provenance_id, document_id, path, \
-     path_raw, size, finished_ms, path_raw IS NOT NULL";
+     path_raw, size, finished_ms, path_raw IS NOT NULL, restored";
 
 fn from_row(row: &Row<'_>) -> Result<ItemRow, SqlError> {
     Ok(ItemRow {
@@ -87,6 +95,7 @@ fn from_row(row: &Row<'_>) -> Result<ItemRow, SqlError> {
         },
         size: row.get_opt_i64(9)?.map(to_u64),
         finished_ms: row.get_i64(10)?,
+        restored: row.get_opt_i64(12)?.map(|value| value != 0),
     })
 }
 
@@ -94,12 +103,13 @@ fn from_row(row: &Row<'_>) -> Result<ItemRow, SqlError> {
 pub(crate) fn upsert_item(tx: &mut Tx<'_>, item: &NewItem<'_>) -> Result<(), SqlError> {
     tx.execute(
         "INSERT INTO ing_item (batch_id, item_key, seq, entry, status, reason, provenance_id, \
-         document_id, path, path_raw, size, finished_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+         document_id, path, path_raw, size, finished_ms, restored) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT(batch_id, item_key) DO UPDATE SET seq = excluded.seq, entry = excluded.entry, \
          status = excluded.status, reason = excluded.reason, provenance_id = excluded.provenance_id, \
          document_id = excluded.document_id, path = excluded.path, path_raw = excluded.path_raw, \
          size = excluded.size, finished_ms = excluded.finished_ms, \
+         restored = excluded.restored, \
          read_as_outcome = CASE WHEN document_id IS excluded.document_id THEN read_as_outcome END, \
          read_as_task_id = CASE WHEN document_id IS excluded.document_id THEN read_as_task_id END",
         &[
@@ -115,6 +125,7 @@ pub(crate) fn upsert_item(tx: &mut Tx<'_>, item: &NewItem<'_>) -> Result<(), Sql
             opt_blob(item.path_raw),
             opt_u64(item.size),
             Param::from(item.finished_ms),
+            Param::from(item.restored.map(i64::from)),
         ],
     )?;
     Ok(())
@@ -195,7 +206,8 @@ pub(crate) fn status_totals(
     batch_id: &str,
 ) -> Result<Vec<StatusTotal>, SqlError> {
     view.query_all(
-        "SELECT entry, status, count(*), coalesce(sum(size), 0) FROM ing_item WHERE batch_id = ?1 \
+        "SELECT entry, status, count(*), coalesce(sum(size), 0), coalesce(sum(restored), 0), \
+         count(*) - count(restored) FROM ing_item WHERE batch_id = ?1 \
          GROUP BY entry, status ORDER BY entry, status",
         &[Param::from(batch_id)],
         |row| {
@@ -204,6 +216,8 @@ pub(crate) fn status_totals(
                 status: row.get_text(1)?,
                 count: to_u64(row.get_i64(2)?),
                 bytes: to_u64(row.get_i64(3)?),
+                restored: to_u64(row.get_i64(4)?),
+                unmarked: to_u64(row.get_i64(5)?),
             })
         },
     )

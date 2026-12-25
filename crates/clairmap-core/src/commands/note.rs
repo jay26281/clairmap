@@ -76,7 +76,7 @@ const ADD_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "on_duplicate",
         "策略",
-        "同样内容已存在时：append 仍新建笔记并追加出处（缺省，可由配置 import.on_duplicate 改），remind 不新建笔记、只提醒",
+        "同样内容已存在时：append 仍新建笔记并追加出处（缺省，可由配置 import.on_duplicate 改），remind 不新建笔记、只提醒；以前注销过的内容两种策略都会记下并重新登记",
     )
     .choices(&["append", "remind"]),
     PROJECT_ARG,
