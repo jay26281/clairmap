@@ -760,14 +760,23 @@ fn background(
         if !flag.load(Ordering::SeqCst) {
             return openai_stream(&obedient(r));
         }
-        let at = block_of(&r.user());
+        // 0 是连通测试的虚构样例，里面没有这些名字。
+        let user = r.user();
+        let at = NAMES
+            .iter()
+            .position(|n| user.contains(n))
+            .map_or(0, |at| at + 1);
         let nth = {
             let mut counts = counts.lock().unwrap();
             counts[at] += 1;
             counts[at]
         };
-        answer(at, nth)
-            .unwrap_or_else(|| openai_stream(&json!({"entities": [], "relations": []}).to_string()))
+        answer(at, nth).unwrap_or_else(|| {
+            if at == 0 {
+                return openai_stream(&obedient(r));
+            }
+            openai_stream(&json!({"entities": [], "relations": []}).to_string())
+        })
     });
     let (env, engine) = env_and_engine();
     let model = json!({"tier": 2, "model": format!("{IMPATIENT}-fixture")});
