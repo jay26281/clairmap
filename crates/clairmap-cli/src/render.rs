@@ -2487,13 +2487,16 @@ fn blocked_reason(reason: OutdatedJudgementBlock) -> &'static str {
         OutdatedJudgementBlock::RelaxedIncomplete => "放宽扫描做不完",
         OutdatedJudgementBlock::HitsUnchecked => "命中没有核对全",
         OutdatedJudgementBlock::CacheUnreadable => "判断记录读不出来",
+        OutdatedJudgementBlock::Unanswered => {
+            "模型试过多轮一直答得不合规，换更强的模型再重判，或就这样用"
+        }
     }
 }
 
 /// 缺模型时提醒先别重抽：旧判断一退回，没有模型就补不回来。
 fn missing_model(mut reasons: impl Iterator<Item = OutdatedJudgementBlock>) -> &'static str {
     if reasons.any(|reason| reason == OutdatedJudgementBlock::NoModel) {
-        "  先配好能用的本地或自托管模型并测过档位（clairmap llm config-list 查看）。在那之前不要重抽这些资料，重抽后旧判断失效，靠它列出的提及会暂时没有\n"
+        "  先配好能用的本地或自托管模型并测过档位（clairmap llm config-list 查看），再重抽、重判。在那之前不要重抽这些资料\n"
     } else {
         ""
     }
@@ -2572,7 +2575,14 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
             for (index, command) in list.batch_commands.iter().enumerate() {
                 out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
             }
-        } else if list.documents > 1 && list.blocked_documents > 0 {
+        } else if list.documents > 1
+            && list.blocked.iter().any(|item| {
+                !matches!(
+                    item.reason,
+                    OutdatedJudgementBlock::Unanswered | OutdatedJudgementBlock::ExtractFailed
+                )
+            })
+        {
             out.push_str("  请逐份做，不要对整个项目重抽：下面没法重判的资料靠旧判断列出的提及会被收回，再判断也补不回来\n");
         }
     }
@@ -2606,6 +2616,20 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
         }
     }
     out
+}
+
+/// 要重抽的资料怎么办。带旧判断又没法重判的先别重抽，这时不给整批重抽的命令，它会碰到这几份。
+fn stale_advice(stale: u64, hold: u64) -> String {
+    if hold == 0 {
+        return "（运行 clairmap extract run --stale 重抽取）".into();
+    }
+    let rest = stale.saturating_sub(hold);
+    let rest = if rest == 0 {
+        String::new()
+    } else {
+        format!("；其余 {rest} 份可以逐份重抽：clairmap extract run --doc <资料编号>")
+    };
+    format!("（其中 {hold} 份先别重抽，重抽后靠旧版模型判断列出的提及会没有，现在补不回来{rest}）")
 }
 
 /// `extract status` 的文本输出。
@@ -2693,7 +2717,13 @@ fn extract_status(status: &ExtractStatus) -> String {
         )),
     }
     if status.documents_stale > 0 {
-        out.push_str("（运行 clairmap extract run --stale 重抽取）");
+        out.push_str(&stale_advice(
+            status.documents_stale,
+            status
+                .outdated_judgements
+                .as_ref()
+                .map_or(0, |outdated| outdated.hold_extract),
+        ));
     }
     out.push('\n');
     out.push_str(&format!(
@@ -5363,6 +5393,16 @@ mod tests {
             ) && !shown.contains("抽取（自动）"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn llm_006_documents_that_would_lose_their_judgement_are_not_sent_to_a_bulk_extract() {
+        assert!(super::stale_advice(3, 0).contains("extract run --stale"));
+        let mixed = super::stale_advice(3, 1);
+        assert!(mixed.contains("1 份先别重抽") && mixed.contains("其余 2 份可以逐份重抽"));
+        let all = super::stale_advice(2, 2);
+        assert!(all.contains("2 份先别重抽") && !all.contains("其余"));
+        assert!(!mixed.contains("--stale") && !all.contains("clairmap"));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::infra::jobs::JobKind;
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::finding::UpstreamFailed;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::IndexState;
@@ -83,6 +84,8 @@ pub(super) fn describe(
             state: SegmentState::Disabled,
             total: 0,
             done: 0,
+            partial: 0,
+            resumable: false,
             running: 0,
             pending: 0,
             failed: 0,
@@ -246,6 +249,10 @@ pub(super) fn describe(
                 for (state, reason, count) in counts {
                     match state.as_str() {
                         "done" => row.done += count,
+                        "partial" => {
+                            row.done += count;
+                            row.partial += count;
+                        }
                         "queued" => row.pending += count,
                         "running" => row.running += count,
                         "unavailable" => wait(&mut row, WaitCondition::LlmUnavailable, count),
@@ -256,8 +263,13 @@ pub(super) fn describe(
                         _ => {}
                     }
                 }
-                if let Some(condition) = model.err().or(paused.then_some(WaitCondition::LlmPaused))
+                // 隔夜再看也要说停过；歇够了的另外标明，桌面据此再推进。
+                let stopped = super::llm::run::pipeline_stopped(view)?.filter(|_| row.pending > 0);
+                if let Some(condition) = (model.err())
+                    .or(paused.then_some(WaitCondition::LlmPaused))
+                    .or(stopped.map(|_| WaitCondition::LlmStopped))
                 {
+                    row.resumable = condition == WaitCondition::LlmStopped && stopped == Some(true);
                     let count = std::mem::take(&mut row.pending);
                     wait(&mut row, condition, count);
                 }
@@ -425,18 +437,44 @@ pub(in crate::commands) fn reextract(
     reextract_among(view, global, &completed, waiting_risk)
 }
 
+/// 有资料在等，而上游有失败的。只数失败的份数，不逐份认谁在等谁：图谱与抽取都不动了还在等的，就是等它们。
+/// 还有排着、在做的时候不报：等的可能只是它们，做完就好。分类失败不影响抽取结果，不算。
+pub(in crate::commands) fn upstream_failed(
+    view: &Query<'_>,
+) -> Result<Option<UpstreamFailed>, SqlError> {
+    let jobs = jobs::pipeline_counts(view, &[JobKind::Extract])?;
+    let extractions = |states: &[&str]| -> u64 {
+        jobs.iter()
+            .filter(|(state, _, _)| states.contains(&state.as_str()))
+            .map(|(_, _, count)| count)
+            .sum()
+    };
+    if extractions(&["queued", "running"]) != 0 {
+        return Ok(None);
+    }
+    let projections = graph::pipeline_counts(view)?;
+    if projections.pending != 0 {
+        return Ok(None);
+    }
+    let extract = extractions(&["failed"]);
+    let graph = projections.failed.iter().map(|reason| reason.count).sum();
+    Ok((extract + graph != 0).then_some(UpstreamFailed { extract, graph }))
+}
+
 fn reextract_among(
     view: &Query<'_>,
     global: &Query<'_>,
     completed: &[(String, u64)],
     waiting_risk: u64,
 ) -> Result<Option<ReextractHint>, SqlError> {
-    if completed.is_empty() || !table(view, "grf_projection_state")? {
+    if !table(view, "grf_projection_state")? {
         return Ok(None);
     }
     let valid = match graph::valid_fingerprints(view, global)? {
         Some(valid) => valid,
-        None if ext::count_pipeline_rules_changed(view, global, completed, None)? == 0 => {
+        None if ext::count_pipeline_rules_changed(view, global, completed, None)? == 0
+            && ext::count_reextracting(view, global, None)? == 0 =>
+        {
             return Ok(None);
         }
         None => graph::computed_fingerprints(view, global)?,
@@ -461,6 +499,8 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
     // 词表读不出来时重抽一定失败，不能叫人去跑。
     let code = if hint.dictionary_unreadable {
         "extract.model_dictionary_broken"
+    } else if hint.reextracting != 0 {
+        "extract.reextracting"
     } else {
         "extract.reextract"
     };
@@ -469,6 +509,8 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
             .with_param("project", project)
             .with_param("rules_changed", hint.rules_changed)
             .with_param("missing_model_terms", hint.missing_model_terms)
-            .with_param("waiting_risk", hint.waiting_risk),
+            .with_param("waiting_risk", hint.waiting_risk)
+            .with_param("reextracting", hint.reextracting)
+            .with_param("judgements_at_risk", hint.judgements_at_risk),
     );
 }

@@ -4562,6 +4562,7 @@ mod tests {
             eta_seconds: None,
             busy: false,
             budget_exhausted: false,
+            stopped: None,
         };
         assert!(matches!(
             check_model_jobs(&report, "doc"),
@@ -4582,6 +4583,7 @@ mod tests {
                 chunks_done: 1,
                 eta_seconds: None,
                 error: None,
+                gaps: None,
                 created_at: String::new(),
             },
             accepted: 0,

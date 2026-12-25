@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use clairmap_contracts::llm_cmd::{AddressClass, LlmKind, LlmProtocol, StructuredMode};
 use zeroize::Zeroizing;
 
+use super::gaps::{Fault, Recovery};
 use super::gate::{self, GateError, Purpose};
 use super::net::http::{self, HttpError, Limits};
 use super::net::url::Endpoint;
@@ -77,6 +78,46 @@ impl CallError {
         )
     }
 
+    /// 队列里的一块问失败之后怎么办。抽取、表头映射、命中判断共用。
+    pub(super) fn recovery(self) -> Recovery {
+        let error = match self {
+            Self::Gate(error) if error.is_denial() => return Recovery::Fatal,
+            // 主机名解析不了，和连不上一样。
+            Self::Gate(_) => return Recovery::Retry(Fault::Unreachable, None),
+            Self::Http { error, .. } => error,
+            Self::Protocol { error, .. } => {
+                return match error {
+                    ProtocolError::Incomplete => Recovery::Retry(Fault::Unreachable, None),
+                    ProtocolError::Server => Recovery::Skip(Fault::Server),
+                    ProtocolError::Malformed | ProtocolError::TooLarge => {
+                        Recovery::Skip(Fault::BadResponse)
+                    }
+                };
+            }
+        };
+        match error {
+            HttpError::Cancelled => Recovery::Fatal,
+            HttpError::Connect
+            | HttpError::InterruptedStream
+            | HttpError::Io
+            | HttpError::Status(502..=504) => Recovery::Retry(Fault::Unreachable, None),
+            HttpError::Timeout => Recovery::Retry(Fault::Timeout, None),
+            HttpError::Busy { retry_after, .. } => Recovery::Retry(
+                Fault::Busy,
+                retry_after.map(|secs| Duration::from_secs(secs.into()).min(RETRY_AFTER_MAX)),
+            ),
+            HttpError::Status(500..) => Recovery::Retry(Fault::Server, None),
+            HttpError::Status(400 | 422) => Recovery::Skip(Fault::Rejected),
+            HttpError::Status(413) => Recovery::Skip(Fault::TooLong),
+            HttpError::Status(401 | 403) => Recovery::Stop(Fault::Auth),
+            HttpError::Status(404) => Recovery::Stop(Fault::NotFound),
+            HttpError::Protocol | HttpError::TooLarge => Recovery::Skip(Fault::BadResponse),
+            HttpError::Status(_) | HttpError::Tls | HttpError::Redirect { .. } => {
+                Recovery::Stop(Fault::Refused)
+            }
+        }
+    }
+
     /// 连接时的地址类别（被闸门拦下的没有）。
     pub(crate) fn address(self) -> Option<AddressClass> {
         match self {
@@ -112,7 +153,9 @@ impl CallError {
                 HttpError::Redirect { cross_host: false } => {
                     "模型服务返回了重定向（不跟随；请检查 Base URL）".to_string()
                 }
-                HttpError::Status(code) => format!("模型服务返回状态码 {code}"),
+                HttpError::Status(code) | HttpError::Busy { status: code, .. } => {
+                    format!("模型服务返回状态码 {code}")
+                }
                 HttpError::Protocol => "模型服务的响应不合 HTTP 协议".to_string(),
                 HttpError::InterruptedStream => "与模型服务的连接中断".to_string(),
                 HttpError::Io => "与模型服务的连接出错".to_string(),
@@ -203,7 +246,22 @@ pub(crate) fn call(
     })
 }
 
+/// 服务要求等得再久，也只等这么久。
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(60);
+
 pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(10)];
+
+/// 测试里模型名以此开头的，空等与退避都缩到很短。
+#[cfg(test)]
+pub(crate) const IMPATIENT: &str = "impatient";
+
+pub(crate) fn retry_delays(_model: &str) -> [Duration; 2] {
+    #[cfg(test)]
+    if _model.starts_with(IMPATIENT) {
+        return [Duration::from_millis(10); 2];
+    }
+    RETRY_DELAYS
+}
 
 /// 退避可被用户取消。返回是否可以开始下一次调用。
 pub(crate) fn wait_retry(delay: Duration, cancel: &dyn Fn() -> bool) -> bool {

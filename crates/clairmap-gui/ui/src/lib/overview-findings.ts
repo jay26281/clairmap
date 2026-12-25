@@ -1,7 +1,7 @@
 // 概览“风险发现”一块写什么（试用反馈 22 号）：按 finding.stats 带回的覆盖状态写，没追平时不声称完整
 // （command-api.md 第 19.2 节：没有追平时照常返回已算出的发现，不声称完整，界面据此提示）。
 // 只有风险分析与图谱都已追平、条数又是 0 时，才写“没有发现”。
-import type { FindingStats } from "./findings";
+import { type FindingStats, findingStep, type FindingStep, type HaltReason } from "./findings";
 import type { MessageKey } from "./i18n";
 
 export interface OverviewFindingsText {
@@ -16,8 +16,34 @@ export function findingTotal(stats: FindingStats): number {
   return stats.by_severity.reduce((sum, entry) => sum + entry.count, 0);
 }
 
+/** 有没有算出过发现：已消失的也算。 */
+export function everFound(stats: FindingStats | null): boolean {
+  return stats !== null && (findingTotal(stats) > 0 || stats.by_state.some((entry) => entry.count > 0));
+}
+
+/** 这几步各有一句：有发现与没有发现时分开写。 */
+const STEP_TEXT: Partial<Record<NonNullable<FindingStep>, [MessageKey, MessageKey]>> = {
+  reextracting: ["overview.findings.partial.reextracting", "overview.findings.reextracting"],
+  reextract: ["overview.findings.partial.reextract", "overview.findings.reextract"],
+  blocked: ["overview.findings.partial.blocked", "overview.findings.blocked"],
+  outdated: ["overview.findings.partial.outdated", "overview.findings.rules"],
+  first: ["overview.findings.partial", "overview.findings.never"],
+  wait: ["overview.findings.partial.waiting", "overview.findings.waiting"],
+};
+
+export interface OverviewNow {
+  /** 同 `findingStep`。 */
+  extracting?: boolean;
+  /** 后台还剩多少份，停着时为 null（`chainLeft`）。 */
+  left?: number | null;
+  /** 活没做完而后台停着（暂停、白跑、没读到新结果）。 */
+  halted?: HaltReason | null;
+  /** 归档项目什么都不能做，不叫人点。 */
+  archived?: boolean;
+}
+
 /** `stats` 为 null 表示还没取到（写“统计中”）。 */
-export function overviewFindingsText(stats: FindingStats | null): OverviewFindingsText {
+export function overviewFindingsText(stats: FindingStats | null, { extracting = false, left = null, halted = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -28,6 +54,23 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
   // 旧核心不带 coverage：按原来的写法，不臆测状态。
   if (!coverage) {
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
+  }
+  // 用户现在该做哪一步，与发现页同一个判断。
+  const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted);
+  if (archived && step !== null) {
+    return { counts, key: counts ? "overview.findings.partial.archived" : "overview.findings.archived", vars: {} };
+  }
+  if (step === "halted") {
+    return { counts, key: counts ? "overview.findings.partial.halted" : "overview.findings.halted", vars: {} };
+  }
+  if (step === "working") {
+    return left
+      ? { counts, key: counts ? "overview.findings.partial.working" : "overview.findings.working", vars: { count: left.toLocaleString() } }
+      : { counts, key: counts ? "overview.findings.partial.working.now" : "overview.findings.working.now", vars: {} };
+  }
+  const said = step && !(step === "wait" && coverage.unpublished) ? STEP_TEXT[step] : undefined;
+  if (said) {
+    return { counts, key: said[counts ? 0 : 1], vars: {} };
   }
   // 图谱放不下的资料也在时，两个原因都写；正在重新处理的、别的失败不说成放不下。
   const rules: OverviewFindingsText = coverage.unpublished?.tables === 0
@@ -40,8 +83,6 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
     return rules;
   }
   switch (coverage.risk) {
-    case "backfill_required":
-      return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
     case "pending":
       if (coverage.unpublished && coverage.pending_documents === 0) {
         // 说法与流水线面板的提示一致：先说放不下的，再说正在重新处理的，剩下的是别的失败。
@@ -53,6 +94,9 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
           return { counts, key: counts ? "overview.findings.partial.reprocessing" : "overview.findings.reprocessing", vars: {} };
         }
         return { counts, key: counts ? "overview.findings.partial.failed" : "overview.findings.failed", vars: {} };
+      }
+      if (coverage.pending_documents === 0) {
+        return { counts, key: coverage.failed && !coverage.shared_pending ? (counts ? "overview.findings.partial" : "overview.findings.risk_failed") : counts ? "overview.findings.partial.shared" : "overview.findings.shared", vars: {} };
       }
       return { counts, key: counts ? "overview.findings.partial.pending" : "overview.findings.pending", vars: pending };
     case "rules_changed":

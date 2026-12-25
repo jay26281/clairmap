@@ -286,6 +286,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "rules_too_large": {
+          "description": "不可用是因为启用的规则合起来太大：调整规则以前，再跑也做不了。",
+          "type": "boolean"
+        },
         "skipped_size": {
           "description": "输入超过 `extract.yara_max_mb` 而不扫描的文档数。",
           "format": "uint64",
@@ -2049,8 +2053,18 @@
           "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
           "type": "boolean"
         },
+        "judgements_at_risk": {
+          "description": "项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。\n只看这两样，不逐份核对。",
+          "type": "boolean"
+        },
         "missing_model_terms": {
           "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reextracting": {
+          "description": "按旧规则抽过、已经排队或正在重抽的资料数。它们做完以前仍算重抽这一步。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -2319,10 +2333,36 @@
       ],
       "type": "object"
     },
+    "RunBlock": {
+      "description": "剩下的待办再跑一次也做不了的原因，处理好以前不必重跑。",
+      "oneOf": [
+        {
+          "const": "classify_rules_too_large",
+          "description": "启用的文件分类规则合起来太大，一次装不下。",
+          "type": "string"
+        },
+        {
+          "const": "project_newer",
+          "description": "项目由更新版本的程序写过，要先升级程序。",
+          "type": "string"
+        }
+      ]
+    },
     "SegmentRun": {
       "additionalProperties": false,
       "description": "一段本次的推进结果。",
       "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "剩下的待办再跑一次也做不了的原因；`state` 照旧报排队，与 `pipeline status` 一致。"
+        },
         "failed": {
           "description": "本次新出现的失败项数。",
           "format": "uint64",
@@ -2679,6 +2719,11 @@
         {
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
+          "type": "string"
+        },
+        {
+          "const": "llm_stopped",
+          "description": "模型服务用不了，这一轮已停下，没做的留在队列里；停在的那一份记失败，原因见失败项。",
           "type": "string"
         },
         {

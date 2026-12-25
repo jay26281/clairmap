@@ -27,7 +27,7 @@ use crate::{
         project::{LifecycleLock, ProjectSession},
         resolve::{self, ReadError},
     },
-    risk_read::{RiskRules, RiskSnapshot},
+    risk_read::{LoadedRiskRules, RiskRules, RiskSnapshot},
 };
 
 const BATCH_SIZE: u32 = 32;
@@ -71,6 +71,8 @@ pub(crate) struct RunOptions<'a> {
     pub interrupt: Option<&'a AtomicBool>,
     pub yield_now: &'a dyn Fn() -> bool,
     pub pipeline_batch_size: Option<u32>,
+    /// 同一次流水线运行里前面几片装好的规则。
+    pub loaded: Option<&'a LoadedRiskRules>,
 }
 
 struct Prepared {
@@ -311,7 +313,10 @@ pub(crate) fn run(
     let (rules, has_work, waiting, rules_load_ms) = global.read(|global| {
         Ok(session.db.read(|view| {
             let load_started = Instant::now();
-            let rules = RiskRules::load(global, view)?;
+            let rules = match options.loaded {
+                Some(loaded) => RiskRules::load_again(global, view, loaded)?,
+                None => RiskRules::load(global, view)?,
+            };
             let rules_load_ms = elapsed_ms(load_started);
             let state = store::state(view)?;
             let approved = state.approved(&rules.fingerprint);
@@ -419,6 +424,10 @@ fn empty() -> FindingRun {
         budget_reached: false,
         yielded: false,
         rules_changed: None,
+        reextract_first: None,
+        reextracting: None,
+        upstream_failed: None,
+        shared_pending: false,
     }
 }
 
@@ -429,8 +438,8 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, upstream, failed, caught_up, rules_changed, unpublished) =
-        global.read(|global| {
+    let (pending, runnable, upstream, failed, caught_up, rules_changed, unpublished) = global
+        .read(|global| {
             Ok(session.db.read(|view| {
                 if pipeline {
                     let approved = store::state(view)?.approved(&rules.fingerprint);
@@ -438,6 +447,7 @@ fn summarize(
                         super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
                     return Ok((
                         work.ready_documents,
+                        work.runnable(),
                         work.waiting_document_count(),
                         store::pending_counts(view)?.1,
                         false,
@@ -458,6 +468,7 @@ fn summarize(
                     caught_up && unpublished.as_ref().is_none_or(|hint| !hint.unsettled());
                 Ok((
                     state.pending,
+                    state.runnable,
                     state.upstream,
                     failed,
                     caught_up,
@@ -472,6 +483,7 @@ fn summarize(
     result.caught_up = caught_up;
     result.rules_changed = rules_changed;
     result.unpublished = unpublished;
+    result.shared_pending = pending == 0 && runnable;
     Ok(())
 }
 
@@ -510,8 +522,15 @@ fn process(
             .interrupt
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
-    #[cfg(test)]
+    // 流水线的一片从这里起算，规则已经装好。每片至少试一批再看时间：慢机器上光装规则就可能用完一片，
+    // 一批都不试就算没进展，待办便一直排着。
+    let begun = if options.pipeline_batch_size.is_some() {
+        Instant::now()
+    } else {
+        started
+    };
     let attempts = std::cell::Cell::new(0u32);
+    let splitting = std::cell::Cell::new(false);
     let budget_reached = || {
         #[cfg(test)]
         if options.pipeline_batch_size.is_some()
@@ -519,9 +538,14 @@ fn process(
         {
             return attempts.get() >= limit;
         }
+        // 一批里有一份要等上游或读不了，整批都得拆开重试。拆完之前不看时间，至少写成一批：
+        // 否则每片只剩一份可做，下一片又取满一批、又碰上同一份。
+        if options.pipeline_batch_size.is_some() && (attempts.get() == 0 || splitting.get()) {
+            return false;
+        }
         options
             .budget
-            .is_some_and(|budget| started.elapsed() >= budget)
+            .is_some_and(|budget| begun.elapsed() >= budget)
     };
     let stopped = |result: &mut FindingRun| {
         result.interrupted = interrupted();
@@ -554,7 +578,9 @@ fn process(
     let mut deferred = saved != store::ScanCheckpoint::default();
     let mut batches = Vec::new();
     let mut upstream_waits = Vec::new();
+    let mut wrote = false;
     loop {
+        splitting.set(!wrote && !batches.is_empty());
         if stopped(result) {
             break;
         }
@@ -600,12 +626,12 @@ fn process(
                 batch
             }
         };
-        #[cfg(test)]
         attempts.set(attempts.get() + 1);
         let stale = ready.first().is_some_and(|item| item.stale);
         let mut upstream_wait = None;
+        // 一批要把同几句 SQL 对几千份资料各跑一遍，读期间只编译一次。
         let prepared = global.read(|global| {
-            Ok(session.db.read(|view| {
+            Ok(session.db.read_repeating(|view| {
                 Ok(prepare(
                     view,
                     global,
@@ -657,6 +683,13 @@ fn process(
                 continue;
             }
         };
+        // 写事务里还要核一次指纹。先在外面算好，词典刚改过也不会占着写锁装新规则。
+        let current = global
+            .read(|global| Ok(session.db.read(|view| RiskRules::fingerprint(global, view))))??;
+        if current != rules.fingerprint {
+            result.yielded = true;
+            break;
+        }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
         let batch = global.read(|global| {
@@ -762,6 +795,7 @@ fn process(
         })?;
         match batch {
             Ok(((created, changed, gone), more)) => {
+                wrote = true;
                 checkpoint.after = ready.last().map(store::Pending::position);
                 result.documents +=
                     ready.iter().filter(|item| item.kind == "document").count() as u64;
@@ -800,8 +834,8 @@ fn process(
             }
         }
     }
-    // 遇到拆批且时间片已尽时，下片先检查一个待办，避免反复拆开同一批。
-    checkpoint.single_next = !batches.is_empty();
+    // 拆到一半被叫停、一批都没写成时，下片先检查一个待办，避免反复拆开同一批。
+    checkpoint.single_next = !wrote && !batches.is_empty();
     let save_checkpoint = pipeline && deferred && checkpoint != saved;
     if save_checkpoint || !upstream_waits.is_empty() {
         op.write(|tx| {

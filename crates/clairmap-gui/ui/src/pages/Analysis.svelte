@@ -264,7 +264,8 @@
                 <td>{label("llm.task", job.task)}</td>
                 <td>
                   <span class={`tag state-${job.state}`}>{label("llm.state", job.state)}</span>
-                  {#if job.error}<div class="muted small"><SafeText value={job.error} mode="content" /></div>{/if}
+                  {#if job.gaps}<div class="muted small"><SafeText value={job.gaps.message} mode="content" /></div>
+                  {:else if job.error}<div class="muted small"><SafeText value={job.error} mode="content" /></div>{/if}
                 </td>
                 <td>
                   <!-- 做过几块又回到排队的任务从第 0 块重做：不写裸的 N/M，免得恢复后看着像退回了 0/M -->

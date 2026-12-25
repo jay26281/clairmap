@@ -24,6 +24,7 @@ mod client;
 pub(crate) mod config;
 pub(crate) mod dispatch;
 mod exchange;
+mod gaps;
 mod gate;
 mod ground;
 mod lifecycle;
@@ -61,14 +62,25 @@ pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 3;
 pub(crate) const HIT_JUDGE_CONTEXT_BYTES: usize = 60;
 pub(crate) const HIT_JUDGE_LABEL_CHARS: usize = 40;
 
-/// 判断一处命中时能看到的块文本，换行已展平成空格。发给模型的上下文和判断缓存的指纹都从这里取。
-#[derive(Debug, PartialEq, Eq)]
+/// 判断一处命中时能看到的块文本，换行已展平成空格。装的是原文，不实现 `Debug`。发给模型的上下文和判断缓存的指纹都从这里取。
+#[derive(PartialEq, Eq)]
 pub(crate) struct JudgeWindow {
     pub(crate) before: String,
     pub(crate) after: String,
     /// 还有更多文字，因字节上限没有取。只看本行时，到行首、行尾为止的不算。
     pub(crate) cut_before: bool,
     pub(crate) cut_after: bool,
+}
+
+/// 判断时用的列名：表格第 0 行里这一格的文字，去掉首尾空白，至多 [`HIT_JUDGE_LABEL_CHARS`] 字，多出的记作省略号。
+/// 发给模型的和算指纹的都从这里取。
+pub(crate) fn judge_label(text: &str) -> String {
+    let text = text.trim();
+    let mut label: String = text.chars().take(HIT_JUDGE_LABEL_CHARS).collect();
+    if text.chars().nth(HIT_JUDGE_LABEL_CHARS).is_some() {
+        label.push('…');
+    }
+    label
 }
 
 /// 原值前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节，只在原值所在行内取。规则写了必需词，而本行取到的这一段与
@@ -130,6 +142,14 @@ pub(crate) fn hit_judge_ready(global: &Query<'_>) -> Result<bool, SqlError> {
     use clairmap_contracts::llm_cmd::LlmTask;
     let configs = store::global::list(global)?;
     Ok(route::choose_for_scope(&configs, LlmTask::HitJudge, None, None, false).is_ok())
+}
+
+/// 命中判断试过多轮仍答不出的资料，见 [`gaps::unanswered`]。
+pub(crate) fn unanswered_documents(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    gaps::unanswered(view, &store::global::list(global)?)
 }
 
 pub(crate) fn judgement_revisions(
@@ -206,7 +226,7 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     ],
 };
 
-/// 一个文档的候选（窄接口）：每个任务只取最近一个完成的任务的候选，含被落地校验拒绝的（`state = rejected`，带原因）。
+/// 一个文档的候选（窄接口）：每个任务只取最近一个完成（或判好一部分）的任务的候选，含被落地校验拒绝的（`state = rejected`，带原因）。
 #[allow(
     dead_code,
     reason = "提及层接入候选在 M2 后续的包；现在只有命令与测试使用"
@@ -225,11 +245,25 @@ pub(crate) fn candidates_of_document(
         let Some(job) = store::project::latest_job_for(view, document_id, task, None, true)? else {
             continue;
         };
-        if lifecycle::readable(view, &job, &input)? {
+        let mut jobs = vec![job];
+        // 命中判断分几次补齐的，前几次判好的也还有效。
+        if task == clairmap_contracts::llm_cmd::LlmTask::HitJudge {
+            jobs.extend(store::project::partial_jobs_before(view, &jobs[0])?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for job in jobs {
+            if !lifecycle::readable(view, &job, &input)? {
+                break;
+            }
             candidates.extend(
                 store::project::candidates_of_job(view, &job.job_id)?
                     .into_iter()
-                    .map(run::candidate_view),
+                    .map(run::candidate_view)
+                    .filter(|c| {
+                        c.mention_id
+                            .as_ref()
+                            .is_none_or(|id| seen.insert(id.clone()))
+                    }),
             );
         }
     }

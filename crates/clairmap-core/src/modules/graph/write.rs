@@ -138,9 +138,14 @@ fn maintain_with_mode(
             ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;
-    let expired = || stopped() || Instant::now() >= deadline;
+    let expired = || Instant::now() >= deadline;
     let mut xref_worked = false;
-    if !expired() && (session.db.read(xref::due)? || explicit) {
+    // 这一片已经发布过资料、时间也用完了，跨文件关系留给下一片；什么都没做成时，至少做它一步。
+    let room = !expired()
+        || (matches!(mode, maintenance::MaintenanceMode::Pipeline { .. })
+            && !run.advanced
+            && !run.certified);
+    if room && !stopped() && (session.db.read(xref::due)? || explicit) {
         // 缺一份证明就会漏算另一半资料的关联，等补齐再算。
         let rules = runtime.global.read(|global| {
             Ok(session
@@ -154,6 +159,7 @@ fn maintain_with_mode(
                 &session.id,
                 &rules,
                 explicit,
+                &stopped,
                 &expired,
                 |tx, document, generation| {
                     // 复用已验证的发布入口，局部边沿原 ID 幂等写入。

@@ -104,7 +104,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
                         eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
-                        --test-shard 按名称拆为 2、3 或 4 片，合起来等于不分片；快档共用检查由第一片负责
+                        --test-shard 按名称拆为 2 到 5 片（5 片只有 Windows 的分片表），合起来等于不分片；快档共用检查由第一片负责
                         两片时默认沿用旧过滤条件，--timed-test-shards 改用按历史用时分配的表
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
 
@@ -265,7 +265,7 @@ const SLOW_TEST_PREFIX: &str = "slow_ci_";
 impl TestShard {
     /// 缺省不分片，出现分片参数时必须给出有效的片号与总片数。
     fn parse(args: &[String]) -> Result<Option<Self>> {
-        const USAGE: &str = "用法：--test-shard k/n，n 为 2、3 或 4，k 为 1 到 n";
+        const USAGE: &str = "用法：--test-shard k/n，n 为 2 到 5，k 为 1 到 n";
         let timed = has_flag(args, "--timed-test-shards");
         let mut flags = args
             .iter()
@@ -280,7 +280,7 @@ impl TestShard {
         let (k, n) = value.split_once('/').context(USAGE)?;
         let k = k.parse::<usize>().context(USAGE)?;
         let n = n.parse::<usize>().context(USAGE)?;
-        anyhow::ensure!((2..=4).contains(&n) && (1..=n).contains(&k), "{USAGE}");
+        anyhow::ensure!((2..=5).contains(&n) && (1..=n).contains(&k), "{USAGE}");
         Ok(Some(Self { k, n, timed }))
     }
 
@@ -299,7 +299,9 @@ impl TestShard {
                 (_, sandbox_matrix::Os::Windows) => "windows",
                 _ => "linux_full",
             };
-            TIMED_SHARD_FILTERS[plan][..self.n - 1]
+            TIMED_SHARD_FILTERS[plan]
+                .get(..self.n - 1)
+                .expect("这个平台的分片表组数不够分这么多片")
                 .iter()
                 .map(|group| group.iter().map(String::as_str).collect())
                 .collect()
@@ -653,7 +655,7 @@ mod tests {
     fn arc_010_ci_test_shard_arg_is_optional_and_strict() {
         assert_eq!(super::TestShard::parse(&[]).unwrap(), None);
         for value in [
-            "0/3", "4/3", "1/0", "a/b", "1/3/4", "1/1", "1/5", "--full", "",
+            "0/3", "4/3", "1/0", "a/b", "1/3/4", "1/1", "1/6", "--full", "",
         ] {
             let mut args = vec!["--test-shard".into()];
             if !value.is_empty() {
@@ -742,7 +744,11 @@ mod tests {
             for full in [false, true] {
                 let mut unsharded = Vec::new();
                 super::append_test_filters(&mut unsharded, full, os, None);
-                for (n, timed) in [(2, false), (2, true), (3, true), (4, true)] {
+                for (n, timed) in [(2, false), (2, true), (3, true), (4, true), (5, true)] {
+                    // Linux 的分片表只有 4 片。
+                    if n == 5 && os != Os::Windows {
+                        continue;
+                    }
                     let shards: Vec<_> =
                         (1..=n).map(|k| shard_args(k, n, full, os, timed)).collect();
                     let words: std::collections::BTreeSet<_> = shards

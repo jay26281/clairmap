@@ -1242,6 +1242,7 @@ fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
                     interrupt: None,
                     yield_now: &|| false,
                     pipeline_batch_size: Some(1),
+                    loaded: None,
                 },
                 lock,
             )
@@ -2020,6 +2021,47 @@ fn plt_019_grf_008_entity_work_waits_for_its_document_publication() {
     assert_eq!(session.db.read(store::pending_entities).unwrap(), 0);
 }
 
+/// 没有资料待办、只剩实体的：份数是 0，但接着算有用，要另外说得出来。
+#[test]
+fn grf_008_shared_work_without_documents_is_reported() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let doc = stage_risk_document(&engine, &session, 10);
+    command(&engine, "finding.run", json!({}));
+    let coverage = || command(&engine, "finding.list", json!({}))["coverage"].clone();
+    assert!(coverage()["shared_pending"].is_null());
+    let entity = session
+        .db
+        .read(|view| {
+            let keys = store::input_keys(view, std::slice::from_ref(&doc))?;
+            Ok(keys
+                .iter()
+                .find_map(|key| key.strip_prefix("e:"))
+                .unwrap()
+                .to_owned())
+        })
+        .unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::enqueue(tx, "entity", &entity, "entity_decision")
+        })
+        .unwrap();
+    let waiting = coverage();
+    assert_eq!(waiting["pending_documents"], 0, "{waiting}");
+    assert_eq!(waiting["risk"], "pending", "{waiting}");
+    assert_eq!(waiting["shared_pending"], true, "{waiting}");
+    let done = command(&engine, "finding.run", json!({}));
+    assert!(done["shared_pending"].is_null(), "{done}");
+    assert!(coverage()["shared_pending"].is_null());
+}
+
 #[test]
 fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
     use serde_json::json;
@@ -2070,6 +2112,7 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
                 interrupt: None,
                 yield_now: &|| false,
                 pipeline_batch_size: Some(1),
+                loaded: None,
             },
             lock,
         )
@@ -2081,6 +2124,418 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
     assert!(
         !result.budget_reached,
         "回到队首发现阻塞后应收尾，不能重复回绕耗尽预算"
+    );
+}
+
+#[test]
+fn plt_019_grf_008_one_run_catches_up_when_every_slice_is_already_over() {
+    use crate::commands::pipeline::with_expired_slices;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    // 有自定义词典时，风险规则每一片都要重新装。
+    change_risk_dictionary(&session);
+    for n in 1..=10 {
+        queue_risk_document(&engine, &session, n);
+    }
+    // 夹具直接发布了解析结果，第 0 代任务没人消费。不结束它，概览的总数会一直不算。
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+            use crate::infra::{jobs, sandbox::AttemptOutcome};
+            use clairmap_contracts::worker::AttemptResult;
+            while let Some(job) =
+                jobs::claim_next(tx, "fixture-old-parse", &std::collections::BTreeSet::new())?
+            {
+                assert_eq!(job.generation, 0);
+                let outcome = AttemptOutcome::bare(AttemptResult::Unsupported, None);
+                jobs::finish(tx, &job, &outcome)?;
+            }
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+
+    let result = with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    assert_eq!(result["caught_up"], true, "{result}");
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 10);
+    assert_eq!(risk["pending"], 0);
+    let (due, totals) = runtime
+        .global
+        .read(|global| {
+            Ok(session.db.read(|view| {
+                let totals = crate::infra::db::meta_get(view, "grf_overview_totals_v1")?;
+                assert!(!graph::summary_due(view, global)?, "概览的总数应算完");
+                Ok((graph::pipeline_due(view)?, totals))
+            }))
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!due, "发布与跨文件关系都应做完");
+    assert!(totals.is_some(), "确实算过总数，不是不用算");
+
+    let again = command(&engine, "finding.run", json!({"all":true}));
+    for key in ["findings_new", "findings_changed", "findings_gone"] {
+        assert_eq!(again[key], 0, "一片一步与一次算完应得到同样的发现：{key}");
+    }
+}
+
+#[test]
+fn plt_019_grf_008_run_stops_and_reports_the_rest_when_risk_cannot_write() {
+    use crate::commands::pipeline::with_expired_slices;
+    use crate::infra::db::OpSpec;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    change_risk_dictionary(&session);
+    for n in 1..=2 {
+        queue_risk_document(&engine, &session, n);
+    }
+    let run = || with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+
+    // 别处一直占着风险段的长操作：写不进去，应当停下并报出剩几份，不空转。
+    let held = session
+        .db
+        .begin_op(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via)
+                .target(&session.id)
+                .exclusive(),
+        )
+        .unwrap();
+    let result = run();
+    let risk = &result["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "risk")
+        .unwrap();
+    assert_eq!(risk["processed"], 0);
+    assert_eq!(risk["remaining"], 2);
+    assert_eq!(risk["state"], "waiting_lock");
+    assert_eq!(result["caught_up"], false);
+
+    held.abort("interrupted").unwrap();
+    assert_eq!(run()["caught_up"], true);
+    assert_eq!(risk_row(&engine)["done"], 2);
+}
+
+/// 只有一个词的弱口令词典。
+fn weak_password_dictionary(version: &str, word: &str) -> String {
+    format!(
+        "format_version = 1\nid = \"example.weak-regression\"\nname = \"虚构弱口令\"\n\
+         version = \"{version}\"\nkind = \"weak_password\"\n\n[[entries]]\nkey = \"{word}\"\n"
+    )
+}
+
+#[test]
+fn grf_008_loaded_rules_are_reused_only_while_nothing_changed() {
+    use crate::modules::extract;
+    use crate::risk_read::{LoadedRiskRules, RiskRules};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let loaded = LoadedRiskRules::default();
+    let load = || {
+        runtime
+            .global
+            .read(|global| {
+                Ok(session.db.read(|view| {
+                    let rules = RiskRules::load_again(global, view, &loaded)?;
+                    assert_eq!(rules.fingerprint, RiskRules::fingerprint(global, view)?);
+                    Ok(rules)
+                }))
+            })
+            .unwrap()
+            .unwrap()
+    };
+    // 改动都由另一个引擎做，等于别的进程。
+    let other = env.engine();
+    let builtin = load();
+    let import = |to_project: bool, version: &str, word: &str| {
+        let db = if to_project {
+            &session.db
+        } else {
+            &runtime.global
+        };
+        let text = weak_password_dictionary(version, word);
+        extract::import_dict(db, session.via, &text, to_project).unwrap();
+    };
+    let mut seen = vec![builtin.fingerprint.clone()];
+    let mut last = builtin;
+    let mut changed = |what: &str| {
+        let rules = load();
+        assert!(!Arc::ptr_eq(&last, &rules), "{what}以后要重新装");
+        assert!(Arc::ptr_eq(&rules, &load()), "没再变就接着用");
+        last = rules;
+        last.fingerprint.clone()
+    };
+    import(true, "1.0.0", "Fictional-One-u73");
+    seen.push(changed("装上项目词典"));
+    import(true, "1.0.1", "Fictional-Two-u73");
+    seen.push(changed("换了词典内容"));
+    command(
+        &other,
+        "dict.remove",
+        json!({"id":"example.weak-regression","from_project":true}),
+    );
+    assert_eq!(changed("撤掉项目词典"), seen[0]);
+    import(false, "1.0.0", "Fictional-One-u73");
+    seen.push(changed("装上全局词典"));
+    command(
+        &other,
+        "dict.remove",
+        json!({"id":"example.weak-regression"}),
+    );
+    assert_eq!(changed("撤掉全局词典"), seen[0]);
+    assert_eq!(seen[1], seen[3], "同一份词典放在哪一层，算出来都一样");
+    seen.truncate(3);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 3);
+}
+
+#[test]
+fn grf_008_dictionary_removed_halfway_stops_later_slices_from_using_it() {
+    use crate::commands::ProgressPhase;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new();
+    let other = env.engine();
+    let removed = std::sync::Arc::new(AtomicBool::new(false));
+    let engine = {
+        let removed = removed.clone();
+        let other = env.engine();
+        env.engine().with_progress(move |event| {
+            // 风险算完第一片，另一个引擎撤掉词典。
+            if matches!(event.phase, ProgressPhase::AssessingRisk { .. })
+                && event.completed != 0
+                && !removed.swap(true, Ordering::Relaxed)
+            {
+                command(
+                    &other,
+                    "dict.remove",
+                    json!({"id":"example.weak-regression","from_project":true}),
+                );
+            }
+        })
+    };
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    crate::modules::extract::import_dict(
+        &session.db,
+        session.via,
+        &weak_password_dictionary("1.0.0", "Synthetic-Review-1-u73!"),
+        true,
+    )
+    .unwrap();
+    let old = risk_fingerprint(&runtime, &session);
+    for n in 1..=6 {
+        queue_risk_document(&engine, &session, n);
+    }
+    graph::with_test_run_budget(Duration::from_secs(60), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    crate::commands::pipeline::with_risk_batch(1, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+    });
+    assert!(removed.load(Ordering::Relaxed));
+    assert_ne!(risk_fingerprint(&runtime, &session), old);
+    let with_old = || {
+        session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT count(DISTINCT anchor_key) FROM rsk_finding
+                     WHERE active=1 AND anchor_kind='document' AND fingerprint=?1",
+                    &[old.as_str().into()],
+                )
+            })
+            .unwrap()
+    };
+    let first = with_old();
+    assert!(
+        first <= 1,
+        "只有撤词典以前那一片可以按旧规则算，实际 {first} 份"
+    );
+
+    // 重抽以后全部按新规则算，和从头全算一样。
+    graph::with_test_run_budget(Duration::from_secs(60), || {
+        command(&other, "extract.run", json!({"stale":true}));
+        command(&other, "pipeline.run", json!({}));
+    });
+    command(&other, "finding.run", json!({"stale":true}));
+    assert_eq!(with_old(), 0);
+    let again = command(&other, "finding.run", json!({"all":true}));
+    for key in ["findings_new", "findings_changed", "findings_gone"] {
+        assert_eq!(again[key], 0, "{key}");
+    }
+}
+
+fn risk_fingerprint(
+    runtime: &crate::runtime::Runtime,
+    session: &project::ProjectSession,
+) -> String {
+    runtime
+        .global
+        .read(|global| {
+            Ok(session
+                .db
+                .read(|view| crate::risk_read::RiskRules::fingerprint(global, view)))
+        })
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn plt_019_grf_008_one_waiting_document_does_not_reduce_every_slice_to_one() {
+    use crate::commands::pipeline::with_expired_slices;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    queue_risk_document(&engine, &session, 10);
+    with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    change_risk_dictionary(&session);
+    // 第 13 份与还没重抽的第 10 份口令相同，要等它。它排在最后，前面 7 份都做得了。
+    for n in (1..=7).map(|n| n + 1).chain([13]) {
+        queue_risk_document(&engine, &session, n);
+    }
+    with_expired_slices(|| {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    let slices = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.action == "risk_analyze")
+            .filter(|event| event.detail.as_ref().is_some_and(|d| d["phase"] == "begin"))
+            .count()
+    };
+    let before = slices();
+    with_expired_slices(|| command(&engine, "pipeline.run", json!({"segment":["risk"]})));
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 7, "{risk}");
+    assert_eq!(risk["pending"], 0);
+    // 8 份对半拆：4、2、1，再加单独核对等待的那一份。一片只做一份的话要十几片。
+    let used = slices() - before;
+    assert!(used <= 5, "用了 {used} 片");
+}
+
+#[test]
+fn plt_019_grf_008_run_out_of_budget_keeps_finished_batches_and_goes_on_next_time() {
+    use crate::commands::{ProgressPhase, pipeline};
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine().with_progress(|event| {
+        // 风险做完一批，总预算就到点。
+        if matches!(event.phase, ProgressPhase::AssessingRisk { .. }) && event.completed != 0 {
+            pipeline::end_test_budget();
+        }
+    });
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    change_risk_dictionary(&session);
+    for n in 1..=10 {
+        queue_risk_document(&engine, &session, n);
+    }
+    graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    let run = || {
+        // 每片只做一批，机器再快也不会在到点之前做完两批。
+        let result = pipeline::with_test_budget(|| {
+            pipeline::with_risk_batch(8, || {
+                command(
+                    &engine,
+                    "pipeline.run",
+                    json!({"segment":["risk"],"budget_secs":3600}),
+                )
+            })
+        });
+        let row = result["segments"].as_array().unwrap().iter();
+        let row = row.clone().find(|row| row["segment"] == "risk").unwrap();
+        let counts = (row["processed"].clone(), row["remaining"].clone());
+        (result["budget_reached"].clone(), counts)
+    };
+    assert_eq!(run(), (json!(true), (json!(8), json!(2))));
+    assert_eq!(risk_row(&engine)["done"], 8, "做完的一批留着");
+    assert_eq!(run().1, (json!(2), json!(0)), "下次只做剩下的");
+    let again = command(&engine, "finding.run", json!({"all":true}));
+    for key in ["findings_new", "findings_changed", "findings_gone"] {
+        assert_eq!(again[key], 0, "{key}");
+    }
+}
+
+#[test]
+fn plt_019_grf_008_expired_slices_pass_waiting_documents_and_stop() {
+    use crate::commands::pipeline::with_expired_slices;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    for n in 1..=3 {
+        queue_risk_document(&engine, &session, n);
+    }
+    with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    change_risk_dictionary(&session);
+    command(&engine, "finding.run", json!({"stale":true}));
+    let tail = queue_risk_document(&engine, &session, 4);
+
+    let result = with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    assert_eq!(result["caught_up"], false, "旧资料还在等重抽");
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":tail}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "一次运行应越过等待的资料，处理后来的一份"
+    );
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"upstream_publication","count":3}])
     );
 }
 
