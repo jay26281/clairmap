@@ -803,11 +803,7 @@ impl World {
                         })
                     },
                 )?;
-                let generations = view.query_all(
-                    "SELECT p.document_id,p.published_generation FROM grf_doc_projection p WHERE p.published_generation IS NOT NULL",
-                    &[],
-                    |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
-                )?;
+                let generations = graph::published_generations(view)?;
                 let states = view.query_all("SELECT id,state FROM ers_entity", &[], |row| {
                     Ok((row.get_text(0)?, row.get_text(1)?))
                 })?;
@@ -816,7 +812,10 @@ impl World {
             .unwrap();
         Graph {
             rows,
-            generations: generations.into_iter().collect(),
+            generations: generations
+                .into_iter()
+                .map(|(doc, generation)| (doc, generation.into()))
+                .collect(),
             states: states.into_iter().collect(),
             decided,
         }
