@@ -591,7 +591,6 @@ impl World {
             .read(|view| {
                 view.query_all(
                     "SELECT d.id,d.kind,CAST(d.envelope_jcs AS TEXT),d.target_entity_id,d.target_mention_id,d.target_document_id,\
-                       EXISTS(SELECT 1 FROM ext_mention x WHERE x.mention_id=d.target_mention_id AND x.deleted=0),\
                        EXISTS(SELECT 1 FROM ers_alias a WHERE a.id=json_extract(CAST(d.envelope_jcs AS TEXT),'$.payload.alias_id') AND a.deleted=0) \
                      FROM ers_decision d ORDER BY d.hlc,d.id",
                     &[],
@@ -603,7 +602,6 @@ impl World {
                             row.get_opt_text(4)?,
                             row.get_opt_text(5)?,
                             row.get_i64(6)? != 0,
-                            row.get_i64(7)? != 0,
                         ))
                     },
                 )
@@ -611,7 +609,7 @@ impl World {
             .unwrap();
         let mut latest = BTreeMap::new();
         let mut log = Vec::new();
-        for (kind, text, entity, mention, document, shown, aliased) in rows {
+        for (kind, text, entity, mention, document, aliased) in rows {
             let payload = serde_json::from_str::<Value>(&text).unwrap()["payload"].clone();
             let place = match kind.as_str() {
                 "alias_add" | "alias_remove" => payload["alias_id"].to_string(),
@@ -623,7 +621,7 @@ impl World {
             }
             let counts = match kind.as_str() {
                 "alias_add" => aliased,
-                "alias_remove" | "select_candidate" => shown,
+                "alias_remove" | "select_candidate" => self.shown(mention.as_ref().unwrap()),
                 "clear_candidate_selection" => false,
                 _ => true,
             };
@@ -683,6 +681,16 @@ impl World {
         found.sort();
         found.dedup();
         found
+    }
+
+    /// 提及还在。
+    fn shown(&self, mention: &str) -> bool {
+        self.project
+            .session
+            .db
+            .read(|view| extract::graph_mention(view, mention))
+            .unwrap()
+            .is_some_and(|fact| !fact.retired)
     }
 
     fn selection_stands(&self, logged: &Logged) -> bool {
