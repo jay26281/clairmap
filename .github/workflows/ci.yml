@@ -175,19 +175,19 @@ jobs:
         # Ubuntu 22.04 兼容性检查只在推送 main 时运行。手动触发走最后一行。
         include: ${{ fromJSON(github.event_name == 'pull_request'
           && '[{"os":"ubuntu-24.04","k":1,"n":2},{"os":"ubuntu-24.04","k":2,"n":2},
-               {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
-               {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]'
+               {"os":"windows-2022","k":1,"n":5},{"os":"windows-2022","k":2,"n":5},
+               {"os":"windows-2022","k":3,"n":5},{"os":"windows-2022","k":4,"n":5},{"os":"windows-2022","k":5,"n":5}]'
           || github.event_name == 'push'
           && '[{"os":"ubuntu-22.04","k":1,"n":4},{"os":"ubuntu-22.04","k":2,"n":4},
                {"os":"ubuntu-22.04","k":3,"n":4},{"os":"ubuntu-22.04","k":4,"n":4},
                {"os":"ubuntu-24.04","k":1,"n":4},{"os":"ubuntu-24.04","k":2,"n":4},
                {"os":"ubuntu-24.04","k":3,"n":4},{"os":"ubuntu-24.04","k":4,"n":4},
-               {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
-               {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]'
+               {"os":"windows-2022","k":1,"n":5},{"os":"windows-2022","k":2,"n":5},
+               {"os":"windows-2022","k":3,"n":5},{"os":"windows-2022","k":4,"n":5},{"os":"windows-2022","k":5,"n":5}]'
           || '[{"os":"ubuntu-24.04","k":1,"n":4},{"os":"ubuntu-24.04","k":2,"n":4},
                {"os":"ubuntu-24.04","k":3,"n":4},{"os":"ubuntu-24.04","k":4,"n":4},
-               {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
-               {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]') }}
+               {"os":"windows-2022","k":1,"n":5},{"os":"windows-2022","k":2,"n":5},
+               {"os":"windows-2022","k":3,"n":5},{"os":"windows-2022","k":4,"n":5},{"os":"windows-2022","k":5,"n":5}]') }}
     runs-on: ${{ matrix.os }}
     # 近期 push 全档实测每片用时：Linux 约 20–43 分钟，Windows 约 47–73 分钟。
     timeout-minutes: 120

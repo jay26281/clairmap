@@ -3,26 +3,28 @@
 
 [filters]
 
-# Windows 按 2026-12-24 的两轮 CI 日志重分，逐例用时由日志里的完成时刻按 libtest 四线程推算。
-# 实测（改前分法，主线全档）：任务时间 44.2 / 47.9 / 超过 120（超时取消）/ 49.2 分钟。
-# 改后为估算：约 65 / 64 / 60 / 68 分钟；若原第三片的测试按那台较慢的运行器计，约 77 / 74 / 79 / 74 分钟。
-# 原第三片没跑完的测试，用时取自同日一个 PR 的快档运行（慢机情形按两轮共有测试的比值 1.59 放大）。
-# 第三片以 modules::resolve 为主，它还会增加测试，不要再往这一片加大项。
+# Windows 分 5 片，按 2026-12-24 的两轮 CI 日志重分（主线全档一轮、PR 快档一轮，共 4400 条），
+# 逐例用时由日志里的完成时刻按 libtest 名字顺序、四线程推算。
+# 改前分 4 片：主线全档第一片满 120 分钟被取消，逐例合计约每片 82 分钟，4 片排不进 80 分钟。
+# 改后估算：全档每片约 74–75 分钟，快档约 55–60 分钟。第一片带共用检查（全档开测前约 37 分钟），少分测试。
+# modules::resolve 那一片还会增长，不要再往里加大项；新的大项先放最后一片以外最轻的一片。
 windows = [
   [
-    "modules::extract", "modules::project", "modules::search",
-    "modules::llm", "modules::graph",
-    "doctor::tests", "commands::rule_tests",
+    "modules::rsk", "modules::project", "modules::search", "modules::parse",
+    "runtime::tests::", "commands::key_tests::", "commands::project_tests::",
   ],
   [
-    "modules::ingest", "infra::sandbox", "modules::parse", "modules::rsk", "llm_",
-    "slow_ci_ing_", "slow_ci_nfr_005",
-    "slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema",
-    "commands::extract_tests::", "commands::config_tests::", "runtime::tests::",
-  ],
-  [
-    "modules::resolve",
+    "modules::llm", "commands::parse::",
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
+  ],
+  [
+    "modules::resolve", "modules::ingest",
+    "slow_ci_grf_002_grf_008_account_risk_agrees",
+  ],
+  [
+    "modules::graph", "modules::extract", "commands::tests::", "commands::log_tests::",
+    "commands::config_tests::", "doctor::tests", "modules::note::",
+    "commands::ingest_tests::", "commands::extract_tests::",
   ],
 ]
 
