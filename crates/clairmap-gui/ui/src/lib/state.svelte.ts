@@ -1,6 +1,8 @@
 // 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
+import { importDoneText } from "./batch-counts";
+import { heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
   COMMANDS,
   run,
@@ -83,7 +85,7 @@ export type Route =
       view?: "docs" | "batches";
       /** 从检索结果打开：定位到这一块（解析代与块序），并在阅读器里查找检索词。 */
       at?: DocTarget;
-      /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
+      /** 用户要的是这份资料的哪条笔记：只有刚记下的、刚编辑过的与用户点选的才写；检索与问答的命中只是代表，不写（#356）。 */
       note?: string;
     }
   | { page: "search"; query?: string; allProjects?: boolean; doc?: string }
@@ -126,7 +128,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm" | "finding";
@@ -156,6 +158,8 @@ export interface FindingRunState {
   text: string;
   /** 每次结束加一：发现页据此重取列表。 */
   stamp: number;
+  /** 说的是“要先重抽”：重抽做完就不再显示。 */
+  reextract?: boolean;
 }
 
 export interface Notice {
@@ -397,11 +401,16 @@ export function openOverlay(overlay: Overlay): void {
 }
 
 /** 打开后台任务面板时要展开失败项的段（实体页、图谱页与提示条的“查看原因与重试”）；面板展开后清掉。 */
-export const failuresFocus = $state({ segment: null as "graph" | null });
+export const failuresFocus = $state({ segment: null as "graph" | "extract" | null });
 
 /** 打开后台任务面板，并展开图谱段的失败项。 */
 export function openGraphFailures(): void {
-  failuresFocus.segment = "graph";
+  openFailures("graph");
+}
+
+/** 打开后台任务面板，并展开这一段的失败项。 */
+export function openFailures(segment: "graph" | "extract"): void {
+  failuresFocus.segment = segment;
   app.overlay = "activity";
 }
 
@@ -519,6 +528,45 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
     }
     const action = entry.action ? noticeAction(entry.action) : undefined;
     pushNotice(entry.text, { sticky: entry.sticky, key, action, core: true });
+  }
+}
+
+/** 人工处理过的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
+export const registeredView = $state({ projectId: null as string | null, loss: null as RegisteredLoss | null, seen: false });
+
+/**
+ * 任何命令（含后台推进）的结果里带了 `registered_loss`：失效了的给一条不自动消失的提示，点开看怎么重新登记；
+ * 用户自己点出来的命令留下了资料时，直接打开名单等他确认。
+ */
+function showRegistered(name: CommandName, params: object, outcome: Outcome<unknown>, epoch: number, projectId: string | null, background: boolean): void {
+  const loss = lossOf(outcome.data);
+  // 只列名单的查询由名单自己处理，不弹出来。
+  if (!loss || (params as { list_registered?: boolean }).list_registered) {
+    return;
+  }
+  if (epoch !== projectEpoch) {
+    if (loss.total > 0) {
+      pushNotice(staleProjectText(projectId, t("registered.notice", { count: loss.total })), { key: `registered:${projectId ?? ""}` });
+    }
+    return;
+  }
+  // 失效了的还没看过就并在一起；留着没做的，新结果没提就还留着。
+  const before = registeredView.projectId === projectId ? registeredView.loss : null;
+  const merged = mergeLoss(before && !registeredView.seen ? { ...before, held: undefined } : null, loss);
+  registeredView.loss = { ...merged, held: heldAfter(before?.held, loss.held, name === "doc.reparse") };
+  registeredView.projectId = projectId;
+  registeredView.seen = false;
+  if (loss.total === 0 && loss.kept) {
+    pushNotice(t("registered.kept", { count: loss.kept }), { projectId });
+  }
+  if (loss.held && !background) {
+    openOverlay("registered");
+  } else if (loss.total > 0) {
+    pushNotice(t("registered.notice", { count: registeredView.loss.total }), {
+      key: `registered:${projectId ?? ""}`,
+      projectId,
+      action: { label: t("registered.view"), run: () => openOverlay("registered") },
+    });
   }
 }
 
@@ -648,6 +696,44 @@ export async function callPage<T>(name: CommandName, params: object): Promise<Ou
   return outcome;
 }
 
+/** 一轮能整轮摘掉的普通读取（见 [`readRound`]）。 */
+export interface ReadRound {
+  call<T>(name: CommandName, params: object): Promise<Outcome<T>>;
+  /** 摘掉这一轮排着、还没开始的，之后再用这一轮发的也不执行；已经开始的照常做完。 */
+  drop(): void;
+}
+
+let roundSeq = 0;
+
+/**
+ * 页内也要能摘的普通读取：换了选中的一条、换了筛选，页面没变，[`callPage`] 的标签不会换。自成一轮，带自己的队列标签，
+ * 不要了就 `drop()`。被摘掉的返回 `dropped`，不带错误、不进提示条。离开页面时由用它的页面自己 `drop()`。
+ */
+export function readRound(): ReadRound {
+  roundSeq += 1;
+  const tag = `round-${roundSeq}`;
+  let open = 0;
+  let dropped = false;
+  const gone = <T>(): Outcome<T> => ({ ok: false, dropped: true, notices: [], suggestions: [] });
+  return {
+    async call<T>(name: CommandName, params: object): Promise<Outcome<T>> {
+      if (dropped) {
+        return gone<T>();
+      }
+      open += 1;
+      const outcome = await callWith<T>(name, params, undefined, false, false, tag);
+      open -= 1;
+      return dropped && !outcome.ok && outcome.error?.code === "CONFLICT" ? gone<T>() : outcome;
+    },
+    drop(): void {
+      if (!dropped && open > 0) {
+        void cancelCommand(tag).catch(() => false);
+      }
+      dropped = true;
+    },
+  };
+}
+
 /** 当前页面的队列标签。 */
 let pageQueue = "page-0";
 let pageSeq = 0;
@@ -687,6 +773,7 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(name, params, outcome, epoch, projectId, background);
   done();
   return outcome;
 }
@@ -717,6 +804,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(name, params, outcome, epoch, projectId, false);
   done();
   return outcome;
 }
@@ -1135,11 +1223,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const report = outcome.data;
   if (report) {
     app.staged = [];
-    const text = t("activity.import.done", {
-      imported: report.counts.imported,
-      duplicate: report.counts.duplicate,
-      failed: report.counts.failed,
-    });
+    const text = importDoneText(report.counts, report.category?.kept);
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
     pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
     // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的
@@ -1218,11 +1302,19 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
 }
 
 function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): string {
+  // 资料要先重抽：接着算也是 0 份，只说重抽。
+  const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
+  if (data.reextracting) {
+    return `${lead}${t("findings.run.reextracting", { count: data.reextracting.toLocaleString() })}`;
+  }
+  if (data.reextract_first) {
+    return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
+  }
   if (data.interrupted) {
-    return t("findings.run.stopped", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
   }
   if (data.yielded && !data.caught_up && !backgroundRisk) {
-    return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
   const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
@@ -1241,12 +1333,17 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
       unpublishedText(data.unpublished),
       rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
+      data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
+      data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",
     ].join("");
     if (reasons !== "") {
       return `${done}${reasons}`;
     }
   }
-  return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
+  if (backgroundRisk) {
+    return `${done}${t("findings.run.more")}`;
+  }
+  return `${done}${data.pending === 0 ? t("findings.run.incomplete") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
 
 /**
@@ -1274,7 +1371,7 @@ export async function startFindingRun(
   }
   const ok = outcome.ok && data !== undefined && data !== null;
   findingRunSeq += 1;
-  app.findingRun = { projectId, ok, text, stamp: findingRunSeq };
+  app.findingRun = { projectId, ok, text, stamp: findingRunSeq, reextract: Boolean(data?.reextract_first || data?.reextracting) };
   activitySeq += 1;
   app.activity.unshift({ kind: "finding", ok, text, id: activitySeq, projectId, route: { page: "findings", filters: {} } });
   if (app.activity.length > 20) {
@@ -1284,6 +1381,11 @@ export async function startFindingRun(
     pushNotice(text, { sticky: false, key: "findings.run" });
   }
   return outcome;
+}
+
+/** 模型服务用不了而停下时的说明与接着跑的办法。 */
+function stoppedText(report: Pick<LlmRunReport, "stopped">): string {
+  return report.stopped ? report.stopped.message + t("activity.llm.stopped.resume") : "";
 }
 
 /** 语义分析（llm.run）：入队后逐块处理，进度在活动中心；结束后记一条活动。 */
@@ -1300,8 +1402,10 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
       ? t("activity.llm.paused", { done: counts.done, remaining: report.remaining })
       : t("activity.llm.done", { done: counts.done, accepted: counts.accepted, skipped: report.skipped?.length ?? 0 })
         + (counts.judged > 0 ? t("activity.llm.done.judged", { yes: counts.judgedTrue, no: counts.judgedFalse, uncertain: counts.uncertain }) : ""))
-      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "");
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
+      + (counts.partial > 0 ? t("activity.llm.done.partial", { count: counts.partial, judged: counts.partialJudged, missed: counts.partialMissed }) : "")
+      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "")
+      + stoppedText(report);
+    pushActivity({ kind: "llm", ok: outcome.ok && !report.stopped, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
@@ -1317,8 +1421,10 @@ export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> 
   const report = outcome.data;
   if (report) {
     const open = report.jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused").length;
-    const text = report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
+    const text = report.stopped
+      ? stoppedText(report)
+      : report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
+    pushActivity({ kind: "llm", ok: outcome.ok && !report.stopped, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }

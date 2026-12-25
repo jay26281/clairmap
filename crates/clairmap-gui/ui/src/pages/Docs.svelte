@@ -2,6 +2,7 @@
   // 资料（gui.md 第 6.4 节）：项目里所有文档的家——导入的文件、展开出来的子文件、随手记。列表—详情页型：
   // 左边列表（筛选条、排序、分页），中间阅读器，右边检视器（出处、文件信息、动作）。筛选与选中写进路由，前进后退可恢复。
   // 筛选与排序是 doc.list 的参数（D136）；视图“导入记录”列出批次（batch.list）。
+  import { batchCountsText } from "../lib/batch-counts";
   import { onDestroy, tick, untrack } from "svelte";
 
   import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList, ReadAs } from "../lib/commands";
@@ -14,6 +15,7 @@
   import DocClassification from "../lib/components/DocClassification.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import KeptCategories from "../lib/components/KeptCategories.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
   import ReadAsActions from "../lib/components/ReadAsActions.svelte";
@@ -21,7 +23,9 @@
   import RelatedFindings from "../lib/components/RelatedFindings.svelte";
   import RiskMark from "../lib/components/RiskMark.svelte";
   import { FindingMarks } from "../lib/finding-marks.svelte";
+  import { lossOf } from "../lib/registered";
   import SafeText from "../lib/components/SafeText.svelte";
+  import { fitsFilters, needsId, nextNote, noteChoices, originSource, othersCount, shortId, sourceTime, type ChosenNote, type NoteChoice } from "../lib/doc-notes";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
   import { deleteSummary, writeEnding } from "../lib/lifecycle";
@@ -145,9 +149,36 @@
   }
   /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
   let inspTab = $state<"entities" | "provenance" | "llm" | "note">("entities");
-  /** 选中的资料是哪条笔记：路由带着就用它，否则看 `doc show` 的 notes（取当前版本那一条）。 */
-  let noteOfDoc = $state<{ doc: string; note: string } | null>(null);
-  const noteId = $derived(route?.note ?? (noteOfDoc && noteOfDoc.doc === selected ? noteOfDoc.note : null));
+  /** 选中的资料下的几条随手记（`doc show` 的 notes）：正文一字不差的几条是同一份资料。 */
+  let notesOfDoc = $state<{ doc: string; choices: NoteChoice[]; chosen: ChosenNote } | null>(null);
+  /** 递增就重读有哪几条（面板说别处改过时）。 */
+  let notesTick = $state(0);
+  const choices = $derived(notesOfDoc && notesOfDoc.doc === selected ? notesOfDoc.choices : []);
+  /**
+   * 编辑、删除、版本历史跟着哪一条：路由带着就用它（只有刚记下的、刚编辑过的与用户点选的才写进路由；它已经没了就请用户重新选）；
+   * 否则只有一条就是它，
+   * 有几条时按进来的批次与来源恰好对上一条才选，对不上就是 null，让用户点（#356、#365）。重读不换选着的那条。
+   */
+  const routeNoteGone = $derived(route?.note !== undefined && choices.length > 0 && !choices.some((entry) => entry.note === route?.note));
+  /** 面板里还没存上的改动属于哪份资料的哪条。 */
+  let draftNote = $state<{ doc: string | null; note: string } | null>(null);
+  const settledNote = $derived<ChosenNote>(
+    route?.note !== undefined
+      ? { note: routeNoteGone ? null : route.note, lost: routeNoteGone }
+      : notesOfDoc && notesOfDoc.doc === selected
+        ? notesOfDoc.chosen
+        : { note: null, lost: false },
+  );
+  // 那条在别处没了、这里却有没存上的改动：先不撤面板，等用户自己放弃或选另一条
+  const chosenNote = $derived<ChosenNote>(
+    settledNote.lost && draftNote !== null && draftNote.doc === selected ? { note: draftNote.note, lost: false } : settledNote,
+  );
+  const noteId = $derived(chosenNote.note);
+  const noteChoice = $derived(choices.find((entry) => entry.note === noteId));
+  /** 只有这一条，却不是从现在筛选的批次或来源记下的（要的那条可能刚被删）：写明它是哪里来的。刚编辑过的、用户点选的不算。 */
+  const noteMismatch = $derived(route?.note === undefined && choices.length === 1 && noteChoice !== undefined && !fitsFilters(noteChoice, filters));
+  /** 面板正在读写的那条：这时不让换到另一条。 */
+  let busyNote = $state<string | null>(null);
   /** 点模型候选的次数：同一条再点一次也重新定位。 */
   let locateStep = 0;
 
@@ -380,36 +411,63 @@
   // 选中的文档变了就看它是不是笔记（检视器的“笔记”分页）。
   $effect(() => {
     const id = selected;
-    noteOfDoc = null;
-    if (id && available("note.history") && !route?.note) {
+    void [reloadTick, notesTick];
+    if (untrack(() => notesOfDoc?.doc) !== id) {
+      notesOfDoc = null;
+    }
+    if (id && available("note.history")) {
       // 排在阅读器的首屏正文后面（BUG-14）。
       void readOrder.run(REST, () => alive && selected === id, () => call<DocDetail>("doc.show", withProject({ document: id }))).then((outcome) => {
         if (outcome === null) {
           return;
         }
-        const notes = outcome.data?.notes ?? [];
-        const found = notes.find((entry) => entry.state === "current") ?? notes[0];
-        if (selected === id && found) {
-          noteOfDoc = { doc: id, note: found.note_id };
+        if (selected === id && outcome.data) {
+          const found = noteChoices(outcome.data.notes);
+          const before = notesOfDoc?.doc === id ? notesOfDoc.chosen : undefined;
+          notesOfDoc = { doc: id, choices: found, chosen: nextNote(before, found, filters) };
         }
       });
     }
   });
   $effect(() => {
-    if (inspTab === "note" && !noteId) {
+    if (inspTab === "note" && !noteId && choices.length === 0) {
       inspTab = "entities";
     }
   });
 
-  /** 笔记编辑后当前版本是一份新资料：切过去，带着笔记 ID。 */
-  function noteEdited(document: string): void {
-    const note = noteId;
-    navigate({ page: "docs", filters, view, doc: document, ...(note ? { note } : {}) });
+  /** 点选一条随手记：记在路由里，编辑、删除与版本历史都跟着它。 */
+  function chooseNote(note: string): void {
+    if (route) {
+      replaceRoute({ ...route, note });
+    }
+  }
+
+  /**
+   * 笔记编辑后当前版本是一份新资料：切过去，带着刚编辑的那条的编号（面板给的，不看现在选着哪条）。
+   * 只切了检视器的分页或关了检视器也照切；等的时候已经换了资料、换了一条或离开这一页的，不拉回来。
+   */
+  function noteEdited(document: string, note: string, from: string): void {
+    if (!alive) {
+      return;
+    }
+    if (selected !== from || noteId !== note) {
+      notesTick += 1;
+      void load(offset);
+      return;
+    }
+    navigate({ page: "docs", filters, view, doc: document, note });
     void load(offset);
   }
 
-  async function noteDeleted(): Promise<void> {
-    closeDoc();
+  async function noteDeleted(note: string, from: string): Promise<void> {
+    if (!alive) {
+      return;
+    }
+    if (selected === from && noteId === note) {
+      closeDoc();
+    } else {
+      notesTick += 1;
+    }
     await load(offset);
   }
 
@@ -477,7 +535,8 @@
     if (outcome.ok) {
       pushNotice(t("docs.reparse.queued"), { sticky: false });
       await refreshStats();
-    } else {
+    } else if (!lossOf(outcome.data)?.held) {
+      // 上面有人工处理过的实体时，名单已经打开，等用户在那里确认
       inspectorError = outcome.error ?? null;
     }
   }
@@ -508,7 +567,7 @@
   }
 
   function rowSummary(doc: DocumentSummary): string {
-    return bytesText(doc.size);
+    return doc.reparse_waiting ? t("docs.reparse.waiting", { count: doc.reparse_waiting }) : bytesText(doc.size);
   }
 </script>
 
@@ -565,6 +624,7 @@
       {/if}
       {#if filters.batch}
         <ReadAsBatch batch={filters.batch} />
+        <KeptCategories batch={filters.batch} />
       {/if}
       {#if !filters.parent}
         <div class="filters">
@@ -627,7 +687,7 @@
             <span class="item-icon"><Icon name={doc.first_method === "note" ? "note" : "file"} /></span>
             <span class="item-main">
               <span class="item-head"><span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span><RiskMark mark={marks.of(doc.document_id)} /></span>
-              <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={timeText(doc.created_at)} /></span></span>
+              <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={sourceTime(doc)} /></span></span>
               {#if doc.parse_status && ABNORMAL.has(doc.parse_status)}
                 <span class="item-tags"><span class={`tag state-${doc.parse_status}`}>{label("parse.state", doc.parse_status)}</span></span>
               {/if}
@@ -655,7 +715,7 @@
             <span class="item-icon"><Icon name="batch" /></span>
             <span class="item-main">
               <span class="item-name ell">{#if summary.batch.source}<SafeText value={summary.batch.source} />{:else}<SafeText value={timeText(summary.batch.created_at)} />{/if}</span>
-              <span class="item-sub"><span class="ell">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span><span class="spacer"></span><span class="tag">{label("batch.state", summary.batch.state)}</span></span>
+              <span class="item-sub"><span class="ell">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{batchCountsText(summary.counts)}</span><span class="spacer"></span><span class="tag">{label("batch.state", summary.batch.state)}</span></span>
             </span>
           </button>
         {:else}
@@ -680,7 +740,7 @@
       <div class="ihead">
         <button type="button" class="itab" class:on={inspTab === "entities"} onclick={() => (inspTab = "entities")}>{t("inspector.tab.entities")}</button>
         <button type="button" class="itab" class:on={inspTab === "provenance"} onclick={() => (inspTab = "provenance")}>{t("inspector.tab.provenance")}</button>
-        {#if noteId && available("note.history")}
+        {#if (noteId || choices.length > 0) && available("note.history")}
           <button type="button" class="itab" class:on={inspTab === "note"} onclick={() => (inspTab = "note")}>{t("inspector.tab.note")}</button>
         {/if}
         {#if available("llm.candidates")}
@@ -694,8 +754,44 @@
       </div>
       <div class="ibody">
         <ErrorBox error={inspectorError} />
-        {#if inspTab === "note" && noteId}
-          {#key noteId}<NotePanel note={noteId} doc={selected} onEdited={noteEdited} onDeleted={noteDeleted} />{/key}
+        {#if inspTab === "note" && (noteId || choices.length > 0)}
+          <!-- 只有一条而选着的不是它：还没选，或选着的那条没了、面板因没存上的改动还留着。都要列出来，不然换不过去 -->
+          {#if choices.length > 1 || (choices.length === 1 && !noteChoice)}
+            <div class="section-title">{t("note.choose", { count: choices.length })}</div>
+            {#each choices as entry (entry.note)}
+              <button type="button" class="prov note-version note-choice" class:on={entry.note === noteId} aria-pressed={entry.note === noteId} disabled={busyNote !== null && busyNote === noteId} onclick={() => chooseNote(entry.note)}>
+                {#if entry.origin}
+                  <SafeText value={originSource(entry.origin)} /> · {timeText(entry.origin.recorded_at)} · {t("note.origin.versions", { count: entry.origin.versions })}
+                  {#if needsId(entry, choices)}<span class="mono">{shortId(entry.note)}</span>{/if}
+                {:else}
+                  <span class="mono">{entry.note}</span>
+                {/if}
+                {#if !entry.current}<span class="muted small">{t("note.choose.old")}</span>{/if}
+              </button>
+            {/each}
+          {/if}
+          {#if noteId}
+            {#if noteMismatch && noteChoice?.origin}
+              <div class="box notice" role="status">
+                {t("note.origin.mismatch")}<SafeText value={originSource(noteChoice.origin)} /> · {timeText(noteChoice.origin.recorded_at)}
+              </div>
+            {/if}
+            {#key noteId}
+              <NotePanel
+                note={noteId}
+                doc={selected}
+                origin={choices.length > 1 || noteMismatch ? noteChoice?.origin : undefined}
+                others={othersCount(choices, noteId)}
+                onEdited={noteEdited}
+                onDeleted={noteDeleted}
+                onBusy={(note, busy) => (busyNote = busy ? note : null)}
+                onDraft={(note, unsaved) => (draftNote = unsaved ? { doc: selected, note } : null)}
+                onStale={() => (notesTick += 1)}
+              />
+            {/key}
+          {:else}
+            <div class="box notice" role="status">{chosenNote.lost ? t("note.choose.lost") : t("note.choose.first", { count: choices.length })}</div>
+          {/if}
         {:else if inspTab === "llm"}
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}

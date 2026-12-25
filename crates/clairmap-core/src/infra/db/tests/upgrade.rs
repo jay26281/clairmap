@@ -717,6 +717,31 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_read_as,
     },
     FreezePoint {
+        // 重新登记的份数与逐份标记：`ing` 加了第 6 步。
+        name: "restored",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 9),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_restored,
+    },
+    FreezePoint {
         // 汇总类逐个记下计入的值：`rsk` 加了第 10 步。
         name: "counted_values",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
@@ -724,7 +749,7 @@ const FREEZE_POINTS: &[FreezePoint] = &[
             ("sys", 1),
             ("aud", 2),
             ("job", 4),
-            ("ing", 5),
+            ("ing", 6),
             ("nte", 2),
             ("prs", 4),
             ("ext", 3),
@@ -738,8 +763,8 @@ const FREEZE_POINTS: &[FreezePoint] = &[
             ("rsk", 10),
         ],
         seed_global: GLOBAL_SEED_SLICE_8,
-        seed_project: READ_AS_SEED,
-        check: check_read_as,
+        seed_project: RESTORED_SEED,
+        check: check_restored,
     },
 ];
 
@@ -1298,13 +1323,35 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0x2c4b_a1b4_8f8f_ae47,
     ),
     (
+        "restored",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 9),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
         "counted_values",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
             ("sys", 1),
             ("aud", 2),
             ("job", 4),
-            ("ing", 5),
+            ("ing", 6),
             ("nte", 2),
             ("prs", 4),
             ("ext", 3),
@@ -1317,7 +1364,7 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("cls", 1),
             ("rsk", 10),
         ],
-        0x2c4b_a1b4_8f8f_ae47,
+        0x0996_8e2a_aadc_3bc0,
     ),
 ];
 
@@ -4652,4 +4699,129 @@ fn nfr_006_grf_008_risk_v8_results_upgrade_without_a_rule_record() {
             .unwrap(),
         (None, None)
     );
+}
+
+/// 旧版留下的批次：`remind` 有一条带出处（当时重新登记了）、一条不带；`append`、展开成员与随手记各有一条重复；
+/// 没有收尾的 `remind`；只有新增的（种子里原有的）。
+const DUPLICATES_BEFORE_RESTORED: &[&str] = &[
+    "INSERT INTO ing_batch (batch_id, kind, source, on_duplicate, created_by, created_hlc) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d3', 'import', NULL, 'remind', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d4', 'import', NULL, 'append', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d5', 'expand', NULL, 'append', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d6', 'note', NULL, 'append', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d7', 'import', NULL, 'remind', '$CLIENT', $HLC)",
+    "INSERT INTO ing_batch_run (batch_id, state, runs, started_ms, finished_ms, files_seen, duplicate) \
+     VALUES ('0190aaaa-0000-7000-8000-0000000000d3', 'done', 1, 1, 2, 2, 2), \
+     ('0190aaaa-0000-7000-8000-0000000000d4', 'done', 1, 1, 2, 1, 1), \
+     ('0190aaaa-0000-7000-8000-0000000000d5', 'done', 1, 1, 2, 1, 1), \
+     ('0190aaaa-0000-7000-8000-0000000000d6', 'done', 1, 1, 2, 1, 1), \
+     ('0190aaaa-0000-7000-8000-0000000000d7', 'running', 1, 1, NULL, 0, 0)",
+    "INSERT INTO ing_item (batch_id, item_key, seq, entry, status, provenance_id, document_id, path, size, \
+     finished_ms) VALUES \
+     ('0190aaaa-0000-7000-8000-0000000000d3', '55555555555555555555555555555555', 0, 'file', 'duplicate', \
+     'prv_55555555555555555555555555555555', 'doc_11111111111111111111111111111111', 'a.txt', 5, 2), \
+     ('0190aaaa-0000-7000-8000-0000000000d3', '66666666666666666666666666666666', 1, 'file', 'duplicate', \
+     NULL, 'doc_11111111111111111111111111111111', 'b.txt', 5, 2), \
+     ('0190aaaa-0000-7000-8000-0000000000d4', '77777777777777777777777777777777', 0, 'file', 'duplicate', \
+     'prv_77777777777777777777777777777777', 'doc_11111111111111111111111111111111', 'c.txt', 5, 2), \
+     ('0190aaaa-0000-7000-8000-0000000000d7', '88888888888888888888888888888888', 0, 'file', 'duplicate', \
+     'prv_88888888888888888888888888888888', 'doc_11111111111111111111111111111111', 'd.txt', 5, 2)",
+];
+
+fn seed_duplicates_before_restored(
+    db: &Db,
+    _keys: &crate::infra::crypto::keystore::ProjectKeys,
+    _client: &crate::infra::crypto::keystore::ClientIdentity,
+    project_id: &str,
+) {
+    seed(
+        db,
+        AuditAction::Import,
+        DUPLICATES_BEFORE_RESTORED,
+        project_id,
+    );
+}
+
+/// 各批的份数与各条的标记，按 ID 排。
+type RestoredRows = Vec<(String, Option<i64>)>;
+
+fn restored_rows(upgraded: &Upgraded, table: &str, key: &str) -> RestoredRows {
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            view.query_all(
+                &format!("SELECT {key}, restored FROM {table} ORDER BY {key}"),
+                &[],
+                |row| Ok((row.get_text(0)?, row.get_opt_i64(1)?)),
+            )
+        })
+        .expect("读")
+}
+
+/// `remind` 的照实补上，`append` 的重复项分不出来，留空；没有重复项的批次是 0；没有收尾的留空。
+fn check_backfilled(upgraded: &Upgraded) {
+    let expected = |rows: &[(&str, Option<i64>)]| -> RestoredRows {
+        rows.iter()
+            .map(|(key, value)| ((*key).to_string(), *value))
+            .collect()
+    };
+    assert_eq!(
+        restored_rows(upgraded, "ing_batch_run", "batch_id"),
+        expected(&[
+            // 种子里的这一批没有收尾
+            ("0190aaaa-0000-7000-8000-0000000000d1", None),
+            ("0190aaaa-0000-7000-8000-0000000000d2", Some(0)),
+            ("0190aaaa-0000-7000-8000-0000000000d3", Some(1)),
+            ("0190aaaa-0000-7000-8000-0000000000d4", None),
+            ("0190aaaa-0000-7000-8000-0000000000d5", None),
+            ("0190aaaa-0000-7000-8000-0000000000d6", None),
+            ("0190aaaa-0000-7000-8000-0000000000d7", None),
+        ])
+    );
+    let marked: RestoredRows = restored_rows(upgraded, "ing_item", "item_key")
+        .into_iter()
+        .filter(|(_, value)| value.is_some())
+        .collect();
+    assert_eq!(
+        marked,
+        expected(&[
+            ("55555555555555555555555555555555", Some(1)),
+            ("66666666666666666666666666666666", Some(0)),
+            ("88888888888888888888888888888888", Some(1)),
+        ])
+    );
+}
+
+#[test]
+fn nfr_006_upgrade_fills_in_what_old_batches_can_tell_and_leaves_the_rest_unknown() {
+    run_point_with_legacy(
+        "read_as",
+        Some(seed_duplicates_before_restored),
+        Some(check_backfilled),
+        None,
+        None,
+    );
+}
+
+const RESTORED_SEED: &[&str] = project_seed_slice_3_plus!(
+    "UPDATE ing_batch_run SET restored = 1, duplicate = 1 \
+     WHERE batch_id = '0190aaaa-0000-7000-8000-0000000000d1'",
+    "UPDATE ing_item SET status = 'duplicate', restored = 1 \
+     WHERE document_id = 'doc_11111111111111111111111111111111'",
+);
+
+fn check_restored(upgraded: &Upgraded) {
+    let total = |rows: RestoredRows| -> i64 { rows.iter().filter_map(|row| row.1).sum() };
+    assert_eq!(
+        total(restored_rows(upgraded, "ing_batch_run", "batch_id")),
+        1
+    );
+    assert_eq!(total(restored_rows(upgraded, "ing_item", "item_key")), 1);
+}
+
+/// 记了重新登记份数之后的数据目录以当前程序打开：份数与逐份标记都还在。
+#[test]
+fn nfr_006_upgrade_from_restored_keeps_counts_and_marks() {
+    run_point("restored");
 }

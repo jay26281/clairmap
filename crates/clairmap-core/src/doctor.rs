@@ -20,7 +20,7 @@
 //! 每条发现带稳定编码、级别、说明与修复建议；平台层的编码见 `clairmap_platform::code`，本模块自己的编码见 [`codes`]。
 
 mod extract;
-mod ocr;
+pub(crate) mod ocr;
 mod sandbox;
 mod state;
 

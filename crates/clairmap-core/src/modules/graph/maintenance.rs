@@ -248,6 +248,36 @@ pub(super) fn document_current(
     )
 }
 
+/// 图谱没跟上时要人做的那一步（[`EntityDecisionError::Unsettled`] 的 `needs`）；推进流水线就行的为空。
+///
+/// [`EntityDecisionError::Unsettled`]: crate::modules::resolve::EntityDecisionError::Unsettled
+pub(super) fn unsettled_need(
+    view: &Query<'_>,
+    doc: &str,
+    rules: &ValidRules,
+) -> Result<Option<&'static str>, SqlError> {
+    use ProjectionReason::{BudgetExceeded, Failed, PartialParse, StaleInput, TruncatedExtraction};
+    // 有新的一代在排着，处理完它就好，不看旧的一代。
+    if parse::reparse_pending(view, doc)?.is_some() {
+        return Ok(None);
+    }
+    let observed = observe(view, doc, Some(rules))?;
+    Ok(match observed.blocked {
+        Some(PartialParse | TruncatedExtraction | BudgetExceeded) => Some("incomplete"),
+        Some(Failed) => Some("retry_extract"),
+        Some(StaleInput) if observed.input.latest_done => Some("reextract"),
+        // 抽取都齐了，图谱放不下、更新失败过：再推进也一样。
+        None if view.query_i64(
+            &format!("SELECT EXISTS(SELECT 1 FROM grf_doc_projection WHERE document_id=?1 AND state='pending' AND reason IN ({FAILED_PROJECTION}))"),
+            &[doc.into()],
+        )? != 0 =>
+        {
+            Some("incomplete")
+        }
+        _ => None,
+    })
+}
+
 /// 同一已发布代次的解析质量不会原地改写；定位已核对成功任务，不重复展开处理链与格式统计。
 pub(super) fn published_for_read(
     view: &Query<'_>,
@@ -1247,7 +1277,9 @@ pub(crate) fn maintain(
     #[cfg(any(test, feature = "test-support"))]
     let time = TEST_RUN_BUDGET.get().unwrap_or(time);
     let started = Instant::now();
-    let stopped = || cancelled() || started.elapsed() >= time;
+    // 流水线每片至少做一步再看时间。读待办就用完一片的慢机器，也得一步步往前走。
+    let attempted = std::cell::Cell::new(!matches!(mode, MaintenanceMode::Pipeline { .. }));
+    let stopped = || cancelled() || (attempted.get() && started.elapsed() >= time);
     let mut rules = None;
     let error = match consume(
         project,
@@ -1257,6 +1289,7 @@ pub(crate) fn maintain(
         mode,
         relax,
         &stopped,
+        &attempted,
         &mut publish,
         &mut result,
         &mut rules,
@@ -1303,6 +1336,7 @@ fn consume(
     mode: MaintenanceMode,
     relax: Option<clairmap_contracts::rulepack::RelaxLevel>,
     stopped: &impl Fn() -> bool,
+    attempted: &std::cell::Cell<bool>,
     publish: &mut impl FnMut(
         &mut Tx<'_>,
         &str,
@@ -1320,6 +1354,7 @@ fn consume(
             break;
         }
         result.certified = true;
+        attempted.set(true);
         if stopped() {
             break;
         }
@@ -1370,6 +1405,7 @@ fn consume(
             }
             Ok::<_, SqlError>(())
         })?;
+        attempted.set(true);
         cp = project.read(checkpoint)?;
         result.advanced = true;
     }
@@ -1380,6 +1416,7 @@ fn consume(
     let stop_write = || !pipeline && stopped();
     while !stopped() {
         let (cp, work) = project.read(|view| plan(view, &after, rules, pipeline))?;
+        attempted.set(true);
         let Some(last) = work.last().map(|item| item.doc.clone()) else {
             break;
         };
@@ -1692,6 +1729,33 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
         pending,
         failed,
     })
+}
+
+/// 图谱里这份资料现在用的是哪一代解析结果；没发布过、已撤下的为空。
+pub(crate) fn published_generation(view: &Query<'_>, doc: &str) -> Result<Option<u32>, SqlError> {
+    let found = view.query_opt(
+        "SELECT published_generation FROM grf_doc_projection WHERE document_id=?1",
+        &[doc.into()],
+        |row| row.get_opt_i64(0),
+    )?;
+    found
+        .flatten()
+        .map(|generation| u32::try_from(generation).map_err(|_| SqlError::row_shape(0)))
+        .transpose()
+}
+
+/// 图谱里每份资料现在用的是哪一代解析结果。
+pub(crate) fn published_generations(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
+    view.query_all(
+        "SELECT document_id,published_generation FROM grf_doc_projection WHERE published_generation IS NOT NULL",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?,
+            ))
+        },
+    )
 }
 
 /// 已发布且仍可读的投影，带证据所属的解析代次。

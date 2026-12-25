@@ -93,3 +93,46 @@ describe("离开页面时丢掉排着的读取（BUG-29）", () => {
     expect(outcome.error?.code).toBe("CONFLICT");
   });
 });
+
+describe("页内能整轮摘掉的读取", () => {
+  beforeEach(() => {
+    cancelled.length = 0;
+    sent.length = 0;
+    held = false;
+  });
+
+  it("plt_001 每轮各带自己的标签；没有在等的读取时不发摘除", async () => {
+    const [first, second] = [state.readRound(), state.readRound()];
+    await first.call("doc.show", { document: "d1" });
+    await second.call("doc.show", { document: "d2" });
+    expect(new Set(sent.map((entry) => entry.queue)).size).toBe(2);
+    expect(sent.every((entry) => entry.queue !== undefined && entry.queue !== state.currentPageQueue())).toBe(true);
+    first.drop();
+    expect(cancelled).toEqual([]);
+  });
+
+  it("plt_001 摘掉一轮：排着的回“已摘掉”、不带错误；之后再用这一轮的不发；别的轮不受影响", async () => {
+    const round = state.readRound();
+    held = true;
+    const waiting = round.call("doc.show", { document: "d1" });
+    await Promise.resolve();
+    round.drop();
+    round.drop();
+    expect(cancelled).toEqual([sent[0]?.queue]);
+    release();
+    held = false;
+    expect(await waiting).toEqual({ ok: false, dropped: true, notices: [], suggestions: [] });
+    expect((await round.call("doc.show", { document: "d2" })).dropped).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect((await state.readRound().call("doc.show", { document: "d2" })).ok).toBe(true);
+  });
+
+  it("plt_001 没摘掉的轮遇到冲突照旧报错", async () => {
+    held = true;
+    const waiting = state.readRound().call("doc.show", { document: "d1" });
+    await Promise.resolve();
+    release();
+    held = false;
+    expect((await waiting).error?.code).toBe("CONFLICT");
+  });
+});

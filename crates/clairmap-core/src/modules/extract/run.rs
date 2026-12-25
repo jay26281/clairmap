@@ -409,6 +409,7 @@ fn run_extract_with_commit(
         remaining,
         stale_reasons: None,
         unavailable: None,
+        registered_loss: None,
     };
     let detail = done_detail(&summary, settled, &by_type, totals);
     if let Some(progress) = progress {
@@ -423,7 +424,9 @@ fn run_extract_with_commit(
         Ok(()) if !interrupted => {
             // 运行结束前消费本项目的分类任务：命中的规则写 `yara` 标签，分类的计数进 done 事件。
             let mut summary = summary;
-            summary.classify = classify::drain(session, &op, request, backend, batch_deadline);
+            let idle = summary.documents == 0;
+            summary.classify =
+                classify::drain(session, &op, request, backend, batch_deadline, idle);
             // 中断落在分类阶段（抽取阶段结束之后才置起）：进行中的分类照常提交，drain 不再认领新任务；
             // 运行同样以 `interrupted` 收尾（退出码 130），还排着的分类任务下次再消费（D93 第 8 点）。
             if request

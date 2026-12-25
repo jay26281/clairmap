@@ -33,6 +33,10 @@ export function deleteSummary(result: DeleteResult): string {
   if (stopped > 0) {
     summary.push(t("delete.summary.dictionary.stopped", { count: stopped }));
   }
+  const stranded = result.stranded ?? [];
+  if (stranded.length > 0) {
+    summary.push(t("delete.summary.stranded", { count: stranded.length + (result.stranded_omitted ?? 0) }));
+  }
   const notice = result.model_dictionary_notice;
   if (notice && notice.count > 0) {
     summary.push(notice.message + notice.fix);

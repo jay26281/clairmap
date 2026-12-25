@@ -361,15 +361,18 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     let limit = entity::page_limit(p.limit)?;
     read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
-        let list = ctx.list(
+        let mut list = ctx.list(
             &normalized(ctx, Filter::from(&p))?,
             p.sort,
             limit,
             p.cursor.as_deref(),
         )?;
-        if let Some(coverage) = &list.coverage {
+        if let Some(coverage) = &mut list.coverage {
             let waiting = coverage.waiting_upstream.unwrap_or(0);
-            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+            let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+            coverage.reextract_first = next.first;
+            coverage.reextracting = next.running;
+            coverage.upstream_failed = next.failed;
         }
         Ok(list)
     })
@@ -378,7 +381,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
 fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
-        ctx.stats(&normalized(
+        let mut stats = ctx.stats(&normalized(
             ctx,
             Filter {
                 doc: p.doc.clone(),
@@ -386,7 +389,13 @@ fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, 
                 include_gone: p.include_gone,
                 ..Filter::default()
             },
-        )?)
+        )?)?;
+        let waiting = stats.coverage.waiting_upstream.unwrap_or(0);
+        let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+        stats.coverage.reextract_first = next.first;
+        stats.coverage.reextracting = next.running;
+        stats.coverage.upstream_failed = next.failed;
+        Ok(stats)
     })
 }
 
@@ -473,35 +482,71 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             interrupt: interrupt.as_deref(),
             yield_now: &|| engine.pipeline_should_yield(),
             pipeline_batch_size: None,
+            loaded: None,
         },
         lock,
     )
     .map(|outcome| {
         let waiting = outcome.summary.waiting_upstream.unwrap_or(0);
+        let mut summary = outcome.summary;
         // 分析已经写好，提示取不到不算失败。
-        let _ = runtime.global.read(|global| {
-            Ok(session.db.read(|view| {
-                advise_reextract(engine, view, global, &session.id, waiting);
-                Ok(())
-            }))
-        });
-        Reply::ok(outcome.summary)
+        let next = runtime
+            .global
+            .read(|global| {
+                Ok(session
+                    .db
+                    .read(|view| Ok(advise_reextract(engine, view, global, &session.id, waiting))))
+            })
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        summary.reextract_first = next.first;
+        summary.reextracting = next.running;
+        summary.upstream_failed = next.failed;
+        Reply::ok(summary)
     })
     .map_err(error)
 }
 
-/// 发现不全可能是因为资料值得重抽，在结果后面提示。算不出来时不提示，不影响命令本身的结果。
+/// 发现还不全时先做什么。
+#[derive(Default)]
+struct NextStep {
+    /// 要先重抽的份数（规则变过的）。
+    first: Option<u64>,
+    /// 正在重抽的份数。
+    running: Option<u64>,
+    /// 在等的资料里，上游有失败的。
+    failed: Option<UpstreamFailed>,
+}
+
+/// 发现不全可能是因为资料值得重抽，在结果后面提示，并给出份数。
+/// 算不出来时不提示，不影响命令本身的结果。归档项目什么都不能做，不提。
 fn advise_reextract(
     engine: &Engine,
     view: &Query<'_>,
     global: &Query<'_>,
     project: &str,
     waiting_risk: u64,
-) {
-    if engine.via == Via::Cli
-        && let Ok(Some(hint)) = super::pipeline::reextract(view, global, waiting_risk)
-    {
-        super::pipeline::advise_reextract(engine, project, &hint);
+) -> NextStep {
+    if project::archived_in(global, project).unwrap_or(false) {
+        return NextStep::default();
+    }
+    let failed = if waiting_risk == 0 {
+        None
+    } else {
+        super::pipeline::upstream_failed(view).unwrap_or_default()
+    };
+    let Ok(Some(hint)) = super::pipeline::reextract(view, global, waiting_risk) else {
+        return NextStep {
+            failed,
+            ..NextStep::default()
+        };
+    };
+    super::pipeline::advise_reextract(engine, project, &hint);
+    NextStep {
+        first: (hint.rules_changed != 0).then_some(hint.rules_changed),
+        running: (hint.reextracting != 0).then_some(hint.reextracting),
+        failed,
     }
 }
 

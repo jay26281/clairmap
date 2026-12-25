@@ -238,6 +238,29 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     expect(state.findingRunText({ ...changed, pending: 4, rules_changed: { recalculating: true, documents: 0 } }, false)).toContain("继续风险分析");
   });
 
+  it("grf_008 要先重抽时，回执只说重抽，不叫人接着点", () => {
+    const text = state.findingRunText({ ...result, documents: 0, caught_up: false, reextract_first: 15, waiting_upstream: 15, rules_changed: { recalculating: false, documents: 10 } }, false);
+    expect(text).toContain("15 份资料的抽取规则变过，要先重抽");
+    expect(text).not.toContain("继续风险分析");
+    expect(text).not.toContain("全部重算");
+    expect(text).not.toContain("0 份");
+  });
+
+  it("grf_008 有资料在重抽时，回执也写这次已经保存了几份", () => {
+    expect(state.findingRunText({ ...result, documents: 6, caught_up: false, reextracting: 9 }, false)).toContain("6 份");
+    expect(state.findingRunText({ ...result, documents: 0, caught_up: false, reextracting: 9 }, false)).not.toContain("0 份");
+  });
+
+  it("grf_008 没有资料待办时，回执不写“还剩 0 份”", () => {
+    const zero = { ...result, documents: 2, pending: 0, caught_up: false };
+    for (const patch of [{}, { interrupted: true }, { yielded: true }, { waiting_upstream: 2 }, { shared_pending: true }]) {
+      expect(state.findingRunText({ ...zero, ...patch }, false)).not.toMatch(/(^|[^0-9])0 份/);
+    }
+    expect(state.findingRunText({ ...zero, waiting_upstream: 2 }, false)).toContain("2 份资料在等图谱");
+    expect(state.findingRunText({ ...zero, waiting_upstream: 2 }, false)).not.toContain("继续风险分析");
+    expect(state.findingRunText({ ...zero, shared_pending: true }, false)).toContain("跨资料的发现还没算完");
+  });
+
   it("消失 0 条时不带“已处置的仍列出”那段说明，有消失的才带（#317）", () => {
     expect(state.findingRunText(result, true)).not.toContain("已处置的仍按");
     const gone = state.findingRunText({ ...result, findings_gone: 4 }, true);

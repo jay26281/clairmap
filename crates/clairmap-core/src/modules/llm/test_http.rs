@@ -24,6 +24,10 @@ pub enum Answer {
     Raw(Vec<u8>),
     /// 写回响应头后什么也不发，连接保持到时长结束（或服务停止）。
     Silent(Duration),
+    /// 写回事件流的响应头，之后每隔一段时间发下一块。
+    Paced(Duration, Vec<Vec<u8>>),
+    /// 写回事件流的响应头和第一块，之后等对端关连接；关了就置位。
+    UntilClosed(Vec<u8>, Arc<AtomicBool>),
 }
 
 type Handler = dyn Fn(&Seen, usize) -> Answer + Send + Sync;
@@ -158,6 +162,41 @@ fn serve(
             let until = Instant::now() + hold;
             while Instant::now() < until && !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        Answer::UntilClosed(first, closed) => {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+            let _ = stream.write_all(&first);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(20)));
+            let until = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                match stream.read(&mut chunk) {
+                    Ok(0) => {}
+                    Ok(_) => continue,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+                closed.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+        Answer::Paced(interval, parts) => {
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            for part in parts {
+                std::thread::sleep(interval);
+                if stop.load(Ordering::Relaxed) || stream.write_all(&part).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
             }
         }
     }

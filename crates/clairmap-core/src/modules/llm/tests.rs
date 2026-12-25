@@ -30,6 +30,7 @@ use crate::runtime::test_support::Env;
 use crate::{Engine, ProgressPhase};
 
 mod dictionary_delete;
+mod gaps;
 mod judge_context;
 #[path = "template_drop_tests.rs"]
 mod template_drop_tests;

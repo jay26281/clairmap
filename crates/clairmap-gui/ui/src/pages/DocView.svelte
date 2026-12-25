@@ -18,7 +18,8 @@
   import SafeText from "../lib/components/SafeText.svelte";
   import StructureView from "../lib/components/StructureView.svelte";
   import { layout, type GroupKey } from "../lib/doc-layout";
-  import { bytesText, timeText } from "../lib/format";
+  import { sourceTime } from "../lib/doc-notes";
+  import { bytesText } from "../lib/format";
   import { label, t } from "../lib/i18n";
   import {
     FIND_MAX_HITS,
@@ -1303,7 +1304,7 @@
   <div class="doc-meta">
     <span>{bytesText(detail.document.size)}</span>
     <span class="muted">·</span>
-    <span><SafeText value={timeText(detail.document.created_at)} /></span>
+    <span><SafeText value={sourceTime(detail.document)} /></span>
     {#if detail.document.first_source}
       <span class="muted">·</span>
       <span class="doc-source"><SafeText value={detail.document.first_source} /></span>

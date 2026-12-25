@@ -51,7 +51,8 @@ pub(crate) use self::jcs::{
 pub(crate) use self::list::{EventSummary, events_of, list_events};
 #[allow(unused_imports)]
 pub(crate) use self::query::{
-    EventFilter, PageSpec, count_events, graph_data_revision, page_events, qa_data_revision,
+    EventFilter, PageSpec, changed_within, count_events, graph_data_revision, page_events,
+    qa_data_revision,
 };
 #[allow(unused_imports)]
 pub(crate) use self::verify::{

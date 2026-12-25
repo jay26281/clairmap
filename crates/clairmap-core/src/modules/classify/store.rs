@@ -86,6 +86,47 @@ pub(super) fn human(
     )
 }
 
+/// （文档，类别，来源，设下它的 HLC）。
+type HumanCategory = (String, String, String, i64);
+
+pub(super) fn human_categories(
+    view: &Query<'_>,
+    documents: &[&str],
+) -> Result<Vec<HumanCategory>, SqlError> {
+    let mut out = Vec::new();
+    for chunk in documents.chunks(500) {
+        let keys = serde_json::to_string(chunk).map_err(|_| SqlError::row_shape(0))?;
+        out.extend(view.query_all(
+            "SELECT h.document_id,h.value,h.basis,coalesce(h.updated_hlc,h.created_hlc)
+             FROM json_each(?1) j CROSS JOIN cls_human h ON h.document_id=j.value
+             WHERE h.slot='category' AND h.deleted=0",
+            &[keys.as_str().into()],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    row.get_text(1)?,
+                    row.get_text(2)?,
+                    row.get_i64(3)?,
+                ))
+            },
+        )?);
+    }
+    Ok(out)
+}
+
+pub(super) fn never_classified(view: &Query<'_>, documents: &[&str]) -> Result<u64, SqlError> {
+    let mut count = 0;
+    for chunk in documents.chunks(500) {
+        let keys = serde_json::to_string(chunk).map_err(|_| SqlError::row_shape(0))?;
+        count += view.query_i64(
+            "SELECT count(*) FROM json_each(?1) j WHERE NOT EXISTS(
+               SELECT 1 FROM cls_human h WHERE h.document_id=j.value AND h.slot='category')",
+            &[keys.as_str().into()],
+        )?;
+    }
+    Ok(count.unsigned_abs())
+}
+
 pub(super) fn has_human_decision(
     view: &Query<'_>,
     doc: &str,

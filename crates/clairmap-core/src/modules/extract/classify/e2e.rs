@@ -480,6 +480,7 @@ fn ext_003_yara_sample_rule_tags_document() {
             failed: 0,
             skipped_size: 0,
             engine_available: true,
+            rules_too_large: false,
         }
     );
     // 标签：规则包里声明的两个（魔数与令牌各命中一条），来源 yara，规则引用是 `<包 ID>/<规则 ID>`；不读 YARA 源码里的 tag。
@@ -852,6 +853,7 @@ fn ext_003_yara_skips_oversized_documents() {
             failed: 0,
             skipped_size: 1,
             engine_available: true,
+            rules_too_large: false,
         }
     );
     let (digest, generation, classified, skipped) = classification_of(session, &document_id);
@@ -937,6 +939,7 @@ fn ext_003_yara_compile_failure_stops_classify_run() {
             failed: 1,
             skipped_size: 0,
             engine_available: true,
+            rules_too_large: false,
         }
     );
     let mut classify_tasks = tasks(session, JobKind::Classify);
@@ -1364,6 +1367,7 @@ fn sbx_006_yara_measured_level_with_hardened_core() {
             failed: 0,
             skipped_size: 0,
             engine_available: true,
+            rules_too_large: false,
         }
     );
     let levels = classify_levels(session, &document_id);
@@ -1584,6 +1588,7 @@ fn ext_003_classify_stops_after_consecutive_session_failures() {
         op: &op,
         request: &request,
         batch_deadline: None,
+        at_least_one: false,
         rules: &[],
         digest: "",
         max_bytes: 0,
@@ -1672,6 +1677,7 @@ fn ext_003_classify_crashed_counts_toward_the_breaker() {
         op: &op,
         request: &request,
         batch_deadline: None,
+        at_least_one: false,
         rules: &[],
         digest: "",
         max_bytes: 0,

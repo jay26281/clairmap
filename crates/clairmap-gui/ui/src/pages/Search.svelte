@@ -397,8 +397,8 @@
     if (hit.kind === "file_name" || hit.kind === "source") {
       setInspectorOpen(true);
     }
-    const note = hit.location.type === "note" ? hit.location.note_id : undefined;
-    navigate({ page: "docs", filters: {}, doc: hit.document_id, ...(at ? { at } : {}), ...(note ? { note } : {}) });
+    // 随手记的命中不带编号：核心给的只是同正文几条里的一条代表，有几条时由用户在资料页选（#356）。
+    navigate({ page: "docs", filters: {}, doc: hit.document_id, ...(at ? { at } : {}) });
   }
 
   void loadIndex();

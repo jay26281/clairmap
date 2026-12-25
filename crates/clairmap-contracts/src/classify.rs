@@ -189,6 +189,142 @@ pub struct DocClassifyParams {
     #[serde(default)]
     #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub untag: Vec<String>,
+    /// 只改 `batch` 里没改的那几份：导入指定了类别、它们因为已有人工类别而保留了原来的（导入回执的 `category`）。
+    /// 按原来的类别从哪来分开选。与 `batch`、`category` 同用，不能同时改别的。
+    #[serde(default)]
+    pub only_kept: Option<KeptSource>,
+    /// 与 `only_kept` 同用：真的改。不给时只预告份数与现在的类别，什么都不改。
+    #[serde(default)]
+    pub apply: bool,
+}
+
+/// 保留下来的人工类别从哪来。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptSource {
+    /// 手动归的：`doc classify`、界面上设的，以及随手记指定的。
+    Manual,
+    /// 以前导入时指定的。
+    Import,
+}
+
+impl KeptSource {
+    /// 命令参数里的写法。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Import => "import",
+        }
+    }
+
+    /// 中文说法。
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "手动归的",
+            Self::Import => "以前导入时指定的",
+        }
+    }
+}
+
+/// 保留下来的人工类别。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeptCategory {
+    /// 现在的类别 ID。
+    pub category: String,
+    /// 从哪来。
+    pub source: KeptSource,
+}
+
+/// 导入指定了类别、而有资料保留了原来的类别时的说明（ING-017）：已有人工类别的，重复导入一律不改。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CategoryReceipt {
+    /// 本次指定的类别 ID。
+    pub requested: String,
+    /// 没改的资料数（去重），含这一批容器里的子文件。
+    pub kept: u64,
+    /// 没改的按“从哪来、现在是什么类别”分组。
+    pub groups: Vec<KeptGroup>,
+    /// 是哪几份，至多 [`CategoryReceipt::LISTED`] 份。
+    pub documents: Vec<KeptDocument>,
+    /// 改过去的完整命令，手动归的与导入指定的分开；只改没改的那几份，以执行时为准（之后才展开的子文件也算）。
+    pub commands: Vec<KeptCommand>,
+    /// 重复策略是只提醒、什么都没登记的资料里，现在不是这个类别的份数：本次指定的类别没有用在它们上面。没有时省略。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_registered: u64,
+    /// 容器里没归过类的子文件数：容器重复导入时子文件不重新展开，没有按这次指定的归。没有时省略。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub members_unclassified: u64,
+}
+
+impl CategoryReceipt {
+    /// 最多列出的资料数。
+    pub const LISTED: usize = 20;
+}
+
+/// 没改的一组。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeptGroup {
+    /// 现在的类别 ID。
+    pub category: String,
+    /// 从哪来。
+    pub source: KeptSource,
+    /// 资料数。
+    pub count: u64,
+}
+
+/// 没改的一份。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeptDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 首次出处的文件名（untrusted）；没有或要遮挡时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub file_name: Option<String>,
+    /// 现在的类别 ID。
+    pub category: String,
+    /// 从哪来。
+    pub source: KeptSource,
+    /// 只作为容器里的子文件来的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub member: bool,
+}
+
+/// 改过去的一条命令。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeptCommand {
+    /// 改的是哪种来源的。
+    pub source: KeptSource,
+    /// 现在会改几份；以执行时为准。
+    pub count: u64,
+    /// 完整命令。
+    pub command: String,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 只传引用"
+)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// 内置类别的显示名；不认识的原样给出 ID。
+#[must_use]
+pub fn category_name(id: &str) -> &str {
+    BUILTIN_CATEGORIES
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map_or(id, |(_, name)| name)
 }
 
 /// `doc classify` 的输出：各维度实际改动的资料数。
@@ -205,6 +341,9 @@ pub struct DocClassifyResult {
     pub tags_added: u64,
     /// 去掉了至少一个标签的资料数。
     pub tags_removed: u64,
+    /// 只是预告（`only_kept` 没有带 `apply`）：会改哪些、现在是什么类别；什么都没改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Vec<KeptGroup>>,
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

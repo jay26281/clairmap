@@ -221,11 +221,21 @@ fn check_extraction(global: &ReadOnlyDb, project: &ReadOnlyDb, out: &mut Vec<Doc
                 status.documents_stale
             ),
         };
+        let hold = status
+            .outdated_judgements
+            .map_or(0, |outdated| outdated.hold_extract);
+        let fix = if hold == 0 {
+            "运行 clairmap extract run --stale 重抽取这些文档".to_string()
+        } else {
+            format!(
+                "其中 {hold} 份先别重抽：它们带着旧版模型判断，现在没法重判，重抽后靠它列出的提及会没有。运行 clairmap extract status --outdated-judgements 查看是哪几份"
+            )
+        };
         out.push(finding(
             codes::EXTRACT_STALE,
             FindingLevel::Warning,
             message,
-            "运行 clairmap extract run --stale 重抽取这些文档",
+            &fix,
         ));
     }
 }

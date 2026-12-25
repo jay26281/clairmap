@@ -828,6 +828,78 @@
       ],
       "type": "object"
     },
+    "RecoveryAction": {
+      "description": "接回失效实体的办法。",
+      "oneOf": [
+        {
+          "const": "reextract",
+          "description": "重抽这份资料就能连同以前的决定一起找回。",
+          "type": "string"
+        },
+        {
+          "const": "register",
+          "description": "对给出的提及重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "find",
+          "description": "对不上现在是哪一处，到资料的提及清单里找。",
+          "type": "string"
+        },
+        {
+          "const": "unrecognized",
+          "description": "那处的字还在，只是现在没有认出来；恢复原来的规则、词典或模型再重抽，自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "enable_ocr",
+          "description": "先打开文字识别并补做，再重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "automatic",
+          "description": "自动认出的实体，再次认出时自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "source_removed",
+          "description": "原来的资料已经不在项目里。",
+          "type": "string"
+        }
+      ]
+    },
+    "RegisteredNext": {
+      "additionalProperties": false,
+      "description": "接回一处登记的下一步。",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RecoveryAction",
+          "description": "做什么。"
+        },
+        "document_id": {
+          "description": "涉及的资料。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mention_id": {
+          "description": "要登记的提及，现在就有效。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moved": {
+          "description": "提及换了编号：按同一份资料里同类型、同样文字且只有一处对上的，登记前请核对。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
     "RelationEndpoint": {
       "additionalProperties": false,
       "properties": {
@@ -962,6 +1034,20 @@
     },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
+    },
+    "recovery": {
+      "description": "人工登记的实体已经失效时，各处登记怎么接回来；没有失效或不是人工登记的为空。",
+      "items": {
+        "$ref": "#/$defs/RegisteredNext"
+      },
+      "type": "array"
+    },
+    "recovery_project": {
+      "description": "所在项目的 ID，`recovery` 里的命令带上它；`recovery` 为空时省略。",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "requested_id": {
       "description": "由旧 ID 或并入的 ID 跳转时，保留调用者提供的实体 ID。",

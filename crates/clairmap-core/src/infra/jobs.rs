@@ -1370,6 +1370,26 @@ pub(crate) fn parse_running(view: &Query<'_>, document: &str) -> Result<bool, Sq
     )? == 1)
 }
 
+/// 还有解析没做完的资料：排队、在跑、暂缓、等口令的。
+pub(crate) fn unfinished_parses(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    parses_in(view, "'queued','running','held','blocked'")
+}
+
+/// 解析失败过或不支持的资料，可能被重新排上；较早的一代失败、后来成功的也在内。
+pub(crate) fn unsuccessful_parses(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    parses_in(view, "'failed','unsupported'")
+}
+
+fn parses_in(view: &Query<'_>, states: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT DISTINCT subject_id FROM job_task WHERE kind='parse' AND state IN ({states})"
+        ),
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn set_state_for_tests(
     tx: &mut Tx<'_>,
@@ -2005,17 +2025,35 @@ pub(crate) fn pipeline_counts(
 
 /// 当前代次有抽取或分类任务不是做完的资料：在排队、在做、失败、在等，或已退役。
 pub(crate) fn pipeline_unsettled_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    extractions_in(
+        view,
+        &[JobKind::Extract, JobKind::Classify],
+        "'queued','running','failed','blocked','held','retired'",
+    )
+}
+
+/// 当前代次的抽取在排队、在做的资料。分类不算：它不会让资料按新规则重抽，沙箱用不了时还会一直排着。
+pub(crate) fn pipeline_moving_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    extractions_in(view, &[JobKind::Extract], "'queued','running'")
+}
+
+/// `states` 是写死的状态名单。
+fn extractions_in(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+    states: &'static str,
+) -> Result<Vec<String>, SqlError> {
     if !crate::infra::db::has_migration(view, "job", 1)? {
         return Ok(Vec::new());
     }
-    let Some(kinds) = kinds_sql(&[JobKind::Extract, JobKind::Classify]) else {
+    let Some(kinds) = kinds_sql(kinds) else {
         return Ok(Vec::new());
     };
     // 没做完的通常很少，按状态取。不指定时会改走资料索引，把做完的也逐行看一遍。
     view.query_all(
         &format!(
             "SELECT DISTINCT subject_id FROM job_task t INDEXED BY job_task_queue
-             WHERE state IN ('queued','running','failed','blocked','held','retired')
+             WHERE state IN ({states})
                AND {kinds} AND {CURRENT_GENERATION}"
         ),
         &[],

@@ -63,7 +63,7 @@
       .join("，");
   });
   const nothing = $derived(
-    summary?.requested === "table" && summary.registered + summary.unchanged + summary.conflicts === 0,
+    summary?.requested === "table" && summary.registered + summary.unchanged + summary.conflicts + (summary.registered_entities ?? 0) === 0,
   );
   const reminders = $derived.by(() => {
     if (!summary) {
@@ -71,6 +71,7 @@
     }
     const parts: [Parameters<typeof t>[0], number][] = [
       ["batch.read.conflicts", summary.conflicts],
+      ["batch.read.registered_entities", summary.registered_entities ?? 0],
       ["batch.read.previous_failed", summary.previous_failed ?? 0],
       ["batch.read.first_column", summary.first_column_only ?? 0],
       ["batch.read.over_limit", summary.over_limit ?? 0],

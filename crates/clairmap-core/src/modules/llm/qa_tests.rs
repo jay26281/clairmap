@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 
 #[path = "qa_tests/accuracy.rs"]
 mod accuracy;
+#[path = "qa_tests/scope.rs"]
+mod scope;
+#[path = "qa_tests/streaming.rs"]
+mod streaming;
 
 const KEYWORD: &str = "虚构验收节点";
 const QUESTION: &str = "虚构验收问题标记乙";
@@ -70,7 +74,7 @@ fn llm_002_qa_display_name_can_change_without_changing_the_target() {
 
     let project = TestProject::new();
     let server = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
+        if request.body.get("tools").is_none() {
             answer(false, None)
         } else {
             no_calls(false)
@@ -336,7 +340,7 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
         .with_confirmation_window("settings-window");
     let server = || {
         FakeServer::start(|request, _| {
-            if request.body["stream"] == true {
+            if request.body.get("tools").is_none() {
                 answer(false, None)
             } else {
                 no_calls(false)
@@ -458,7 +462,7 @@ fn ers_005_qa_consumes_confirmation_before_rejecting_invalid_params() {
     let project = TestProject::new();
     let engine = project.env.engine();
     let local = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
+        if request.body.get("tools").is_none() {
             answer(false, None)
         } else {
             no_calls(false)
@@ -592,8 +596,7 @@ fn answer(anthropic: bool, id: Option<&str>) -> Answer {
 fn model(anthropic: bool) -> FakeServer {
     FakeServer::start(move |request, _| {
         let reference = citation(&request.body, anthropic);
-        if request.body["stream"] == true {
-            assert!(request.body.get("tools").is_none());
+        if request.body.get("tools").is_none() {
             answer(anthropic, reference.as_deref())
         } else if reference.is_some() {
             no_calls(anthropic)
@@ -683,7 +686,7 @@ fn llm_007_qa_retired_source_is_unavailable_and_not_reused() {
         0 => tool_call(false),
         1 => no_calls(false),
         2 => answer(false, citation(&request.body, false).as_deref()),
-        _ if request.body["stream"] == true => answer(false, None),
+        _ if request.body.get("tools").is_none() => answer(false, None),
         _ => no_calls(false),
     });
     let (engine, conversation, note) = fixture(&project, &server, false);
@@ -723,7 +726,7 @@ fn llm_007_qa_retired_source_is_unavailable_and_not_reused() {
 fn llm_010_qa_retries_create_separate_turns() {
     let project = TestProject::new();
     let server = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
+        if request.body.get("tools").is_none() {
             answer(false, None)
         } else {
             no_calls(false)
@@ -766,7 +769,7 @@ fn ers_005_qa_accepts_new_id_after_split_without_confirmation() {
             .engine()
             .with_via(clairmap_contracts::audit::Via::Gui);
         let server = FakeServer::start(|request, _| {
-            if request.body["stream"] == true {
+            if request.body.get("tools").is_none() {
                 answer(false, None)
             } else {
                 no_calls(false)
@@ -818,7 +821,7 @@ fn assert_split_about_refused(smaller: bool) {
     let engine = project.env.engine();
     let (root, b, successor) = crate::modules::resolve::split_pair(&project, &engine, smaller);
     let server = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
+        if request.body.get("tools").is_none() {
             answer(false, None)
         } else {
             no_calls(false)
@@ -1231,7 +1234,7 @@ fn llm_007_qa_cancel_stops_model_read_and_fences_completion() {
 fn llm_007_qa_unissued_handles_never_publish() {
     let project = TestProject::new();
     let server = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
+        if request.body.get("tools").is_none() {
             answer(false, Some("r_invalid"))
         } else {
             no_calls(false)
@@ -1293,7 +1296,7 @@ fn llm_007_qa_source_changed_after_preview_prevents_commit() {
 fn llm_007_qa_incomplete_stream_cannot_commit_a_buffered_end_frame() {
     let project = TestProject::new();
     let server = FakeServer::start(|request, _| {
-        if request.body["stream"] != true {
+        if request.body.get("tools").is_some() {
             return no_calls(false);
         }
         let Answer::Raw(mut bytes) = openai_stream(r#"{"type":"end","kind":"insufficient"}"#)
@@ -1327,7 +1330,7 @@ fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
     let selected_id = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let model_id = selected_id.clone();
     let server = FakeServer::start(move |req, index| {
-        if req.body["stream"] == true {
+        if req.body.get("tools").is_none() {
             answer(false, citation(&req.body, false).as_deref())
         } else if index == 0 {
             let id = model_id.lock().unwrap();
@@ -1384,7 +1387,7 @@ fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
     let model_id = selected.clone();
     let server = FakeServer::start(move |req, _| {
         let reference = citation(&req.body, false);
-        if req.body["stream"] == true {
+        if req.body.get("tools").is_none() {
             answer(false, reference.as_deref())
         } else if reference.is_some() {
             no_calls(false)
@@ -1466,7 +1469,7 @@ fn ers_005_qa_renews_expired_desktop_confirmation_without_sending() {
     let project = TestProject::new();
     let engine = project.env.engine().with_via(Via::Gui);
     let model = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
+        if request.body.get("tools").is_none() {
             answer(false, None)
         } else {
             no_calls(false)
@@ -1510,7 +1513,7 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
     let engine = project.env.engine().with_via(Via::Gui);
     let server = || {
         FakeServer::start(|request, _| {
-            if request.body["stream"] == true {
+            if request.body.get("tools").is_none() {
                 answer(false, None)
             } else {
                 no_calls(false)

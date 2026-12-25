@@ -65,7 +65,7 @@ pub(crate) use error::{
 #[allow(unused_imports)]
 pub(crate) use inspect::{MigrationStatus, ModuleVersion, ReadOnlyDb, ScanDeadline};
 #[allow(unused_imports)]
-pub(crate) use meta::{meta_get, meta_scan, meta_set};
+pub(crate) use meta::{meta_any, meta_get, meta_scan, meta_set};
 #[allow(unused_imports)]
 pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]
@@ -167,6 +167,7 @@ impl Db {
             auditor,
             backup_dir: opts.backup_dir,
             busy_timeout: opts.busy_timeout,
+            statement_cache: engine::DEFAULT_STATEMENT_CACHE.into(),
             writer: Mutex::new(Writer {
                 conn: writer_conn,
                 clock,
@@ -331,8 +332,22 @@ impl Db {
         Core::read_snapshot(&conn, f).map_err(|err| self.core.db_error(err))
     }
 
+    /// 同 [`Db::read`]，供一次要把同几句 SQL 跑成千上万遍的读取用：期间语句编译一次就重复用，
+    /// 不因为换了绑定值重新编译。只作用于本读连接，读完还原。
+    pub(crate) fn read_repeating<R>(
+        &self,
+        f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
+    ) -> Result<R, DbError> {
+        let conn = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        let _repeating = engine::RepeatingStatements::on(&conn, self.core.statement_cache());
+        Core::read_snapshot(&conn, f).map_err(|err| self.core.db_error(err))
+    }
+
     /// 批量操作可给一轮反复执行的语句留出足够位置。归还语句到缓存时，rusqlite 会清空绑定值。
     pub(crate) fn set_statement_cache_capacity(&self, capacity: usize) {
+        self.core
+            .statement_cache
+            .store(capacity, std::sync::atomic::Ordering::Relaxed);
         self.core
             .lock_writer()
             .conn

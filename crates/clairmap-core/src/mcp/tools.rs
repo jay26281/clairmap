@@ -645,7 +645,14 @@ impl<'a> Service<'a> {
                     Ok((report, error))
                 }),
                 Import::Upload(params, bytes) => {
-                    commands::mcp_upload(&engine, params, &bytes).map(|report| (report, None))
+                    commands::mcp_upload(&engine, params, &bytes).map(|report| {
+                        // 与路径导入同样算“部分完成”：读法没有改，等用户确认。
+                        let held = report
+                            .registered_loss
+                            .as_ref()
+                            .is_some_and(|loss| loss.held.is_some());
+                        (report, held.then_some(ErrorCode::Partial))
+                    })
                 }
             });
             advice.retain(|receipt| advice_project(receipt) == Some(worker.project.as_str()));

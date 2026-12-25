@@ -4,7 +4,7 @@ mod store;
 
 use clairmap_contracts::classify::{
     BUILTIN_CATEGORIES, ClassCategory, ClassLayer, ClassList, ClassSource, Classified,
-    DocClassifyParams, Sensitivity, SensitivityLevel,
+    DocClassifyParams, KeptCategory, KeptSource, Sensitivity, SensitivityLevel,
 };
 use clairmap_contracts::ingest::DocumentSummary;
 use clairmap_contracts::navigation::FormatGroup;
@@ -30,6 +30,9 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 pub(crate) fn available(view: &Query<'_>) -> Result<bool, SqlError> {
     crate::infra::db::has_migration(view, "cls", 1)
 }
+
+/// 导入时指定的，来源记成这个。
+const IMPORT_BASIS: &str = "import";
 
 pub(crate) const SENSITIVITY_NAMES: &[(Sensitivity, &str)] = &[
     (Sensitivity::Normal, "一般"),
@@ -108,6 +111,10 @@ pub(crate) fn apply_batch(
         batch.to_owned()
     };
     if let Some((mut category, mut tags)) = store::batch(&tx.query_view(), &source)? {
+        // 已有人工类别的，重复导入一律不改；子文件连手动清掉的也不再归。
+        if category.is_some() && human_category(&tx.query_view(), doc)?.is_some() {
+            category = None;
+        }
         if parent.is_some() {
             let view = tx.query_view();
             if category.is_some() && store::has_human_decision(&view, doc, "category")? {
@@ -129,10 +136,57 @@ pub(crate) fn apply_batch(
                 tag: tags,
                 ..Default::default()
             },
-            "import",
+            IMPORT_BASIS,
         )?;
     }
     Ok(())
+}
+
+/// 一批导入指定的类别；没有指定、或分类还没有启用时为空。
+pub(crate) fn batch_category(view: &Query<'_>, batch: &str) -> Result<Option<String>, SqlError> {
+    if !available(view)? {
+        return Ok(None);
+    }
+    Ok(store::batch(view, batch)?.and_then(|(category, _)| category))
+}
+
+/// 这些资料里有人工类别的：现在的类别与来源，以及设下它的 HLC。
+pub(crate) fn human_categories(
+    view: &Query<'_>,
+    documents: &[&str],
+) -> Result<std::collections::BTreeMap<String, (KeptCategory, i64)>, SqlError> {
+    if documents.is_empty() || !available(view)? {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    Ok(store::human_categories(view, documents)?
+        .into_iter()
+        .map(|(document, category, basis, at)| {
+            let source = if basis == IMPORT_BASIS {
+                KeptSource::Import
+            } else {
+                KeptSource::Manual
+            };
+            (document, (KeptCategory { category, source }, at))
+        })
+        .collect())
+}
+
+/// 其中没有类别、用户也没有清除过的份数：从来没归过。规则归的不算归过。
+pub(crate) fn never_classified(view: &Query<'_>, documents: &[&str]) -> Result<u64, SqlError> {
+    if documents.is_empty() || !available(view)? {
+        return Ok(0);
+    }
+    store::never_classified(view, documents)
+}
+
+/// 一份资料现在的人工类别。
+pub(crate) fn human_category(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<KeptCategory>, SqlError> {
+    Ok(human_categories(view, &[document])?
+        .remove(document)
+        .map(|(kept, _)| kept))
 }
 
 #[derive(Default)]

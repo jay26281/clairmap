@@ -24,6 +24,8 @@ vi.mock("./state.svelte", async () => {
     availableAll: () => true,
     call,
     callBackground,
+    callUrgent: call,
+    readRound: () => ({ call, drop: vi.fn() }),
     hasProjectOutput: () => true,
     withStreamNotices: streamNotices,
     cancelCall: vi.fn(),
@@ -43,7 +45,7 @@ vi.mock("./state.svelte", async () => {
     withProject: (params: object) => ({ ...params, project: "project" }),
   };
 });
-vi.mock("./pipeline-state.svelte", () => ({ anyPaused: () => false, currentStatus: () => null }));
+vi.mock("./pipeline-state.svelte", () => ({ pipeline: { riskRuns: 0, running: false }, currentStall: () => null, freshPipeline: () => Promise.resolve(), isPaused: () => false, anyPaused: () => false, currentStatus: () => null }));
 vi.mock("./ipc", () => ({ pickPaths }));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class { onmessage?: (event: unknown) => void },

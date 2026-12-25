@@ -26,7 +26,6 @@
     shortValue,
     subjectText,
     type DecideAction,
-    drain,
     type ExportFormat,
     type ExportRows,
     type FindingExportResult,
@@ -39,9 +38,11 @@
     type FindingStats,
     type ImpactItem,
     listParams,
+    findingStep,
     resumeOffered,
     rulesChangedMode,
   } from "../lib/findings";
+  import { everFound } from "../lib/overview-findings";
   import {
     applyDecided,
     batchDraftAfterPicks,
@@ -71,10 +72,12 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
+  import { followRisk } from "../lib/follow-risk.svelte";
   import { backgroundDoesRisk } from "../lib/pipeline";
-  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
-  import { app, available, call, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
+  import { latestOnly, oneByOne } from "../lib/click-reads";
+  import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
   type FindingsRoute = Extract<typeof app.route, { page: "findings" }>;
@@ -118,7 +121,12 @@
     setRoute({ filters: next, selected: undefined }, false);
   }
 
+  // —— 读取怎么排 ——
+  // 只读调用在后端一条接一条地做。用户点出来的列表、详情、跳原文走高优先，不排在补文件名、补片段后面；连着点几次只读最后一次。
+  // 切回窗口的重读、补细节的读取走普通道，各自成轮：用户又点了、换了一条、离开页面，就摘掉还没轮到的。
+
   // —— 计数（finding stats） ——
+  const statsRound = readRound();
   let stats = $state<FindingStats | null>(null);
   let statsSeq = 0;
   async function loadStats(): Promise<void> {
@@ -127,7 +135,7 @@
     }
     statsSeq += 1;
     const mine = statsSeq;
-    const outcome = await call<FindingStats>("finding.stats", withProject({}));
+    const outcome = await statsRound.call<FindingStats>("finding.stats", withProject({}));
     // 没读到时留着上一次的计数（重读失败不清空）；先发后到的旧计数不盖掉新的
     if (outcome.ok && mine === statsSeq) {
       stats = outcome.data ?? null;
@@ -144,6 +152,10 @@
   let listError = $state<Failure>(null);
   let listLoading = $state(false);
   let listSeq = 0;
+  const listClicks = latestOnly();
+  let listRound = readRound();
+  /** 用户点出来、还没回来的那次列表读取。 */
+  let listClick: Promise<void> | null = null;
   /** 眼前的 `list` 与 `pageCursor` 属于哪组筛选。 */
   let listKey = $state<string | null>(null);
   /** 换了筛选、新的还没读到：眼前还是旧筛选的行，淡显、不能勾进名单。 */
@@ -153,15 +165,34 @@
    * 读一页列表。游标只对它自己那组筛选有效：眼前的列表是别的筛选的（换了筛选、新的还没读到）时，
    * 不论谁来调（换筛选、拿回焦点、处置回执），都不带旧游标、没读到时也不留旧页。
    */
-  async function loadList(cursor?: string): Promise<void> {
+  function loadList(cursor?: string): Promise<void> {
+    const reading = readList(cursor, true);
+    listClick = reading;
+    void reading.finally(() => {
+      if (listClick === reading) {
+        listClick = null;
+      }
+    });
+    return reading;
+  }
+  async function readList(cursor: string | undefined, clicked: boolean): Promise<void> {
     listSeq += 1;
     const mine = listSeq;
+    listRound.drop();
+    const round = readRound();
+    listRound = round;
     const key = filterKey;
     const prev = listKey === key ? { list, cursor: pageCursor } : { list: null, cursor: undefined };
     const requested = listKey === key ? cursor : undefined;
-    listLoading = true;
-    const outcome = await call<FindingList>("finding.list", withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested)));
-    if (mine !== listSeq) {
+    if (clicked) {
+      // 切回窗口的重读不算：它排着时翻页按钮照样能点
+      listLoading = true;
+    }
+    const params = withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested));
+    const outcome = clicked
+      ? await listClicks.run(() => callUrgent<FindingList>("finding.list", params))
+      : await round.call<FindingList>("finding.list", params);
+    if (!outcome || mine !== listSeq) {
       return;
     }
     // 重读、翻页没读到时留着旧的一页与旧游标，只报错（#303）；换了筛选没读到时不留旧筛选的结果
@@ -207,7 +238,8 @@
   });
   async function reloadAfterRun(): Promise<void> {
     await Promise.all([loadList(), loadStats()]);
-    if (selected) {
+    // 等的时候可能已离开这一页：高优先的读取摘不掉、照常做完，之后不再接着读
+    if (alive && selected) {
       await loadDetail(selected);
     }
   }
@@ -254,19 +286,64 @@
   }
   let detailError = $state<Failure>(null);
   let detailSeq = 0;
-  /** 有一次整份的详情读取没回来（换详情或重读）。 */
-  let detailReading = false;
+  /** 有一次整份的详情读取没回来：用户点出来的，还是切回窗口的重读。 */
+  let detailReading: "clicked" | "reread" | null = null;
+  const detailClicks = latestOnly();
+  let detailRound = readRound();
+  /** 用户点出来、还没回来的那次详情读取（换一条、再加载一些）。 */
+  let detailClick: Promise<void> | null = null;
+  function clickedDetail(reading: Promise<void>): Promise<void> {
+    detailClick = reading;
+    void reading.finally(() => {
+      if (detailClick === reading) {
+        detailClick = null;
+      }
+    });
+    return reading;
+  }
+  const showUrgent = (params: object): Promise<Outcome<FindingShow> | null> => detailClicks.run(() => callUrgent<FindingShow>("finding.show", params));
+  /** 正在读的那条的第一页：点了别的又点回来，接着用它，不读两次。之后有过写操作的不能用。 */
+  let flying: { id: string; reading: Promise<Outcome<FindingShow>> } | null = null;
+  function firstPage(id: string, reuse: boolean): Promise<Outcome<FindingShow> | null> {
+    if (reuse && flying?.id === id) {
+      detailClicks.drop();
+      return flying.reading;
+    }
+    if (!reuse) {
+      // 要的是此刻之后的状态：正在读的那次不能再接着用
+      flying = null;
+    }
+    // 点的是别的一条：先留着正在读的那次，轮到这条真正开始读时才替换
+    return detailClicks.run(() => {
+      const mine = { id, reading: callUrgent<FindingShow>("finding.show", withProject({ id })) };
+      flying = mine;
+      void mine.reading.finally(() => {
+        if (flying === mine) {
+          flying = null;
+        }
+      });
+      return mine.reading;
+    });
+  }
   let moreLoading = $state(false);
   /** 详情里已展开几页证据，与想要展开几页：重读把想要的页数一起读回来，不收回第 1 页、不漏中间的页。 */
   let evidencePages = 1;
   let wantedPages = 1;
 
-  async function loadDetail(id: string): Promise<void> {
+  function loadDetail(id: string, reuse = false): Promise<void> {
+    return clickedDetail(readDetail(id, true, reuse));
+  }
+  async function readDetail(id: string, clicked: boolean, reuse = false): Promise<void> {
     detailSeq += 1;
     const mine = detailSeq;
-    detailReading = true;
-    const outcome = await call<FindingShow>("finding.show", withProject({ id }));
-    if (mine !== detailSeq) {
+    detailReading = clicked ? "clicked" : "reread";
+    detailRound.drop();
+    const round = readRound();
+    detailRound = round;
+    // 切回窗口的重读走普通道
+    const read = (params: object): Promise<Outcome<FindingShow> | null> => (clicked ? showUrgent(params) : round.call<FindingShow>("finding.show", params));
+    const outcome = await (clicked ? firstPage(id, reuse) : read(withProject({ id })));
+    if (!outcome || mine !== detailSeq) {
       return;
     }
     let shown = outcome.data;
@@ -274,8 +351,8 @@
     let pages = 1;
     // 游标用这一次重读给的，不用重读之前的；读的途中点了“再加载一些”，wantedPages 会变大，接着读
     while (shown?.next_cursor && pages < wantedPages) {
-      const more = await call<FindingShow>("finding.show", withProject({ id, cursor: shown.next_cursor }));
-      if (mine !== detailSeq) {
+      const more = await read(withProject({ id, cursor: shown.next_cursor }));
+      if (!more || mine !== detailSeq) {
         return;
       }
       if (!more.data) {
@@ -285,7 +362,7 @@
       shown = { ...shown, evidence: [...shown.evidence, ...more.data.evidence], next_cursor: more.data.next_cursor };
       pages += 1;
     }
-    detailReading = false;
+    detailReading = null;
     moreLoading = false;
     if (shown) {
       evidencePages = pages;
@@ -298,7 +375,10 @@
       // 列表行与详情一致：同编号的行改成详情里的状态与处置（#303）
       syncRowFromDetail(list?.items, shown);
       noteChanges([shown.finding]);
-      void loadEvidence(shown.evidence, shown.evidence_counts);
+    }
+    if (detail) {
+      // 没读到而留着旧详情时也补：换走时没读到的名字让出了位置
+      loadEvidence(detail.evidence, detail.evidence_counts);
     }
   }
 
@@ -308,13 +388,21 @@
     }
     moreLoading = true;
     wantedPages = evidencePages + 1;
-    if (detailReading) {
-      // 正在重读：手里的游标是重读之前的，多要的这一页由重读一起读回来
+    if (detailReading === "clicked") {
+      // 正在整份地读：手里的游标是之前的，多要的这一页由它一起读回来
       return;
     }
+    if (detailReading === "reread") {
+      // 切回窗口的重读排在普通道：摘掉它，改走高优先，连同多要的这一页一起读
+      await loadDetail(selected);
+      return;
+    }
+    await clickedDetail(readMore(selected, detail.next_cursor));
+  }
+  async function readMore(id: string, cursor: string): Promise<void> {
     const mine = detailSeq;
-    const outcome = await call<FindingShow>("finding.show", withProject({ id: selected, cursor: detail.next_cursor }));
-    if (mine !== detailSeq) {
+    const outcome = await showUrgent(withProject({ id, cursor }));
+    if (!outcome || mine !== detailSeq) {
       // 等的时候开始了重读或换了详情：重读按 wantedPages 读，这一页不再接上去
       return;
     }
@@ -327,7 +415,7 @@
     evidencePages = wantedPages;
     detail.evidence = [...detail.evidence, ...outcome.data.evidence];
     detail.next_cursor = outcome.data.next_cursor;
-    void loadEvidence(outcome.data.evidence, []);
+    loadEvidence(outcome.data.evidence, []);
   }
 
   $effect(() => {
@@ -338,11 +426,15 @@
       evidencePages = 1;
       wantedPages = 1;
       moreLoading = false;
+      newEvidenceRound();
+      jumpClicks.drop();
       if (id) {
-        void loadDetail(id);
+        void loadDetail(id, true);
       } else {
         detailSeq += 1;
-        detailReading = false;
+        detailClicks.drop();
+        detailRound.drop();
+        detailReading = null;
         detail = null;
         detailError = null;
       }
@@ -360,16 +452,64 @@
 
   // —— 别处改了状态（命令行、另一个窗口）：拿回焦点、重新可见时重读（#303） ——
   // 重读当前这一页（保留游标）、统计与详情；名单与两份草稿不动。不轮询。
+  // 上一轮没回来就不另起一轮；期间又离开过再回来的，等它回来后补一轮，免得漏掉那段时间里别处的改动。
+  let away = false;
+  let rereading: Promise<void> | null = null;
+  let rereadAgain = false;
   function refreshOnReturn(): void {
-    void loadList(pageCursor);
-    void loadStats();
-    if (selected) {
-      void loadDetail(selected);
+    const left = away;
+    away = false;
+    // 同一次切回的第二个事件（拿回焦点与重新可见）：已经在重读，不再补
+    if (!rereading || left) {
+      void reread();
     }
+  }
+  /** 重读一轮；正在重读时记下来，等它回来后再读一轮，此刻之前的改动不会漏。 */
+  function reread(): Promise<void> {
+    if (rereading) {
+      rereadAgain = true;
+      return rereading;
+    }
+    rereading = rereadAll();
+    return rereading;
+  }
+  async function rereadAll(): Promise<void> {
+    try {
+      do {
+        rereadAgain = false;
+        await Promise.all([rereadList(), loadStats(), rereadDetail()]);
+      } while (rereadAgain && alive);
+    } finally {
+      rereading = null;
+    }
+  }
+  // 用户点的那次还没回来：等它读到再重读，不顶掉点击
+  async function rereadList(): Promise<void> {
+    while (listClick) {
+      await listClick;
+    }
+    if (alive) {
+      await readList(pageCursor, false);
+    }
+  }
+  async function rereadDetail(): Promise<void> {
+    while (detailClick) {
+      await detailClick;
+    }
+    if (alive && selected) {
+      await readDetail(selected, false);
+    }
+  }
+  // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
+  const follow = followRisk(() => reread(), () => listError !== null);
+  function onAway(): void {
+    away = true;
   }
   function onVisibility(): void {
     if (document.visibilityState === "visible") {
       refreshOnReturn();
+    } else {
+      onAway();
     }
   }
 
@@ -392,40 +532,96 @@
     }
   }
 
-  // 离开发现页后，证据的文件名与片段不再取下一条（BUG-10：从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
+  // 离开发现页后，没轮到的读取都不再做（从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
   let alive = true;
   onDestroy(() => {
     alive = false;
+    listSeq += 1;
+    detailSeq += 1;
+    listClicks.drop();
+    detailClicks.drop();
+    jumpClicks.drop();
+    newEvidenceRound();
+    for (const round of [statsRound, listRound, detailRound, evidenceRound]) {
+      round.drop();
+    }
     invalidateExportConfirmation();
   });
 
-  async function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): Promise<void> {
+  function nameFrom(outcome: Outcome<DocDetail>, doc: string): string {
+    const found = outcome.data?.document;
+    return found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
+  }
+  function snippetFrom(data: DocLocate | undefined): Snippet {
+    return data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+  }
+
+  // 补文件名、补片段：各自一条接一条，点击前面最多只排着这两条。换一条发现就换一轮，没轮到的摘掉；已读到的留着，回来不重读。
+  let evidenceRound = readRound();
+  /** 这一轮要补的：占着位（名字写空串、片段写 loading），整轮摘掉时没读到的要让出来，下次才会再取。 */
+  let askedNames: string[] = [];
+  let askedSnippets: string[] = [];
+  const nameReads = oneByOne(async (doc: string) => {
+    if (names[doc]) {
+      return;
+    }
+    const outcome = await evidenceRound.call<DocDetail>("doc.show", withProject({ document: doc }));
+    if (!outcome.dropped) {
+      names[doc] = nameFrom(outcome, doc);
+    }
+  });
+  const snippetReads = oneByOne(async ({ item, key }: { item: FindingEvidence; key: string }) => {
+    const params = evidenceLocateParams(item, app.currentId);
+    if (!params || snippets[key]?.state !== "loading") {
+      return;
+    }
+    const outcome = await evidenceRound.call<DocLocate>("doc.locate", params);
+    if (!outcome.dropped) {
+      snippets[key] = snippetFrom(outcome.data ?? undefined);
+    }
+  });
+
+  function newEvidenceRound(): void {
+    nameReads.clear();
+    snippetReads.clear();
+    evidenceRound.drop();
+    evidenceRound = readRound();
+    for (const doc of askedNames) {
+      if (names[doc] === "") {
+        delete names[doc];
+      }
+    }
+    for (const key of askedSnippets) {
+      if (snippets[key]?.state === "loading") {
+        delete snippets[key];
+      }
+    }
+    askedNames = [];
+    askedSnippets = [];
+  }
+
+  function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): void {
+    if (!alive) {
+      return;
+    }
     const docs = [...new Set([...evidence.flatMap((item) => evidenceDocument(item) ?? []), ...counts.map((entry) => entry.document_id)])];
     const wanted = docs.filter((doc) => names[doc] === undefined);
     const located = available("doc.locate") ? evidence.map((item, index) => ({ item, key: evidenceKey(item, index) })).filter((entry) => snippets[entry.key] === undefined) : [];
+    for (const doc of wanted) {
+      names[doc] = "";
+    }
     for (const entry of located) {
       snippets[entry.key] = evidenceLocateParams(entry.item, app.currentId) ? { state: "loading" } : { state: "none" };
     }
-    const nameOf = async (doc: string): Promise<void> => {
-      names[doc] = "";
-      const outcome = await call<DocDetail>("doc.show", withProject({ document: doc }));
-      const found = outcome.data?.document;
-      names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
-    };
-    const locate = async (entry: (typeof located)[number]): Promise<void> => {
-      const params = evidenceLocateParams(entry.item, app.currentId);
-      if (!params) {
-        return;
-      }
-      const outcome = await call<DocLocate>("doc.locate", params);
-      const data = outcome.data;
-      snippets[entry.key] =
-        data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
-    };
-    await Promise.all([drain(wanted, 4, nameOf, () => alive), drain(located, 4, locate, () => alive)]);
+    askedNames.push(...wanted);
+    askedSnippets.push(...located.map((entry) => entry.key));
+    nameReads.push(wanted);
+    snippetReads.push(located);
   }
 
   let jumpStep = 0;
+  /** 连着点几条证据：只有最后一条要跳，中间的位置不读。 */
+  const jumpClicks = latestOnly();
   /**
    * 跳到原文：提及证据用 doc locate 核对过的锚点（解析代、块、区间）在阅读器里高亮；片段还没取到时先取一次。
    * 资料已换代或找不到时只打开资料，不猜位置。其余证据打开资料（有块时滚到那一块）。
@@ -439,12 +635,11 @@
       let snippet = snippets[key];
       const params = evidenceLocateParams(item, app.currentId);
       if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
-        const outcome = await call<DocLocate>("doc.locate", params);
-        if (!alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
+        const outcome = await jumpClicks.run(() => callUrgent<DocLocate>("doc.locate", params));
+        if (!outcome || !alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
           return;
         }
-        const data = outcome.data;
-        snippet = data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+        snippet = snippetFrom(outcome.data ?? undefined);
         snippets[key] = snippet;
       }
       const location = snippet?.state === "exact" ? snippet.located.location : undefined;
@@ -537,6 +732,8 @@
     }
     // 等回执时用户可能已换详情、改了草稿、另勾了几条：只收走这次提交的，后写的、后勾的不动
     const count = outcome.data?.items.length ?? ids.length;
+    // 处置之前发出的详情读取不能再接着用
+    flying = null;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
     const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
     applyDecided(list?.items, detail, states);
@@ -555,7 +752,9 @@
       setPicked(picked.filter((entry) => !ids.includes(entry.id)));
     }
     noteChanges([...(list?.items ?? []), ...(detail ? [detail.finding, ...detail.related] : [])].filter((row) => states.has(row.id)));
-    void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
+    if (alive) {
+      void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
+    }
   }
 
   // —— 导出（finding export）：沿用当前筛选；缺省含原值，可选不含（不导出值这一列） ——
@@ -697,12 +896,16 @@
   $effect(() => {
     const doc = filters.doc;
     if (doc && names[doc] === undefined) {
-      untrack(() => void loadEvidence([], [{ document_id: doc }]));
+      untrack(() => {
+        // 筛选条上的名字不跟着某一条发现，换一条不能把它摘掉
+        names[doc] = "";
+        void callUrgent<DocDetail>("doc.show", withProject({ document: doc })).then((outcome) => (names[doc] = nameFrom(outcome, doc)));
+      });
     }
   });
 </script>
 
-<svelte:window bind:innerWidth={width} onfocus={refreshOnReturn} />
+<svelte:window bind:innerWidth={width} onfocus={refreshOnReturn} onblur={onAway} />
 <svelte:document onvisibilitychange={onVisibility} />
 
 {#snippet severityTag(severity: string)}
@@ -792,7 +995,8 @@
       {t("findings.run.running")}
       <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
     </div>
-  {:else if lastRun}
+  {:else if lastRun && !(lastRun.reextract && coverage && !coverage.reextract_first && !coverage.reextracting)}
+    <!-- “要先重抽”那句，重抽做完就过时了 -->
     <div class={lastRun.ok ? "muted small" : "box warn"} role={lastRun.ok ? "status" : "alert"}>
       {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
     </div>
@@ -804,35 +1008,118 @@
         {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
       </div>
     {/if}
-    {#if coverage.risk === "backfill_required"}
+    {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
+    {@const extracting = follow.extracting}
+    {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null)}
+    <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
+    {#if projectArchived()}
+      <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
+      {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
+    {:else if step === "working"}
+      <div class="box notice" role="status">
+        <div>
+          {follow.left ? t("findings.coverage.working", { count: follow.left.toLocaleString() }) : t("findings.coverage.working.now")}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "halted" && follow.halt}
+      {@const halt = follow.halt}
+      <!-- 活没做完而后台停着：写真实的原因，给能接着做的按钮 -->
+      <div class="box notice" role="status">
+        <div>
+          {#if halt.why !== "unread"}
+            {halt.left > 0 ? t("findings.coverage.halted.left", { count: halt.left.toLocaleString() }) : t(halt.riskOnly ? "findings.coverage.shared" : "findings.coverage.halted.graph")}
+          {/if}
+          {t(`findings.halt.${halt.why}`)}{#if halt.message}<SafeText value={halt.message} mode="content" />{/if}
+        </div>
+        <div class="row">
+          {#if halt.why === "unread"}
+            <button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>
+          {:else if halt.riskOnly && runResume}
+            <button type="button" disabled={busy} onclick={() => run("resume")}>{running ? t("findings.run.busy") : t("findings.run.resume")}</button>
+          {:else if halt.why === "paused"}
+            <button type="button" onclick={() => setAllPaused(false)}>{t("findings.halt.resume")}</button>
+          {:else}
+            <button type="button" onclick={nudgeRunner}>{t("findings.halt.continue")}</button>
+          {/if}
+        </div>
+      </div>
+    {:else if step === "reextracting"}
+      <!-- 份数随后台变，状态里的比这一页读到的新 -->
+      {@const status = currentStatus()}
+      {@const left = (status ? status.reextract?.reextracting : coverage.reextracting) ?? 0}
+      <div class="box notice" role="status">
+        <div>
+          {#if left === 0}
+            {t("findings.coverage.reextracting.now")}
+          {:else}
+            {t(anyPaused() && !extracting ? "findings.coverage.reextracting.paused" : "findings.coverage.reextracting", { count: left.toLocaleString() })}
+          {/if}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "blocked"}
+      <div class="box warn">
+        {#each ["extract", "graph"] as const as segment (segment)}
+          {@const failed = coverage.upstream_failed?.[segment] ?? 0}
+          {#if failed > 0}
+            <div class="row">
+              <span>{t(`findings.coverage.blocked.${segment}`, { count: failed.toLocaleString() })}</span>
+              <button type="button" class="link" onclick={() => openFailures(segment)}>{t("findings.coverage.blocked.open")}</button>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {:else if step === "reextract"}
+      <ReextractBox
+        lead={t(known ? "findings.coverage.reextract" : "findings.coverage.reextract.none", { count: (coverage.reextract_first ?? 0).toLocaleString() })}
+        next={t(anyPaused() ? "findings.coverage.reextract.paused" : "findings.coverage.reextract.next")}
+      />
+    {:else if step === "outdated"}
+      <div class="box notice">
+        <div>{t("findings.coverage.outdated")}</div>
+        {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
+      </div>
+    {:else if step === "first"}
       <div class="box warn">
         <div>{t("findings.coverage.backfill")}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.all")}</button></div>{/if}
       </div>
-    {:else if rulesMode === "all"}
+    {:else if step === "all"}
       <div class="box notice">
         <div>{t("findings.coverage.rules_changed", { count: (coverage.rules_changed?.documents ?? 0).toLocaleString() })}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "pending" && (rulesMode === "resume" || coverage.pending_documents > 0 || !(coverage.failed || coverage.unpublished))}
+    {:else if step === "resume"}
       <!-- 停下、让开或没做完之后核心记成 pending；后台不做风险分析时没人会接着做，所以不在跑时总给“继续”（BUG-11）。 -->
       <div class="box notice">
         <div>
           {#if rulesMode === "resume"}{t(coverage.pending_documents > 0 ? "findings.coverage.rules_resuming" : "findings.coverage.rules_project")}{/if}
-          {#if rulesMode !== "resume" || coverage.pending_documents > 0}{t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}{/if}
+          {#if coverage.pending_documents > 0}
+            {t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}
+          {:else if rulesMode !== "resume"}
+            {t(coverage.shared_pending ? "findings.coverage.shared" : "findings.coverage.unfinished")}
+          {/if}
           {#if backgroundRisk}<button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>{/if}
         </div>
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
       </div>
     {/if}
+    {#if follow.halt && !projectArchived() && (step === "first" || step === "outdated" || step === "all")}
+      <div class="muted small">{t(`findings.halt.${follow.halt.why}`)}</div>
+    {/if}
+    {#if step === "wait" && !coverage.unpublished}
+      <div class="box notice">{t("findings.coverage.waiting", { count: (coverage.waiting_upstream ?? 0).toLocaleString() })}</div>
+    {/if}
     {#if coverage.failed}
       <div class="box warn">
         <div>{t("findings.coverage.failed", { count: coverage.failed })}</div>
-        {#if runRetry}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
+        {#if runRetry && (step === "retry" || step === "wait" || step === "blocked")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
     <UnpublishedBox hint={coverage.unpublished} />
-    <ReextractBox />
+    <!-- 只是没用上模型词表的重抽可做可不做：前面没有别的步骤时才给。 -->
+    {#if step === null || (step === "wait" && !coverage.failed)}<ReextractBox />{/if}
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}

@@ -20,7 +20,7 @@
     type WaitCount,
   } from "../pipeline";
   import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
-  import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
+  import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract, startParse } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import ReextractBox from "./ReextractBox.svelte";
@@ -84,7 +84,7 @@
       pushNotice(t("pipeline.retried", { count: outcome.data.requeued }));
     }
     error = outcome.ok ? null : (outcome.error ?? null);
-    await refreshPipeline();
+    await refreshPipeline(true);
     await loadFailures(segment);
   }
 
@@ -120,6 +120,8 @@
         return available("extract.run") && hasArg("extract.run", "all") && !projectArchived();
       case "restale":
         return available("extract.run") && hasArg("extract.run", "stale") && !projectArchived();
+      case "registered":
+        return available("parse.run") && hasArg("parse.run", "ocr_pending") && !projectArchived();
       default:
         return true;
     }
@@ -139,10 +141,14 @@
         return;
       case "backfill":
         // 回填与重抽必须经用户同意（ADR-0045 D155、用户 2026-12-13）：点了才开始。
-        void startExtract({ all: true }).then(() => refreshPipeline());
+        void startExtract({ all: true }).then(() => refreshPipeline(true));
         return;
       case "restale":
-        void startExtract({ stale: true }).then(() => refreshPipeline());
+        void startExtract({ stale: true }).then(() => refreshPipeline(true));
+        return;
+      case "registered":
+        // 不带确认：没有影响的照做，会让人失效的核心留下并列出名单，由名单上逐份确认。
+        void startParse({ ocr_pending: true }).then(() => refreshPipeline());
         return;
     }
   }
@@ -208,6 +214,9 @@
           {/if}
         </div>
       {/if}
+      {#if (segment.partial ?? 0) > 0}
+        <div class="muted small">{t("pipeline.partial", { count: segment.partial ?? 0 })}</div>
+      {/if}
       {#if segment.summary_pending && (segment.segment === "extract" || segment.segment === "graph")}
         <div class="muted small">{t(`pipeline.upkeep.${segment.segment}`)}</div>
       {/if}
@@ -218,7 +227,7 @@
           <div class="pipe-wait">
             <span>{waitText(wait)}</span>
             {#if action && actionReady(action)}
-              <button type="button" class="sm" class:primary={action === "backfill" || action === "restale"} disabled={(action === "backfill" || action === "restale") && app.job !== null} onclick={() => runAction(action)}>
+              <button type="button" class="sm" class:primary={action === "backfill" || action === "restale"} disabled={(action === "backfill" || action === "restale" || action === "registered") && app.job !== null} onclick={() => runAction(action)}>
                 {t(`pipeline.action.${action}` as "pipeline.action.held")}
               </button>
             {/if}

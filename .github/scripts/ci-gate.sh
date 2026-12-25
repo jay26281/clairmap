@@ -89,9 +89,9 @@ if matrix is None or gate is None:
     sys.exit("自测不符：无法读取 ci.yml 的 test 矩阵或 gate.needs")
 
 expected = {
-    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 4},
-    "push": {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 4},
-    "workflow_dispatch": {"ubuntu-24.04": 4, "windows-2022": 4},
+    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 5},
+    "push": {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 5},
+    "workflow_dispatch": {"ubuntu-24.04": 4, "windows-2022": 5},
 }
 rows = {
     event: json.loads(encoded)
@@ -144,9 +144,9 @@ if error := matrix_error(rows, needs):
 if error := test_step_error(test_job):
     sys.exit(f"自测不符：{error}")
 pr = rows["pull_request"]
-middle = {"os": "windows-2022", "k": 3, "n": 4}
+middle = {"os": "windows-2022", "k": 3, "n": 5}
 missing = [row for row in pr if row != middle]
-duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 4}]
+duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 5}]
 for label, trial, trial_needs in [
     ("少了中间一片", {**rows, "pull_request": missing}, needs),
     ("有重复片", {**rows, "pull_request": duplicate}, needs),

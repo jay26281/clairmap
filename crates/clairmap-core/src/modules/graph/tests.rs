@@ -143,12 +143,36 @@ pub(crate) fn stage_model_blocks(
     truncated: bool,
     blocks: &[(Option<u32>, BlockKind, &str)],
 ) {
+    let quality = if truncated {
+        vec![QualityFlag::Truncated]
+    } else {
+        Vec::new()
+    };
+    let native: Vec<_> = blocks
+        .iter()
+        .map(|(parent, kind, text)| (*parent, kind.clone(), *text, TextOrigin::Native))
+        .collect();
+    stage_sourced_blocks(session, doc, generation, "", quality, false, &native);
+}
+
+/// 同 [`stage_model_blocks`]，另给每块的文字来源、质量标记与是不是按用户指定的表格读；`file` 混进块编号，几份资料的文字相同时用它分开。已经排着的那一代直接做完。
+pub(crate) fn stage_sourced_blocks(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+    generation: u32,
+    file: &str,
+    quality: Vec<QualityFlag>,
+    read_as_table: bool,
+    blocks: &[(Option<u32>, BlockKind, &str, TextOrigin)],
+) {
     let body = blocks
         .iter()
-        .map(|(_, _, text)| *text)
+        .map(|(_, _, text, _)| *text)
         .collect::<Vec<_>>()
         .join("\n");
-    let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
+    let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(
+        format!("{file}{body}").as_bytes(),
+    ));
     let mut ir = StagedIr {
         head: AcceptedHead {
             sha256: sha.clone(),
@@ -162,11 +186,7 @@ pub(crate) fn stage_model_blocks(
                 version: "1".into(),
             },
         },
-        quality: if truncated {
-            vec![QualityFlag::Truncated]
-        } else {
-            Vec::new()
-        },
+        quality,
         stats: DoneStats {
             blocks: blocks.len() as u32,
             ..Default::default()
@@ -175,7 +195,7 @@ pub(crate) fn stage_model_blocks(
             blocks
                 .iter()
                 .enumerate()
-                .map(|(index, (parent, kind, text))| {
+                .map(|(index, (parent, kind, text, origin))| {
                     let locator = Locator {
                         line_start: Some(index as u32 + 1),
                         line_end: Some(index as u32 + 1),
@@ -189,7 +209,7 @@ pub(crate) fn stage_model_blocks(
                         text: (*text).into(),
                         locator,
                         hidden: None,
-                        origin: TextOrigin::Native,
+                        origin: *origin,
                         confidence: None,
                     }
                 })
@@ -205,7 +225,24 @@ pub(crate) fn stage_model_blocks(
         let claimed = jobs::claim(tx, &task.task_id, "fixture-parse")?.unwrap();
         let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
         jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
-        parse::commit_staged(tx, &claimed, &outcome, &mut ir)
+        parse::commit_staged_read_as(tx, &claimed, &outcome, &mut ir, read_as_table)
+    });
+}
+
+/// 排着的那一代以“不支持”结束：识别出是 PDF。上一代生效的结果照留。
+pub(crate) fn stage_unsupported(session: &crate::modules::project::ProjectSession, doc: &str) {
+    write_tx(session, |tx| {
+        let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, doc)?.unwrap();
+        let claimed = jobs::claim(tx, &task.task_id, "fixture-parse")?.unwrap();
+        let outcome = AttemptOutcome::bare(AttemptResult::Unsupported, None);
+        jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        parse::commit_unsupported(
+            tx,
+            &claimed,
+            &outcome,
+            clairmap_contracts::worker::MagicFamily::Pdf,
+            Some("txt"),
+        )
     });
 }
 

@@ -58,6 +58,11 @@ pub(crate) enum HttpError {
     Redirect { cross_host: bool },
     /// 非 2xx 的状态码。
     Status(u16),
+    /// 408、429：服务在，只是忙。`retry_after` 是服务要求等的秒数（`Retry-After` 写成日期的不认）。
+    Busy {
+        status: u16,
+        retry_after: Option<u16>,
+    },
     /// 响应不合 HTTP/1.1（状态行、头、分块格式、不支持的编码）。
     Protocol,
     /// 连接被重置或在 HTTP 消息结束前关闭。
@@ -77,7 +82,7 @@ impl HttpError {
             Self::TooLarge => "too_large",
             Self::Redirect { cross_host: true } => "redirect_cross_host",
             Self::Redirect { cross_host: false } => "redirect",
-            Self::Status(_) => "http_status",
+            Self::Status(_) | Self::Busy { .. } => "http_status",
             Self::Protocol => "protocol",
             Self::InterruptedStream => "transient",
             Self::Io => "io",
@@ -111,11 +116,13 @@ pub(crate) fn post(
         limits,
         cancel,
         &mut || true,
+        &mut |_| {},
         sink,
     )
 }
 
 /// 问答在闸门、建连与握手之后，紧贴首次写出前提交资料复核和发送审计。
+/// 非 2xx 时响应体开头一段交给 `refused` 判错误类型，不记录。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn post_admitted(
     addr: SocketAddr,
@@ -126,6 +133,7 @@ pub(crate) fn post_admitted(
     limits: &Limits,
     cancel: &dyn Fn() -> bool,
     admit: &mut dyn FnMut() -> bool,
+    refused: &mut dyn FnMut(&[u8]),
     sink: &mut dyn FnMut(&[u8]) -> Result<(), HttpError>,
 ) -> Result<u16, HttpError> {
     let started = Instant::now();
@@ -208,13 +216,20 @@ pub(crate) fn post_admitted(
         });
     }
     if !(200..300).contains(&response.status) {
-        // 读掉（至多）一小段响应体就断开：内容不看、不记。
-        let mut drained = 0usize;
+        // 读掉（至多）一小段响应体就断开：只交给调用方判类型，不记，用完清零。
+        let mut body = Zeroizing::new(Vec::new());
         let _ = reader.read_body(&response, ERROR_BODY_MAX, &mut |chunk| {
-            drained += chunk.len();
+            body.extend_from_slice(chunk);
             Ok(())
         });
-        return Err(HttpError::Status(response.status));
+        refused(&body);
+        return Err(match response.status {
+            status @ (408 | 429) => HttpError::Busy {
+                status,
+                retry_after: response.retry_after,
+            },
+            status => HttpError::Status(status),
+        });
     }
     reader.read_body(&response, limits.max_body, sink)?;
     Ok(response.status)
@@ -293,6 +308,7 @@ struct Head {
     content_length: Option<usize>,
     chunked: bool,
     cross_host: bool,
+    retry_after: Option<u16>,
 }
 
 struct Reader<'a> {
@@ -394,6 +410,7 @@ impl Reader<'_> {
             content_length: None,
             chunked: false,
             cross_host: false,
+            retry_after: None,
         };
         for line in lines {
             let (name, value) = line.split_once(':').ok_or(HttpError::Protocol)?;
@@ -410,6 +427,7 @@ impl Reader<'_> {
                         return Err(HttpError::Protocol);
                     }
                 }
+                "retry-after" => head.retry_after = value.parse().ok(),
                 "location" => head.cross_host = location_is_cross_host(value, endpoint),
                 _ => {}
             }

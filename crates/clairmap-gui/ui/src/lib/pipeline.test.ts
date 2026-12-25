@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   afterRun,
   backgroundDoesRisk,
+  chainLeft,
   attemptTime,
   coreSource,
   etaParts,
@@ -184,6 +185,11 @@ describe("重抽提示", () => {
       "模型词表（姓名）变过，12 份资料要重抽。1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。",
     );
     expect(reextractText(undefined)).toBe("");
+    // 有旧版的模型判断、又没有可用的模型：先提醒别急着重抽
+    const hold = reextractText({ rules_changed: 5, missing_model_terms: 0, waiting_risk: 0, judgements_at_risk: true });
+    expect(hold).toContain("5 份资料要重抽");
+    expect(hold).toContain("先配好模型并测试，再重抽");
+    expect(hold).toContain("clairmap extract status --outdated-judgements");
   });
 
   it("只是没用上词表时不写规则变过，也不写在等", () => {
@@ -216,6 +222,10 @@ describe("后台推进的节奏", () => {
     expect(hasWork(onlyGraphLeft, (segment) => segment === "graph")).toBe(false);
     expect(hasWork({ caught_up: false, segments: [seg({ segment: "index", state: "waiting_lock", pending: 9 })] }, none)).toBe(false);
     expect(hasWork({ caught_up: false, segments: [seg({ segment: "llm", state: "disabled", pending: 9 })] }, none)).toBe(false);
+    // 停在模型服务用不了上：歇着时不推进，歇够了再推进一次。
+    const stopped = { segment: "llm", state: "waiting", waiting: [{ condition: "llm_stopped", count: 3 }] } as const;
+    expect(hasWork({ caught_up: true, segments: [seg({ ...stopped, waiting: [...stopped.waiting] })] }, none)).toBe(false);
+    expect(hasWork({ caught_up: true, segments: [seg({ ...stopped, waiting: [...stopped.waiting], resumable: true })] }, none)).toBe(true);
     expect(hasWork(null, none)).toBe(false);
     // 老项目只剩导航摘要待补齐：待办与进行中都是 0，也要推进；暂停、等锁、不适用照旧不推
     const summary = seg({ segment: "extract", state: "queued", total: 343, done: 343, summary_pending: true });
@@ -382,6 +392,23 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     expect(rulesChanged({ caught_up: false, segments: [risk({ waiting: [{ condition: "rules_changed", count: 5 }] })] })).toBe(0);
   });
 
+  it("llm_009_stopped_model_segment_is_not_all_done：模型服务用不了、还有没做的，顶上不写“已全部处理完”", () => {
+    const parse = seg({ segment: "parse", total: 9, done: 9, state: "idle" });
+    const llm = (condition: "llm_stopped" | "llm_paused", count: number, pending = 0): PipelineStatus => ({
+      caught_up: pending === 0,
+      segments: [parse, seg({ segment: "llm", total: 9, done: 5, state: "waiting", pending, waiting: [{ condition, count }] })],
+    });
+    expect(overallMessage(overall(llm("llm_stopped", 4)), false)).toEqual({ key: "pipeline.overall.llm_stopped", vars: { count: "4" } });
+    // 没有剩下的、别处还有活的，照旧
+    expect(overallMessage(overall(llm("llm_stopped", 0)), false).key).toBe("pipeline.caught_up");
+    expect(overallMessage(overall(llm("llm_stopped", 4, 1)), false).key).toBe("pipeline.overall");
+  });
+
+  it("llm_009_paused_model_queue_is_not_all_done：模型队列暂停、还有没做的，顶上写已暂停和份数", () => {
+    const status: PipelineStatus = { caught_up: true, segments: [seg({ segment: "llm", total: 9, done: 5, state: "waiting", pending: 0, waiting: [{ condition: "llm_paused", count: 4 }] })] };
+    expect(overallMessage(overall(status), false)).toEqual({ key: "pipeline.overall.llm_paused", vars: { count: "4" } });
+  });
+
   it("grf_008_changed_risk_rules_are_not_all_done：风险规则变了，面板不写“已全部处理完”，也不多出风险行和按钮", () => {
     const parse = seg({ segment: "parse", total: 9, done: 9, state: "idle" });
     const changed: PipelineStatus = { caught_up: true, segments: [parse, risk({ state: "waiting", pending: 0, waiting: [{ condition: "rules_changed", count: 9 }] })] };
@@ -399,6 +426,43 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     };
     expect(hasWork(onlyRisk, () => false)).toBe(true);
     expect(backgroundDoesRisk(onlyRisk)).toBe(true);
+  });
+
+  it("plt_019 页面说在做的，后台必须真有活；活没做完而页面不说在做的，一定是暂停了或正在歇着", () => {
+    let checked = 0;
+    const pausable = ["extract", "graph", "index"];
+    for (const segment of ["extract", "graph", "risk"]) {
+      for (const state of ["queued", "idle", "waiting", "disabled", "running", "waiting_lock"] as const) {
+        for (const pending of [0, 3]) {
+          for (const summary of [false, true]) {
+            for (const pausedOne of [null, ...pausable]) {
+              for (const resting of [false, true]) {
+                const status = {
+                  caught_up: false,
+                  segments: [{ ...seg({ segment: "extract", state, pending, running: 0 }), segment, ...(summary ? { summary_pending: true } : {}) }],
+                } as unknown as PipelineStatus;
+                const paused = (name: string): boolean => (name === "risk" ? pausedOne !== null : name === pausedOne);
+                const left = chainLeft(status, paused, pausedOne !== null, { resting });
+                const others = state === "running" || state === "waiting_lock";
+                const tag = JSON.stringify({ segment, state, pending, summary, pausedOne, resting });
+                if (left !== null && !others) {
+                  expect(hasWork(status, paused), tag).toBe(true);
+                }
+                if (left === null && chainLeft(status, () => false, false) !== null) {
+                  expect(paused(segment) || resting, tag).toBe(true);
+                }
+                checked += 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(500);
+  });
+
+  it("plt_019 索引正在重建、待办还是 0：核心说在排队，后台也去做", () => {
+    expect(hasWork({ caught_up: false, segments: [seg({ segment: "index", state: "queued", pending: 0, running: 0 })] }, () => false)).toBe(true);
   });
 
   it("plt_019_paused_segment_means_background_does_not_do_risk：暂停了任意一段，发现页不写“后台会接着做”", () => {
