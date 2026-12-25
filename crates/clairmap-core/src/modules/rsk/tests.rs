@@ -2440,12 +2440,15 @@ fn plt_019_grf_008_run_out_of_budget_keeps_finished_batches_and_goes_on_next_tim
         )
     });
     let run = || {
+        // 每片只做一批，机器再快也不会在到点之前做完两批。
         let result = pipeline::with_test_budget(|| {
-            command(
-                &engine,
-                "pipeline.run",
-                json!({"segment":["risk"],"budget_secs":3600}),
-            )
+            pipeline::with_risk_batch(8, || {
+                command(
+                    &engine,
+                    "pipeline.run",
+                    json!({"segment":["risk"],"budget_secs":3600}),
+                )
+            })
         });
         let row = result["segments"].as_array().unwrap().iter();
         let row = row.clone().find(|row| row["segment"] == "risk").unwrap();
