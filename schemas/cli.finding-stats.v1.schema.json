@@ -143,6 +143,15 @@
             "null"
           ]
         },
+        "reextracting": {
+          "description": "按旧规则抽过、已经排队或正在重抽的资料数。做完以前仍算重抽这一步，不必算风险；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "risk": {
           "$ref": "#/$defs/RiskCoverage"
         },
@@ -176,6 +185,17 @@
             }
           ],
           "description": "图谱放不下新结果、连累风险停住的资料；没有时省略。"
+        },
+        "upstream_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpstreamFailed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "有资料在等，而上游有失败的：和失败的那几份有关联的会一直等。没有这种情况时省略。"
         },
         "waiting_upstream": {
           "description": "发布等待所涉及的资料数，按资料去重。",
@@ -425,6 +445,28 @@
         "tables",
         "waiting_risk",
         "documents"
+      ],
+      "type": "object"
+    },
+    "UpstreamFailed": {
+      "additionalProperties": false,
+      "properties": {
+        "extract": {
+          "description": "抽取失败的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "graph": {
+          "description": "图谱没处理成功的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "extract",
+        "graph"
       ],
       "type": "object"
     }
