@@ -38,9 +38,11 @@
     type FindingStats,
     type ImpactItem,
     listParams,
+    findingStep,
     resumeOffered,
     rulesChangedMode,
   } from "../lib/findings";
+  import { everFound } from "../lib/overview-findings";
   import {
     applyDecided,
     batchDraftAfterPicks,
@@ -70,11 +72,12 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
+  import { followRisk } from "../lib/follow-risk.svelte";
   import { backgroundDoesRisk } from "../lib/pipeline";
-  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
-  import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
+  import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
   type FindingsRoute = Extract<typeof app.route, { page: "findings" }>;
@@ -446,7 +449,7 @@
   // 重读当前这一页（保留游标）、统计与详情；名单与两份草稿不动。不轮询。
   // 上一轮没回来就不另起一轮；期间又离开过再回来的，等它回来后补一轮，免得漏掉那段时间里别处的改动。
   let away = false;
-  let rereading = false;
+  let rereading: Promise<void> | null = null;
   let rereadAgain = false;
   function refreshOnReturn(): void {
     const left = away;
@@ -457,19 +460,22 @@
     }
   }
   /** 重读一轮；正在重读时记下来，等它回来后再读一轮，此刻之前的改动不会漏。 */
-  async function reread(): Promise<void> {
+  function reread(): Promise<void> {
     if (rereading) {
       rereadAgain = true;
-      return;
+      return rereading;
     }
-    rereading = true;
+    rereading = rereadAll();
+    return rereading;
+  }
+  async function rereadAll(): Promise<void> {
     try {
       do {
         rereadAgain = false;
         await Promise.all([rereadList(), loadStats(), rereadDetail()]);
       } while (rereadAgain && alive);
     } finally {
-      rereading = false;
+      rereading = null;
     }
   }
   // 用户点的那次还没回来：等它读到再重读，不顶掉点击
@@ -489,6 +495,8 @@
       await readDetail(selected, false);
     }
   }
+  // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
+  const follow = followRisk(() => reread(), () => listError !== null);
   function onAway(): void {
     away = true;
   }
@@ -982,42 +990,126 @@
       {t("findings.run.running")}
       <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
     </div>
-  {:else if lastRun}
+  {:else if lastRun && !(lastRun.reextract && coverage && !coverage.reextract_first && !coverage.reextracting)}
+    <!-- “要先重抽”那句，重抽做完就过时了 -->
     <div class={lastRun.ok ? "muted small" : "box warn"} role={lastRun.ok ? "status" : "alert"}>
       {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
     </div>
   {/if}
   {#if coverage}
     {@const rulesMode = rulesChangedMode(coverage)}
-    {#if coverage.risk === "backfill_required"}
+    {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
+    {@const extracting = follow.extracting}
+    {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null)}
+    <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
+    {#if projectArchived()}
+      <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
+      {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
+    {:else if step === "working"}
+      <div class="box notice" role="status">
+        <div>
+          {follow.left ? t("findings.coverage.working", { count: follow.left.toLocaleString() }) : t("findings.coverage.working.now")}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "halted" && follow.halt}
+      {@const halt = follow.halt}
+      <!-- 活没做完而后台停着：写真实的原因，给能接着做的按钮 -->
+      <div class="box notice" role="status">
+        <div>
+          {#if halt.why !== "unread"}
+            {halt.left > 0 ? t("findings.coverage.halted.left", { count: halt.left.toLocaleString() }) : t(halt.riskOnly ? "findings.coverage.shared" : "findings.coverage.halted.graph")}
+          {/if}
+          {t(`findings.halt.${halt.why}`)}{#if halt.message}<SafeText value={halt.message} mode="content" />{/if}
+        </div>
+        <div class="row">
+          {#if halt.why === "unread"}
+            <button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>
+          {:else if halt.riskOnly && runResume}
+            <button type="button" disabled={busy} onclick={() => run("resume")}>{running ? t("findings.run.busy") : t("findings.run.resume")}</button>
+          {:else if halt.why === "paused"}
+            <button type="button" onclick={() => setAllPaused(false)}>{t("findings.halt.resume")}</button>
+          {:else}
+            <button type="button" onclick={nudgeRunner}>{t("findings.halt.continue")}</button>
+          {/if}
+        </div>
+      </div>
+    {:else if step === "reextracting"}
+      <!-- 份数随后台变，状态里的比这一页读到的新 -->
+      {@const status = currentStatus()}
+      {@const left = (status ? status.reextract?.reextracting : coverage.reextracting) ?? 0}
+      <div class="box notice" role="status">
+        <div>
+          {#if left === 0}
+            {t("findings.coverage.reextracting.now")}
+          {:else}
+            {t(anyPaused() && !extracting ? "findings.coverage.reextracting.paused" : "findings.coverage.reextracting", { count: left.toLocaleString() })}
+          {/if}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "blocked"}
+      <div class="box warn">
+        {#each ["extract", "graph"] as const as segment (segment)}
+          {@const failed = coverage.upstream_failed?.[segment] ?? 0}
+          {#if failed > 0}
+            <div class="row">
+              <span>{t(`findings.coverage.blocked.${segment}`, { count: failed.toLocaleString() })}</span>
+              <button type="button" class="link" onclick={() => openFailures(segment)}>{t("findings.coverage.blocked.open")}</button>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {:else if step === "reextract"}
+      <ReextractBox
+        lead={t(known ? "findings.coverage.reextract" : "findings.coverage.reextract.none", { count: (coverage.reextract_first ?? 0).toLocaleString() })}
+        next={t(anyPaused() ? "findings.coverage.reextract.paused" : "findings.coverage.reextract.next")}
+      />
+    {:else if step === "outdated"}
+      <div class="box notice">
+        <div>{t("findings.coverage.outdated")}</div>
+        {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
+      </div>
+    {:else if step === "first"}
       <div class="box warn">
         <div>{t("findings.coverage.backfill")}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.all")}</button></div>{/if}
       </div>
-    {:else if rulesMode === "all"}
+    {:else if step === "all"}
       <div class="box notice">
         <div>{t("findings.coverage.rules_changed", { count: (coverage.rules_changed?.documents ?? 0).toLocaleString() })}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "pending" && (rulesMode === "resume" || coverage.pending_documents > 0 || !(coverage.failed || coverage.unpublished))}
+    {:else if step === "resume"}
       <!-- 停下、让开或没做完之后核心记成 pending；后台不做风险分析时没人会接着做，所以不在跑时总给“继续”（BUG-11）。 -->
       <div class="box notice">
         <div>
           {#if rulesMode === "resume"}{t(coverage.pending_documents > 0 ? "findings.coverage.rules_resuming" : "findings.coverage.rules_project")}{/if}
-          {#if rulesMode !== "resume" || coverage.pending_documents > 0}{t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}{/if}
+          {#if coverage.pending_documents > 0}
+            {t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}
+          {:else if rulesMode !== "resume"}
+            {t(coverage.shared_pending ? "findings.coverage.shared" : "findings.coverage.unfinished")}
+          {/if}
           {#if backgroundRisk}<button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>{/if}
         </div>
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
       </div>
     {/if}
+    {#if follow.halt && !projectArchived() && (step === "first" || step === "outdated" || step === "all")}
+      <div class="muted small">{t(`findings.halt.${follow.halt.why}`)}</div>
+    {/if}
+    {#if step === "wait" && !coverage.unpublished}
+      <div class="box notice">{t("findings.coverage.waiting", { count: (coverage.waiting_upstream ?? 0).toLocaleString() })}</div>
+    {/if}
     {#if coverage.failed}
       <div class="box warn">
         <div>{t("findings.coverage.failed", { count: coverage.failed })}</div>
-        {#if runRetry}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
+        {#if runRetry && (step === "retry" || step === "wait" || step === "blocked")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
     <UnpublishedBox hint={coverage.unpublished} />
-    <ReextractBox />
+    <!-- 只是没用上模型词表的重抽可做可不做：前面没有别的步骤时才给。 -->
+    {#if step === null || (step === "wait" && !coverage.failed)}<ReextractBox />{/if}
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}

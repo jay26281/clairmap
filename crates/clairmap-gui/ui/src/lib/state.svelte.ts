@@ -158,6 +158,8 @@ export interface FindingRunState {
   text: string;
   /** 每次结束加一：发现页据此重取列表。 */
   stamp: number;
+  /** 说的是“要先重抽”：重抽做完就不再显示。 */
+  reextract?: boolean;
 }
 
 export interface Notice {
@@ -399,11 +401,16 @@ export function openOverlay(overlay: Overlay): void {
 }
 
 /** 打开后台任务面板时要展开失败项的段（实体页、图谱页与提示条的“查看原因与重试”）；面板展开后清掉。 */
-export const failuresFocus = $state({ segment: null as "graph" | null });
+export const failuresFocus = $state({ segment: null as "graph" | "extract" | null });
 
 /** 打开后台任务面板，并展开图谱段的失败项。 */
 export function openGraphFailures(): void {
-  failuresFocus.segment = "graph";
+  openFailures("graph");
+}
+
+/** 打开后台任务面板，并展开这一段的失败项。 */
+export function openFailures(segment: "graph" | "extract"): void {
+  failuresFocus.segment = segment;
   app.overlay = "activity";
 }
 
@@ -1289,11 +1296,19 @@ export function findingRunning(): boolean {
  * 否则写明要点“继续风险分析”。
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  // 资料要先重抽：接着算也是 0 份，只说重抽。
+  const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
+  if (data.reextracting) {
+    return `${lead}${t("findings.run.reextracting", { count: data.reextracting.toLocaleString() })}`;
+  }
+  if (data.reextract_first) {
+    return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
+  }
   if (data.interrupted) {
-    return t("findings.run.stopped", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
   }
   if (data.yielded && !data.caught_up && !backgroundRisk) {
-    return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
   const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
@@ -1312,12 +1327,17 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
       unpublishedText(data.unpublished),
       rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
+      data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
+      data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",
     ].join("");
     if (reasons !== "") {
       return `${done}${reasons}`;
     }
   }
-  return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
+  if (backgroundRisk) {
+    return `${done}${t("findings.run.more")}`;
+  }
+  return `${done}${data.pending === 0 ? t("findings.run.incomplete") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
 
 /**
@@ -1345,7 +1365,7 @@ export async function startFindingRun(
   }
   const ok = outcome.ok && data !== undefined && data !== null;
   findingRunSeq += 1;
-  app.findingRun = { projectId, ok, text, stamp: findingRunSeq };
+  app.findingRun = { projectId, ok, text, stamp: findingRunSeq, reextract: Boolean(data?.reextract_first || data?.reextracting) };
   activitySeq += 1;
   app.activity.unshift({ kind: "finding", ok, text, id: activitySeq, projectId, route: { page: "findings", filters: {} } });
   if (app.activity.length > 20) {
