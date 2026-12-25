@@ -613,6 +613,38 @@ fn grf_008_model_evidence_survives_when_only_the_note_is_deleted() {
 }
 
 #[test]
+fn grf_008_model_evidence_deleted_by_an_old_version_before_calculation_recurs() {
+    // 旧版里注销以后没算风险就升级：升级后头一次计算才撤下证据，也按离开过算。
+    let w = World::new();
+    let text = ("值班时重启了星原测试主机一次", "星原测试主机");
+    let name = "旧版注销、没算就升级";
+    let doc = w.add(name);
+    let id = draft().id;
+    w.parse(&doc, 1, &["说明", text.0]);
+    w.publish();
+    w.model_hosts(&doc, text, 1, &[1], extract::ModelPartition::Note);
+    w.publish();
+    w.persist_model(&doc);
+    assert_eq!(w.rows(&id).len(), 2, "资料与模型提及各一条");
+    w.fix(&id);
+
+    w.delete(&doc);
+    w.as_left_by_old_version();
+    assert_eq!(w.rows(&id).len(), 2, "旧版还没把证据撤下");
+    w.settle();
+    assert_eq!(w.rows(&id).len(), 0);
+
+    assert_eq!(w.add(name), doc);
+    w.parse(&doc, 2, &["换编号", text.0]);
+    w.publish();
+    w.model_hosts(&doc, text, 2, &[1], extract::ModelPartition::Note);
+    w.publish();
+    w.persist_model(&doc);
+    assert_eq!(w.rows(&id).len(), 2);
+    assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
 fn grf_008_archive_deleted_and_imported_again_treats_members_like_single_files() {
     use crate::modules::ingest::test_support::expand_member;
     for (renumbered, elsewhere) in [(true, false), (false, false), (true, true)] {

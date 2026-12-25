@@ -938,6 +938,16 @@ pub(in crate::modules::rsk) fn mark_absent(
         |row| row.get_text(0),
     )?;
     for doc in marked.iter().map(String::as_str) {
+        // 旧版里就注销了、升级后才第一次算到的：离开那一刻没人做记号，现在补上。
+        if !ingest::search_document(&tx.query_view(), doc)? {
+            leave(tx, doc)?;
+            tx.execute(
+                "UPDATE rsk_finding_evidence INDEXED BY rsk_finding_evidence_retired SET absent=0
+                 WHERE document_id=?1 AND deleted=1 AND updated_hlc=?2 AND absent IS NOT 0",
+                &[doc.into(), now.into()],
+            )?;
+            continue;
+        }
         let (skipped, empty, model_waits) = {
             let view = tx.query_view();
             (
