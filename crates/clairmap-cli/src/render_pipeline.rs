@@ -167,6 +167,10 @@ fn waiting(
             WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
             WaitCondition::LlmPaused => ("模型队列已暂停", "clairmap llm queue-resume"),
+            WaitCondition::LlmStopped => (
+                "模型服务用不了，这一轮已停下，还没做的",
+                "clairmap pipeline failures --segment llm",
+            ),
             WaitCondition::RegisteredEntities => (
                 "还没补做文字识别，上面有人工处理过的实体，等你逐份确认",
                 "clairmap parse run --ocr-pending",
@@ -216,6 +220,13 @@ fn render_status(data: &Value) -> Option<String> {
             row.pending,
             row.failed
         );
+        if row.partial > 0 {
+            let _ = writeln!(
+                out,
+                "  完成里有 {} 项只判好一部分 · clairmap llm queue --all",
+                row.partial
+            );
+        }
         if row.summary_pending == Some(true) {
             let text = match row.segment {
                 PipelineSegment::Graph => "正在整理图谱总览",

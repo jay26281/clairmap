@@ -386,7 +386,11 @@ fn run_project(
             && (s.pending != 0
                 || s.running != 0
                 || s.summary_pending == Some(true)
-                || (s.segment == PipelineSegment::Risk && s.state == SegmentState::Queued))
+                || (s.segment == PipelineSegment::Risk && s.state == SegmentState::Queued)
+                // 上次停在模型服务用不了上：再跑就先测一次，通了接着做。
+                || s.waiting
+                    .iter()
+                    .any(|wait| wait.condition == WaitCondition::LlmStopped))
     }) || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
     let deadline = params
         .budget_secs
@@ -912,17 +916,17 @@ fn batch(
                     p.remaining_secs.unwrap_or(0),
                 ));
             };
-            let (done, failed, busy) = llm::run::pipeline_batch(
+            let batch = llm::run::pipeline_batch(
                 session,
                 &runtime.global,
                 model,
                 &progress,
                 &publish_model,
             )?;
-            Ok(if busy {
-                Batch::Locked
-            } else {
-                Batch::Analyzed(done, failed)
+            Ok(match batch {
+                llm::run::PipelineBatch::Busy => Batch::Locked,
+                llm::run::PipelineBatch::Stopped => Batch::Waiting,
+                llm::run::PipelineBatch::Done(done, failed) => Batch::Analyzed(done, failed),
             })
         }
         _ => Ok(Batch::Waiting),

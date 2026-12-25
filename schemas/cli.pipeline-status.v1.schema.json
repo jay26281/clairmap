@@ -200,6 +200,12 @@
           },
           "type": "array"
         },
+        "partial": {
+          "description": "模型段：`done` 里最近一次命中判断只判好一部分、还有几处没判成的资料数。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "pending": {
           "description": "待办（不含进行中、失败与等待）。",
           "format": "uint64",
@@ -214,6 +220,10 @@
             "number",
             "null"
           ]
+        },
+        "resumable": {
+          "description": "模型段：因模型服务用不了停过（`waiting` 里的 `llm_stopped`），歇够了，可以再推进。",
+          "type": "boolean"
         },
         "running": {
           "description": "进行中的。",
@@ -491,6 +501,11 @@
         {
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
+          "type": "string"
+        },
+        {
+          "const": "llm_stopped",
+          "description": "模型服务用不了，这一轮已停下，没做的留在队列里；停在的那一份记失败，原因见失败项。",
           "type": "string"
         },
         {

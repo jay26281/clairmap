@@ -854,6 +854,11 @@
           "type": "string"
         },
         {
+          "const": "llm_stopped",
+          "description": "模型服务用不了，这一轮已停下，没做的留在队列里；停在的那一份记失败，原因见失败项。",
+          "type": "string"
+        },
+        {
           "const": "registered_entities",
           "description": "还没补做文字识别：重新解析会让这些资料上人工处理过的实体失效，等用户逐份确认（`doc reparse`）。",
           "type": "string"

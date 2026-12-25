@@ -1067,6 +1067,8 @@ export interface LlmJobView {
   chunks_done: number;
   eta_seconds?: number;
   error?: string;
+  /** 有没答好的块时才有。 */
+  gaps?: LlmJobGaps;
   created_at: string;
 }
 
@@ -1075,6 +1077,7 @@ export interface LlmQueueReport {
   jobs: LlmJobView[];
   changed: number;
   eta_seconds?: number;
+  stopped?: LlmStopped;
 }
 
 export interface LlmSkip {
@@ -1110,6 +1113,29 @@ export interface LlmCandidate {
   mention_id?: string;
 }
 
+/** 一项任务里没答好的部分；`message` 是核心给的说明，命令行也显示同一句。 */
+export interface LlmJobGaps {
+  answered: number;
+  unanswered: number;
+  unasked?: number;
+  reasons: { reason: string; count: number }[];
+  /** 命中判断：判了几处（已生效）、几处没判成。 */
+  judged?: number;
+  unjudged?: number;
+  tries?: number;
+  /** 现有模型都试过多轮，再跑多半还是这样。 */
+  exhausted?: boolean;
+  message: string;
+}
+
+/** 模型服务用不了，队列提前停下。 */
+export interface LlmStopped {
+  reason: string;
+  task: string;
+  document_id: string;
+  message: string;
+}
+
 export interface LlmJobResult {
   job: LlmJobView;
   /** 命中判断是判为真的条数；其他任务是通过落地核对的候选数（不等于判为真）。 */
@@ -1134,6 +1160,7 @@ export interface LlmRunReport {
   eta_seconds?: number;
   busy: boolean;
   budget_exhausted: boolean;
+  stopped?: LlmStopped;
 }
 
 export interface LlmCandidateList {

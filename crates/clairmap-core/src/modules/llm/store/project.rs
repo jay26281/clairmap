@@ -38,6 +38,8 @@ pub(crate) const QUEUED: &str = "queued";
 pub(crate) const RUNNING: &str = "running";
 pub(crate) const DONE: &str = "done";
 pub(crate) const FAILED: &str = "failed";
+/// 命中判断判好了一部分，已生效；旧版程序不认得，原样显示。
+pub(crate) const PARTIAL: &str = "partial";
 pub(crate) const CANCELLED: &str = "cancelled";
 
 /// 一行任务。
@@ -272,7 +274,8 @@ pub(crate) fn next_queued(view: &Query<'_>) -> Result<Vec<JobRow>, SqlError> {
     )
 }
 
-/// 同一文档、同一任务的最近一个任务（不论状态）；`exclude` 是要跳过的任务 ID。
+/// 同一文档、同一任务的最近一个任务；`only_done` 时只看结果已生效的（完成，或命中判断的部分完成），
+/// 否则不论状态。`exclude` 是要跳过的任务 ID。
 pub(crate) fn latest_job_for(
     view: &Query<'_>,
     document_id: &str,
@@ -284,7 +287,7 @@ pub(crate) fn latest_job_for(
     view.query_opt(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE document_id = ?1 AND task = ?2 \
-             AND run_id IS NOT ?3 AND (?4 = 0 OR (state = 'done' AND relation_eval = 0 AND compact_eval = 0)) \
+             AND run_id IS NOT ?3 AND (?4 = 0 OR (state IN ('done', 'partial') AND relation_eval = 0 AND compact_eval = 0)) \
              ORDER BY created_hlc DESC, run_id DESC LIMIT 1"
         ),
         &[
@@ -295,6 +298,48 @@ pub(crate) fn latest_job_for(
         ],
         job_row,
     )
+}
+
+/// 这一个之前、紧挨着的一串只判好一部分的命中判断，从新到旧。
+pub(in crate::modules::llm) fn partial_jobs_before(
+    view: &Query<'_>,
+    job: &JobRow,
+) -> Result<Vec<JobRow>, SqlError> {
+    let earlier = view.query_all(
+        &format!(
+            "SELECT {JOB_COLUMNS} FROM llm_job WHERE document_id = ?1 AND task = 'hit_judge' \
+             AND state IN ('done', 'partial') AND (created_hlc, run_id) < (?2, ?3) \
+             ORDER BY created_hlc DESC, run_id DESC"
+        ),
+        &[
+            Param::from(job.document_id.as_str()),
+            Param::from(job.created_hlc),
+            Param::from(job.job_id.as_str()),
+        ],
+        job_row,
+    )?;
+    Ok(earlier
+        .into_iter()
+        .take_while(|job| job.state == PARTIAL)
+        .collect())
+}
+
+/// 同一份输入在这份文档的命中判断里，有几轮答得不合规。换了更高档、对方却没答上来的那一轮不算。
+pub(in crate::modules::llm) fn invalid_rounds(
+    view: &Query<'_>,
+    document_id: &str,
+    input_sha256: &str,
+) -> Result<u32, SqlError> {
+    view.query_row(
+        "SELECT count(DISTINCT c.run_id) FROM llm_job j JOIN llm_call c ON c.run_id = j.run_id \
+         WHERE j.document_id = ?1 AND j.task = 'hit_judge' AND c.input_sha256 = ?2 \
+         AND c.status = 'invalid_output' AND NOT EXISTS (SELECT 1 FROM llm_call n \
+           WHERE n.run_id = c.run_id AND n.chunk = c.chunk AND n.attempt > c.attempt \
+           AND n.status <> 'invalid_output')",
+        &[Param::from(document_id), Param::from(input_sha256)],
+        |row| row.get_i64(0),
+    )
+    .map(|count| u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 /// 同一文档、同一任务最近一次以 `error_class` 失败的正式任务。
@@ -404,7 +449,7 @@ pub(crate) fn advance_job(tx: &mut Tx<'_>, job_id: &str, chunks_done: i64) -> Re
     Ok(())
 }
 
-/// 结束一个任务（done / failed / cancelled）；只改还没结束的。
+/// 结束一个任务（done / partial / failed / cancelled）；只改还没结束的。
 pub(crate) fn end_job(
     tx: &mut Tx<'_>,
     job_id: &str,
@@ -781,10 +826,24 @@ pub(in crate::modules::llm) fn automatic_queued(
         &format!(
             "SELECT {JOB_COLUMNS} FROM llm_job WHERE state='queued'
         AND (pinned_config IS NULL OR pinned_config=?1)
-        ORDER BY priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
+        ORDER BY  priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
         ),
         &[model.into()],
         job_row,
+    )
+}
+
+/// 最近一次已生效的命中判断只判好一部分的资料，每份一行。
+pub(in crate::modules::llm) fn partial_documents(
+    view: &Query<'_>,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT j.document_id FROM llm_job j WHERE j.state = 'partial' AND NOT EXISTS (
+         SELECT 1 FROM llm_job n WHERE n.document_id = j.document_id AND n.task = j.task
+         AND n.state IN ('done', 'partial')
+         AND (n.created_hlc, n.run_id) > (j.created_hlc, j.run_id))",
+        &[],
+        |row| row.get_text(0),
     )
 }
 
@@ -794,9 +853,11 @@ pub(in crate::modules::llm) fn pipeline_counts(
 ) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
     view.query_all(
         "SELECT CASE WHEN state='queued' AND pinned_config IS NOT NULL AND ?1 IS NOT NULL
-        AND pinned_config<>?1 THEN 'unavailable' ELSE state END,
+        AND pinned_config<>?1 THEN 'unavailable'
+        WHEN state='partial' THEN 'done'
+        ELSE state END,
         CASE WHEN state='failed' THEN error_class END,count(*)
-        FROM llm_job GROUP BY 1,2",
+        FROM llm_job j GROUP BY 1,2",
         &[model.into()],
         |r| Ok((r.get_text(0)?, r.get_opt_text(1)?, r.get_i64(2)? as u64)),
     )

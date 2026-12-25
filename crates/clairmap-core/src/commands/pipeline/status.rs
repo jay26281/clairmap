@@ -84,6 +84,8 @@ pub(super) fn describe(
             state: SegmentState::Disabled,
             total: 0,
             done: 0,
+            partial: 0,
+            resumable: false,
             running: 0,
             pending: 0,
             failed: 0,
@@ -247,6 +249,10 @@ pub(super) fn describe(
                 for (state, reason, count) in counts {
                     match state.as_str() {
                         "done" => row.done += count,
+                        "partial" => {
+                            row.done += count;
+                            row.partial += count;
+                        }
                         "queued" => row.pending += count,
                         "running" => row.running += count,
                         "unavailable" => wait(&mut row, WaitCondition::LlmUnavailable, count),
@@ -257,8 +263,13 @@ pub(super) fn describe(
                         _ => {}
                     }
                 }
-                if let Some(condition) = model.err().or(paused.then_some(WaitCondition::LlmPaused))
+                // 隔夜再看也要说停过；歇够了的另外标明，桌面据此再推进。
+                let stopped = super::llm::run::pipeline_stopped(view)?.filter(|_| row.pending > 0);
+                if let Some(condition) = (model.err())
+                    .or(paused.then_some(WaitCondition::LlmPaused))
+                    .or(stopped.map(|_| WaitCondition::LlmStopped))
                 {
+                    row.resumable = condition == WaitCondition::LlmStopped && stopped == Some(true);
                     let count = std::mem::take(&mut row.pending);
                     wait(&mut row, condition, count);
                 }

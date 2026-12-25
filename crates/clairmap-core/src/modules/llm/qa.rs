@@ -480,7 +480,7 @@ impl Model {
             HttpError::Status(400) if overflow => SendError::ContextOverflow,
             HttpError::Cancelled => SendError::Cancelled,
             HttpError::Timeout => SendError::Timeout,
-            HttpError::Status(429) => SendError::RateLimited,
+            HttpError::Busy { status: 429, .. } => SendError::RateLimited,
             HttpError::Status(400) => SendError::BadRequest,
             HttpError::Status(422) => SendError::Rejected,
             HttpError::Protocol | HttpError::TooLarge => SendError::Invalid,

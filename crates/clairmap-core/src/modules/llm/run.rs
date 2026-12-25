@@ -16,9 +16,10 @@
 //! 2. 调用（出机闸门在每次连接时复核）；
 //! 3. 先提交一条审计事件 `llm_call`（配置名、去向、复核的地址类别、状态与 token 数），同一个事务里写调用的终态、候选与进度——
 //!    **审计先于数据**：事件写不进去，候选也不落库；
-//! 4. 输出不合规的（不是 JSON、不合 Schema、被截断）同一块重试一次，仍不合规记为该块失败、接着做下一块。
+//! 4. 输出不合规的（不是 JSON、不合 Schema、被截断）同一块重试一次，断开、超时、服务报错与太忙的退避后至多再试两次；仍不行的
+//!    只算这一块没答好、接着做下一块（[`super::gaps`]）。命中判断里判好的照样生效，其余任务整份不发布。
 //!
-//! 连接失败、超时、闸门拒绝等让整个任务失败（`error_class` 只有类别）。暂停在块与块之间生效；取消在调用中途也生效（流式读取时
+//! 连着几块模型服务都用不了，或服务拒绝请求，就停下整个队列，没做的任务留着排队；闸门拒绝等让这个任务失败。暂停在块与块之间生效；取消在调用中途也生效（流式读取时
 //! 每秒检查一次任务状态）。中断遗留的 `running` 任务在下次消费开始时改回排队、从头再做。
 //!
 //! # 重跑比对（LLM-010）
@@ -36,8 +37,8 @@ use clairmap_contracts::common::Span;
 use clairmap_contracts::ingest::{DocListParams, DocShowParams};
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::llm_cmd::{
-    LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport,
-    LlmRunComparison, LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
+    LlmCandidate, LlmCandidateList, LlmJobGaps, LlmJobResult, LlmJobView, LlmPriority,
+    LlmQueueReport, LlmRunComparison, LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
 };
 use clairmap_rules::engine::RequiredWords;
 use clairmap_rules::engine::confidence::{ModelColumnSignals, model_shape_fits};
@@ -47,6 +48,7 @@ use zeroize::Zeroizing;
 use super::client::{self, Target};
 use super::config::{self, LlmError};
 use super::exchange::{self, Answer};
+use super::gaps::{self, Fault, Outage, Recovery};
 use super::gate::{self, Purpose};
 use super::ground::{self, Grounded};
 use super::lifecycle::{self, Input};
@@ -909,7 +911,8 @@ fn enqueue(
                     .db
                     .read(|view| {
                         let done = store::latest_job_for(view, &document.id, task, None, true)?;
-                        let Some(done) = done else {
+                        // 只判好一部分的还要接着判。
+                        let Some(done) = done.filter(|done| done.state == store::DONE) else {
                             return Ok(false);
                         };
                         if done.template.as_deref() != Some(version.as_str())
@@ -1114,6 +1117,7 @@ pub(crate) struct Models<'a> {
     pub(crate) global: &'a Db,
     pub(crate) configs: Vec<ConfigRow>,
     escalation: std::sync::Mutex<()>,
+    outage: Arc<Outage>,
     relaxation_admitted: bool,
     automatic: bool,
     // 9b 接入图谱时只需在命令编排层提供回调。
@@ -1189,6 +1193,7 @@ impl<'g> Models<'g> {
         Ok(Self {
             global,
             escalation: std::sync::Mutex::new(()),
+            outage: Arc::default(),
             relaxation_admitted: super::RELAXATION_ADMITTED,
             automatic: false,
             extraction: None,
@@ -1338,6 +1343,10 @@ pub(crate) fn consume(
     op.write(|tx| -> Result<(), LlmError> {
         store::requeue_running(tx)?;
         store::close_sending(tx)?;
+        // 用户自己来跑了，之前停没停都不管。
+        if !models.automatic {
+            gaps::set_stopped(tx, false)?;
+        }
         Ok(())
     })?;
     let mut results = Vec::new();
@@ -1417,6 +1426,7 @@ pub(crate) fn consume(
                     return Ok(());
                 }
             }
+            models.outage.set_lanes(group.len());
             let batch = std::thread::scope(|scope| {
                 let workers: Vec<_> = group
                     .into_iter()
@@ -1456,7 +1466,7 @@ pub(crate) fn consume(
                 }
                 results.push(result);
             }
-            if models.automatic {
+            if models.automatic || models.outage.stopped() {
                 break Ok(());
             }
         }
@@ -1518,6 +1528,7 @@ fn consume_with_refresh(
     let mut consumed = consume(session, models, budget, progress)?;
     if let Some(maintenance) = &models.extraction
         && consumed.needs_rule_refresh
+        && !models.outage.stopped()
         && (maintenance.refresh)()
         && session
             .db
@@ -1572,6 +1583,32 @@ impl CancelWatch<'_> {
     }
 }
 
+/// 等着重试时有没有按了暂停（每秒至多查一次库）。
+struct PauseWatch<'s> {
+    db: &'s Db,
+    last: Cell<Instant>,
+    paused: Cell<bool>,
+}
+
+impl<'s> PauseWatch<'s> {
+    fn new(db: &'s Db) -> Self {
+        Self {
+            db,
+            last: Cell::new(Instant::now()),
+            paused: Cell::new(false),
+        }
+    }
+
+    fn check(&self) -> bool {
+        if !self.paused.get() && self.last.get().elapsed() >= Duration::from_secs(1) {
+            self.last.set(Instant::now());
+            self.paused
+                .set(self.db.read(store::paused).unwrap_or(false));
+        }
+        self.paused.get()
+    }
+}
+
 /// 做一个任务。
 fn process(
     session: &ProjectSession,
@@ -1616,12 +1653,26 @@ fn process(
     else {
         return fail("stale_document");
     };
-    let dispatch_deadline = || {
-        if models.automatic {
-            Some(Instant::now() + Duration::from_secs(1))
-        } else {
-            deadline
+    // 后台做到一半时不为退避放弃：退回排队要从第 0 块重问。
+    let backoff = || -> Result<Duration, LlmError> {
+        super::dispatch::Dispatch::new(
+            models.global,
+            &config.config_id,
+            config.concurrency,
+            session.via,
+        )?
+        .backoff()
+    };
+    let dispatch_deadline = |begun: bool| -> Result<Option<Instant>, LlmError> {
+        if !models.automatic {
+            return Ok(deadline);
         }
+        let wait = if begun {
+            backoff()? + Duration::from_secs(3)
+        } else {
+            Duration::from_secs(1)
+        };
+        Ok(Some(Instant::now() + wait))
     };
     let judgement_rules = models.judgement_rules(job.task == LlmTask::HitJudge)?;
     let words = models.required_words(job.task == LlmTask::HitJudge)?;
@@ -1726,6 +1777,9 @@ fn process(
             i64::try_from(total).unwrap_or(i64::MAX),
             i64::try_from(input_tokens).unwrap_or(i64::MAX),
         )?;
+        if started {
+            gaps::save(tx, &job.job_id, None)?;
+        }
         if started && job.task == LlmTask::HeaderMap {
             store::set_header_generation(tx, &job.job_id, document.input.generation)?;
         }
@@ -1756,6 +1810,7 @@ fn process(
         cancelled: Cell::new(false),
     };
     // 固定配置明确禁止自动把资料发送给其他模型；自动回退也不能突破更高档的实测并发限制。
+    // 在线模型不在其中：普通命中与放宽候选都只换本机或自托管的，出机闸门另拦一道。
     let higher = job
         .pinned_config
         .is_none()
@@ -1786,14 +1841,22 @@ fn process(
         });
     }
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
-    // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
-    let mut gave_up: u64 = 0;
+    // 没答好的块：块号、原因、错误类别。
+    let mut misses: Vec<(usize, Fault, &'static str)> = Vec::new();
+    // 模型服务用不了，后面的块不问了。
+    let mut stopped = false;
+    let mut asked = 0;
+    // 更高档的模型用不了，这个任务里不再换过去空等。
+    let mut higher_down = false;
     let mut mentions = Vec::new();
     let mut columns = Vec::new();
     let mut relaxed_decisions = Vec::new();
+    // 放宽候选实际是哪个模型答的：（配置名，模型）。
+    let mut relaxed_by = HashMap::new();
     let mut strict_decisions = Vec::new();
     let hash_template = template::hit_judge(true);
     for (index, work) in works.iter().enumerate() {
+        asked = index + 1;
         let template = if work.hash { &hash_template } else { &template };
         let relaxed = index >= relaxed_start;
         let mut advanced_in_call = false;
@@ -1823,10 +1886,34 @@ fn process(
             columns.extend(mapped);
             advanced_in_call = true;
         } else {
+            // 同一批里别的任务刚发现模型服务用不了：退回排队，不接着碰壁。
+            if models.outage.stopped() {
+                return requeue();
+            }
             let mut attempt = 1;
             let mut invalid_count = 0;
             let mut mode = mode;
-            let mut retries = client::RETRY_DELAYS.into_iter();
+            let mut delays = client::retry_delays(&config.model).into_iter();
+            // 哪一档的模型答的都一样收下。
+            let mut keep = |result: ChunkResult, by: &ConfigRow| {
+                mentions.extend(result.mentions);
+                columns.extend(result.columns);
+                if let Some(verdict) = result.judge_verdict {
+                    let decisions = if relaxed {
+                        relaxed_by.extend(
+                            (work.judged.iter().cloned())
+                                .map(|id| (id, (by.name.clone(), by.model.clone()))),
+                        );
+                        &mut relaxed_decisions
+                    } else {
+                        &mut strict_decisions
+                    };
+                    decisions.extend(work.judged.iter().cloned().map(|id| (id, verdict)));
+                }
+            };
+            // 这一块最后还是没答好的原因与错误类别。
+            let mut miss = None;
+            let mut limited = false;
             loop {
                 let outcome = call_chunk(
                     session,
@@ -1844,21 +1931,17 @@ fn process(
                     &input,
                     rule_task.as_deref(),
                     relaxed,
-                    dispatch_deadline(),
+                    dispatch_deadline(index > 0 || attempt > 1)?,
                 )?;
                 match outcome {
+                    // 刚被限流又等不到许可：算这一块没答好，不然会一直从头重问。
+                    ChunkOutcome::Deferred if limited => {
+                        miss = Some((Fault::Busy, "http_status"));
+                        break;
+                    }
                     ChunkOutcome::Deferred => return requeue(),
                     ChunkOutcome::Done(result) => {
-                        mentions.extend(result.mentions);
-                        columns.extend(result.columns);
-                        if let Some(verdict) = result.judge_verdict {
-                            let decisions = if relaxed {
-                                &mut relaxed_decisions
-                            } else {
-                                &mut strict_decisions
-                            };
-                            decisions.extend(work.judged.iter().cloned().map(|id| (id, verdict)));
-                        }
+                        keep(result, &config);
                         advanced_in_call = true;
                         break;
                     }
@@ -1870,7 +1953,7 @@ fn process(
                         invalid_count += 1;
                         attempt += 1;
                     }
-                    ChunkOutcome::Fatal("transient") => {
+                    ChunkOutcome::Failed(Recovery::Retry(fault, wait), class) => {
                         if index == 0 && attempt == 1 {
                             progress(Progress {
                                 done: 0,
@@ -1879,19 +1962,39 @@ fn process(
                                 warming_up: true,
                             });
                         }
-                        if let Some(delay) = retries.next() {
-                            if client::wait_retry(delay, &|| watch.check()) {
-                                attempt += 1;
-                                continue;
+                        let Some(delay) = delays.next() else {
+                            miss = Some((fault, class));
+                            break;
+                        };
+                        let mut wait = wait.unwrap_or(delay);
+                        if fault == Fault::Busy {
+                            limited = true;
+                            wait = wait.max(backoff()?);
+                        }
+                        let pause = PauseWatch::new(&session.db);
+                        if !client::wait_retry(wait, &|| pause.check() || watch.check()) {
+                            if pause.paused.get() {
+                                return requeue();
                             }
                             end = Some((store::CANCELLED, None));
-                        } else {
-                            end = Some((store::FAILED, Some("transient")));
+                            break;
                         }
+                        attempt += 1;
+                    }
+                    ChunkOutcome::Failed(Recovery::Skip(fault) | Recovery::Stop(fault), class) => {
+                        miss = Some((fault, class));
                         break;
                     }
                     ChunkOutcome::Invalid => {
-                        if let Some(higher) = higher.filter(|_| !relaxed) {
+                        // 放宽候选也交给更高档的，前提是那一档准许判放宽候选。
+                        if higher_down {
+                            miss = Some((Fault::Higher, "invalid_output"));
+                            break;
+                        }
+                        if let Some(higher) = higher.filter(|config| {
+                            !relaxed
+                                || route::relaxation(config.tier, config.resource_level).is_some()
+                        }) {
                             let guard = models
                                 .escalation
                                 .lock()
@@ -1916,10 +2019,11 @@ fn process(
                             } else {
                                 super::template::template(job.task, &route::config_profile(higher))
                             };
-                            let mode = higher
+                            let mut mode = higher
                                 .structured
                                 .unwrap_or_else(|| protocol::preferred_mode(higher.protocol));
-                            let outcome = call_chunk(
+                            attempt += 1;
+                            let mut outcome = call_chunk(
                                 session,
                                 op,
                                 models,
@@ -1929,20 +2033,42 @@ fn process(
                                 &higher_template,
                                 job,
                                 index,
-                                attempt + 1,
+                                attempt,
                                 work,
                                 &watch,
                                 &input,
                                 rule_task.as_deref(),
-                                false,
-                                dispatch_deadline(),
+                                relaxed,
+                                dispatch_deadline(true)?,
                             )?;
+                            // 不支持结构化输出的，和低档一样退回普通解析再问一次。
+                            if matches!(outcome, ChunkOutcome::RejectedMode) {
+                                mode = StructuredMode::StrictParse;
+                                attempt += 1;
+                                outcome = call_chunk(
+                                    session,
+                                    op,
+                                    models,
+                                    higher,
+                                    &target,
+                                    mode,
+                                    &higher_template,
+                                    job,
+                                    index,
+                                    attempt,
+                                    work,
+                                    &watch,
+                                    &input,
+                                    rule_task.as_deref(),
+                                    relaxed,
+                                    dispatch_deadline(true)?,
+                                )?;
+                            }
                             drop(guard);
                             match outcome {
                                 ChunkOutcome::Deferred => return requeue(),
                                 ChunkOutcome::Done(result) => {
-                                    mentions.extend(result.mentions);
-                                    columns.extend(result.columns);
+                                    keep(result, higher);
                                     advanced_in_call = true;
                                     break;
                                 }
@@ -1958,13 +2084,20 @@ fn process(
                                     end = Some((store::FAILED, Some("stale_extract")));
                                     break;
                                 }
+                                // 对方没答上来，不是答得不合规。
+                                ChunkOutcome::Failed(recovery, _) => {
+                                    higher_down =
+                                        matches!(recovery, Recovery::Retry(..) | Recovery::Stop(_));
+                                    miss = Some((Fault::Higher, "invalid_output"));
+                                    break;
+                                }
                                 _ => {}
                             }
                         }
-                        gave_up += 1;
+                        miss = Some((Fault::Invalid, "invalid_output"));
                         break;
                     }
-                    ChunkOutcome::Fatal(class) => {
+                    ChunkOutcome::Failed(Recovery::Fatal, class) | ChunkOutcome::Fatal(class) => {
                         end = Some((
                             if class == "cancelled" {
                                 store::CANCELLED
@@ -1977,8 +2110,15 @@ fn process(
                     }
                 }
             }
+            if end.is_none() {
+                let fault = miss.map(|(fault, class)| {
+                    misses.push((index, fault, class));
+                    fault
+                });
+                stopped = models.outage.note(job.task, &job.document_id, fault);
+            }
         }
-        if end.is_some() {
+        if end.is_some() || stopped {
             break;
         }
         if !advanced_in_call {
@@ -2008,13 +2148,34 @@ fn process(
             warming_up: false,
         });
     }
-    let (state, class) = end.unwrap_or(if total > 0 && gave_up == total {
-        (store::FAILED, Some("invalid_output"))
-    } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
-        (store::FAILED, Some("partial_output"))
-    } else {
-        (store::DONE, None)
+    let evaluation = job.relation_eval || job.compact_eval;
+    let answered = asked - misses.len().min(asked);
+    let same_class = misses
+        .first()
+        .map(|(.., class)| *class)
+        .filter(|class| misses.iter().all(|(.., other)| other == class));
+    let interrupted = end.is_some();
+    let (state, class) = end.unwrap_or(match misses.last() {
+        None => (store::DONE, None),
+        // 判好的几组照样生效，没判成的保持原样。
+        Some(_) if job.task == LlmTask::HitJudge && answered > 0 && !evaluation => {
+            (store::PARTIAL, None)
+        }
+        Some((.., class)) if stopped => (store::FAILED, Some(*class)),
+        Some(_) if answered == 0 => (store::FAILED, Some(same_class.unwrap_or("partial_output"))),
+        // 评测只容忍模型自己答得不合规；服务的问题会让成绩少几块，不能当完成。
+        Some(_) if evaluation && misses.iter().all(|(_, fault, _)| *fault == Fault::Invalid) => {
+            (store::DONE, None)
+        }
+        Some(_) => (store::FAILED, Some("partial_output")),
     });
+    let gaps = if misses.is_empty() || interrupted || evaluation {
+        None
+    } else {
+        Some(job_gaps(session, job, &works, &misses, asked, |work| {
+            if work.hash { &hash_template } else { &template }
+        })?)
+    };
     let partition = match job.task {
         LlmTask::HeaderMap => Some(ModelPartition::Header),
         LlmTask::NoteExtract | LlmTask::BlockExtract if document.is_note => {
@@ -2023,7 +2184,8 @@ fn process(
         LlmTask::BlockExtract => Some(ModelPartition::Text),
         _ => None,
     };
-    let publish = state == store::DONE && gave_up == 0 && !job.relation_eval && !job.compact_eval;
+    let publish =
+        !evaluation && (state == store::DONE && misses.is_empty() || state == store::PARTIAL);
     let mentions = if !publish {
         Vec::new()
     } else {
@@ -2050,12 +2212,13 @@ fn process(
             store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
             return Ok(());
         }
-        if state == store::DONE
+        if (state == store::DONE || state == store::PARTIAL)
             && !store::job(&tx.query_view(), &job.job_id)?
                 .is_some_and(|row| row.state == store::RUNNING)
         {
             return Ok(());
         }
+        let planned_state = state;
         let mut state = state;
         let mut class = class;
         if publish
@@ -2107,7 +2270,7 @@ fn process(
             }
         }
         if publish
-            && state == store::DONE
+            && state != store::FAILED
             && !strict_decisions.is_empty()
             && let Some(task) = &rule_task
             && !extract::apply_strict_judgements(
@@ -2126,7 +2289,7 @@ fn process(
             class = Some("stale_extract");
         }
         if publish
-            && state == store::DONE
+            && state != store::FAILED
             && !relaxed_decisions.is_empty()
             && let Some(snapshot) = relaxed_snapshot.as_ref()
         {
@@ -2152,6 +2315,7 @@ fn process(
                     &words,
                 )?;
                 for (id, verdict) in &relaxed_decisions {
+                    let (config_name, model) = relaxed_by.get(id).cloned().unwrap_or_default();
                     let (label, state) = match verdict {
                         RelaxVerdict::True => ("true", "accepted"),
                         RelaxVerdict::False => ("false", "rejected"),
@@ -2176,8 +2340,8 @@ fn process(
                             to_text: None,
                             state: state.into(),
                             reason: None,
-                            config_name: config.name.clone(),
-                            model: config.model.clone(),
+                            config_name,
+                            model,
                             template: template.version(),
                         },
                     )?;
@@ -2223,6 +2387,10 @@ fn process(
         if class == Some("stale_extract") {
             tx.set_detail(relaxed_judgement_detail(job).label("state", "skipped"));
         }
+        // 写入时才发现资料或抽取变了的，整份作废，不留“判了几处”。
+        if let Some(gaps) = gaps.as_ref().filter(|_| state == planned_state) {
+            gaps::save(tx, &job.job_id, Some((gaps, &models.configs)))?;
+        }
         let ended = store::end_job(
             tx,
             &job.job_id,
@@ -2246,6 +2414,64 @@ fn process(
         op.write(finish)?;
     }
     job_result(session, &job.job_id, models)
+}
+
+/// 没答好的部分。命中判断按处数算，另数出答得不合规的各试过几轮。
+fn job_gaps<'t>(
+    session: &ProjectSession,
+    job: &JobRow,
+    works: &[Work],
+    misses: &[(usize, Fault, &'static str)],
+    asked: usize,
+    template: impl Fn(&Work) -> &'t Template,
+) -> Result<LlmJobGaps, LlmError> {
+    let judging = job.task == LlmTask::HitJudge;
+    let missed: HashSet<_> = misses.iter().map(|(index, ..)| *index).collect();
+    let mut hits = (0, 0);
+    let mut rounds = Vec::new();
+    if judging {
+        for (index, work) in works.iter().enumerate() {
+            if index < asked && !missed.contains(&index) {
+                hits.0 += work.judged.len();
+            } else {
+                hits.1 += work.judged.len();
+            }
+        }
+        for (index, ..) in misses
+            .iter()
+            .filter(|(_, fault, _)| *fault == Fault::Invalid)
+        {
+            let work = &works[*index];
+            let input = input_digest(template(work), &work.user);
+            rounds.push(
+                session
+                    .db
+                    .read(|view| store::invalid_rounds(view, &job.document_id, &input))
+                    .map_err(db_error)?,
+            );
+        }
+    }
+    Ok(gaps::Tally {
+        task: job.task,
+        total: works.len(),
+        answered: asked - misses.len(),
+        faults: &misses
+            .iter()
+            .map(|(_, fault, _)| *fault)
+            .collect::<Vec<_>>(),
+        hits: judging.then_some(hits),
+        rounds: &rounds,
+    }
+    .gaps())
+}
+
+/// 一次调用的输入（系统提示加用户消息）的摘要。
+fn input_digest(template: &Template, user: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(template.system.as_bytes());
+    hasher.update([0]);
+    hasher.update(user.as_bytes());
+    hex(&hasher.finalize())
 }
 
 fn relaxed_judgement_detail(job: &JobRow) -> AuditDetail {
@@ -2613,6 +2839,8 @@ enum ChunkOutcome {
     Done(ChunkResult),
     Invalid,
     RejectedMode,
+    /// 调用失败：怎么办，与错误类别。
+    Failed(Recovery, &'static str),
     Fatal(&'static str),
 }
 
@@ -2682,11 +2910,7 @@ fn call_chunk(
         target.thinking,
         input.generation,
     );
-    let mut hasher = Sha256::new();
-    hasher.update(template.system.as_bytes());
-    hasher.update([0]);
-    hasher.update(work.user.as_bytes());
-    let input_sha256 = hex(&hasher.finalize());
+    let input_sha256 = input_digest(template, &work.user);
     let protocol_text = config::protocol_text(config);
     let kind_text = text(&config.kind);
     let judgement_rules = models.judgement_rules(rule_task.is_some())?;
@@ -2752,7 +2976,7 @@ fn call_chunk(
     if matches!(
         &answer,
         Err(client::CallError::Http {
-            error: super::net::http::HttpError::Status(429),
+            error: super::net::http::HttpError::Busy { status: 429, .. },
             ..
         })
     ) {
@@ -2844,11 +3068,11 @@ fn call_chunk(
             if mode != StructuredMode::StrictParse && exchange::rejected_mode(error) {
                 return Ok(ChunkOutcome::RejectedMode);
             }
-            Ok(ChunkOutcome::Fatal(if error.is_cancelled() {
-                "cancelled"
+            Ok(if error.is_cancelled() {
+                ChunkOutcome::Fatal("cancelled")
             } else {
-                class
-            }))
+                ChunkOutcome::Failed(error.recovery(), class)
+            })
         }
         Ok(Answer {
             called,
@@ -3120,7 +3344,11 @@ pub(crate) fn candidate_view(row: CandidateRow) -> LlmCandidate {
 }
 
 /// 任务的视图（剩余时间按配置测得的速度估）。
-pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
+pub(crate) fn job_view(
+    job: &JobRow,
+    configs: &[ConfigRow],
+    gaps: Option<LlmJobGaps>,
+) -> LlmJobView {
     let config_name = job
         .config_name
         .clone()
@@ -3161,6 +3389,7 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
         chunks_done: u32::try_from(job.chunks_done).unwrap_or(u32::MAX),
         eta_seconds,
         error: job.error_class.clone(),
+        gaps,
         created_at: rfc3339_hlc(job.created_hlc),
     }
 }
@@ -3170,7 +3399,7 @@ fn job_result(
     job_id: &str,
     models: &Models<'_>,
 ) -> Result<LlmJobResult, LlmError> {
-    let (job, rows, (calls, output_tokens), previous) = session
+    let (job, gaps, rows, (calls, output_tokens), previous) = session
         .db
         .read(|view| {
             let job = store::job(view, job_id)?.ok_or(crate::infra::db::SqlError::row_shape(0))?;
@@ -3179,7 +3408,8 @@ fn job_result(
                 Some(input) => lifecycle::readable(view, &job, input)?,
                 None => false,
             };
-            let rows = if readable {
+            // 整份没发布的，答好的几块也没生效：不列、不计数，由 `gaps` 说明。
+            let rows = if readable && job.state != store::FAILED {
                 store::candidates_of_job(view, job_id)?
             } else {
                 Vec::new()
@@ -3188,7 +3418,10 @@ fn job_result(
             let previous = if readable && job.state == store::DONE {
                 let input = current.as_ref().ok_or_else(|| SqlError::row_shape(0))?;
                 match store::latest_job_for(view, &job.document_id, job.task, Some(job_id), true)? {
-                    Some(previous) if lifecycle::readable(view, &previous, input)? => {
+                    Some(previous)
+                        if previous.state == store::DONE
+                            && lifecycle::readable(view, &previous, input)? =>
+                    {
                         let rows = store::candidates_of_job(view, &previous.job_id)?;
                         Some((previous, rows))
                     }
@@ -3197,7 +3430,8 @@ fn job_result(
             } else {
                 None
             };
-            Ok((job, rows, calls, previous))
+            let gaps = gaps::of(view, &job)?;
+            Ok((job, gaps, rows, calls, previous))
         })
         .map_err(db_error)?;
     let comparison = previous.map(|(previous, previous_rows)| {
@@ -3241,7 +3475,7 @@ fn job_result(
         .count();
     Ok(LlmJobResult {
         advice: None,
-        job: job_view(&job, &models.configs),
+        job: job_view(&job, &models.configs, gaps),
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
         rejected: u32::try_from(rejected).unwrap_or(u32::MAX),
         uncertain: u32::try_from(uncertain).unwrap_or(u32::MAX),
@@ -3281,15 +3515,17 @@ pub(crate) fn run(
         budget_exhausted = consumed.budget_exhausted;
     }
     let report = queue_report(session, models, false, 0)?;
+    let remaining = u32::try_from(report.jobs.len()).unwrap_or(u32::MAX);
     Ok(LlmRunReport {
         enqueued: u32::try_from(enqueued.jobs.len()).unwrap_or(u32::MAX),
         skipped: enqueued.skipped,
         results,
         paused: report.paused,
-        remaining: u32::try_from(report.jobs.len()).unwrap_or(u32::MAX),
+        remaining,
         eta_seconds: report.eta_seconds,
         busy,
         budget_exhausted,
+        stopped: models.outage.report(remaining),
     })
 }
 
@@ -3308,12 +3544,17 @@ pub(crate) fn queue_report(
             } else {
                 Vec::new()
             };
+            let recent = recent
+                .into_iter()
+                .filter(|job| job.state != store::QUEUED && job.state != store::RUNNING)
+                .map(|job| Ok((gaps::of(view, &job)?, job)))
+                .collect::<Result<Vec<_>, SqlError>>()?;
             Ok((store::paused(view)?, store::open_jobs(view)?, recent))
         })
         .map_err(db_error)?;
     let mut jobs: Vec<LlmJobView> = open
         .iter()
-        .map(|job| job_view(job, &models.configs))
+        .map(|job| job_view(job, &models.configs, None))
         .collect();
     let eta_seconds = if jobs.is_empty() {
         None
@@ -3322,17 +3563,15 @@ pub(crate) fn queue_report(
             .map(|job| job.eta_seconds)
             .try_fold(0u64, |sum, eta| eta.map(|eta| sum + eta))
     };
-    for job in recent
-        .iter()
-        .filter(|job| job.state != store::QUEUED && job.state != store::RUNNING)
-    {
-        jobs.push(job_view(job, &models.configs));
+    for (gaps, job) in recent {
+        jobs.push(job_view(&job, &models.configs, gaps));
     }
     Ok(LlmQueueReport {
         paused,
         jobs,
         changed,
         eta_seconds,
+        stopped: None,
     })
 }
 
@@ -3417,7 +3656,10 @@ pub(crate) fn resume(
     if !models.configs.is_empty() {
         consume_with_refresh(session, models, None, progress)?;
     }
-    queue_report(session, models, false, u32::from(changed))
+    let mut report = queue_report(session, models, false, u32::from(changed))?;
+    let remaining = u32::try_from(report.jobs.len()).unwrap_or(u32::MAX);
+    report.stopped = models.outage.report(remaining);
+    Ok(report)
 }
 
 /// `llm candidates`：一个文档的候选（窄接口 [`super::candidates_of_document`]）。
@@ -3568,7 +3810,42 @@ pub(crate) fn pipeline_status(
     if !crate::infra::db::has_migration(view, "llm", 1)? {
         return Ok((false, Vec::new()));
     }
-    Ok((store::paused(view)?, store::pipeline_counts(view, model)?))
+    let mut counts = store::pipeline_counts(view, model)?;
+    // 注销了的资料补不了，不算在内。
+    let mut partial = 0;
+    for document in store::partial_documents(view)? {
+        partial += u64::from(ingest::search_document(view, &document)?);
+    }
+    if partial > 0 {
+        if let Some((.., done)) = counts.iter_mut().find(|(state, ..)| state == store::DONE) {
+            *done = done.saturating_sub(partial);
+        }
+        counts.push((store::PARTIAL.into(), None, partial));
+    }
+    Ok((store::paused(view)?, counts))
+}
+
+/// 后台因为模型服务用不了而停着时，为真表示歇够了、可以再推进；没有停着的为空。
+pub(crate) fn pipeline_stopped(view: &Query<'_>) -> Result<Option<bool>, SqlError> {
+    Ok(match gaps::halt(view)? {
+        gaps::Halt::No => None,
+        gaps::Halt::Resting => Some(false),
+        gaps::Halt::Due => Some(true),
+    })
+}
+
+/// 记下后台处理因为服务用不了而停下，或者又能用了。
+fn mark_stopped(session: &ProjectSession, stopped: bool) -> Result<(), LlmError> {
+    Ok(session.db.write(
+        OpSpec::new(AuditAction::LlmQueueChange, session.via)
+            .target(session.id.clone())
+            .detail(
+                AuditDetail::new()
+                    .label("op", "service")
+                    .label("state", if stopped { "stopped" } else { "answering" }),
+            ),
+        |tx| -> Result<(), LlmError> { Ok(gaps::set_stopped(tx, stopped)?) },
+    )?)
 }
 
 pub(crate) fn pipeline_batch(
@@ -3577,12 +3854,34 @@ pub(crate) fn pipeline_batch(
     config: PipelineModel,
     progress: &(dyn Fn(Progress) + Sync),
     on_commit: &ExtractCommit<'_>,
-) -> Result<(u64, u64, bool), LlmError> {
+) -> Result<PipelineBatch, LlmError> {
     let mut models = Models::load(global)?;
+    models.outage = automatic_outage(&config.0.config_id);
+    if session.db.read(gaps::halt).map_err(db_error)? != gaps::Halt::No {
+        // 上次停下了。先用虚构样例测一次，通了才取下一份，服务停一夜也不会一份份记成失败。
+        // 本进程刚停下的先歇着；新起的进程是用户又来跑，马上就测。
+        if models.outage.paused() {
+            return Ok(PipelineBatch::Stopped);
+        }
+        if !super::probe::reachable(global, session.via, &config.0)? {
+            models.outage.pause();
+            mark_stopped(session, true)?;
+            return Ok(PipelineBatch::Stopped);
+        }
+        models.outage.reset();
+        mark_stopped(session, false)?;
+    } else if models.outage.stopped() {
+        // 停过以后用户自己跑通了，或者停的是另一个项目：不拿旧账拦新任务。
+        models.outage.reset();
+    }
     models.configs = vec![config.0];
     models.automatic = true;
     models.on_extract_commit = Some(on_commit);
     let consumed = consume(session, &models, None, progress)?;
+    if models.outage.stopped() {
+        models.outage.pause();
+        mark_stopped(session, true)?;
+    }
     let done = consumed
         .results
         .iter()
@@ -3593,7 +3892,38 @@ pub(crate) fn pipeline_batch(
         .iter()
         .filter(|r| r.job.state == store::FAILED)
         .count() as u64;
-    Ok((done, failed, consumed.busy))
+    Ok(if consumed.busy {
+        PipelineBatch::Busy
+    } else {
+        PipelineBatch::Done(done, failed)
+    })
+}
+
+/// 后台处理一批的结果。
+pub(crate) enum PipelineBatch {
+    /// 处理完的任务数与其中失败的。
+    Done(u64, u64),
+    /// 另一个进程正在处理队列。
+    Busy,
+    /// 模型服务用不了，没有取任务。
+    Stopped,
+}
+
+static AUTOMATIC_OUTAGES: std::sync::Mutex<BTreeMap<String, Arc<Outage>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// 当作换了一个进程：本进程里记的停机情况都没有了。
+#[cfg(test)]
+pub(super) fn forget_automatic_outage(config: &str) {
+    AUTOMATIC_OUTAGES.lock().unwrap().remove(config);
+}
+
+/// 后台每批只做一项，连着失败的次数要跨批累计，按模型配置分开记在本进程里。
+fn automatic_outage(config: &str) -> Arc<Outage> {
+    let mut shared = AUTOMATIC_OUTAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(shared.entry(config.to_owned()).or_default())
 }
 
 pub(crate) fn pipeline_failures(
@@ -3603,6 +3933,11 @@ pub(crate) fn pipeline_failures(
         return Ok(Vec::new());
     }
     store::pipeline_failures(view)
+}
+
+/// 失败的任务里坏了几块、为什么；没有记的为空。
+pub(crate) fn failure_gaps(view: &Query<'_>, job: &str) -> Result<Option<LlmJobGaps>, SqlError> {
+    store::job(view, job)?.map_or(Ok(None), |job| gaps::of(view, &job))
 }
 
 pub(crate) fn retry_pipeline(

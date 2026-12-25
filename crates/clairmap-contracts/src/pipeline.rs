@@ -146,6 +146,8 @@ pub enum WaitCondition {
     UpstreamPublication,
     /// 模型队列已持久暂停。
     LlmPaused,
+    /// 模型服务用不了，这一轮已停下，没做的留在队列里；停在的那一份记失败，原因见失败项。
+    LlmStopped,
     /// 还没补做文字识别：重新解析会让这些资料上人工处理过的实体失效，等用户逐份确认（`doc reparse`）。
     RegisteredEntities,
     /// 同上，但文字识别关着：现在没有要确认的，打开识别以后才需要。
@@ -411,6 +413,12 @@ pub struct SegmentStatus {
     pub total: u64,
     /// 当前代已完成的。
     pub done: u64,
+    /// 模型段：`done` 里最近一次命中判断只判好一部分、还有几处没判成的资料数。没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub partial: u64,
+    /// 模型段：因模型服务用不了停过（`waiting` 里的 `llm_stopped`），歇够了，可以再推进。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumable: bool,
     /// 进行中的。
     pub running: u64,
     /// 待办（不含进行中、失败与等待）。
