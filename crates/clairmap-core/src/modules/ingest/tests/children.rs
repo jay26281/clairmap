@@ -927,3 +927,46 @@ fn ing_009_members_of_a_deleted_container_are_counted_as_registered_again() {
     let (_, batch) = record(session, &parent, &members);
     assert_eq!(counts(&batch), (0, 3, 2));
 }
+
+// REQ: ING-017、ING-009（同一批两个容器里有同一份，另一个很晚才展开：用户中途改的类别不算没改）
+#[test]
+fn ing_017_a_choice_made_between_two_expansions_is_not_reported_as_kept() {
+    use clairmap_contracts::classify::{DocClassifyParams, KeptSource};
+
+    let project = TestProject::new();
+    let session = &project.session;
+    write_tx(session, |tx| {
+        crate::modules::classify::save_batch(tx, BATCH, Some("business_data"), &[])
+    });
+    let early = import_file(session, "先展开.zip", b"first container");
+    let early = claim(session, &early.document_id);
+    let late = import_file(session, "后展开.zip", b"second container");
+    let member = [Member::new("甲.txt", b"shared member")];
+    let (recorded, _) = record(session, &early, &member);
+    let document = &recorded[0].document_id;
+    let current = || {
+        session
+            .db
+            .read(|view| crate::modules::classify::human_category(view, document))
+            .expect("读")
+            .map(|kept| kept.category)
+    };
+    assert_eq!(current().as_deref(), Some("business_data"));
+    write_tx(session, |tx| {
+        let params = DocClassifyParams {
+            category: Some("credentials".into()),
+            ..DocClassifyParams::default()
+        };
+        crate::modules::classify::apply(tx, document, &params, "cli").map(|_| ())
+    });
+    let late = claim(session, &late.document_id);
+    record(session, &late, &member);
+    assert_eq!(current().as_deref(), Some("credentials"), "后展开的不盖掉");
+    for source in [KeptSource::Manual, KeptSource::Import] {
+        let kept = session
+            .db
+            .read(|view| crate::modules::ingest::kept_category::kept(view, BATCH, source))
+            .expect("读");
+        assert!(kept.is_empty(), "{source:?}");
+    }
+}

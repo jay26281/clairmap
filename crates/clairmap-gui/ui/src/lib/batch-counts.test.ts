@@ -22,6 +22,8 @@ describe("一批导入的份数", () => {
     expect(shown).toBe(mixed.files_seen);
     expect(importDoneText(mixed)).toContain("重新登记 2 份，重复 1 个");
     expect(importDoneText(mixed)).toContain("风险处理完后会重新列出");
+    expect(importDoneText(mixed)).not.toContain("类别");
+    expect(importDoneText(mixed, 2)).toContain("2 份已有人工类别，没有改");
   });
 
   it("ing_004 旧版没有记录的照实写", () => {

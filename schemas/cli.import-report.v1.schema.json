@@ -182,6 +182,63 @@
       ],
       "type": "object"
     },
+    "CategoryReceipt": {
+      "additionalProperties": false,
+      "description": "导入指定了类别、而有资料保留了原来的类别时的说明（ING-017）：已有人工类别的，重复导入一律不改。",
+      "properties": {
+        "commands": {
+          "description": "改过去的完整命令，手动归的与导入指定的分开；只改没改的那几份，以执行时为准（之后才展开的子文件也算）。",
+          "items": {
+            "$ref": "#/$defs/KeptCommand"
+          },
+          "type": "array"
+        },
+        "documents": {
+          "description": "是哪几份，至多 [`CategoryReceipt::LISTED`] 份。",
+          "items": {
+            "$ref": "#/$defs/KeptDocument"
+          },
+          "type": "array"
+        },
+        "groups": {
+          "description": "没改的按“从哪来、现在是什么类别”分组。",
+          "items": {
+            "$ref": "#/$defs/KeptGroup"
+          },
+          "type": "array"
+        },
+        "kept": {
+          "description": "没改的资料数（去重），含这一批容器里的子文件。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "members_unclassified": {
+          "description": "容器里没归过类的子文件数：容器重复导入时子文件不重新展开，没有按这次指定的归。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_registered": {
+          "description": "重复策略是只提醒、什么都没登记的资料里，现在不是这个类别的份数：本次指定的类别没有用在它们上面。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requested": {
+          "description": "本次指定的类别 ID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested",
+        "kept",
+        "groups",
+        "documents",
+        "commands"
+      ],
+      "type": "object"
+    },
     "ChangedRuleSource": {
       "additionalProperties": false,
       "description": "变过的一份词典、规则包或一条规则。",
@@ -524,6 +581,17 @@
           ],
           "type": "string"
         },
+        "kept_category": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeptCategory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "本次指定了类别，这份资料已有人工类别，保留原来的没有改。"
+        },
         "path": {
           "description": "路径，展示形式（untrusted：来自资料，显示前须转义控制字符与双向控制字符）。",
           "type": "string",
@@ -731,6 +799,128 @@
         "outcome"
       ],
       "type": "object"
+    },
+    "KeptCategory": {
+      "additionalProperties": false,
+      "description": "保留下来的人工类别。",
+      "properties": {
+        "category": {
+          "description": "现在的类别 ID。",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/KeptSource",
+          "description": "从哪来。"
+        }
+      },
+      "required": [
+        "category",
+        "source"
+      ],
+      "type": "object"
+    },
+    "KeptCommand": {
+      "additionalProperties": false,
+      "description": "改过去的一条命令。",
+      "properties": {
+        "command": {
+          "description": "完整命令。",
+          "type": "string"
+        },
+        "count": {
+          "description": "现在会改几份；以执行时为准。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/KeptSource",
+          "description": "改的是哪种来源的。"
+        }
+      },
+      "required": [
+        "source",
+        "count",
+        "command"
+      ],
+      "type": "object"
+    },
+    "KeptDocument": {
+      "additionalProperties": false,
+      "description": "没改的一份。",
+      "properties": {
+        "category": {
+          "description": "现在的类别 ID。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有或要遮挡时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "member": {
+          "description": "只作为容器里的子文件来的。",
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/KeptSource",
+          "description": "从哪来。"
+        }
+      },
+      "required": [
+        "document_id",
+        "category",
+        "source"
+      ],
+      "type": "object"
+    },
+    "KeptGroup": {
+      "additionalProperties": false,
+      "description": "没改的一组。",
+      "properties": {
+        "category": {
+          "description": "现在的类别 ID。",
+          "type": "string"
+        },
+        "count": {
+          "description": "资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/KeptSource",
+          "description": "从哪来。"
+        }
+      },
+      "required": [
+        "category",
+        "source",
+        "count"
+      ],
+      "type": "object"
+    },
+    "KeptSource": {
+      "description": "保留下来的人工类别从哪来。",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "手动归的：`doc classify`、界面上设的，以及随手记指定的。",
+          "type": "string"
+        },
+        {
+          "const": "import",
+          "description": "以前导入时指定的。",
+          "type": "string"
+        }
+      ]
     },
     "Missing": {
       "description": "缺失项代号（规范第 5.2 节的 `missing`）：必备能力、F 的档位、第 3.7 节的加固项（含只记录的项）。\n\n声明顺序就是 `missing` 列表的排列顺序（必备能力 → F → Windows 加固项 → Linux 只记录的项）。",
@@ -2023,6 +2213,17 @@
     "batch": {
       "$ref": "#/$defs/BatchInfo",
       "description": "批次。"
+    },
+    "category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CategoryReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "指定了类别、而有资料保留了原来的人工类别时的说明（ING-017）；`batch show` 也有，不受筛选与分页影响。"
     },
     "counts": {
       "$ref": "#/$defs/BatchCounts",

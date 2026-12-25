@@ -802,6 +802,9 @@ pub struct ImportItem {
     /// 重复项的首次出现（`duplicate`）：首次导入时间、原文件名、批次与来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<DuplicateInfo>,
+    /// 本次指定了类别，这份资料已有人工类别，保留原来的没有改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_category: Option<crate::classify::KeptCategory>,
     /// 读法回执（D201）：明写了读法时每份资料都有；没有写时只有“内容已在库、读法不同”的有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ItemReadAs>,
@@ -1014,6 +1017,9 @@ pub struct ImportReport {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// 指定了类别、而有资料保留了原来的人工类别时的说明（ING-017）；`batch show` 也有，不受筛选与分页影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<crate::classify::CategoryReceipt>,
     /// 本批的读法汇总（D201）；`batch show` 也有，不受筛选与分页影响。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ReadAsSummary>,
@@ -1337,6 +1343,7 @@ mod tests {
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             duplicate_of: None,
             read_as: None,
+            kept_category: None,
         }
     }
 
@@ -1743,6 +1750,7 @@ mod tests {
             parse: None,
             pipeline: None,
             read_as: None,
+            category: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         let object = value.as_object().expect("对象");
