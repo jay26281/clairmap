@@ -13,6 +13,7 @@
 //! `doc show` 的解析摘要、处理链与内容页，以及 `doc list` 的解析状态列（PRV-001、PRV-002、LOG-005；ADR-0035 D55）在
 //! 子模块 [`doc`]（`render_doc.rs`）里。
 
+use clairmap_contracts::classify::category_name;
 use clairmap_contracts::cli::VersionInfo;
 use clairmap_contracts::config_cmd::{
     ConfigChangeResult, ConfigEntry, ConfigList, ConfigSource, ConfigValueType,
@@ -82,6 +83,8 @@ mod project;
 #[path = "render_qa.rs"]
 pub(super) mod qa;
 
+#[path = "render_registered.rs"]
+mod registered;
 #[path = "render_relation.rs"]
 mod relation;
 
@@ -591,7 +594,29 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
     {
         text.push_str(&pipeline::summary(&summary));
     }
+    if command == "doc.reparse" && registered::nothing_affected(data) {
+        return "重新解析这份资料不影响人工处理过的实体。什么都没有做。\n".to_owned();
+    }
+    if let Some(loss) = registered::of(data) {
+        if registered::only_held(data) {
+            // 什么都没有解析，不写“解析完成”。
+            text.clear();
+        }
+        text.push_str(&registered::text(&loss));
+        if command == "parse.run"
+            && let Some(all) = registered::whole_batch(&loss)
+        {
+            text.push_str(&all);
+        }
+    }
     text
+}
+
+/// `doc reparse` 因人工处理过的实体被留下时的说明与名单代号，供交互终端询问。
+pub(crate) fn registered_question(data: &Value) -> Option<(String, String)> {
+    let loss = registered::of(data)?;
+    let code = loss.held.as_ref()?.confirmation.clone()?;
+    Some((registered::text(&loss), code))
 }
 
 /// 版本：`detailed` 时附各契约的主版本。
@@ -1400,6 +1425,14 @@ fn item_line(item: &ImportItem) -> String {
     } else {
         format!("  {kind}{path}  {detail}\n")
     };
+    let line = match &item.kept_category {
+        Some(kept) => format!(
+            "{line}    类别没有改，现在是“{}”（{}）\n",
+            safe_display(category_name(&kept.category)),
+            kept.source.label()
+        ),
+        None => line,
+    };
     match &item.read_as {
         Some(read_as) => line + &crate::render_read_as::item(read_as),
         None => line,
@@ -1520,6 +1553,9 @@ fn import_report(report: &ImportReport, past: bool) -> String {
     }
     for limit in &report.limits_hit {
         text.push_str(&format!("命中限额：{}\n", limit_label(limit)));
+    }
+    if let Some(category) = &report.category {
+        text.push_str(&doc::category_receipt(category));
     }
     if let Some(read_as) = &report.read_as {
         text.push_str(&crate::render_read_as::summary(
@@ -1654,6 +1690,12 @@ fn doc_list(list: &DocumentList, batch_filter: bool) -> String {
             document.provenance_count,
             doc::parse_status_label(document.parse_status.as_deref())
         ));
+        if let Some(count) = document.reparse_waiting {
+            text.push_str(&format!(
+                "    还没补做文字识别：重新解析会影响 {count} 个人工处理过的实体，要你确认：clairmap doc reparse {}\n",
+                document.document_id
+            ));
+        }
     }
     if last < list.page.total {
         text.push_str(&format!(
@@ -2026,6 +2068,19 @@ fn note_add(result: &NoteAddResult) -> String {
     }
     if let Some(info) = &result.duplicate {
         text.push_str(&format!("提醒：{}\n", duplicate_text(info)));
+    }
+    if result.category_not_used {
+        text.push_str("只提醒，没有登记：这次指定的类别没有用上\n");
+    }
+    if let Some(kept) = &result.kept_category {
+        text.push_str(&format!(
+            "类别没有改：这份资料现在是“{}”（{}）\n",
+            safe_display(category_name(&kept.category)),
+            kept.source.label()
+        ));
+        if let Some(command) = &result.classify_command {
+            text.push_str(&format!("  要改过去：{}\n", safe_display(command)));
+        }
     }
     // 接着解析的结果（ADR-0035 D55 第 1 点）：`--no-parse` 或没有东西可消费时没有。
     if let Some(parse) = &result.parse {

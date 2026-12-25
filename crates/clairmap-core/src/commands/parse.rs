@@ -50,6 +50,7 @@ use clairmap_contracts::parse_cmd::{
     ParseStatus, ParseStatusParams, ParseSummary,
 };
 use clairmap_contracts::read_as::ParseRunReadAs;
+use clairmap_contracts::registered::RegisteredHold;
 use clairmap_contracts::system::{MinLevelSource, ProductLocation};
 use clairmap_contracts::worker::{Missing, Reason};
 use serde_json::{Value, json};
@@ -57,6 +58,7 @@ use serde_json::{Value, json};
 use super::ingest::{ingest_error, read_session, write_session};
 use super::password::add_to_book;
 use super::project::command_error as project_command_error;
+use super::registered::{self, Batch, Consent, Gate, OcrReady};
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
     is_plain_id,
@@ -108,9 +110,25 @@ const RUN_ARGS: &[ArgSpec] = &[
     ),
     ArgSpec::flag(
         "ocr_pending",
-        "先把跳过了文字识别的图片（OCR 关闭或模型不可用时解析的）重新入队，再消费",
+        "先把跳过了文字识别的图片（OCR 关闭或模型不可用时解析的）重新入队，再消费；上面有人工处理过的实体的资料先留着并列出来",
     ),
+    ArgSpec::flag(
+        "invalidate_registered",
+        "与 --ocr-pending 同用：上面有人工处理过的实体的那几份也做；要先看过名单，再带上名单给出的 --registered-confirmation",
+    ),
+    REGISTERED_CONFIRMATION,
 ];
+
+const REGISTERED_CONFIRMATION: ArgSpec = ArgSpec::option(
+    "registered_confirmation",
+    "代号",
+    "确认时看到的名单代号；名单变过就不做，重新列出来",
+);
+
+const LIST_REGISTERED: ArgSpec = ArgSpec::flag(
+    "list_registered",
+    "只列出重新解析会影响哪些人工处理过的实体，什么都不做",
+);
 
 const STATUS_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -124,6 +142,12 @@ const CLEAR_CACHE_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const REPARSE_ARGS: &[ArgSpec] = &[
     super::pipeline::UNTIL_ARG,
     ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
+    ArgSpec::flag(
+        "invalidate_registered",
+        "这份资料上有人工处理过的实体时也照做：重新解析后可能要重新登记，做完会写明谁没了、怎么找回",
+    ),
+    REGISTERED_CONFIRMATION,
+    LIST_REGISTERED,
     PROJECT_ARG,
     super::ingest::READ_AS_ARG,
 ];
@@ -338,6 +362,57 @@ pub(super) fn ocr_config(engine: &Engine, runtime: &Runtime) -> OcrConfig {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_OCR: std::cell::Cell<Option<OcrReady>> = const { std::cell::Cell::new(None) };
+}
+
+/// 测试：本线程里当作识别能用（`true`）或没有模型（`false`）；测试环境里没有真的模型。
+#[cfg(test)]
+pub(crate) fn set_test_ocr(ready: bool) {
+    TEST_OCR.set(Some(if ready {
+        OcrReady::Ready
+    } else {
+        OcrReady::NoModel
+    }));
+}
+
+/// 文字识别现在能不能做。`verify` 时逐份核对模型的哈希，与 worker 预加载时同一张表；否则只看文件在不在（状态每隔几秒查一次）。
+pub(super) fn ocr_ready(
+    enabled: bool,
+    locations: &crate::paths::Locations,
+    verify: bool,
+) -> OcrReady {
+    use crate::doctor::ocr::model_state;
+    use clairmap_contracts::ocr::{MODEL_DIR, MODELS};
+    use clairmap_contracts::system::OcrModelState;
+    #[cfg(test)]
+    if let Some(ready) = TEST_OCR.get() {
+        return ready;
+    }
+    if !enabled {
+        return OcrReady::Disabled;
+    }
+    let ready = install_dirs().is_ok_and(|dirs| {
+        let dir = dirs
+            .paths(&locations.data_dir.path, &locations.key_dir.path)
+            .runtime_dir
+            .join(MODEL_DIR);
+        MODELS.iter().all(|model| {
+            if verify {
+                model_state(&dir, model) == OcrModelState::Ok
+            } else {
+                dir.join(model.file).is_file()
+            }
+        })
+    });
+    if ready {
+        OcrReady::Ready
+    } else {
+        OcrReady::NoModel
+    }
+}
+
 /// 消费运行的上下文：产品位置（程序目录、运行时目录、数据目录、密钥目录）、项目目录、沙箱配置。取不到当前可执行文件的
 /// 位置时 `INTERNAL`（提示运行 doctor）。
 pub(super) fn run_context<'a>(
@@ -548,6 +623,7 @@ pub(super) fn summary_of(trigger: Trigger, outcome: &ParseOutcome) -> ParseSumma
         // 抽取阶段的结果由命令层在自动接续之后填（ADR-0039 D93 第 4 点；s8-a4）。
         extract: None,
         pipeline: None,
+        registered_loss: None,
         read_as: None,
     }
 }
@@ -1037,6 +1113,11 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             }
         )));
     }
+    if params.invalidate_registered && !params.ocr_pending {
+        return Err(CommandError::usage(
+            "--invalidate-registered 要与 --ocr-pending 同用；重新解析一份资料用 doc reparse",
+        ));
+    }
     if params.ocr_pending && params.no_ocr {
         return Err(CommandError::usage(
             "--ocr-pending 是补做文字识别，不能与 --no-ocr 同用",
@@ -1063,14 +1144,31 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
     };
     // `--retry-failed`、`--resume-held` 与 unsupported 的自动重排：消费运行之前的一个写事务（规范第 12.3、12.8 节；D51 第 6 点）。
     // 本切片没有任何族登记种类，不带 `--retry-failed` 时重排不可能做事，不开这个事务。
+    let ocr = ocr_ready(
+        ocr_config(engine, &runtime).enabled && !params.no_ocr,
+        &runtime.locations,
+        true,
+    );
+    let mut held = None;
     if params.retry_failed
         || params.resume_held
         || params.ocr_pending
         || parse::unsupported_requeue_possible()
     {
         let _requeued = requeue_write(&session, |tx| -> Result<u64, SqlError> {
+            // 重试、补做与自动重排都会换掉还在用的旧一代：先过关口，和入队在同一个事务里。
+            // 暂缓的（`--resume-held`）排上的时候已经过了关口，暂缓期间也算等着换掉，不再问一遍。
+            let mut candidates: std::collections::BTreeSet<String> =
+                jobs::unsuccessful_parses(&tx.query_view())?
+                    .into_iter()
+                    .collect();
+            if params.ocr_pending {
+                let pending = parse::ocr_pending(&tx.query_view())?;
+                candidates.extend(pending.into_iter().map(|(document, _)| document));
+            }
+            let mut gate = Gate::new(&tx.query_view(), &candidates, None, ocr)?;
             let retried = if params.retry_failed {
-                parse::retry_failed(tx)?
+                parse::retry_failed(tx, |doc| gate.admit(doc))?
             } else {
                 0
             };
@@ -1080,13 +1178,29 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
                 0
             };
             // `--ocr-pending`（ADR-0037 D77 第 2 点）：OCR 被跳过的文档以新代次重新入队。
-            let ocr = if params.ocr_pending {
-                parse::requeue_ocr_pending(tx, u64::MAX)?
+            let mut documents = Vec::new();
+            let caught_up = if params.ocr_pending {
+                let rows = parse::ocr_pending(&tx.query_view())?;
+                documents.extend(rows.iter().map(|(doc, _)| doc.clone()));
+                gate.consent(
+                    &tx.query_view(),
+                    &documents,
+                    &Consent {
+                        named: false,
+                        // 没有模型时做了也认不出字，确认过也不做。
+                        listed: params
+                            .registered_confirmation
+                            .as_deref()
+                            .filter(|_| params.invalidate_registered && ocr == OcrReady::Ready),
+                    },
+                )?;
+                parse::requeue_ocr_pending(tx, rows, |doc| gate.admit(doc))?
             } else {
                 0
             };
-            let unsupported = parse::requeue_all_unsupported(tx, u64::MAX)?;
-            Ok(retried + resumed + ocr + unsupported)
+            let unsupported = parse::requeue_all_unsupported(tx, u64::MAX, |doc| gate.admit(doc))?;
+            held = gate.hold(&tx.query_view(), Batch::OcrPending(&documents))?;
+            Ok(retried + resumed + caught_up + unsupported)
         })
         .map_err(|error| parse_failure(ParseError::Db(error.into())))?;
     }
@@ -1105,6 +1219,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             no_ocr: params.no_ocr,
             parse_limit: params.limit.map(u64::from),
         },
+        held,
     )
 }
 
@@ -1131,6 +1246,8 @@ enum RequeueError {
     Running,
     /// 指定了读法，而资料没有适用的出处。
     NotEligible,
+    /// 资料上有人工处理过的实体，还没有得到确认。
+    Registered(Box<RegisteredHold>),
     /// SQL 失败。
     Sql(SqlError),
 }
@@ -1146,6 +1263,7 @@ impl fmt::Display for RequeueError {
         match self {
             Self::Running => f.write_str("文档的解析任务仍在进行中"),
             Self::NotEligible => f.write_str("资料不能指定读法"),
+            Self::Registered(_) => f.write_str("资料上有人工处理过的实体，还没有得到确认"),
             Self::Sql(error) => write!(f, "重新入队失败：{error}"),
         }
     }
@@ -1156,26 +1274,47 @@ impl OpError for RequeueError {
         match self {
             Self::Running => "op_conflict",
             Self::NotEligible => "usage",
+            Self::Registered(_) => "registered_entities",
             Self::Sql(error) => error.error_class(),
         }
     }
 }
 
-/// `doc reparse` 的登记：选择与任务在同一个写事务里（D201）。返回目标代次与是否沿用原任务；任务已在运行时为空
-/// （写入口已记一条 `op_conflict` 的 failure）。审计里的 `requeued` 是目标代次，沿用原任务时另记 `reused`。
+/// `doc reparse` 的登记结果。没做成的写入口已记一条 failure。
+enum Requeued {
+    /// 有任务可以消费：目标代次，与是否沿用还没认领的原任务。
+    Queued(u32, bool),
+    /// 任务已在运行。
+    Running,
+    /// 上面有人工处理过的实体，没有得到确认：什么都没改，选择也没有记下。
+    Registered(Box<RegisteredHold>),
+}
+
+/// `doc reparse` 的登记：名单的判断、读法的选择与任务在同一个写事务里（D201），确认之后才登记的人不会漏过去。
+/// 审计里的 `requeued` 是目标代次，沿用原任务时另记 `reused`。
 fn reparse_requeue(
     session: &ProjectSession,
     document: &str,
     read_as: Option<ReadAs>,
-) -> Result<Option<(u32, bool)>, CommandError> {
+    consent: &Consent<'_>,
+    ocr: OcrReady,
+) -> Result<Requeued, CommandError> {
     let queued = session.db.write(
         OpSpec::new(AuditAction::Parse, session.via).target(session.id.clone()),
         |tx| -> Result<(u32, bool), RequeueError> {
+            let named = [document.to_owned()].into();
+            let mut gate = Gate::new(&tx.query_view(), &named, read_as, ocr)?;
+            gate.consent(&tx.query_view(), &[document.to_owned()], consent)?;
+            gate.admit(document);
+            let held = gate.hold(&tx.query_view(), Batch::None)?;
             let (generation, reused) = match ingest::reparse(tx, document, read_as)? {
                 Reparse::Queued { generation, reused } => (generation, reused),
                 Reparse::Running => return Err(RequeueError::Running),
                 Reparse::NotEligible => return Err(RequeueError::NotEligible),
             };
+            if let Some(held) = held {
+                return Err(RequeueError::Registered(Box::new(held)));
+            }
             let mut detail = AuditDetail::new().count("requeued", u64::from(generation));
             if reused {
                 detail = detail.flag("reused", true);
@@ -1188,12 +1327,10 @@ fn reparse_requeue(
         },
     );
     match queued {
-        Ok(target) => Ok(Some(target)),
-        Err(WriteError::Op(RequeueError::Running)) => Ok(None),
-        Err(WriteError::Op(RequeueError::NotEligible)) => Err(CommandError::usage(
-            "这份资料不能指定读法：只支持有 .txt 或无扩展名出处的文件",
-        )
-        .with_hint("随手记与备用数据流不支持；其他文件按扩展名读，可用 clairmap doc show 查看")),
+        Ok((generation, reused)) => Ok(Requeued::Queued(generation, reused)),
+        Err(WriteError::Op(RequeueError::Running)) => Ok(Requeued::Running),
+        Err(WriteError::Op(RequeueError::Registered(held))) => Ok(Requeued::Registered(held)),
+        Err(WriteError::Op(RequeueError::NotEligible)) => Err(reading_not_eligible()),
         Err(WriteError::Op(RequeueError::Sql(error))) => {
             Err(parse_failure(ParseError::Db(error.into())))
         }
@@ -1204,6 +1341,24 @@ fn reparse_requeue(
     }
 }
 
+fn reading_not_eligible() -> CommandError {
+    CommandError::usage("这份资料不能指定读法：只支持有 .txt 或无扩展名出处的文件")
+        .with_hint("随手记与备用数据流不支持；其他文件按扩展名读，可用 clairmap doc show 查看")
+}
+
+/// 什么都没有解析的结果数据：不是冲突，也不是沙箱不可用。
+fn idle_summary(trigger: Trigger) -> ParseSummary {
+    let mut summary = not_started_summary(
+        trigger,
+        &ParseNotStarted {
+            reason: NotStarted::Conflict,
+            unprotected: Vec::new(),
+        },
+    );
+    summary.conflict = false;
+    summary
+}
+
 /// 消费运行的收尾（`parse run` / `doc reparse` 共用）：归档（登记之后复核发现）在全局链记 `denied`；成功的运行经结束前的口令提示
 /// （`resume` 再跑一次消费运行）；失败的按 [`failure_reply`]。
 fn finish_followup(
@@ -1211,6 +1366,7 @@ fn finish_followup(
     runtime: &Runtime,
     session: &ProjectSession,
     params: super::pipeline::Followup,
+    held: Option<RegisteredHold>,
 ) -> Result<Reply<ParseSummary>, CommandError> {
     use clairmap_contracts::pipeline::{PipelineSegment, SegmentState};
     let result = super::pipeline::follow(engine, runtime, session, &params)?;
@@ -1228,19 +1384,19 @@ fn finish_followup(
     {
         return Ok(not_started_reply(params.trigger, ParseError::Conflict));
     }
-    let mut summary = result.parse.unwrap_or_else(|| {
-        let mut summary = not_started_summary(
-            params.trigger,
-            &ParseNotStarted {
-                reason: NotStarted::Conflict,
-                unprotected: Vec::new(),
-            },
-        );
-        summary.conflict = false;
-        summary
-    });
-    summary.pipeline = Some(result.run);
-    Ok(Reply::ok(summary))
+    let mut summary = result.parse.unwrap_or_else(|| idle_summary(params.trigger));
+    let mut run = result.run;
+    let loss = run.registered_loss.take();
+    summary.pipeline = Some(run);
+    let error = held.as_ref().map(registered::partial);
+    summary.registered_loss = registered::with_hold(loss, held, &session.id);
+    if let Some(loss) = &mut summary.registered_loss {
+        registered::redact(engine, loss);
+    }
+    Ok(match error {
+        Some(error) => Reply::failed(summary, error),
+        None => Reply::ok(summary),
+    })
 }
 
 fn parse_status(engine: &Engine, params: ParseStatusParams) -> Result<ParseStatus, CommandError> {
@@ -1292,6 +1448,66 @@ fn parse_clear_cache(
     Ok(Reply::ok(ParseCacheCleared { removed }))
 }
 
+/// 资料正在解析：什么都没改，写明等它结束后照抄哪条命令。
+fn reparse_running(
+    session: &ProjectSession,
+    document: String,
+    params: &DocReparseParams,
+) -> Reply<ParseSummary> {
+    // 带结果数据的失败（`conflict` 为真）；被拒的尝试已在项目链记一条 `op_conflict` 的 failure。
+    let mut reply = not_started_reply(Trigger::Reparse, ParseError::Conflict);
+    if let Some(error) = reply.error.as_mut() {
+        error.message = if params.read_as.is_some() {
+            "这份资料正在解析，读法的选择没有记下，也没有新建一代"
+        } else {
+            "这份资料正在解析，没有新建一代"
+        }
+        .to_string();
+        let read_as = params
+            .read_as
+            .map(|value| format!(" --read-as {}", value.as_str()))
+            .unwrap_or_default();
+        let until = params.until.map(until_option).unwrap_or_default();
+        error.hint = Some(format!(
+            "等当前解析结束后再执行：clairmap doc reparse {document}{read_as} --project {}{until}",
+            session.id
+        ));
+    }
+    if let Some(summary) = reply.data.as_mut() {
+        summary.read_as = Some(not_registered(
+            session,
+            document,
+            params.read_as,
+            Some(jobs::TaskState::Running),
+        ));
+    }
+    reply
+}
+
+/// 没有登记成的读法回执；`state` 是挡住它的那个任务的状态。
+fn not_registered(
+    session: &ProjectSession,
+    document_id: String,
+    requested: Option<ReadAs>,
+    state: Option<jobs::TaskState>,
+) -> ParseRunReadAs {
+    ParseRunReadAs {
+        project: session.id.clone(),
+        document_id,
+        requested,
+        registered: false,
+        generation: None,
+        reused: false,
+        state: state.map(|state| state.as_str().to_string()),
+        applied: false,
+        reason: None,
+        detected: None,
+        table_content: None,
+        partial: false,
+        over_limit: None,
+    }
+}
+
 fn doc_reparse(
     engine: &Engine,
     params: DocReparseParams,
@@ -1299,44 +1515,61 @@ fn doc_reparse(
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Parse)?;
     // 还没认领的任务沿用原代次，其余代次加一入队；已在运行的报冲突（规范第 12.8 节、D201）。
     let document = resolve_document(&session, &params.document)?;
-    let Some((generation, reused)) = reparse_requeue(&session, &document, params.read_as)? else {
-        // 带结果数据的失败（`conflict` 为真）；被拒的尝试已在项目链记一条 `op_conflict` 的 failure。
-        let mut reply = not_started_reply(Trigger::Reparse, ParseError::Conflict);
-        if let Some(error) = reply.error.as_mut() {
-            error.message = if params.read_as.is_some() {
-                "这份资料正在解析，读法的选择没有记下，也没有新建一代"
-            } else {
-                "这份资料正在解析，没有新建一代"
-            }
-            .to_string();
-            let read_as = params
-                .read_as
-                .map(|value| format!(" --read-as {}", value.as_str()))
-                .unwrap_or_default();
-            let until = params.until.map(until_option).unwrap_or_default();
-            error.hint = Some(format!(
-                "等当前解析结束后再执行：clairmap doc reparse {document}{read_as} --project {}{until}",
-                session.id
+    let consent = Consent {
+        named: params.invalidate_registered,
+        listed: params.registered_confirmation.as_deref(),
+    };
+    let ocr = ocr_ready(
+        ocr_config(engine, &runtime).enabled,
+        &runtime.locations,
+        true,
+    );
+    if params.list_registered {
+        if params.invalidate_registered || params.registered_confirmation.is_some() {
+            return Err(CommandError::usage(
+                "--list-registered 只列名单，不能与确认参数同用",
             ));
         }
-        if let Some(summary) = reply.data.as_mut() {
-            summary.read_as = Some(ParseRunReadAs {
-                project: session.id.clone(),
-                document_id: document,
-                requested: params.read_as,
-                registered: false,
-                generation: None,
-                reused: false,
-                state: Some(jobs::TaskState::Running.as_str().to_string()),
-                applied: false,
-                reason: None,
-                detected: None,
-                table_content: None,
-                partial: false,
-                over_limit: None,
-            });
+        // 真做会被拒的，只列也照样拒，不给用不上的名单与代号。
+        let (refused, held) = session
+            .db
+            .read(|view| {
+                let refused = ingest::reparse_refused(view, &document, params.read_as)?;
+                let held = if refused.is_none() {
+                    registered::preview(view, std::slice::from_ref(&document), params.read_as, ocr)?
+                } else {
+                    None
+                };
+                Ok((refused, held))
+            })
+            .map_err(|error| parse_failure(ParseError::Db(error)))?;
+        match refused {
+            Some(Reparse::NotEligible) => return Err(reading_not_eligible()),
+            Some(_) => return Ok(reparse_running(&session, document, &params)),
+            None => {}
         }
-        return Ok(reply);
+        let mut summary = idle_summary(Trigger::Reparse);
+        summary.registered_loss = registered::with_hold(None, held, &session.id);
+        if let Some(loss) = &mut summary.registered_loss {
+            registered::redact(engine, loss);
+        }
+        summary.read_as = Some(not_registered(&session, document, params.read_as, None));
+        return Ok(Reply::ok(summary));
+    }
+    let queued = reparse_requeue(&session, &document, params.read_as, &consent, ocr)?;
+    let (generation, reused) = match queued {
+        Requeued::Queued(generation, reused) => (generation, reused),
+        Requeued::Running => return Ok(reparse_running(&session, document, &params)),
+        Requeued::Registered(held) => {
+            let error = registered::refused(&held);
+            let mut summary = idle_summary(Trigger::Reparse);
+            summary.registered_loss = registered::with_hold(None, Some(*held), &session.id);
+            if let Some(loss) = &mut summary.registered_loss {
+                registered::redact(engine, loss);
+            }
+            summary.read_as = Some(not_registered(&session, document, params.read_as, None));
+            return Ok(Reply::failed(summary, error));
+        }
     };
     let mut reply = finish_followup(
         engine,
@@ -1348,6 +1581,7 @@ fn doc_reparse(
             no_ocr: false,
             parse_limit: None,
         },
+        None,
     )?;
     if let Some(summary) = reply.data.as_mut() {
         let receipt = session
@@ -2271,10 +2505,9 @@ mod doc_tests {
         assert_eq!(status.failed.unwrap().page.total, 0);
         let requeued = session
             .db
-            .write(
-                OpSpec::new(AuditAction::Parse, session.via),
-                parse::retry_failed,
-            )
+            .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+                parse::retry_failed(tx, |_| true)
+            })
             .unwrap();
         assert_eq!(requeued, 0);
         assert!(

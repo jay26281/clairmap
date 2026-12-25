@@ -11,6 +11,8 @@ use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::IndexState;
 
+use crate::commands::registered::OcrReady;
+
 use super::{
     CommandError, Engine, IMPLEMENTED_SEGMENTS, ProjectState, Query, SqlError, db_error, enabled,
     ext, graph, jobs, kinds, rsk, sch, search, table,
@@ -48,6 +50,7 @@ pub(super) fn describe(
     archived: bool,
     worker: bool,
     model: Result<&str, WaitCondition>,
+    ocr: OcrReady,
 ) -> Result<Snapshot, SqlError> {
     // 份数只数一次，抽取段与重抽提示共用。
     let completed = if !archived && table(view, "ext_doc_state")? {
@@ -132,6 +135,23 @@ pub(super) fn describe(
                     if need_worker != 0 {
                         row.pending -= need_worker;
                         wait(&mut row, WaitCondition::SandboxUnavailable, need_worker);
+                    }
+                }
+                if segment == PipelineSegment::Parse {
+                    // 解析做过一遍，但文字识别还没补：不能算在已完成里。
+                    let held = crate::commands::registered::reparse_waiting(view)?.len() as u64;
+                    if held != 0 {
+                        row.done = row
+                            .done
+                            .checked_sub(held)
+                            .ok_or_else(|| SqlError::row_shape(0))?;
+                        // 识别做不了的时候没有要确认的，不催用户去点一个做不了的事。
+                        let condition = match ocr {
+                            OcrReady::Ready => WaitCondition::RegisteredEntities,
+                            OcrReady::Disabled => WaitCondition::RegisteredOcrDisabled,
+                            OcrReady::NoModel => WaitCondition::RegisteredOcrUnavailable,
+                        };
+                        wait(&mut row, condition, held);
                     }
                 }
                 if segment == PipelineSegment::Extract {
@@ -339,6 +359,7 @@ pub(super) fn snapshot(
         Some(&target.config),
     )
     .map_err(|_| CommandError::usage("无法读取流水线配置"))?;
+    let ocr = crate::commands::parse::ocr_ready(local.config.ocr.enabled, &target.locations, false);
     let mut result = target
         .registry
         .read(|global| {
@@ -351,6 +372,7 @@ pub(super) fn snapshot(
                     archived,
                     worker_available(),
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                    ocr,
                 )
             }))
         })

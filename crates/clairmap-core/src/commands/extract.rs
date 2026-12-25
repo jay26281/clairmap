@@ -180,6 +180,7 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         ExtractScope::Queued
     };
     let sandbox = super::parse::sandbox_env(engine, &runtime);
+    let people = super::registered::Before::read(&session).map_err(store_failure)?;
     let options = ruleset_options(&runtime)?;
     // 重抽会改写各份资料的指纹，原因要按开始之前的算。
     let before = if params.stale {
@@ -200,6 +201,10 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         options,
     ) {
         Ok(mut summary) => {
+            summary.registered_loss = people.loss(&runtime, &session).map_err(store_failure)?;
+            if let Some(loss) = &mut summary.registered_loss {
+                super::registered::redact(engine, loss);
+            }
             // 抽取已经提交，原因读不出来只是少一句说明。
             summary.stale_reasons = session
                 .db
@@ -464,6 +469,7 @@ pub(super) fn unavailable_summary(
         remaining: 0,
         stale_reasons: None,
         unavailable: Some(reason),
+        registered_loss: None,
     }
 }
 

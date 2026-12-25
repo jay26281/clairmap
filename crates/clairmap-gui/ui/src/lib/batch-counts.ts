@@ -18,8 +18,11 @@ export function batchCountsText(counts: ImportCounts): string {
   return t("overview.batch.counts", parts(counts));
 }
 
-/** 导入结束的提示与回执；有重新登记的，另说一句风险会回来。 */
-export function importDoneText(counts: ImportCounts): string {
-  const text = t("activity.import.done", parts(counts));
-  return (counts.restored ?? 0) > 0 ? `${text}${t("activity.import.restored")}` : text;
+/** 导入结束的提示与回执；有重新登记的，另说一句风险会回来；有保留了原来类别的，说有几份。 */
+export function importDoneText(counts: ImportCounts, kept = 0): string {
+  let text = t("activity.import.done", parts(counts));
+  if ((counts.restored ?? 0) > 0) {
+    text += t("activity.import.restored");
+  }
+  return kept > 0 ? text + t("activity.import.kept", { count: kept }) : text;
 }

@@ -367,6 +367,57 @@ pub(crate) fn graph_mentions(
         .collect())
 }
 
+/// 同一份资料里与 `fact` 同类型、同样文字的提及。
+pub(crate) struct SameText {
+    /// 现在有效的，按编号升序。
+    pub(crate) current: Vec<GraphMention>,
+    /// 已经退役的共有几处。
+    pub(crate) former: usize,
+}
+
+pub(crate) fn same_text_mentions(
+    view: &Query<'_>,
+    fact: &GraphMention,
+) -> Result<SameText, SqlError> {
+    let doc = fact.document_id.as_str();
+    let mut out = SameText {
+        current: Vec::new(),
+        former: 0,
+    };
+    let Some(head) = crate::modules::parse::current_ir(view, doc)? else {
+        return Ok(out);
+    };
+    let revisions = super::commit::revisions(view, doc)?;
+    let kind =
+        crate::infra::db::enum_text(&fact.entity_type).ok_or_else(|| SqlError::row_shape(6))?;
+    let rows = view.query_all(
+        &format!("SELECT {MENTION} FROM ext_mention WHERE document_id=?1 AND entity_type=?2 AND raw=?3 ORDER BY mention_id"),
+        &[doc.into(), kind.as_str().into(), fact.raw.as_str().into()],
+        |row| Ok((graph_mention_row(row)?, row.get_text(13)?)),
+    )?;
+    let mut former = std::collections::BTreeSet::new();
+    for (row, extractor) in rows {
+        if !row.retired
+            && super::commit::mention_current(
+                &extractor,
+                &row.attributes,
+                &revisions,
+                head.generation,
+            )
+        {
+            out.current.push(row);
+        } else {
+            former.insert((row.block_id, row.span.start, row.span.end));
+        }
+    }
+    // 同一处有几个来源时，有的还在、有的退役，不另算一处旧的。
+    for row in &out.current {
+        former.remove(&(row.block_id.clone(), row.span.start, row.span.end));
+    }
+    out.former = former.len();
+    Ok(out)
+}
+
 pub(crate) fn graph_mention(view: &Query<'_>, id: &str) -> Result<Option<GraphMention>, SqlError> {
     view.query_opt(
         &format!("SELECT {MENTION} FROM ext_mention WHERE mention_id=?1"),

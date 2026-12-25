@@ -130,7 +130,11 @@ fn maintain_with_mode(
                 | EntityDecisionError::AmbiguousSelection
                 | EntityDecisionError::UnregisteredEvidence
                 | EntityDecisionError::FollowedEvidence
-                | EntityDecisionError::SplitId(_),
+                | EntityDecisionError::SplitId(_)
+                | EntityDecisionError::AlreadyRegistered(_)
+                | EntityDecisionError::Retired(_)
+                | EntityDecisionError::MentionGone { .. }
+                | EntityDecisionError::Unsettled { .. },
             ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;
@@ -324,13 +328,51 @@ fn operation(intent: &EntityIntent) -> EntityDecisionOperation {
     }
 }
 
+/// 决定做成之后要告诉用户的事。
+#[derive(Default)]
+pub(crate) struct DecisionNotices {
+    pub(crate) splits: Vec<resolve::SplitId>,
+    /// 新登记占了一处本来还能找回的旧登记。
+    pub(crate) superseded: Option<String>,
+}
+
+/// 图谱还没跟上这份资料：写明等的是哪一步，不一律叫人推进流水线。
+fn unsettled(
+    view: &Query<'_>,
+    document: &str,
+    rules: &super::rule_version::ValidRules,
+) -> EntityDecisionError {
+    match maintenance::unsettled_need(view, document, rules) {
+        Ok(needs) => EntityDecisionError::Unsettled {
+            document: document.to_owned(),
+            needs,
+        },
+        Err(error) => error.into(),
+    }
+}
+
+/// 只知道资料没跟上的，补上等的是哪一步。
+fn named(
+    view: &Query<'_>,
+    error: EntityDecisionError,
+    rules: &super::rule_version::ValidRules,
+) -> EntityDecisionError {
+    match error {
+        EntityDecisionError::Unsettled {
+            document,
+            needs: None,
+        } => unsettled(view, &document, rules),
+        error => error,
+    }
+}
+
 /// 调用方在项目生命周期锁内打开写会话；决定、派生与审计在一笔事务提交。
 pub(crate) fn apply_entity_decision(
     session: &ProjectSession,
     runtime: &Runtime,
     intent: EntityIntent,
     current: bool,
-) -> Result<(EntityDecisionResult, Vec<resolve::SplitId>), EntityDecisionError> {
+) -> Result<(EntityDecisionResult, DecisionNotices), EntityDecisionError> {
     let ids = HmacIds::new(session.keys.id_key());
     let key = &runtime.client;
     let op = operation(&intent);
@@ -345,9 +387,11 @@ pub(crate) fn apply_entity_decision(
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
                 let rules = super::rule_version::valid(global, &view)?;
                 let mut identities = Vec::new();
-                for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)? {
+                for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)
+                    .map_err(|error| named(&view, error, &rules))?
+                {
                     let generation = maintenance::document_current(&view, &doc, &rules)?
-                        .ok_or(EntityDecisionError::Conflict)?;
+                        .map_or_else(|| Err(unsettled(&view, &doc, &rules)), Ok)?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
                 }
                 let before = if identities.is_empty() {
@@ -356,7 +400,8 @@ pub(crate) fn apply_entity_decision(
                     resolve::load_replay(&view, &session.id, key, &identities)?
                 };
                 let prepared =
-                    resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)?;
+                    resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)
+                        .map_err(|error| named(&view, error, &rules))?;
                 let mut docs = Vec::new();
                 for doc in &prepared.affected_documents {
                     if let Some(generation) = maintenance::document_current(&view, doc, &rules)? {
@@ -367,7 +412,7 @@ pub(crate) fn apply_entity_decision(
                     if matches!(op, EntityDecisionOperation::ClearCandidateSelection) {
                         continue;
                     }
-                    return Err(EntityDecisionError::Conflict);
+                    return Err(unsettled(&view, doc, &rules));
                 }
                 let decision = resolve::append_local(tx, key, Source::Human, prepared.payload)
                     .map_err(resolve::decision_error)?;
@@ -443,7 +488,10 @@ pub(crate) fn apply_entity_decision(
                         warnings: prepared.warnings,
                         selection_state,
                     },
-                    prepared.split_notices,
+                    DecisionNotices {
+                        splits: prepared.split_notices,
+                        superseded: prepared.superseded,
+                    },
                 ))
             });
             Ok(result)

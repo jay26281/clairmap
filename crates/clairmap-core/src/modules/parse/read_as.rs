@@ -96,6 +96,18 @@ pub(crate) fn current(view: &Query<'_>, document: &str) -> Result<Option<Publish
     store::current_reading(view, document)
 }
 
+/// 这一代派发时是不是按用户指定的表格读的；没有记录的算不是。
+pub(crate) fn was_table(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+) -> Result<bool, SqlError> {
+    Ok(store::published_readings(view, &[(document, generation)])?
+        .into_values()
+        .next()
+        .is_some_and(|reading| reading.table))
+}
+
 /// 一次解析运行里按用户指定读成表格的份数（审计用）。
 pub(super) fn tables_read_by(view: &Query<'_>, op_id: &str) -> Result<u64, SqlError> {
     let done = jobs::tasks_done_by(view, op_id)?;

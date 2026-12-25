@@ -101,3 +101,17 @@ test("重新登记又有同样内容的几条：两句都写", async () => {
   expect(root.textContent).toContain(t("notes.saved.restored"));
   expect(root.textContent).toContain(t("notes.duplicate.added", { count: 2 }));
 });
+
+test("已有几条、重新登记、类别没用上：各说各的，都在，不互相顶掉", async () => {
+  // 只提醒：没有新记，几条照列，类别也没用上
+  await save({ created_note: false, note_id: "note-early", category_not_used: true });
+  for (const said of [t("notes.duplicate.none", { count: 2 }), t("notes.category.unused")]) expect(root.textContent).toContain(said);
+  expect(root.textContent).not.toContain(t("notes.category.kept"));
+  await unmount(view);
+  root.textContent = "";
+  app.notePrefill = "同样的交接正文";
+  // 记下了：重新登记、已有几条、原来的类别留着
+  await save({ created_note: true, note_id: "note-new", restored: true, kept_category: { category: "credentials", source: "manual" } });
+  for (const said of [t("notes.saved.restored"), t("notes.duplicate.added", { count: 2 }), t("notes.category.kept")]) expect(root.textContent).toContain(said);
+  expect(root.textContent).not.toContain(t("notes.category.unused"));
+});

@@ -802,6 +802,9 @@ pub struct ImportItem {
     /// 重复项的首次出现（`duplicate`）：首次导入时间、原文件名、批次与来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<DuplicateInfo>,
+    /// 本次指定了类别，这份资料已有人工类别，保留原来的没有改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_category: Option<crate::classify::KeptCategory>,
     /// 读法回执（D201）：明写了读法时每份资料都有；没有写时只有“内容已在库、读法不同”的有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ItemReadAs>,
@@ -884,6 +887,9 @@ pub struct DocumentSummary {
     /// 生效标签及来源（ING-017）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<crate::classify::Classified<String>>,
+    /// 还没补做文字识别，因为重新解析会让这份资料上这么多个人工处理过的实体失效，等用户确认；没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparse_waiting: Option<u64>,
 }
 
 /// 文档的加密对象信息（本机事实，不同步）。
@@ -1014,9 +1020,15 @@ pub struct ImportReport {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// 指定了类别、而有资料保留了原来的人工类别时的说明（ING-017）；`batch show` 也有，不受筛选与分页影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<crate::classify::CategoryReceipt>,
     /// 本批的读法汇总（D201）；`batch show` 也有，不受筛选与分页影响。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ReadAsSummary>,
+    /// 改读法的资料上有人工处理过的实体、留着没做的资料（`held`），连同接续解析弄没的；没有留下的则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
 
 /// 批次列表里的一行：批次与它的计数。
@@ -1221,6 +1233,13 @@ pub struct DeleteResult {
     /// 来源未知时给出与词表列表、自检相同的提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_dictionary_notice: Option<crate::llm_cmd::LlmModelDictionaryUnknownSources>,
+    /// 人工处理过的实体里，本来只靠这里注销的资料撑着、其余的证据都在等着重新解析的资料上的：重新解析做完就整个失效。
+    /// 前若干个；没有则省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stranded: Vec<crate::registered::RegisteredImpact>,
+    /// 上面没有列出的个数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stranded_omitted: u64,
 }
 
 /// 回收候选的有界检查。
@@ -1337,6 +1356,7 @@ mod tests {
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             duplicate_of: None,
             read_as: None,
+            kept_category: None,
         }
     }
 
@@ -1743,6 +1763,8 @@ mod tests {
             parse: None,
             pipeline: None,
             read_as: None,
+            registered_loss: None,
+            category: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         let object = value.as_object().expect("对象");
@@ -1875,6 +1897,7 @@ mod tests {
             category: None,
             sensitivity: None,
             tags: Vec::new(),
+            reparse_waiting: None,
         };
         let list = DocumentList {
             documents: vec![summary.clone()],

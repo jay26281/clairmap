@@ -66,6 +66,51 @@ fn entity_show(value: &Value) -> Option<String> {
         .then(|| format!("clairmap entity show {id}"))
 }
 
+/// 决定被拒时，原因后面补一条能照抄的命令。
+fn decision_step(advice: &CommandAdvice, message: &str, project: &str) -> String {
+    let id = |key: &str, prefix: &str| {
+        advice.params.get(key).and_then(Value::as_str).filter(|id| {
+            id.strip_prefix(prefix)
+                .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+    };
+    let document = id("document_id", "doc_");
+    let command = match advice.code.as_str() {
+        "entity.already_registered" => {
+            id("entity_id", "ent_").map(|id| format!("clairmap entity show {id}"))
+        }
+        // 等口令、暂缓的，推进流水线轮不到它。
+        "entity.document_unsettled" => {
+            match (advice.params.get("needs").and_then(Value::as_str), document) {
+                (Some("password"), _) => Some("clairmap password add".to_owned()),
+                (Some("resume"), _) => Some("clairmap parse run --resume-held".to_owned()),
+                (Some("retry_extract"), _) => Some("clairmap extract run --retry-failed".to_owned()),
+                (Some("reextract"), Some(id)) => Some(format!("clairmap extract run --doc {id}")),
+                (Some("incomplete"), Some(id)) => Some(format!("clairmap doc show {id}")),
+                _ => Some("clairmap pipeline run".to_owned()),
+            }
+        }
+        "entity.mention_gone" => document.map(|id| format!("clairmap mention list --doc {id}")),
+        _ => match advice.params.get("next").and_then(Value::as_str) {
+            Some("reextract" | "unrecognized") => document.map(|id| format!("clairmap extract run --doc {id}")),
+            Some("register") => {
+                id("mention_id", "men_").map(|id| format!("clairmap entity create {id}"))
+            }
+            Some("enable_ocr") => document.map(|id| {
+                format!(
+                    "clairmap config set ocr.enabled true，再依次运行 clairmap parse run --ocr-pending、clairmap mention list --doc {id}"
+                )
+            }),
+            Some("find") => document.map(|id| format!("clairmap mention list --doc {id}")),
+            _ => None,
+        },
+    };
+    match command {
+        Some(command) => format!("{message} 运行 {command}{project}。"),
+        None => message.to_owned(),
+    }
+}
+
 pub(crate) fn text(advice: &CommandAdvice) -> String {
     let message = safe_display(&advice.message);
     let param = |key| advice.params.get(key).and_then(Value::as_str);
@@ -100,6 +145,10 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         "graph.retry_projection" => {
             format!("{message} 运行 clairmap extract run{project} 重试，首次回填用 --all。")
         }
+        "entity.retired"
+        | "entity.mention_gone"
+        | "entity.document_unsettled"
+        | "entity.already_registered" => decision_step(advice, &message, &project),
         "graph.totals_pending" => {
             format!("{message} 运行 clairmap pipeline run{project} 可以算完。")
         }

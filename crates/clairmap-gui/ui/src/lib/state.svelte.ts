@@ -2,6 +2,7 @@
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
 import { importDoneText } from "./batch-counts";
+import { heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
   COMMANDS,
   run,
@@ -127,7 +128,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm" | "finding";
@@ -523,6 +524,45 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
   }
 }
 
+/** 人工处理过的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
+export const registeredView = $state({ projectId: null as string | null, loss: null as RegisteredLoss | null, seen: false });
+
+/**
+ * 任何命令（含后台推进）的结果里带了 `registered_loss`：失效了的给一条不自动消失的提示，点开看怎么重新登记；
+ * 用户自己点出来的命令留下了资料时，直接打开名单等他确认。
+ */
+function showRegistered(name: CommandName, params: object, outcome: Outcome<unknown>, epoch: number, projectId: string | null, background: boolean): void {
+  const loss = lossOf(outcome.data);
+  // 只列名单的查询由名单自己处理，不弹出来。
+  if (!loss || (params as { list_registered?: boolean }).list_registered) {
+    return;
+  }
+  if (epoch !== projectEpoch) {
+    if (loss.total > 0) {
+      pushNotice(staleProjectText(projectId, t("registered.notice", { count: loss.total })), { key: `registered:${projectId ?? ""}` });
+    }
+    return;
+  }
+  // 失效了的还没看过就并在一起；留着没做的，新结果没提就还留着。
+  const before = registeredView.projectId === projectId ? registeredView.loss : null;
+  const merged = mergeLoss(before && !registeredView.seen ? { ...before, held: undefined } : null, loss);
+  registeredView.loss = { ...merged, held: heldAfter(before?.held, loss.held, name === "doc.reparse") };
+  registeredView.projectId = projectId;
+  registeredView.seen = false;
+  if (loss.total === 0 && loss.kept) {
+    pushNotice(t("registered.kept", { count: loss.kept }), { projectId });
+  }
+  if (loss.held && !background) {
+    openOverlay("registered");
+  } else if (loss.total > 0) {
+    pushNotice(t("registered.notice", { count: registeredView.loss.total }), {
+      key: `registered:${projectId ?? ""}`,
+      projectId,
+      action: { label: t("registered.view"), run: () => openOverlay("registered") },
+    });
+  }
+}
+
 /** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
 /** 别的项目的提示的写法：文字前标“上一个项目（称呼）：”。 */
 function staleProjectText(projectId: string | null, text: string): string {
@@ -726,6 +766,7 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(name, params, outcome, epoch, projectId, background);
   done();
   return outcome;
 }
@@ -756,6 +797,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(name, params, outcome, epoch, projectId, false);
   done();
   return outcome;
 }
@@ -1174,7 +1216,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const report = outcome.data;
   if (report) {
     app.staged = [];
-    const text = importDoneText(report.counts);
+    const text = importDoneText(report.counts, report.category?.kept);
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
     pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
     // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的

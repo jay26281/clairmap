@@ -57,6 +57,7 @@ mod error;
 #[cfg(test)]
 mod fault;
 mod file;
+pub(crate) mod kept_category;
 mod lifecycle;
 #[allow(unused_imports)]
 mod parse_input;
@@ -122,7 +123,10 @@ pub(crate) use self::fault::{Effect, Fault, FaultPlan};
 pub(crate) use self::parse_input::{
     DocumentOrigin, ParseInput, document_origin, extension_of, parse_input, retained_input,
 };
-pub(crate) use self::read_as::{Reparse, TABLE_HINT, reads_as_table, reparse, revertible};
+pub(crate) use self::read_as::{
+    Reparse, TABLE_HINT, next_reads_as_table, reads_as_table, reparse, reparse_refused, revertible,
+    waiting_consent,
+};
 /// HLC → RFC 3339 文本（处理链与导入报告同一写法；解析模块用）。
 #[allow(unused_imports)]
 pub(crate) use self::report::{navigation_batch_starts, rfc3339_hlc};

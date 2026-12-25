@@ -124,21 +124,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             command: "clairmap pipeline failures --segment parse",
         }])
         .sample(|_, _| json!({"segment":"parse"})),
-        CommandSpec::engine(
-            "pipeline.retry",
-            "重排失败项，立即返回",
-            |engine, params| retry(engine, params).map(Reply::ok),
-        )
-        .scope(Scope::Project)
-        .args(RETRY_ARGS)
-        .effect(Effect::Write)
-        .audit(ACTIONS)
-        .needs_state()
-        .examples(&[Example {
-            note: "重排所有解析失败的资料",
-            command: "clairmap pipeline retry --segment parse --all",
-        }])
-        .sample(sample_retry),
+        CommandSpec::engine("pipeline.retry", "重排失败项，立即返回", retry)
+            .scope(Scope::Project)
+            .args(RETRY_ARGS)
+            .effect(Effect::Write)
+            .audit(ACTIONS)
+            .needs_state()
+            .examples(&[Example {
+                note: "重排所有解析失败的资料",
+                command: "clairmap pipeline retry --segment parse --all",
+            }])
+            .sample(sample_retry),
     ]
 }
 
@@ -358,6 +354,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
         budget_reached: false,
         yielded: false,
         interrupted: false,
+        registered_loss: None,
     }
 }
 
@@ -492,6 +489,8 @@ pub(super) fn follow(
             row.failed += previous.failed;
             row.op_id = row.op_id.take().or(previous.op_id);
         }
+        combined.registered_loss =
+            super::registered::merge(result.run.registered_loss.take(), combined.registered_loss);
         result.run = combined;
         if let Some(mut summary) = later.parse {
             let extract = summary.extract.take();
@@ -1073,6 +1072,7 @@ fn drive(
     let archived = project::registry_state(&env, &session.id)
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
+    let before = super::registered::Before::read(session).map_err(db_error)?;
     let mut results = IMPLEMENTED_SEGMENTS.map(|s| SegmentRun {
         segment: s,
         processed: 0,
@@ -1348,6 +1348,11 @@ fn drive(
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
     let model = configured_model(engine, runtime, session)?;
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, runtime).enabled,
+        &runtime.locations,
+        false,
+    );
     let end = runtime
         .global
         .read(|global| {
@@ -1359,6 +1364,7 @@ fn drive(
                     archived,
                     worker,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                    ocr,
                 )
             }))
         })
@@ -1375,6 +1381,10 @@ fn drive(
             row.blocked = unworkable;
         }
     }
+    let mut registered_loss = before.loss(runtime, session).map_err(db_error)?;
+    if let Some(loss) = &mut registered_loss {
+        super::registered::redact(engine, loss);
+    }
     if let Some(summary) = &mut parsed {
         summary.extract = extracted;
         summary.blocked = blocked;
@@ -1390,6 +1400,7 @@ fn drive(
             budget_reached: budget_now(),
             yielded: engine.pipeline_should_yield(),
             interrupted: interrupted_now(),
+            registered_loss,
         },
         parse: parsed,
         parse_error,

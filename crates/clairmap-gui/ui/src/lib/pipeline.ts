@@ -22,6 +22,9 @@ export type WaitCondition =
   | "llm_untested"
   | "backfill_required"
   | "rules_changed"
+  | "registered_entities"
+  | "registered_ocr_disabled"
+  | "registered_ocr_unavailable"
   | "upstream_publication";
 
 export interface ReasonCount {
@@ -244,6 +247,8 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /** 上面有人工登记、还没补做文字识别的资料数，而识别现在做不了：眼下没有要同意的，但也不能写“已全部处理完”。没有时不带。 */
+  unread?: number;
   /** 风险规则变了、旧结果还没重算：面板不画风险段，只用来不写“已全部处理完”。没有这种情况时不给。 */
   riskRules?: true;
   /**
@@ -274,6 +279,7 @@ export function overall(status: PipelineStatus): Overall {
   let total = 0;
   let failed = 0;
   let consent = 0;
+  let unread = 0;
   // 顶栏的数字只数面板上画出来的段（R1-1，`claude/gui-risk-stage` 合入时去掉）；是否在做（active）照核心的 caught_up。
   const segments = shownSegments(status);
   for (const segment of segments) {
@@ -284,7 +290,8 @@ export function overall(status: PipelineStatus): Overall {
     total += segment.total;
     failed += segment.failed;
     // 图谱段等重抽的资料已经数在抽取段里。
-    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition) && !(segment.segment === "graph" && wait.condition === "rules_changed")).reduce((sum, wait) => sum + wait.count, 0);
+    consent += countOf(segment, segment.segment === "graph" ? CONSENT_WAITS.filter((wait) => wait !== "rules_changed") : CONSENT_WAITS);
+    unread += countOf(segment, UNREAD_WAITS);
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
@@ -293,7 +300,11 @@ export function overall(status: PipelineStatus): Overall {
   if (status.unpublished && !working) {
     return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
-  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep };
+  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(unread > 0 ? { unread } : {}) };
+}
+
+function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {
+  return (segment.waiting ?? []).filter((wait) => conditions.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -317,6 +328,9 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
+  if (total.unread && !total.held) {
+    return { key: "pipeline.unread", vars: { count: total.unread.toLocaleString() } };
+  }
   if (total.held) {
     // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
     return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
@@ -324,8 +338,11 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   return { key: total.riskRules ? "pipeline.risk_rules" : "pipeline.caught_up", vars: {} };
 }
 
-/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
-const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required"];
+/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`；补做识别上面有人工处理过的实体的，逐份确认。 */
+const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required", "registered_entities"];
+
+/** 识别关着或没有模型时，同样的资料没有要确认的。 */
+const UNREAD_WAITS: readonly WaitCondition[] = ["registered_ocr_disabled", "registered_ocr_unavailable"];
 
 /** 规则变更后待重抽的资料数（抽取段的 `rules_changed`）；没有时为 0。实体页与图谱页据此说明浏览的是上次规则的结果。 */
 export function rulesChanged(status: PipelineStatus | null): number {
@@ -392,7 +409,7 @@ export function attemptTime(value: string): string | null {
 }
 
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
-export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
+export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "registered" | "llm_settings";
 
 export function waitAction(condition: WaitCondition): WaitAction | null {
   switch (condition) {
@@ -404,11 +421,15 @@ export function waitAction(condition: WaitCondition): WaitAction | null {
     case "held":
       return "held";
     case "sandbox_unavailable":
+    case "registered_ocr_disabled":
+    case "registered_ocr_unavailable":
       return "doctor";
     case "backfill_required":
       return "backfill";
     case "rules_changed":
       return "restale";
+    case "registered_entities":
+      return "registered";
     default:
       return "llm_settings";
   }
