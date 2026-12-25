@@ -24,6 +24,9 @@ export type WaitCondition =
   | "llm_untested"
   | "backfill_required"
   | "rules_changed"
+  | "registered_entities"
+  | "registered_ocr_disabled"
+  | "registered_ocr_unavailable"
   | "upstream_publication";
 
 export interface ReasonCount {
@@ -73,6 +76,10 @@ export interface ReextractHint {
   waiting_risk: number;
   /** 模型词表读不出来，现在重抽一定失败。 */
   dictionary_unreadable?: boolean;
+  /** 按旧规则抽过、已经排队或正在重抽的资料数。 */
+  reextracting?: number;
+  /** 有旧版的模型判断、现在又没有可用的模型：有几份可能先别重抽。 */
+  judgements_at_risk?: boolean;
 }
 
 /** 提示里最多列出的名称数，多的只写总数；与命令行一致。 */
@@ -98,6 +105,9 @@ export function reextractText(hint: ReextractHint | undefined): string {
     parts.push(t("reextract.unreadable"));
   } else if (hint.missing_model_terms > 0) {
     parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
+  }
+  if (hint.judgements_at_risk && !hint.dictionary_unreadable) {
+    parts.push(t("reextract.hold"));
   }
   return parts.join("");
 }
@@ -179,6 +189,61 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
   return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting ?? []).every((wait) => wait.condition === "rules_changed" && wait.count === 0);
 }
 
+/**
+ * 抽取、图谱、风险这一串还在往下做时还剩多少份，停着时为 null。只算不用用户动手、自己会做完的：
+ * 暂停的、只剩等待条件的（等同意、等口令、沙箱用不了）不算，那时要照常给用户下一步。
+ * 只剩账号、口令这类跨资料的，或正在做收尾时，份数为 0。说在做的，后台循环必须真会去做（`hasWork`）。
+ *
+ * `resting`：后台白跑了一轮，正隔一会儿再试，排着的不算在做；`ownRun` 为真时，“进行中”是本窗口又在试，也不算。
+ */
+export function chainLeft(
+  status: PipelineStatus | null,
+  paused: (segment: PipelineSegment) => boolean,
+  anyPaused: boolean,
+  { resting = false, ownRun = false }: { resting?: boolean; ownRun?: boolean } = {},
+): number | null {
+  let moving = false;
+  let left = 0;
+  for (const segment of status?.segments ?? []) {
+    const risk = isRisk(segment);
+    if (!risk && segment.segment !== "extract" && segment.segment !== "graph") {
+      continue;
+    }
+    if (segment.state === "disabled" || segment.state === "waiting") {
+      continue;
+    }
+    // 别的程序正在做的，本窗口暂停也拦不住它；风险段跟着任何一段的暂停停下。
+    const busy = segment.state === "running" || segment.state === "waiting_lock";
+    if (busy ? resting && ownRun : resting || (risk ? anyPaused : paused(segment.segment))) {
+      continue;
+    }
+    const count = remainingOf(segment);
+    // 图谱的收尾（跨文件核对、规则证明）做完，可能又有资料可以算风险
+    const upkeep = segment.segment === "graph" && segment.summary_pending === true;
+    if (busy || count > 0 || upkeep || (risk && segment.state === "queued")) {
+      moving = true;
+      left += count;
+    }
+  }
+  return moving ? left : null;
+}
+
+/**
+ * 风险结果可能变了没有：发现页与概览据此重读，不用离开再回来。还有没有资料等重抽、整条追平没有、风险段在不在做、
+ * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做、还有没有按旧规则没排进来的，不跟着每一批重读。状态还没取到时为 null。
+ * `runs` 是后台做过几次风险（`pipeline.riskRuns`）：在两次刷新之间就做完、份数又没变的，靠它看出来。
+ */
+export function riskProgress(status: PipelineStatus | null, runs = 0): string | null {
+  if (!status) {
+    return null;
+  }
+  const risk = status.segments.find((segment) => isRisk(segment));
+  const working = risk?.state === "queued" || risk?.state === "running";
+  const settled = risk && !working ? [runs, risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
+  const unplanned = (risk?.waiting ?? []).some((wait) => wait.condition === "rules_changed" && wait.count > 0);
+  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, working, unplanned, ...settled].join("/");
+}
+
 export interface SegmentRun {
   segment: PipelineSegment;
   processed: number;
@@ -248,6 +313,8 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /** 上面有人工登记、还没补做文字识别的资料数，而识别现在做不了：眼下没有要同意的，但也不能写“已全部处理完”。没有时不带。 */
+  unread?: number;
   /** 风险规则变了、旧结果还没重算：面板不画风险段，只用来不写“已全部处理完”。没有这种情况时不给。 */
   riskRules?: true;
   /**
@@ -280,6 +347,7 @@ export function overall(status: PipelineStatus): Overall {
   let total = 0;
   let failed = 0;
   let consent = 0;
+  let unread = 0;
   // 顶栏的数字只数面板上画出来的段（R1-1，`claude/gui-risk-stage` 合入时去掉）；是否在做（active）照核心的 caught_up。
   const segments = shownSegments(status);
   for (const segment of segments) {
@@ -290,7 +358,8 @@ export function overall(status: PipelineStatus): Overall {
     total += segment.total;
     failed += segment.failed;
     // 图谱段等重抽的资料已经数在抽取段里。
-    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition) && !(segment.segment === "graph" && wait.condition === "rules_changed")).reduce((sum, wait) => sum + wait.count, 0);
+    consent += countOf(segment, segment.segment === "graph" ? CONSENT_WAITS.filter((wait) => wait !== "rules_changed") : CONSENT_WAITS);
+    unread += countOf(segment, UNREAD_WAITS);
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
@@ -300,7 +369,11 @@ export function overall(status: PipelineStatus): Overall {
     return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
   const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
-  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(model ? { model: model as Overall["model"] } : {}) };
+  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}) };
+}
+
+function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {
+  return (segment.waiting ?? []).filter((wait) => conditions.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -324,6 +397,9 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
+  if (total.unread && !total.held) {
+    return { key: "pipeline.unread", vars: { count: total.unread.toLocaleString() } };
+  }
   if (total.held) {
     // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
     return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
@@ -334,8 +410,11 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   return { key: total.riskRules ? "pipeline.risk_rules" : "pipeline.caught_up", vars: {} };
 }
 
-/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
-const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required"];
+/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`；补做识别上面有人工处理过的实体的，逐份确认。 */
+const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required", "registered_entities"];
+
+/** 识别关着或没有模型时，同样的资料没有要确认的。 */
+const UNREAD_WAITS: readonly WaitCondition[] = ["registered_ocr_disabled", "registered_ocr_unavailable"];
 
 /** 规则变更后待重抽的资料数（抽取段的 `rules_changed`）；没有时为 0。实体页与图谱页据此说明浏览的是上次规则的结果。 */
 export function rulesChanged(status: PipelineStatus | null): number {
@@ -402,7 +481,7 @@ export function attemptTime(value: string): string | null {
 }
 
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
-export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
+export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "registered" | "llm_settings";
 
 export function waitAction(condition: WaitCondition): WaitAction | null {
   switch (condition) {
@@ -414,11 +493,15 @@ export function waitAction(condition: WaitCondition): WaitAction | null {
     case "held":
       return "held";
     case "sandbox_unavailable":
+    case "registered_ocr_disabled":
+    case "registered_ocr_unavailable":
       return "doctor";
     case "backfill_required":
       return "backfill";
     case "rules_changed":
       return "restale";
+    case "registered_entities":
+      return "registered";
     default:
       return "llm_settings";
   }
@@ -473,16 +556,38 @@ export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
 }
 
+export interface RunOutcome {
+  ok: boolean;
+  data?: PipelineRun | null;
+  error?: { message: string };
+}
+
+/** 后台白跑一轮的原因：调用失败、别的程序占着，或没有进展。 */
+export interface Stall {
+  why: "error" | "lock" | "idle";
+  message?: string;
+}
+
+export function stallOf(outcome: RunOutcome): Stall {
+  if (!outcome.ok) {
+    return { why: "error", ...(outcome.error ? { message: outcome.error.message } : {}) };
+  }
+  return { why: outcome.data?.segments.some((segment) => segment.state === "waiting_lock") ? "lock" : "idle" };
+}
+
 /** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
 export interface LoopDeps {
   stopped(): boolean;
   /** 能发调用：有数据来源、有当前项目、没有整体暂停、本窗口没有写命令在跑。 */
   ready(): boolean;
   /** 取一次 `pipeline.status`。 */
-  refresh(): Promise<void>;
+  /** 取一次状态。`after` 为真表示刚做完一件事：正有一次在取时，取完要再取，不然读到的是做完之前的。 */
+  refresh(after?: boolean): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
-  run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
+  run(): Promise<RunOutcome>;
+  /** 一轮跑完，接下来怎么走：白跑了（`backoff`）的，页面要写原因，不再说正在做。 */
+  turned?(next: ReturnType<typeof afterRun>, outcome: RunOutcome): void;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;
 }
@@ -532,13 +637,14 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     if (deps.stopped()) {
       break;
     }
-    await deps.refresh();
+    await deps.refresh(true);
     // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
     if (!(outcome.ok && outcome.data?.yielded)) {
       budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
     }
     // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
+    deps.turned?.(next, outcome);
     if (next === "backoff") {
       // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
       backoff = nextBackoff(backoff);
@@ -557,6 +663,7 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
 /**
  * 没暂停的段里还有可做的事（等锁的段不算：别的程序在处理，靠退避再试）。
  * 只剩导航摘要待补齐（`summary_pending`，老项目升级后）时待办与进行中都是 0，也要调用 `pipeline.run` 才会补齐。
+ * 核心说在排队的也算：只剩跨资料的风险、索引正在重建时，待办同样是 0。
  */
 export function hasWork(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean): boolean {
   return (status?.segments ?? []).some(
@@ -564,7 +671,7 @@ export function hasWork(status: PipelineStatus | null, paused: (segment: Pipelin
       !paused(segment.segment) &&
       segment.state !== "disabled" &&
       segment.state !== "waiting_lock" &&
-      (remainingOf(segment) > 0 || segment.summary_pending === true || segment.resumable === true),
+      (remainingOf(segment) > 0 || segment.summary_pending === true || segment.state === "queued" || segment.resumable === true),
   );
 }
 

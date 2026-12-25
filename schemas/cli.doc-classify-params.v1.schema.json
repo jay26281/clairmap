@@ -1,5 +1,20 @@
 {
   "$defs": {
+    "KeptSource": {
+      "description": "保留下来的人工类别从哪来。",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "手动归的：`doc classify`、界面上设的，以及随手记指定的。",
+          "type": "string"
+        },
+        {
+          "const": "import",
+          "description": "以前导入时指定的。",
+          "type": "string"
+        }
+      ]
+    },
     "Sensitivity": {
       "description": "敏感级别（对齐 GB/T 43697-2024 的分级）。",
       "oneOf": [
@@ -26,6 +41,11 @@
   "additionalProperties": false,
   "description": "`doc classify` 的参数：人工设或清类别与敏感级别、加或去标签。\n\n`documents` 与 `batch` 恰好给一种；每次至少改一项；`category` 与 `clear_category`、`sensitivity` 与\n`clear_sensitivity` 互斥。人工设的值来源记为人工，清除之后回落到规则或模型的值。审计 `doc_classify` 不记标签文字。",
   "properties": {
+    "apply": {
+      "default": false,
+      "description": "与 `only_kept` 同用：真的改。不给时只预告份数与现在的类别，什么都不改。",
+      "type": "boolean"
+    },
     "batch": {
       "default": null,
       "description": "整批：批次的写法同 `batch show`，含解析时展开出来的子文件。",
@@ -61,6 +81,18 @@
       },
       "maxItems": 10000,
       "type": "array"
+    },
+    "only_kept": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeptSource"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "只改 `batch` 里没改的那几份：导入指定了类别、它们因为已有人工类别而保留了原来的（导入回执的 `category`）。\n按原来的类别从哪来分开选。与 `batch`、`category` 同用，不能同时改别的。"
     },
     "project": {
       "default": null,

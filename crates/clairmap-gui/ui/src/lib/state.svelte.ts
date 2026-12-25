@@ -2,6 +2,7 @@
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
 import { importDoneText } from "./batch-counts";
+import { heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
   COMMANDS,
   run,
@@ -84,7 +85,7 @@ export type Route =
       view?: "docs" | "batches";
       /** 从检索结果打开：定位到这一块（解析代与块序），并在阅读器里查找检索词。 */
       at?: DocTarget;
-      /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
+      /** 用户要的是这份资料的哪条笔记：只有刚记下的、刚编辑过的与用户点选的才写；检索与问答的命中只是代表，不写（#356）。 */
       note?: string;
     }
   | { page: "search"; query?: string; allProjects?: boolean; doc?: string }
@@ -127,7 +128,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm" | "finding";
@@ -157,6 +158,8 @@ export interface FindingRunState {
   text: string;
   /** 每次结束加一：发现页据此重取列表。 */
   stamp: number;
+  /** 说的是“要先重抽”：重抽做完就不再显示。 */
+  reextract?: boolean;
 }
 
 export interface Notice {
@@ -398,11 +401,16 @@ export function openOverlay(overlay: Overlay): void {
 }
 
 /** 打开后台任务面板时要展开失败项的段（实体页、图谱页与提示条的“查看原因与重试”）；面板展开后清掉。 */
-export const failuresFocus = $state({ segment: null as "graph" | null });
+export const failuresFocus = $state({ segment: null as "graph" | "extract" | null });
 
 /** 打开后台任务面板，并展开图谱段的失败项。 */
 export function openGraphFailures(): void {
-  failuresFocus.segment = "graph";
+  openFailures("graph");
+}
+
+/** 打开后台任务面板，并展开这一段的失败项。 */
+export function openFailures(segment: "graph" | "extract"): void {
+  failuresFocus.segment = segment;
   app.overlay = "activity";
 }
 
@@ -520,6 +528,45 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
     }
     const action = entry.action ? noticeAction(entry.action) : undefined;
     pushNotice(entry.text, { sticky: entry.sticky, key, action, core: true });
+  }
+}
+
+/** 人工处理过的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
+export const registeredView = $state({ projectId: null as string | null, loss: null as RegisteredLoss | null, seen: false });
+
+/**
+ * 任何命令（含后台推进）的结果里带了 `registered_loss`：失效了的给一条不自动消失的提示，点开看怎么重新登记；
+ * 用户自己点出来的命令留下了资料时，直接打开名单等他确认。
+ */
+function showRegistered(name: CommandName, params: object, outcome: Outcome<unknown>, epoch: number, projectId: string | null, background: boolean): void {
+  const loss = lossOf(outcome.data);
+  // 只列名单的查询由名单自己处理，不弹出来。
+  if (!loss || (params as { list_registered?: boolean }).list_registered) {
+    return;
+  }
+  if (epoch !== projectEpoch) {
+    if (loss.total > 0) {
+      pushNotice(staleProjectText(projectId, t("registered.notice", { count: loss.total })), { key: `registered:${projectId ?? ""}` });
+    }
+    return;
+  }
+  // 失效了的还没看过就并在一起；留着没做的，新结果没提就还留着。
+  const before = registeredView.projectId === projectId ? registeredView.loss : null;
+  const merged = mergeLoss(before && !registeredView.seen ? { ...before, held: undefined } : null, loss);
+  registeredView.loss = { ...merged, held: heldAfter(before?.held, loss.held, name === "doc.reparse") };
+  registeredView.projectId = projectId;
+  registeredView.seen = false;
+  if (loss.total === 0 && loss.kept) {
+    pushNotice(t("registered.kept", { count: loss.kept }), { projectId });
+  }
+  if (loss.held && !background) {
+    openOverlay("registered");
+  } else if (loss.total > 0) {
+    pushNotice(t("registered.notice", { count: registeredView.loss.total }), {
+      key: `registered:${projectId ?? ""}`,
+      projectId,
+      action: { label: t("registered.view"), run: () => openOverlay("registered") },
+    });
   }
 }
 
@@ -726,6 +773,7 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(name, params, outcome, epoch, projectId, background);
   done();
   return outcome;
 }
@@ -756,6 +804,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(name, params, outcome, epoch, projectId, false);
   done();
   return outcome;
 }
@@ -1174,7 +1223,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const report = outcome.data;
   if (report) {
     app.staged = [];
-    const text = importDoneText(report.counts);
+    const text = importDoneText(report.counts, report.category?.kept);
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
     pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
     // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的
@@ -1247,11 +1296,19 @@ export function findingRunning(): boolean {
  * 否则写明要点“继续风险分析”。
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  // 资料要先重抽：接着算也是 0 份，只说重抽。
+  const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
+  if (data.reextracting) {
+    return `${lead}${t("findings.run.reextracting", { count: data.reextracting.toLocaleString() })}`;
+  }
+  if (data.reextract_first) {
+    return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
+  }
   if (data.interrupted) {
-    return t("findings.run.stopped", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
   }
   if (data.yielded && !data.caught_up && !backgroundRisk) {
-    return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
   const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
@@ -1270,12 +1327,17 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
       unpublishedText(data.unpublished),
       rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
+      data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
+      data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",
     ].join("");
     if (reasons !== "") {
       return `${done}${reasons}`;
     }
   }
-  return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
+  if (backgroundRisk) {
+    return `${done}${t("findings.run.more")}`;
+  }
+  return `${done}${data.pending === 0 ? t("findings.run.incomplete") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
 
 /**
@@ -1303,7 +1365,7 @@ export async function startFindingRun(
   }
   const ok = outcome.ok && data !== undefined && data !== null;
   findingRunSeq += 1;
-  app.findingRun = { projectId, ok, text, stamp: findingRunSeq };
+  app.findingRun = { projectId, ok, text, stamp: findingRunSeq, reextract: Boolean(data?.reextract_first || data?.reextracting) };
   activitySeq += 1;
   app.activity.unshift({ kind: "finding", ok, text, id: activitySeq, projectId, route: { page: "findings", filters: {} } });
   if (app.activity.length > 20) {

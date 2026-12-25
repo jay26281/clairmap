@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   afterRun,
   backgroundDoesRisk,
+  chainLeft,
   attemptTime,
   coreSource,
   etaParts,
@@ -184,6 +185,11 @@ describe("重抽提示", () => {
       "模型词表（姓名）变过，12 份资料要重抽。1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。",
     );
     expect(reextractText(undefined)).toBe("");
+    // 有旧版的模型判断、又没有可用的模型：先提醒别急着重抽
+    const hold = reextractText({ rules_changed: 5, missing_model_terms: 0, waiting_risk: 0, judgements_at_risk: true });
+    expect(hold).toContain("5 份资料要重抽");
+    expect(hold).toContain("先配好模型并测试，再重抽");
+    expect(hold).toContain("clairmap extract status --outdated-judgements");
   });
 
   it("只是没用上词表时不写规则变过，也不写在等", () => {
@@ -420,6 +426,43 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     };
     expect(hasWork(onlyRisk, () => false)).toBe(true);
     expect(backgroundDoesRisk(onlyRisk)).toBe(true);
+  });
+
+  it("plt_019 页面说在做的，后台必须真有活；活没做完而页面不说在做的，一定是暂停了或正在歇着", () => {
+    let checked = 0;
+    const pausable = ["extract", "graph", "index"];
+    for (const segment of ["extract", "graph", "risk"]) {
+      for (const state of ["queued", "idle", "waiting", "disabled", "running", "waiting_lock"] as const) {
+        for (const pending of [0, 3]) {
+          for (const summary of [false, true]) {
+            for (const pausedOne of [null, ...pausable]) {
+              for (const resting of [false, true]) {
+                const status = {
+                  caught_up: false,
+                  segments: [{ ...seg({ segment: "extract", state, pending, running: 0 }), segment, ...(summary ? { summary_pending: true } : {}) }],
+                } as unknown as PipelineStatus;
+                const paused = (name: string): boolean => (name === "risk" ? pausedOne !== null : name === pausedOne);
+                const left = chainLeft(status, paused, pausedOne !== null, { resting });
+                const others = state === "running" || state === "waiting_lock";
+                const tag = JSON.stringify({ segment, state, pending, summary, pausedOne, resting });
+                if (left !== null && !others) {
+                  expect(hasWork(status, paused), tag).toBe(true);
+                }
+                if (left === null && chainLeft(status, () => false, false) !== null) {
+                  expect(paused(segment) || resting, tag).toBe(true);
+                }
+                checked += 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(500);
+  });
+
+  it("plt_019 索引正在重建、待办还是 0：核心说在排队，后台也去做", () => {
+    expect(hasWork({ caught_up: false, segments: [seg({ segment: "index", state: "queued", pending: 0, running: 0 })] }, () => false)).toBe(true);
   });
 
   it("plt_019_paused_segment_means_background_does_not_do_risk：暂停了任意一段，发现页不写“后台会接着做”", () => {

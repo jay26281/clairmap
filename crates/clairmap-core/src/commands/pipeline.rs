@@ -31,7 +31,7 @@ use crate::runtime::Runtime;
 mod failure;
 mod preparation;
 mod status;
-pub(super) use status::{advise_reextract, reextract};
+pub(super) use status::{advise_reextract, reextract, upstream_failed};
 
 use failure::{failures, retry};
 use status::{describe, snapshot, status, worker_available};
@@ -123,21 +123,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             command: "clairmap pipeline failures --segment parse",
         }])
         .sample(|_, _| json!({"segment":"parse"})),
-        CommandSpec::engine(
-            "pipeline.retry",
-            "重排失败项，立即返回",
-            |engine, params| retry(engine, params).map(Reply::ok),
-        )
-        .scope(Scope::Project)
-        .args(RETRY_ARGS)
-        .effect(Effect::Write)
-        .audit(ACTIONS)
-        .needs_state()
-        .examples(&[Example {
-            note: "重排所有解析失败的资料",
-            command: "clairmap pipeline retry --segment parse --all",
-        }])
-        .sample(sample_retry),
+        CommandSpec::engine("pipeline.retry", "重排失败项，立即返回", retry)
+            .scope(Scope::Project)
+            .args(RETRY_ARGS)
+            .effect(Effect::Write)
+            .audit(ACTIONS)
+            .needs_state()
+            .examples(&[Example {
+                note: "重排所有解析失败的资料",
+                command: "clairmap pipeline retry --segment parse --all",
+            }])
+            .sample(sample_retry),
     ]
 }
 
@@ -356,6 +352,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
         budget_reached: false,
         yielded: false,
         interrupted: false,
+        registered_loss: None,
     }
 }
 
@@ -494,6 +491,8 @@ pub(super) fn follow(
             row.failed += previous.failed;
             row.op_id = row.op_id.take().or(previous.op_id);
         }
+        combined.registered_loss =
+            super::registered::merge(result.run.registered_loss.take(), combined.registered_loss);
         result.run = combined;
         if let Some(mut summary) = later.parse {
             let extract = summary.extract.take();
@@ -522,7 +521,10 @@ enum Batch {
     Preparing,
     Parsed(prs::ParseOutcome),
     Summarized(u64),
-    GraphMaintained,
+    /// 数了一片全项目总数。
+    TotalsCounted,
+    /// 总数该算了，但先让别的段做完。
+    TotalsDeferred,
     /// 补了一份图谱的规则证明。
     RulesCertified,
     Analyzed(u64, u64),
@@ -545,6 +547,8 @@ struct DriveContext<'a> {
     cooperative: bool,
     risk_batch_size: u32,
     wait_for_risk_batch: bool,
+    /// 别的段都没有活了才数全项目总数，新资料的风险不被它拖慢。
+    count_totals: bool,
 }
 
 impl DriveContext<'_> {
@@ -763,6 +767,18 @@ fn batch(
             if !projection_due && !proof_due && !summary_due {
                 return Ok(Batch::Empty);
             }
+            if summary_due {
+                if !context.count_totals {
+                    return Ok(Batch::TotalsDeferred);
+                }
+                match session.db.read(graph::summary_timing).map_err(db_error)? {
+                    graph::SummaryTiming::Now => {}
+                    // 导入等命令自带的后续处理不为它多等，留给后台或下一次 `pipeline run`。
+                    _ if params.trigger != prs::Trigger::Manual => return Ok(Batch::Empty),
+                    graph::SummaryTiming::Settling => return Ok(Batch::Preparing),
+                    graph::SummaryTiming::Long => {}
+                }
+            }
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
@@ -781,7 +797,7 @@ fn batch(
             }
             if summary_due {
                 return match graph::summarize_batch(session, runtime, slice_end, stop) {
-                    Ok(true) => Ok(Batch::GraphMaintained),
+                    Ok(true) => Ok(Batch::TotalsCounted),
                     Ok(false) => Ok(Batch::Empty),
                     Err(error) => failure(error),
                 };
@@ -954,11 +970,13 @@ fn drive(
         cooperative: stoppable,
         risk_batch_size: if bounded { 8 } else { 32 },
         wait_for_risk_batch: false,
+        count_totals: false,
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
+    let before = super::registered::Before::read(session).map_err(db_error)?;
     let mut results = IMPLEMENTED_SEGMENTS.map(|s| SegmentRun {
         segment: s,
         processed: 0,
@@ -999,6 +1017,8 @@ fn drive(
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
+        let mut others = false;
+        let mut deferred = false;
         context.wait_for_risk_batch = false;
         for position in (first..order.len()).chain(0..first) {
             if stop() {
@@ -1040,6 +1060,18 @@ fn drive(
                 slice_end,
                 &stop,
             )?;
+            // 模型段可以跑很久，不算在内。
+            others |= segment != PipelineSegment::Llm
+                && !matches!(
+                    work,
+                    Batch::Empty
+                        | Batch::Waiting
+                        | Batch::Preparing
+                        | Batch::Locked
+                        | Batch::ParseError(_)
+                        | Batch::TotalsCounted
+                        | Batch::TotalsDeferred
+                );
             let (done, failed) = match work {
                 Batch::Empty | Batch::Waiting => continue,
                 Batch::Preparing => {
@@ -1107,8 +1139,12 @@ fn drive(
                     progress |= certified <= MAX_RULE_CERTIFICATIONS;
                     continue;
                 }
-                Batch::GraphMaintained => {
+                Batch::TotalsCounted => {
                     progress = true;
+                    continue;
+                }
+                Batch::TotalsDeferred => {
+                    deferred = true;
                     continue;
                 }
                 Batch::Analyzed(done, failed) => (done, failed),
@@ -1184,7 +1220,11 @@ fn drive(
                 stalled: 0,
             });
         }
-        if !progress {
+        if progress {
+            context.count_totals = !others;
+        } else if deferred {
+            context.count_totals = true;
+        } else {
             if !preparing || stop() {
                 break;
             }
@@ -1198,6 +1238,11 @@ fn drive(
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
     let model = configured_model(engine, runtime, session)?;
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, runtime).enabled,
+        &runtime.locations,
+        false,
+    );
     let end = runtime
         .global
         .read(|global| {
@@ -1209,6 +1254,7 @@ fn drive(
                     archived,
                     worker,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                    ocr,
                 )
             }))
         })
@@ -1220,6 +1266,10 @@ fn drive(
         }
         row.remaining = status.pending;
         row.waiting = status.waiting;
+    }
+    let mut registered_loss = before.loss(runtime, session).map_err(db_error)?;
+    if let Some(loss) = &mut registered_loss {
+        super::registered::redact(engine, loss);
     }
     if let Some(summary) = &mut parsed {
         summary.extract = extracted;
@@ -1236,6 +1286,7 @@ fn drive(
             budget_reached: budget_now(),
             yielded: engine.pipeline_should_yield(),
             interrupted: interrupted_now(),
+            registered_loss,
         },
         parse: parsed,
         parse_error,

@@ -1,6 +1,7 @@
 import type { CommandName } from "./command-names";
 import type { ConfidenceEvidence } from "./confidence";
 import type { SplitTable } from "./pipeline";
+import type { RegisteredImpact } from "./registered";
 import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export { COMMANDS, type CommandName } from "./command-names";
@@ -70,6 +71,8 @@ export interface ReadAsSummary {
   parsed_as_table: number;
   failed: number;
   conflicts: number;
+  /** 改读法的资料上有人工处理过的实体、留着等确认的。 */
+  registered_entities?: number;
   inapplicable: number;
   existing_other_reading: number;
   replaced?: number;
@@ -99,6 +102,20 @@ export interface ImportCounts {
   bytes_new: number;
 }
 
+/** 已有的人工类别从哪来：手动归的（含随手记指定的），或以前导入时指定的。 */
+export type KeptSource = "manual" | "import";
+
+/** 导入指定了类别，而有资料已有人工类别、保留了原来的。 */
+export interface CategoryReceipt {
+  requested: string;
+  kept: number;
+  groups: { category: string; source: KeptSource; count: number }[];
+  documents: { document_id: string; file_name?: string; category: string; source: KeptSource; member?: boolean }[];
+  commands: { source: KeptSource; count: number; command: string }[];
+  not_registered?: number;
+  members_unclassified?: number;
+}
+
 export interface ImportReport {
   batch: { batch_id: string; state: string; source?: string | null };
   counts: ImportCounts;
@@ -107,6 +124,7 @@ export interface ImportReport {
   omitted?: number;
   resumed?: boolean;
   parse?: ParseSummary | null;
+  category?: CategoryReceipt | null;
   read_as?: ReadAsSummary | null;
 }
 
@@ -131,7 +149,11 @@ export interface DocumentSummary {
   first_source?: string | null;
   first_method?: string | null;
   first_batch_id?: string | null;
+  /** 首次来源那几项所取的那条出处的时间；更早的出处已撤下时比 `created_at` 晚。显示来源时配这个时间（#369）。 */
+  first_imported_at?: string | null;
   parse_status?: string | null;
+  /** 还没补做文字识别：重新解析会影响几个人工处理过的实体，等用户确认。 */
+  reparse_waiting?: number;
   provenance_count: number;
   /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */
   category?: Classified<string> | null;
@@ -194,6 +216,17 @@ export interface ContentBlock {
 /** 用户指定的读取方式（D201）：省略是沿用已存的选择，`auto` 是撤回。 */
 export type ReadAs = "auto" | "table";
 
+/** 一条笔记的某个版本自己的来源、时间与第几版；那条出处已撤下时整个没有。 */
+export interface NoteOrigin {
+  batch_id: string;
+  /** 资料里的文字，只经 SafeText 显示。 */
+  source?: string;
+  source_auto?: boolean;
+  recorded_at: string;
+  version: number;
+  versions: number;
+}
+
 export interface DocDetail {
   document: DocumentSummary;
   /** 能不能指定按表格读，以及已存的选择（D201）；核心没给时不显示入口。 */
@@ -211,8 +244,8 @@ export interface DocDetail {
     /** 太大、图谱放不下（`certain` 为假是只能估）；`holds_others` 是写着同一口令的别的资料也会停住。 */
     over_limit?: { certain: boolean; holds_others: boolean; split?: SplitTable } | null;
   } | null;
-  /** 这份资料是哪些笔记的哪个版本（10b，核心待补；同样的内容可能被几条笔记共用）。没有时界面从路由取。 */
-  notes?: { note_id: string; version_id: string; state: "current" | "superseded" }[];
+  /** 这份资料是哪些笔记的哪个版本；同样的内容可能被几条笔记共用，各带自己的来源与时间。 */
+  notes?: { note_id: string; version_id: string; state: "current" | "superseded"; origin?: NoteOrigin }[];
   parse?: {
     state: string;
     task_state: string;
@@ -235,13 +268,21 @@ export interface DocDetail {
 }
 
 export interface NoteAddResult {
-  /** 新建或已有的笔记；内容只作为文件导入过时没有。 */
+  /** `created_note` 为真时是新建的这条；为假时没有新建，是已有几条里最早的一条，不能当成用户要的那条。 */
   note_id?: string;
   document_id: string;
   created_document: boolean;
   created_note: boolean;
+  /** 之前已有的、正文相同的几条（不含新建的这条），各带来源与时间。 */
+  existing_notes?: NonNullable<DocDetail["notes"]>;
+  /** 上面那几条一共有多少（至多列 20 条）。 */
+  existing_notes_total?: number;
   /** 内容对应的资料以前注销过或只剩历史版本，这次重新登记了。 */
   restored?: boolean;
+  /** 本次指定了类别，资料已有别的人工类别，没有改。 */
+  kept_category?: { category: string; source: KeptSource } | null;
+  /** 只提醒、什么都没登记，指定的类别没有用上。 */
+  category_not_used?: boolean;
   size: number;
   duplicate?: { first_imported_at: string } | null;
   parse?: ParseSummary | null;
@@ -260,6 +301,9 @@ export interface DeleteResult {
   model_dictionary_stopped?: number;
   model_dictionary_unknown?: number;
   model_dictionary_notice?: LlmModelDictionaryUnknownSources;
+  /** 本来只靠这里注销的资料撑着、其余的证据都等着重新解析的实体。 */
+  stranded?: RegisteredImpact[];
+  stranded_omitted?: number;
 }
 
 /** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */

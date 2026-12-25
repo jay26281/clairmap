@@ -33,7 +33,7 @@ use clairmap_contracts::note::{
 use clairmap_platform::clipboard::{self, ClipboardError};
 use serde_json::{Value, json};
 
-use super::ingest::{ingest_error, mask_duplicate, write_config, write_session};
+use super::ingest::{ingest_error, mask_duplicate, mask_note_origins, write_config, write_session};
 use super::project::command_error as project_command_error;
 use super::search::{fixed_error, read_target};
 use super::{
@@ -513,6 +513,12 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
     let mut result = note::add_note(&session, &body, &options)
         .map(NoteAddResult::from)
         .map_err(note_error)?;
+    if let (Some(_), Some(category)) = (&result.kept_category, &category) {
+        result.classify_command = Some(format!(
+            "clairmap doc classify {} --category {category} --project {}",
+            result.document_id, session.id
+        ));
+    }
     // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
     // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
     result.parse = super::pipeline::note_follow(
@@ -522,11 +528,11 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         no_parse,
         engine.via == clairmap_contracts::audit::Via::Cli,
     );
-    if engine.mcp_access.is_none()
-        && config.display.mask_secrets
-        && let Some(duplicate) = &mut result.duplicate
-    {
-        mask_duplicate(duplicate);
+    if engine.mcp_access.is_none() && config.display.mask_secrets {
+        if let Some(duplicate) = &mut result.duplicate {
+            mask_duplicate(duplicate);
+        }
+        mask_note_origins(&mut result.existing_notes);
     }
     Ok(result)
 }

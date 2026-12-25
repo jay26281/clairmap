@@ -94,10 +94,10 @@ async function settle(): Promise<void> {
   await tick();
 }
 
-test("会重新解析、人工登记的人员会失效，都写在勾选项和按钮旁边", () => {
+test("会重新解析、人工处理过的人员可能要重新登记，都写在勾选项和按钮旁边", () => {
   for (const key of ["import.read.table.hint", "docs.reparse.table.hint", "docs.reparse.text.hint"] as const) {
     expect(t(key)).toContain("重新解析");
-    expect(t(key)).toContain("人工登记的人员会失效");
+    expect(t(key)).toContain("人工处理过的人员可能要重新登记");
   }
 });
 
@@ -144,7 +144,7 @@ test("批次反馈给出数量、提醒与整批改回的命令；没有读法�
       read_as: {
         requested: "table", registered: 3, unchanged: 1, pending: 0, parsed_as_table: 2, failed: 1, conflicts: 1,
         inapplicable: 4, existing_other_reading: 0, first_column_only: 1, undo_command: undo,
-        over_limit: 2, over_limit_possible: 3, over_limit_holding: 1,
+        over_limit: 2, over_limit_possible: 3, over_limit_holding: 1, registered_entities: 5,
       },
     },
   });
@@ -157,6 +157,7 @@ test("批次反馈给出数量、提醒与整批改回的命令；没有读法�
     ["batch.read.done", 2], ["batch.read.registered", 3], ["batch.read.unchanged", 1], ["batch.read.failed", 1],
     ["batch.read.inapplicable", 4], ["batch.read.conflicts", 1], ["batch.read.first_column", 1],
     ["batch.read.over_limit", 2], ["batch.read.over_limit.possible", 3], ["batch.read.over_limit.holding", 1],
+    ["batch.read.registered_entities", 5],
   ] as const) {
     expect(text).toContain(t(key, { count }));
   }

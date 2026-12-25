@@ -409,6 +409,7 @@ fn run_extract_with_commit(
         remaining,
         stale_reasons: None,
         unavailable: None,
+        registered_loss: None,
     };
     let detail = done_detail(&summary, settled, &by_type, totals);
     if let Some(progress) = progress {

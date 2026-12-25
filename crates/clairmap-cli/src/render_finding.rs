@@ -82,16 +82,76 @@ pub(super) fn failures(out: &mut String, count: u64) {
     );
 }
 
+/// 要重抽的已经另说，剩下的在等图谱；上游没有失败的，整理完就会好。
+fn waiting_graph(out: &mut String, count: u64, failed: Option<&UpstreamFailed>) {
+    if let Some(failed) = failed {
+        // 上游失败的不会自己好：说清是哪一段、去哪里看是哪几份。
+        for (number, name, segment) in [
+            (failed.extract, "抽取失败", "extract"),
+            (failed.graph, "图谱没处理成功", "graph"),
+        ] {
+            if number != 0 {
+                let _ = writeln!(
+                    out,
+                    "  有 {number} 份资料{name}，和它们有关联的风险停着 · clairmap pipeline failures --segment {segment}\n  处理后重试 · clairmap pipeline retry --segment {segment} --all"
+                );
+            }
+        }
+        let _ = writeln!(out, "  共 {count} 份资料在等");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "  {count} 份资料在等图谱整理完再算 · clairmap pipeline run"
+    );
+}
+
+/// 没有资料待办，剩下的是账号、口令这类跨资料的发现。
+fn shared_pending(out: &mut String) {
+    out.push_str("  跨资料的发现还没算完，接着做 · clairmap finding run\n");
+}
+
 fn coverage(out: &mut String, item: &FindingCoverage) {
     let _ = write!(
         out,
         "覆盖  图谱 {:?}，风险 {:?}，待处理 {}，旧规则发现 {}",
         item.projection, item.risk, item.pending_documents, item.stale_findings
     );
-    if let Some(count) = item.waiting_upstream {
-        let _ = write!(out, "，等上游发布 {count} 份");
+    if item.archived {
+        // 归档项目不能算也不能重抽，不给做不了的命令。
+        out.push_str(if item.risk == RiskCoverage::Current {
+            "\n"
+        } else {
+            "\n  项目已归档，风险分析没做完，结果可能不全\n"
+        });
+        super::pipeline::unpublished(out, item.unpublished.as_ref());
+        return;
+    }
+    // 资料要先重抽时只说这一步：命令写在后面的提示里，这时算风险一份也不会做。
+    if let Some(count) = item.reextracting {
+        let _ = writeln!(out, "，正在重抽，还差 {count} 份");
+        super::pipeline::unpublished(out, item.unpublished.as_ref());
+        return;
+    }
+    if let Some(count) = item.reextract_first {
+        let _ = writeln!(out, "，等重抽 {count} 份");
+        super::pipeline::unpublished(out, item.unpublished.as_ref());
+        return;
     }
     out.push('\n');
+    if let Some(count) = item.waiting_upstream {
+        waiting_graph(out, count, item.upstream_failed.as_ref());
+    }
+    if item.shared_pending {
+        shared_pending(out);
+    }
+    // 只有份数没补齐、别的都没说到的：也要给下一步。
+    if item.risk == RiskCoverage::BackfillRequired
+        && item.waiting_upstream.is_none()
+        && item.rules_changed.is_none()
+    {
+        out.push_str("  还有资料没做风险分析 · clairmap finding run --all\n");
+    }
     if let Some(change) = &item.rules_changed {
         rules_changed(
             out,
@@ -307,15 +367,24 @@ fn export(value: &Value) -> Option<String> {
 
 fn run(value: &Value) -> Option<String> {
     let value: FindingRun = serde_json::from_value(value.clone()).ok()?;
-    let mut out = format!(
-        "已分析 {} 份资料，新增 {}，变化 {}，消失 {}，待办 {}，失败 {}\n",
-        value.documents,
-        value.findings_new,
-        value.findings_changed,
-        value.findings_gone,
-        value.pending,
-        value.failed
-    );
+    let mut out = match value.reextract_first {
+        _ if value.documents == 0 && value.reextracting.is_some() => {
+            let count = value.reextracting.unwrap_or_default();
+            format!("这次没有资料可以分析：还有 {count} 份资料正在重抽，做完再算\n")
+        }
+        Some(count) if value.documents == 0 => {
+            format!("这次没有资料可以分析：{count} 份资料的抽取规则变过，要先重抽\n")
+        }
+        _ => format!(
+            "已分析 {} 份资料，新增 {}，变化 {}，消失 {}，待办 {}，失败 {}\n",
+            value.documents,
+            value.findings_new,
+            value.findings_changed,
+            value.findings_gone,
+            value.pending,
+            value.failed
+        ),
+    };
     if value.interrupted {
         out.push_str("风险分析已中断，可续跑\n");
     }
@@ -325,8 +394,16 @@ fn run(value: &Value) -> Option<String> {
     if value.yielded {
         out.push_str("等待图谱或项目写入完成，可续跑\n");
     }
+    // 资料要先重抽时只说这一步，命令写在后面的提示里。
+    if value.reextract_first.is_some() || value.reextracting.is_some() {
+        super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
+        return Some(out);
+    }
     if let Some(count) = value.waiting_upstream {
-        let _ = writeln!(out, "等上游发布 {count} 份资料");
+        waiting_graph(&mut out, count, value.upstream_failed.as_ref());
+    }
+    if value.shared_pending {
+        shared_pending(&mut out);
     }
     if value.failed != 0 {
         failures(&mut out, value.failed);
@@ -341,4 +418,93 @@ fn run(value: &Value) -> Option<String> {
     }
     super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn run_result(extra: Value) -> Value {
+        let mut value = json!({
+            "documents": 0, "findings_new": 0, "findings_changed": 0, "findings_gone": 0,
+            "pending": 0, "failed": 0, "caught_up": false,
+            "interrupted": false, "budget_reached": false, "yielded": false,
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    }
+
+    // REQ: GRF-008、PLT-019
+    #[test]
+    fn grf_008_only_reextraction_is_named_while_documents_wait_for_it() {
+        let changed = json!({"recalculating": false, "documents": 10});
+        let text = run(&run_result(json!({
+            "reextract_first": 15, "waiting_upstream": 15, "rules_changed": changed, "failed": 1,
+        })))
+        .unwrap();
+        assert_eq!(
+            text,
+            "这次没有资料可以分析：15 份资料的抽取规则变过，要先重抽\n"
+        );
+        let text = list(&json!({"items": [], "coverage": {
+            "projection": "current", "risk": "backfill_required", "pending_documents": 0,
+            "stale_findings": 44, "waiting_upstream": 15, "rules_changed": changed,
+            "failed": 1, "reextract_first": 15,
+        }}))
+        .unwrap();
+        assert!(text.contains("等重抽 15 份"), "{text}");
+        assert!(!text.contains("finding run"), "{text}");
+    }
+
+    // REQ: GRF-008、PLT-019
+    #[test]
+    fn grf_008_running_reextraction_still_hides_the_risk_step() {
+        let changed = json!({"recalculating": false, "documents": 10});
+        let text = run(&run_result(
+            json!({"reextracting": 7, "rules_changed": changed}),
+        ))
+        .unwrap();
+        assert!(text.contains("还有 7 份资料正在重抽"), "{text}");
+        assert!(!text.contains("finding run"), "{text}");
+        let text = list(&json!({"items": [], "coverage": {
+            "projection": "pending", "risk": "rules_changed", "pending_documents": 0,
+            "stale_findings": 44, "rules_changed": changed, "reextracting": 7,
+        }}))
+        .unwrap();
+        assert!(text.contains("正在重抽，还差 7 份"), "{text}");
+        assert!(!text.contains("finding run"), "{text}");
+    }
+
+    // REQ: GRF-008
+    #[test]
+    fn grf_008_every_wait_is_followed_by_a_step() {
+        let text = run(&run_result(json!({"waiting_upstream": 2}))).unwrap();
+        assert!(text.contains("2 份资料在等图谱"), "{text}");
+        assert!(text.contains("clairmap pipeline run"), "{text}");
+        assert!(!text.contains("failures"), "{text}");
+        // 抽取失败的不会自己好，也不在图谱的失败清单里。
+        let failed = json!({"waiting_upstream": 2, "upstream_failed": {"extract": 1, "graph": 0}});
+        let text = run(&run_result(failed)).unwrap();
+        assert!(text.contains("1 份资料抽取失败"), "{text}");
+        assert!(text.contains("failures --segment extract"), "{text}");
+        assert!(
+            !text.contains("--segment graph") && !text.contains("在等图谱"),
+            "{text}"
+        );
+        for risk in ["pending", "backfill_required"] {
+            let text = list(&json!({"items": [], "coverage": {
+                "projection": "current", "risk": risk, "pending_documents": 0,
+                "stale_findings": 44, "archived": true,
+            }}))
+            .unwrap();
+            assert!(text.contains("项目已归档"), "{text}");
+            assert!(!text.contains("clairmap "), "不给做不了的命令：{text}");
+        }
+        let text = run(&run_result(json!({"shared_pending": true}))).unwrap();
+        assert!(text.contains("跨资料的发现还没算完"), "{text}");
+    }
 }

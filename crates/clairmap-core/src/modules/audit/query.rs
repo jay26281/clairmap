@@ -42,6 +42,15 @@ pub(crate) fn graph_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
     store::graph_data_revision(view)
 }
 
+/// 这条事件是不是刚发生。时钟往回调过、事件落在将来时不算，不会一直等下去。
+pub(crate) fn changed_within(
+    view: &Query<'_>,
+    seq: u64,
+    time: std::time::Duration,
+) -> Result<bool, SqlError> {
+    store::changed_within(view, seq, time)
+}
+
 /// 符合条件的事件数。
 pub(crate) fn count_events(view: &Query<'_>, filter: &EventFilter<'_>) -> Result<u64, SqlError> {
     store::count_events(view, filter)

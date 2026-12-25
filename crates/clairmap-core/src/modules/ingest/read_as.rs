@@ -14,6 +14,7 @@ use super::parse_input::hint_of;
 use super::store::{self, read_as as columns};
 use crate::infra::db::{AuditDetail, Query, SqlError, Tx};
 use crate::infra::jobs::{self, ParseEnqueue, TaskState};
+use crate::modules::resolve;
 
 /// 按表格读时交给解析的格式提示：与同内容的 `.tsv` 走同一条路。
 pub(crate) const TABLE_HINT: &str = "tsv";
@@ -26,6 +27,8 @@ pub(crate) mod outcome {
     pub(crate) const UNCHANGED: &str = "unchanged";
     /// 资料正在解析，选择没有记下。
     pub(crate) const CONFLICT: &str = "conflict";
+    /// 改读法的资料上有人工处理过的实体，选择没有记下，等用户逐份确认。
+    pub(crate) const REGISTERED_ENTITIES: &str = "registered_entities";
 }
 
 /// 文件名适不适用：扩展名是 `.txt`（不分大小写），或名字里根本没有点。`.env`、`a.` 与扩展名规范化失败的都不算“没有扩展名”。
@@ -48,6 +51,19 @@ pub(crate) fn eligible(view: &Query<'_>, document: &str) -> Result<bool, SqlErro
 /// 这份资料现在是不是按用户指定读成表格。
 pub(crate) fn reads_as_table(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
     Ok(columns::chosen_table(view, document)? && choice_applies(view, document)?)
+}
+
+/// 这份资料下一次解析会不会按用户指定读成表格；`requested` 是这次要改成的读法，没有给就按存着的选择。
+pub(crate) fn next_reads_as_table(
+    view: &Query<'_>,
+    document: &str,
+    requested: Option<ReadAs>,
+) -> Result<bool, SqlError> {
+    match requested {
+        Some(ReadAs::Table) => choice_applies(view, document),
+        Some(ReadAs::Auto) => Ok(false),
+        None => reads_as_table(view, document),
+    }
 }
 
 /// 里面哪些现在按用户指定读成表格、又能用 `doc reparse --read-as auto` 改回来。
@@ -126,6 +142,10 @@ fn register(
     if jobs::parse_running(&tx.query_view(), document)? {
         return Ok((outcome::CONFLICT.to_string(), None));
     }
+    // 与 `doc reparse` 同一条规矩：先给人看名单。留下这一份，不拖住别的；判断和登记在同一个事务里。
+    if resolve::reparse_affects(&tx.query_view(), document)? {
+        return Ok((outcome::REGISTERED_ENTITIES.to_string(), None));
+    }
     columns::set_choice(tx, document, requested)?;
     let latest = jobs::latest_task(&tx.query_view(), document)?;
     let waiting = latest.filter(|task| matches!(task.state, TaskState::Queued | TaskState::Held));
@@ -175,6 +195,22 @@ pub(super) fn register_item(
     columns::set_disposition(tx, batch, item_key, &disposition)
 }
 
+/// 本批里因为人工处理过的实体留着、到现在还没改成这次读法的资料。
+pub(crate) fn waiting_consent(
+    view: &Query<'_>,
+    batch: &str,
+    requested: ReadAs,
+) -> Result<Vec<String>, SqlError> {
+    Ok(columns::batch_documents(view, batch)?
+        .into_iter()
+        .filter(|found| {
+            found.outcome == outcome::REGISTERED_ENTITIES
+                && found.table != (requested == ReadAs::Table)
+        })
+        .map(|found| found.document)
+        .collect())
+}
+
 /// `doc reparse` 的登记结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reparse {
@@ -186,25 +222,34 @@ pub(crate) enum Reparse {
     NotEligible,
 }
 
+/// 现在能不能重新解析：不能时给出原因。只列名单时先问它，和真做同一个口径。
+pub(crate) fn reparse_refused(
+    view: &Query<'_>,
+    document: &str,
+    requested: Option<ReadAs>,
+) -> Result<Option<Reparse>, SqlError> {
+    if requested.is_some() && !eligible(view, document)? {
+        return Ok(Some(Reparse::NotEligible));
+    }
+    let running = match requested {
+        Some(_) => jobs::parse_running(view, document)?,
+        None => {
+            jobs::latest_task(view, document)?.is_some_and(|task| task.state == TaskState::Running)
+        }
+    };
+    Ok(running.then_some(Reparse::Running))
+}
+
 /// `doc reparse`：登记显式选择（没有给就不动），并保证有一个还没认领的任务。读法没有变化也照样重解析。
 pub(crate) fn reparse(
     tx: &mut Tx<'_>,
     document: &str,
     requested: Option<ReadAs>,
 ) -> Result<Reparse, SqlError> {
-    if requested.is_some() && !eligible(&tx.query_view(), document)? {
-        return Ok(Reparse::NotEligible);
+    if let Some(refused) = reparse_refused(&tx.query_view(), document, requested)? {
+        return Ok(refused);
     }
     let latest = jobs::latest_task(&tx.query_view(), document)?;
-    let running = match requested {
-        Some(_) => jobs::parse_running(&tx.query_view(), document)?,
-        None => latest
-            .as_ref()
-            .is_some_and(|task| task.state == TaskState::Running),
-    };
-    if running {
-        return Ok(Reparse::Running);
-    }
     if let Some(requested) = requested
         && columns::chosen_table(&tx.query_view(), document)? != (requested == ReadAs::Table)
     {
@@ -246,6 +291,10 @@ pub(super) fn audit(
         .count("read_as_registered", count(outcome::REGISTERED))
         .count("read_as_unchanged", count(outcome::UNCHANGED))
         .count("read_as_conflicts", count(outcome::CONFLICT))
+        .count(
+            "read_as_registered_entities",
+            count(outcome::REGISTERED_ENTITIES),
+        )
         .count(
             "read_as_inapplicable",
             columns::inapplicable_documents(view, batch)?,

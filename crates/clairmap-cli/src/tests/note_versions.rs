@@ -189,10 +189,18 @@ fn nte_003_doc_show_lists_shared_note_versions_and_omits_deleted_notes() {
     };
 
     let (document, first, original) = add();
+    // 来源、时间与第几版另测；这里只核对列哪几条。当前版本一定带，出处已撤下的旧版本不带。
     let show = || {
-        data_of(&run(&[
+        let mut data = data_of(&run(&[
             "clairmap", "doc", "show", &document, "--mask", "--json",
-        ]))
+        ]));
+        let notes = data.get_mut("notes").and_then(Value::as_array_mut);
+        for note in notes.into_iter().flatten() {
+            let current = note["state"] == "current";
+            let origin = note.as_object_mut().expect("笔记").remove("origin");
+            assert_eq!(origin.is_some(), current);
+        }
+        data
     };
     assert_eq!(
         show()["notes"],
@@ -269,4 +277,88 @@ fn nte_003_doc_show_lists_shared_note_versions_and_omits_deleted_notes() {
     ]);
     delete(&second);
     assert!(show().get("notes").is_none());
+}
+
+// 试用反馈 #356、#365：正文相同的几条在命令行里也分得清，编辑、删除的回执写明是哪一条；遮挡时来源照样盖住。
+#[test]
+fn nte_003_sec_012_same_body_notes_print_their_own_origin() {
+    let temp = TempDir::new("note-origins");
+    let run = |command: &[&str]| {
+        let out = plain(&temp, command);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        out
+    };
+    let add = |source: &str| {
+        data_of(&run(&[
+            "clairmap",
+            "note",
+            "add",
+            "--text",
+            "同样的交接正文",
+            "--source",
+            source,
+            "--no-parse",
+            "--json",
+        ]))
+    };
+    let early = add("早班 password=Zq7!交接");
+    let night = add("夜班交接");
+    let document = early["document_id"].as_str().expect("资料");
+    let note = night["note_id"].as_str().expect("笔记");
+    let shown = run(&["clairmap", "doc", "show", document]).stdout;
+    for source in ["早班 password=Zq7!交接", "夜班交接"] {
+        assert!(shown.contains(&format!("来源 {source}，记于 ")), "{shown}");
+    }
+    assert_eq!(
+        shown.matches("（UTC），第 1 版（共 1 版）").count(),
+        2,
+        "{shown}"
+    );
+    let masked = run(&["clairmap", "doc", "show", document, "--mask"]);
+    assert!(!masked.stdout.contains("Zq7!"), "{}", masked.stdout);
+
+    let history = data_of(&run(&["clairmap", "note", "history", note, "--json"]));
+    let base = history["versions"][0]["version_id"].as_str().expect("版本");
+    let edited = run(&[
+        "clairmap",
+        "note",
+        "edit",
+        note,
+        "--base-version",
+        base,
+        "--text",
+        "夜班改过的正文",
+        "--no-parse",
+    ]);
+    assert!(
+        edited.stdout.contains("来源 夜班交接，记于 "),
+        "{}",
+        edited.stdout
+    );
+    assert!(
+        edited.stdout.contains("第 2 版（共 2 版）"),
+        "{}",
+        edited.stdout
+    );
+    let third = add("中班交接");
+    let early_note = early["note_id"].as_str().expect("笔记");
+    run(&["clairmap", "note", "delete", early_note, "--yes"]);
+    // 来源与时间出自同一条（#369）：早班那条删了，来源换成后记的，时间也跟着换。
+    let detail = data_of(&run(&["clairmap", "doc", "show", document, "--json"]));
+    let time = detail["document"]["first_imported_at"]
+        .as_str()
+        .expect("时间");
+    assert_eq!(detail["document"]["first_batch_id"], third["batch_id"]);
+    let shown = run(&["clairmap", "doc", "show", document]).stdout;
+    assert!(shown.contains("首次来源：中班交接\n"), "{shown}");
+    assert!(
+        shown.contains(&format!("首次来源的时间：{time}（UTC）")),
+        "{shown}"
+    );
+    let deleted = run(&["clairmap", "note", "delete", note, "--yes"]);
+    assert!(
+        deleted.stdout.contains("来源 夜班交接，记于 "),
+        "{}",
+        deleted.stdout
+    );
 }

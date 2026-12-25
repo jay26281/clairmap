@@ -249,6 +249,64 @@ fn insert(
     Ok((inserted == 1, restored))
 }
 
+/// 一批带来的一份资料。
+pub(crate) struct Arrival {
+    pub(crate) document: String,
+    /// 带来它的出处的 HLC：直接导入的取这一批的出处；只作为子文件来的，取容器与它自己的出处里较晚的。
+    /// 几个容器里都有时，`first` 是最早一次，`last` 是最晚一次。
+    pub(crate) first: i64,
+    pub(crate) last: i64,
+    /// 只作为容器里的子文件来的。
+    pub(crate) member: bool,
+}
+
+/// 这一批带来的当前资料，含容器里逐层的子文件，按文档 ID。
+pub(crate) fn batch_arrivals(view: &Query<'_>, batch: &str) -> Result<Vec<Arrival>, SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
+    view.query_all(
+        &format!(
+            "WITH RECURSIVE tree(document_id, at, member) AS (
+               SELECT document_id, min(created_hlc), 0 FROM ing_provenance
+               WHERE batch_id=?1 AND deleted=0 AND method<>'member' GROUP BY document_id
+               UNION
+               SELECT p.document_id, max(t.at, p.created_hlc), 1
+               FROM tree t JOIN ing_provenance p ON p.parent_document_id=t.document_id
+               WHERE p.deleted=0 AND p.method='member'
+             ), arrived AS (
+               SELECT document_id, min(member) AS member,
+                      coalesce(min(at) FILTER (WHERE member=0), min(at)) AS first,
+                      coalesce(max(at) FILTER (WHERE member=0), max(at)) AS last
+               FROM tree GROUP BY document_id
+             )
+             SELECT d.document_id, a.first, a.last, a.member FROM arrived a JOIN ing_document d USING(document_id)
+             WHERE d.deleted=0 {current} ORDER BY d.document_id"
+        ),
+        &[batch.into()],
+        |row| {
+            Ok(Arrival {
+                document: row.get_text(0)?,
+                first: row.get_i64(1)?,
+                last: row.get_i64(2)?,
+                member: row.get_i64(3)? != 0,
+            })
+        },
+    )
+}
+
+/// 这一批里只提醒、没有登记出处的重复资料，按文档 ID。
+pub(crate) fn reminded_documents(view: &Query<'_>, batch: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT i.document_id FROM ing_item i
+         WHERE i.batch_id=?1 AND i.status='duplicate' AND i.provenance_id IS NULL
+           AND i.document_id IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM ing_provenance p
+                          WHERE p.document_id=i.document_id AND p.batch_id=i.batch_id)
+         ORDER BY i.document_id",
+        &[batch.into()],
+        |row| row.get_text(0),
+    )
+}
+
 /// 一份文档的首次出处；`exclude` 是要排除的出处 ID（判断“与谁重复”时排除刚写的自己）。
 pub(crate) fn first_provenance(
     view: &Query<'_>,
