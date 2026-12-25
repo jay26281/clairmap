@@ -165,6 +165,10 @@ export interface QaCancel {
   state: "requested" | "already_requested" | "finished";
 }
 
+export interface QaReading {
+  percent?: number;
+}
+
 interface StreamBase {
   project_id: string;
   conversation_id: string;
@@ -174,7 +178,7 @@ interface StreamBase {
 
 export type QaStreamEvent =
   | (StreamBase & { type: "started" })
-  | (StreamBase & { type: "phase"; phase: QaPhase; counts: QaCounts })
+  | (StreamBase & { type: "phase"; phase: QaPhase; counts: QaCounts; reading?: QaReading })
   | (StreamBase & { type: "segment"; segment: QaSegment })
   | (StreamBase & { type: "finished"; status: QaTerminalStatus; reason?: QaReason; counts: QaCounts });
 
@@ -204,14 +208,18 @@ export interface LiveTurn {
   question: string;
   turn_id: string | null;
   seq: number;
+  /** 发问的时刻（毫秒）：已等的秒数从这里算，页面切走再回来不从头数。 */
+  started_at: number;
   phase: QaPhase | null;
+  /** 模型服务还在读提示时有值。 */
+  reading: QaReading | null;
   counts: QaCounts | null;
   segments: QaSegment[];
   finished: { status: QaTerminalStatus; reason?: QaReason } | null;
 }
 
 export function liveTurn(project: string, conversation: string, question: string): LiveTurn {
-  return { project_id: project, conversation_id: conversation, question, turn_id: null, seq: 0, phase: null, counts: null, segments: [], finished: null };
+  return { project_id: project, conversation_id: conversation, question, turn_id: null, seq: 0, started_at: Date.now(), phase: null, reading: null, counts: null, segments: [], finished: null };
 }
 
 /**
@@ -233,7 +241,7 @@ export function applyEvent(live: LiveTurn, event: QaStreamEvent): LiveTurn {
     case "started":
       return next;
     case "phase":
-      return { ...next, phase: event.phase, counts: event.counts };
+      return { ...next, phase: event.phase, reading: event.reading ?? null, counts: event.counts };
     case "segment":
       return { ...next, segments: [...live.segments, event.segment] };
     case "finished":
