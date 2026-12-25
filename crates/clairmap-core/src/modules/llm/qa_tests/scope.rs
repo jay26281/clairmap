@@ -1520,24 +1520,21 @@ fn reparse(pair: &Pair, document: &str, read_as: Option<ReadAs>) {
     );
 }
 
-#[test]
-fn llm_007_qa_no_request_carries_a_turn_whose_source_is_no_longer_valid() {
-    let seeds = [Seed::AboutFirst, Seed::Both, Seed::SearchedOnly];
-    let changes = [
-        Change::Nothing,
-        Change::Retired,
-        Change::Reparsed,
-        Change::ReadAsChanged,
+/// 第一轮按 `seed` 用到甲，第二轮复用它（`switched` 时改选乙），之后甲按四种情形各变一次。
+/// 重新解析和换读法改的是资料本身，各用一个新项目。不做任何变化的对照不动资料，
+/// 和注销共用一个项目、各开一段对话；注销撤不回，放在后面。
+fn assert_invalid_source_is_not_carried(seed: Seed, switched: bool) {
+    let projects: [&[Change]; 3] = [
+        &[Change::Nothing, Change::Retired],
+        &[Change::Reparsed],
+        &[Change::ReadAsChanged],
     ];
-    for seed in seeds {
-        // `switched`：第二轮改选了乙，甲的证据没有发出去。
-        for (change, switched) in changes
-            .iter()
-            .flat_map(|&change| [(change, false), (change, true)])
-        {
+    for changes in projects {
+        let mut pair = Pair::new(2);
+        let third = pair.add("third.txt", THIRD);
+        for &change in changes {
             let label = format!("{seed:?}/{change:?}/{switched}");
-            let pair = Pair::new(2);
-            let third = pair.add("third.txt", THIRD);
+            pair.restart();
             let (about, tool, cite) = match seed {
                 Seed::AboutFirst => (document(&pair.first), show(&pair.first), vec![FIRST]),
                 Seed::Both => (None, search_both(), vec![FIRST, SECOND]),
@@ -1638,4 +1635,34 @@ fn llm_007_qa_no_request_carries_a_turn_whose_source_is_no_longer_valid() {
             }
         }
     }
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_invalid_source_asked_about_it() {
+    assert_invalid_source_is_not_carried(Seed::AboutFirst, false);
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_invalid_source_asked_about_it_then_about_another() {
+    assert_invalid_source_is_not_carried(Seed::AboutFirst, true);
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_invalid_source_searched_with_another() {
+    assert_invalid_source_is_not_carried(Seed::Both, false);
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_invalid_source_searched_with_another_then_about_one() {
+    assert_invalid_source_is_not_carried(Seed::Both, true);
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_invalid_source_only_read_by_a_tool() {
+    assert_invalid_source_is_not_carried(Seed::SearchedOnly, false);
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_invalid_source_only_read_by_a_tool_then_about_another() {
+    assert_invalid_source_is_not_carried(Seed::SearchedOnly, true);
 }
