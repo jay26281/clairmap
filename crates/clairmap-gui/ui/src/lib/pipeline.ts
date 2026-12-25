@@ -181,6 +181,8 @@ export interface SegmentRun {
   state: SegmentState;
   op_id?: string;
   waiting?: WaitCount[];
+  /** 剩下的待办再跑一次也做不了的原因。 */
+  blocked?: string;
 }
 
 export interface PipelineRun {
@@ -254,7 +256,7 @@ export interface Overall {
 }
 
 /** 风险段（核心 PR 144 起报的 `risk`）。 */
-function isRisk(segment: SegmentStatus): boolean {
+export function isRisk(segment: { segment: PipelineSegment }): boolean {
   return (segment.segment as string) === "risk";
 }
 
@@ -462,12 +464,13 @@ export function nextBackoff(previous: number): number {
 }
 
 /**
- * 调用成功、什么也没推进，却还有活排着（不是等锁、不是等用户，也没被暂停）：隔 5 秒就再试，不越等越久。
+ * 调用成功、什么也没推进，却还有活排着（不是等锁、不是等用户、不是再跑也做不了，也没被暂停）：隔 5 秒就再试，不越等越久。
  * 只看这次调用自己的返回；状态说法由 runLoop 另外核对，两边都说有才算，免得过时的状态引起空转。
  */
-export function leftQueued(run: PipelineRun | null | undefined, paused: (segment: PipelineSegment) => boolean = () => false): boolean {
+export function leftQueued(run: PipelineRun | null | undefined, paused: (segment: SegmentRun) => boolean = () => false): boolean {
   return (run?.segments ?? []).some(
-    (segment) => !paused(segment.segment) && segment.remaining > 0 && (segment.state === "queued" || segment.state === "running"),
+    (segment) =>
+      !paused(segment) && segment.blocked === undefined && segment.remaining > 0 && (segment.state === "queued" || segment.state === "running"),
   );
 }
 
@@ -483,8 +486,8 @@ export interface LoopDeps {
   refresh(): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
-  /** 这一段暂停了没有；没给时当作都没暂停。 */
-  paused?(segment: PipelineSegment): boolean;
+  /** 这一段暂停了没有，风险段也会问到；没给时当作都没暂停。 */
+  paused?(segment: SegmentRun): boolean;
   run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;

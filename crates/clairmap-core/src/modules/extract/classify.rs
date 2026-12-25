@@ -141,12 +141,15 @@ pub(crate) fn after_extract(
 /// `op` 是 `extract` 长操作（分类的写事务与尝试记录都在它名下）；`interrupt` 置起后不再认领新任务，进行中的照常收尾并提交
 /// （每份文档是独立的事务）。抽取阶段就被中断的运行不要调它（长操作以 `interrupted` 收尾，它名下的任务由 `recover_op`
 /// 放回队列）；中断落在分类阶段的，由调用方在本函数返回之后以 `interrupted` 收尾，还没认领的任务留在队列。
+///
+/// `at_least_one`：时间片已经用完也做一份。只在这一片没有别的活时给，抽取做过一片的不再多扫一份，免得让行时多等。
 pub(crate) fn drain(
     session: &ProjectSession,
     op: &OpHandle<'_>,
     request: &ExtractRequest,
     backend: &dyn MatchBackend,
     batch_deadline: Option<Instant>,
+    at_least_one: bool,
 ) -> Option<ClassifySummary> {
     let rules = backend.yara_rules();
     if rules.is_empty() {
@@ -175,6 +178,7 @@ pub(crate) fn drain(
     if !yara_task_is_valid(&yara) || !yara_task_fits_frame(&yara) {
         // 规则集超出一次任务能带的量（各包单独检查时都合规，合起来超了）：不做分类，任务留在队列（doctor 另报引擎不可用）。
         summary.engine_available = false;
+        summary.rules_too_large = true;
         return Some(summary);
     }
     let queued = session
@@ -201,6 +205,7 @@ pub(crate) fn drain(
         op,
         request,
         batch_deadline,
+        at_least_one,
         rules: &rules,
         digest: &digest,
         max_bytes: u64::from(request.yara_max_mb) * MIB,
@@ -343,6 +348,8 @@ struct Drain<'a> {
     op: &'a OpHandle<'a>,
     request: &'a ExtractRequest,
     batch_deadline: Option<Instant>,
+    /// 到点了也先认领一份。
+    at_least_one: bool,
     /// 启用的 YARA 规则（下标与 `task.yara.sources` 一致）。
     rules: &'a [YaraRuleRef],
     /// 本次 YARA 规则集的摘要（64 位小写十六进制）。
@@ -376,8 +383,7 @@ impl Drain<'_> {
         self.stopped
             || self.broken
             || self.interrupted()
-            // 每片至少认领一份，再看到没到点。
-            || self.summary.documents != 0
+            || (self.summary.documents != 0 || !self.at_least_one)
                 && self
                     .batch_deadline
                     .is_some_and(|deadline| Instant::now() >= deadline)

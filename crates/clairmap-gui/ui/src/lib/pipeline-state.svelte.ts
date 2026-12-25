@@ -2,7 +2,7 @@
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
 import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
-import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
+import { coreSource, hasWork, isRisk, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
 let mock: PipelineSource | null = null;
@@ -188,7 +188,8 @@ export function startRunner(): () => void {
         await refreshPipeline();
       },
       hasWork: () => hasWork(currentStatus(), isPaused),
-      paused: isPaused,
+      // 风险段没有自己的开关，暂停了任意一段它就跟着停。
+      paused: (segment) => (isRisk(segment) ? anyPaused() : isPaused(segment.segment)),
       run: async () => {
         const source = pipelineSource();
         const project = app.currentId;

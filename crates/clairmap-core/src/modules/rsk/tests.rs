@@ -2370,6 +2370,49 @@ fn risk_fingerprint(
 }
 
 #[test]
+fn plt_019_grf_008_one_waiting_document_does_not_reduce_every_slice_to_one() {
+    use crate::commands::pipeline::with_expired_slices;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    queue_risk_document(&engine, &session, 10);
+    with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    change_risk_dictionary(&session);
+    // 第 13 份与还没重抽的第 10 份口令相同，要等它。它排在最后，前面 7 份都做得了。
+    for n in (1..=7).map(|n| n + 1).chain([13]) {
+        queue_risk_document(&engine, &session, n);
+    }
+    with_expired_slices(|| {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    let slices = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.action == "risk_analyze")
+            .filter(|event| event.detail.as_ref().is_some_and(|d| d["phase"] == "begin"))
+            .count()
+    };
+    let before = slices();
+    with_expired_slices(|| command(&engine, "pipeline.run", json!({"segment":["risk"]})));
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 7, "{risk}");
+    assert_eq!(risk["pending"], 0);
+    // 8 份对半拆：4、2、1，再加单独核对等待的那一份。一片只做一份的话要十几片。
+    let used = slices() - before;
+    assert!(used <= 5, "用了 {used} 片");
+}
+
+#[test]
 fn plt_019_grf_008_run_out_of_budget_keeps_finished_batches_and_goes_on_next_time() {
     use crate::commands::{ProgressPhase, pipeline};
     use serde_json::json;

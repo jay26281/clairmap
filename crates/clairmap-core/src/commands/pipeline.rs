@@ -9,7 +9,7 @@ use crate::modules::project::ProjectState;
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::config::SandboxConfig;
 use clairmap_contracts::entity::ProjectionReason;
-use clairmap_contracts::extract_cmd::{ExtractSummary, ExtractTrigger};
+use clairmap_contracts::extract_cmd::{ClassifySummary, ExtractSummary, ExtractTrigger};
 use clairmap_contracts::parse_cmd::ParseSummary;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::{IndexMode, IndexState};
@@ -218,8 +218,6 @@ pub(crate) struct Rates {
     preparation: preparation::Cache,
     active: std::sync::Mutex<BTreeMap<(String, PipelineSegment), usize>>,
     next_batch: AtomicUsize,
-    /// 风险一批算到一半被叫停的次数，做成一批就减。每次把下一批减半。
-    risk_halvings: std::sync::atomic::AtomicU32,
 }
 
 struct ActiveBatch<'a> {
@@ -351,6 +349,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
                 state: s.state,
                 waiting: s.waiting,
                 op_id: None,
+                blocked: None,
             })
             .collect(),
         caught_up: status.caught_up,
@@ -832,9 +831,11 @@ fn batch(
                 return Ok(Batch::Waiting);
             }
             let interrupt = engine.interrupt();
-            let halvings = &engine.pipeline_rates.risk_halvings;
-            let before = halvings.load(Ordering::Relaxed);
-            let batch_size = risk_batch_size(context.bounded, before);
+            let batch_size = if context.bounded {
+                BOUNDED_RISK_BATCH
+            } else {
+                RISK_BATCH
+            };
             #[cfg(test)]
             let batch_size = TEST_RISK_BATCH.get().unwrap_or(batch_size);
             let result = rsk::run(
@@ -854,11 +855,6 @@ fn batch(
             match result {
                 Ok(outcome) => {
                     let result = outcome.summary;
-                    if result.documents != 0 {
-                        halvings.store(before.saturating_sub(1), Ordering::Relaxed);
-                    } else if result.yielded {
-                        halvings.store((before + 1).min(MAX_RISK_HALVINGS), Ordering::Relaxed);
-                    }
                     let queue_advanced = outcome.scan_advanced
                         || (result.documents == 0
                             && !result.yielded
@@ -1018,20 +1014,10 @@ fn slice_time() -> Duration {
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 /// 前台不限时的运行一批算几份风险。再多，写入一批占着写锁会超过 1 秒。
 const RISK_BATCH: u32 = 64;
-/// 桌面后台一批算几份风险。叫停时这一批白算，所以比前台小。
+/// 带预算或会让行的调用（桌面后台）一批算几份风险。叫停时这一批白算，所以比前台小。
+/// 两种份数都不随快慢变。同一个值牵连的资料每批都要重读一遍，和这批几份几乎无关：
+/// 越慢越少取，每份都付一次重读，只会更慢。
 const BOUNDED_RISK_BATCH: u32 = 8;
-const MAX_RISK_HALVINGS: u32 = 6;
-
-/// 一批份数不随快慢变。同一个值牵连的资料每批都要重读一遍，和这批几份几乎无关：
-/// 越慢越少取，每份都付一次重读，只会更慢。一再被叫停才减半，免得一批永远算不完。
-fn risk_batch_size(bounded: bool, halvings: u32) -> u32 {
-    let full = if bounded {
-        BOUNDED_RISK_BATCH
-    } else {
-        RISK_BATCH
-    };
-    (full >> halvings.min(MAX_RISK_HALVINGS)).max(1)
-}
 
 /// 用整批耗时估算一秒能接续多少份资料。遇到慢批立即缩小，恢复时最多翻倍。
 /// 时间到点和逐份让行仍由解析段检查，条数只用来限制需要收尾的任务。
@@ -1095,14 +1081,14 @@ fn drive(
         state: SegmentState::Idle,
         op_id: None,
         waiting: Vec::new(),
+        blocked: None,
     });
     let mut parsed = None;
     let mut extracted = None;
     let mut parse_error = None;
     let mut taken = 0;
     let mut blocked = 0;
-    // 抽取段剩下的活这次怎么跑都做不了，例如分类规则装不下、项目由更新版的程序写过。
-    let mut unworkable = false;
+    let mut unworkable = None;
     let mut skipped = BTreeSet::new();
     let mut warned = false;
     let max_parse_batch = if bounded { 4 } else { 64 };
@@ -1239,11 +1225,16 @@ fn drive(
                     if summary.unavailable.is_some() {
                         skipped.insert(segment);
                     }
-                    unworkable = summary.unavailable.is_some()
-                        || summary
+                    unworkable = if summary.unavailable.is_some() {
+                        Some(RunBlock::ProjectNewer)
+                    } else {
+                        let large = |classify: &ClassifySummary| classify.rules_too_large;
+                        summary
                             .classify
                             .as_ref()
-                            .is_some_and(|classify| !classify.engine_available);
+                            .is_some_and(large)
+                            .then_some(RunBlock::ClassifyRulesTooLarge)
+                    };
                     let failed = summary.failed + summary.classify.as_ref().map_or(0, |c| c.failed);
                     let done = (summary.done + summary.failed).max(consumed);
                     extracted = parse::merge_extract(extracted.take(), Some(summary));
@@ -1379,13 +1370,9 @@ fn drive(
         }
         row.remaining = status.pending;
         row.waiting = status.waiting;
-        // 再跑也推不动的，不说成排着队，免得叫人白跑。
-        if unworkable
-            && !stop()
-            && row.segment == PipelineSegment::Extract
-            && row.state == SegmentState::Queued
-        {
-            row.state = SegmentState::Waiting;
+        // 停在这里是因为做不了，不是没来得及：写明原因，免得叫人白跑。
+        if row.segment == PipelineSegment::Extract && row.remaining != 0 && !stop() {
+            row.blocked = unworkable;
         }
     }
     if let Some(summary) = &mut parsed {

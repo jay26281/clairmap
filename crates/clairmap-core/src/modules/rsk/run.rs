@@ -523,6 +523,7 @@ fn process(
         started
     };
     let attempts = std::cell::Cell::new(0u32);
+    let splitting = std::cell::Cell::new(false);
     let budget_reached = || {
         #[cfg(test)]
         if options.pipeline_batch_size.is_some()
@@ -530,7 +531,9 @@ fn process(
         {
             return attempts.get() >= limit;
         }
-        if options.pipeline_batch_size.is_some() && attempts.get() == 0 {
+        // 一批里有一份要等上游或读不了，整批都得拆开重试。拆完之前不看时间，至少写成一批：
+        // 否则每片只剩一份可做，下一片又取满一批、又碰上同一份。
+        if options.pipeline_batch_size.is_some() && (attempts.get() == 0 || splitting.get()) {
             return false;
         }
         options
@@ -568,7 +571,9 @@ fn process(
     let mut deferred = saved != store::ScanCheckpoint::default();
     let mut batches = Vec::new();
     let mut upstream_waits = Vec::new();
+    let mut wrote = false;
     loop {
+        splitting.set(!wrote && !batches.is_empty());
         if stopped(result) {
             break;
         }
@@ -782,6 +787,7 @@ fn process(
         })?;
         match batch {
             Ok(((created, changed, gone), more)) => {
+                wrote = true;
                 checkpoint.after = ready.last().map(store::Pending::position);
                 result.documents +=
                     ready.iter().filter(|item| item.kind == "document").count() as u64;
@@ -820,8 +826,8 @@ fn process(
             }
         }
     }
-    // 遇到拆批且时间片已尽时，下片先检查一个待办，避免反复拆开同一批。
-    checkpoint.single_next = !batches.is_empty();
+    // 拆到一半被叫停、一批都没写成时，下片先检查一个待办，避免反复拆开同一批。
+    checkpoint.single_next = !wrote && !batches.is_empty();
     let save_checkpoint = pipeline && deferred && checkpoint != saved;
     if save_checkpoint || !upstream_waits.is_empty() {
         op.write(|tx| {

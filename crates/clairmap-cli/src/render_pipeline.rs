@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use clairmap_contracts::pipeline::{
     PipelineFailures, PipelineRetryResult, PipelineRun, PipelineSegment, PipelineStatus,
-    ReextractHint, SegmentState, UnpublishedHint, WaitCondition, WaitCount,
+    ReextractHint, RunBlock, SegmentState, UnpublishedHint, WaitCondition, WaitCount,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -225,6 +225,23 @@ pub(super) fn summary(run: &PipelineRun) -> String {
         );
     }
     unpublished(&mut out, run.unpublished.as_ref());
+    for row in &run.segments {
+        let text = match row.blocked {
+            Some(RunBlock::ProjectNewer) => {
+                "这个项目由更新版本的程序写过，这个版本做不了。请先升级程序"
+            }
+            Some(RunBlock::ClassifyRulesTooLarge) => {
+                "启用的文件分类规则合起来太大，装不下。停用一部分再运行，详情见 clairmap doctor"
+            }
+            _ => continue,
+        };
+        let _ = writeln!(
+            out,
+            "{}剩下的 {} 份再运行也做不了：{text}。",
+            stage(row.segment),
+            row.remaining
+        );
+    }
     let stopped = run.budget_reached || run.yielded || run.interrupted;
     if let Some(left) = left(run) {
         let _ = writeln!(
@@ -258,7 +275,8 @@ fn left(run: &PipelineRun) -> Option<String> {
             matches!(
                 row.state,
                 SegmentState::Queued | SegmentState::Running | SegmentState::WaitingLock
-            ) && (row.remaining != 0 || !run.caught_up)
+            ) && row.blocked.is_none()
+                && (row.remaining != 0 || !run.caught_up)
         })
         .map(|row| match row.remaining {
             // 跨文件关系、总数、个人信息复核这些不按份数算。
@@ -338,6 +356,19 @@ mod tests {
         // 做完了，或在等用户处理：不叫人白跑一次。
         for (state, remaining) in [("idle", 0), ("queued", 0), ("waiting", 6), ("disabled", 6)] {
             assert!(!run(state, remaining, false).contains("还没做完"));
+        }
+        // 再跑也做不了的：写原因，不叫人重跑。
+        for (reason, advice) in [
+            ("project_newer", "请先升级程序"),
+            ("classify_rules_too_large", "clairmap doctor"),
+        ] {
+            let stuck = serde_json::json!({
+                "segments": [{"segment":"extract","processed":0,"failed":0,"remaining":6,"state":"queued","blocked":reason}],
+                "caught_up": false
+            });
+            let stuck = super::render_run(&stuck).unwrap();
+            assert!(stuck.contains("抽取剩下的 6 份再运行也做不了") && stuck.contains(advice));
+            assert!(!stuck.contains(again));
         }
         // 没追平而份数是 0：剩的是跨文件关系一类，也要说。
         let rest = serde_json::json!({
