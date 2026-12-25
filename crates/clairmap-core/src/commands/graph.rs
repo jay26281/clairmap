@@ -135,7 +135,8 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
         cursor: p.cursor.as_deref(),
         scope: json!({"state":p.state}),
     };
-    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
+    let mut totals = None;
+    let read = read(engine, request, p.doc.as_deref(), |snap, docs, start| {
         let evidence = EvidenceFilter {
             documents: docs,
             ..Default::default()
@@ -209,25 +210,37 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             }
         }
         data.projection = snap.projection();
-        if whole && let Some((entities, relations)) = graph::totals(snap)? {
-            data.total_entities = Some(entities);
-            data.total_relations = Some(relations);
+        if whole {
+            let found = graph::totals(snap)?;
+            if let graph::Totals::Ready(entities, relations) = found {
+                data.total_entities = Some(entities);
+                data.total_relations = Some(relations);
+            }
+            totals = Some(found);
         }
         let next = (node_key != "-" || edge_key != "-")
             .then(|| Position::new(if edges_first { 2 } else { 3 }, vec![node_key, edge_key]));
         Ok((Some(data), next))
-    })
-    .map(|(mut data, cursor, _)| {
-        data.next_cursor = cursor;
-        if whole
-            && data.total_entities.is_none()
-            && data.projection.state == clairmap_contracts::entity::ProjectionState::Current
-        {
-            engine.push_advice(clairmap_contracts::cli::CommandAdvice::new(
-                "graph.totals_pending",
-                "全项目总数还在算，运行 clairmap pipeline run 可以算完。",
-            ));
+    });
+    let (mut data, cursor, project) = read?;
+    data.next_cursor = cursor;
+    let current = data.projection.state == clairmap_contracts::entity::ProjectionState::Current;
+    // 界面另从流水线状态里取，不重复弹。
+    if engine.via == clairmap_contracts::audit::Via::Cli && current {
+        let advice = match totals {
+            Some(graph::Totals::Pending) => Some(("graph.totals_pending", "全项目总数还在算。")),
+            Some(graph::Totals::Unavailable) => Some((
+                "graph.totals_unavailable",
+                "这一版图谱数不出全项目总数：有的证据已经失效，或有的条目出处太多。资料或图谱有变动以后会自动再数。",
+            )),
+            _ => None,
+        };
+        if let Some((code, message)) = advice {
+            engine.push_advice(
+                clairmap_contracts::cli::CommandAdvice::new(code, message)
+                    .with_param("project", project),
+            );
         }
-        Reply::ok(data)
-    })
+    }
+    Ok(Reply::ok(data))
 }

@@ -242,19 +242,33 @@ fn input(view: &Query<'_>, generation: u64) -> Result<Input, SqlError> {
     })
 }
 
-pub(crate) fn totals(snap: &Snapshot<'_, '_>) -> Result<Option<(u64, u64)>, SqlError> {
+/// 当前这一版图谱的全项目总数。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Totals {
+    /// 实体数与关系数。
+    Ready(u64, u64),
+    /// 数过，但这一版数不出来：有的证据已经失效，或单项太多核不完。图谱有变动以后会再数。
+    Unavailable,
+    /// 还没数完。
+    Pending,
+}
+
+pub(crate) fn totals(snap: &Snapshot<'_, '_>) -> Result<Totals, SqlError> {
     if snap.projection().state != ProjectionState::Current {
-        return Ok(None);
+        return Ok(Totals::Pending);
     }
     if snap.generation == 0 {
-        return Ok(Some((0, 0)));
+        return Ok(Totals::Ready(0, 0));
     }
     if snap.ruleset_fingerprint.is_none() {
-        return Ok(None);
+        return Ok(Totals::Pending);
     }
-    Ok(saved(snap.view, &input(snap.view, snap.generation)?)?
-        .filter(|summary| summary.finished() && !summary.unavailable)
-        .map(|summary| (summary.entities, summary.relations)))
+    let saved = saved(snap.view, &input(snap.view, snap.generation)?)?;
+    Ok(match saved.filter(Summary::finished) {
+        Some(summary) if summary.unavailable => Totals::Unavailable,
+        Some(summary) => Totals::Ready(summary.entities, summary.relations),
+        None => Totals::Pending,
+    })
 }
 
 pub(crate) fn summary_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {

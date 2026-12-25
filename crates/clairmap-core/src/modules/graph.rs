@@ -45,7 +45,7 @@ pub(crate) use read::{
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};
 pub(crate) use summary_cache::{
-    SummaryTiming, summarize_batch, summary_due, summary_timing, totals,
+    SummaryTiming, Totals, summarize_batch, summary_due, summary_timing, totals,
 };
 #[cfg(test)]
 pub(crate) use summary_cache::{

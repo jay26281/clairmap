@@ -127,7 +127,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 |---|---|
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
-| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完，`graph.totals_unavailable` 这一版图谱数不出总数（跑流水线也没用，文本不写命令）。后两条只在 CLI 给出。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`，文本另写 `extract run --stale` 命令。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
 ## 5. 长任务（MCP-007）
@@ -1312,7 +1312,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **凭据的关联端点**。`entity list --include-related` 的 `related.hosts` 和 `related.accounts` 中，端点有唯一规范值时带 `normalized`。有系统作用域的账号沿用 `用户名@系统标识`，待定作用域沿用 `?doc:<文档 ID>#用户名`。显示时按不可信文本处理。
 - **总览**。`graph summary` 与 `entity stats` 共用活跃证据校验和实体计数规则。默认计有已核实活证据的候选及确认规范实体；边按关系列表的规则聚合，一组计一条，基础边重复只增加证据与 `base_edge_count`。端点须是活跃候选或确认实体。`--state candidate` / `confirmed` 分别筛实体自身和基础边的状态；`rejected` 页的统计为空。显式 `--doc` 可用完整文档 ID 或前缀，实体计数要求该文档提供活支持，边计数要求该文档提供活边证据。
 - 总览在同一个快照内按两条键集分别分页核对实体和边，首页即可给出两类统计。`by_category` 与 `by_type` 报同批节点的两种统计，`by_relation` 按 `from_category`、关系 `type`、`to_category` 报本批聚合边数。对称关系仍按规范 ID 排列端点。首页两类核对后各自最多计入 50 个结果。续页两类各自的计数由 `--limit` 控制，缺省 50，正整数，上限 1000。页可能为空但有 `next_cursor`。全项目或筛选范围内的统计从首页沿同一游标链逐页按键求和；任一页的 `projection` 未完成即表示覆盖仍不完整。游标用项目 ID 密钥作 HMAC 认证，绑定命令、项目、文档、状态和快照代次，并沿用 15.3 节的错误约定。
-- 无筛选首页在后台统计已覆盖当前图谱时，同时给出可选的 `total_entities`、`total_relations`。两项按上述证据口径预计算，旧项目由流水线图谱段分批补齐，补齐期间该段带 `summary_pending`。有新资料时，图谱段先出它的实体、关系与风险，别的段都没有待办了才数总量；上次数到过 4,096 项以上的项目，还要等资料停 5 秒没有变动。证据或图谱变化后省略旧总量，CLI 另给提示 `graph.totals_pending`，分组统计继续走原游标。只读查询不补建摘要。
+- 无筛选首页在后台统计已覆盖当前图谱时，同时给出可选的 `total_entities`、`total_relations`。两项按上述证据口径预计算，旧项目由流水线图谱段分批补齐，补齐期间该段带 `summary_pending`。有新资料时，图谱段先出它的实体、关系与风险，别的段都没有待办了才数总量；上次数到过 4,096 项以上的项目，还要等资料停 5 秒没有变动。证据或图谱变化后省略旧总量，CLI 另给提示 `graph.totals_pending`；数过但数不出来时给 `graph.totals_unavailable`，分组统计继续走原游标。只读查询不补建摘要。
 - **工作预算**。项目打开、首次初始化和版本检查完成后才开始 15 秒读取期限，项目与全局 SQL 都受同一期限约束。读侧核对发布时的规则输入证明。分页查询预留末尾 200 毫秒以便交付，能推进时以 `pending` / `budget_exceeded` 以及续读游标返回已核实条目。邻域与单个度数中的邻接最多核对 50,000 条基础行，一次邻接保留的标签最多 16 MiB，邻域节点和边的编码内容合计最多 16 MiB。邻域超出工作预算、单条度数无法在预算内核实或详情超时时返回可重试的 `CONFLICT`。节点上限截断走正常结果，和工作预算耗尽相互独立。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）

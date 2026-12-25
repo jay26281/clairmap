@@ -1000,6 +1000,32 @@ fn grf_005_totals_keep_progress_when_the_database_is_busy() {
     totals_match_lists(&p, &finish_totals(&p));
 }
 
+/// 没数完时叫人跑流水线；这一版数不出来时不叫，免得跑了也没用。
+#[test]
+fn grf_005_totals_advice_tells_pending_from_unavailable() {
+    let p = totals_project();
+    let engine = p.env.engine();
+    let advice = || {
+        engine.take_advice();
+        ok(&engine, "graph.summary", json!({}));
+        let advice = engine.take_advice();
+        advice
+            .into_iter()
+            .filter(|advice| advice.code.starts_with("graph.totals"))
+            .map(|advice| {
+                assert_eq!(advice.params["project"], p.session.id.as_str());
+                advice.code
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(advice(), ["graph.totals_pending"]);
+    let mut done = finish_totals(&p);
+    assert!(advice().is_empty());
+    done["unavailable"] = json!(true);
+    put_totals(&p, &done);
+    assert_eq!(advice(), ["graph.totals_unavailable"]);
+}
+
 /// 大项目刚有变动时先等一等再数；数过一部分的接着数；小项目随时数。等着的时候不算追平。
 #[test]
 fn grf_005_large_totals_wait_until_changes_settle() {
