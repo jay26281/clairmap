@@ -755,7 +755,7 @@ export const zhCN = {
   "registered.read_as.table": "改成按表格读",
   "registered.read_as.auto": "改回原来的读法",
   "registered.no_model": "没有可用的文字识别模型：做了也认不出字，登记会白白失效，所以现在不能确认。先装好模型再补做。",
-  "registered.will.possible": "重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回",
+  "registered.will.possible": "重新解析后，有的会自动认回来，有的要重新登记；做完会写明谁没了、怎么找回",
   "registered.needs_model": "要等模型重跑完才认得出来。",
   "registered.dormant": "现在因为停用了规则等没显示，重新解析后就找不回来了。想留着，先恢复规则、重抽，再重新解析。",
   "registered.returns": "另有 {count} 个多半不受影响（确认或驳回过的 IP、账号等会自动接上）",

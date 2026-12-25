@@ -231,7 +231,7 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
         );
         if !asked.is_empty() {
             out.push_str(
-                "  重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回：\n",
+                "  重新解析后，有的会自动认回来，有的要重新登记；做完会写明谁没了、怎么找回：\n",
             );
         }
         for impact in asked.iter().take(SHOWN) {
@@ -361,7 +361,7 @@ mod tests {
             "还在、但少了登记或决定的",
             &format!("clairmap entity create {MENTION} --project {PROJECT}"),
             "换了编号",
-            "多数会自动认回来；做完会写明谁没了、怎么找回：\n    林知",
+            "有的会自动认回来，有的要重新登记；做完会写明谁没了、怎么找回：\n    林知",
             "没了的决定：合并、撤掉的别名",
             "另有 1 个多半不受影响（确认或驳回过的 IP、账号等会自动接上）",
             &format!(
