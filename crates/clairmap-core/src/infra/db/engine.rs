@@ -25,6 +25,7 @@ use std::time::Duration;
 use clairmap_contracts::audit::{Outcome, Via};
 use clairmap_contracts::common::Hlc;
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 
 use super::audit_api::{AuditDraft, Auditor, OpSpec};
 use super::authorizer;
@@ -55,6 +56,8 @@ pub(super) struct Core {
     /// 等待别的连接放手的最长时间（与连接上的 `busy_timeout` 相同）：检查点不受 SQLite 忙处理器照顾，
     /// 由 [`open::checkpoint_truncate_until`] 按它自己重试。
     pub(super) busy_timeout: Duration,
+    /// 两个连接现在各留多少条编译好的语句。
+    pub(super) statement_cache: std::sync::atomic::AtomicUsize,
     pub(super) writer: Mutex<Writer>,
 }
 
@@ -204,7 +207,42 @@ impl Drop for Core {
     }
 }
 
+/// 有效期间，这个连接上的语句编译一次就重复用，不因为换了绑定值重新编译。
+/// 缺省时 SQLite 会按绑定值挑计划，同一句跑成千上万遍时，时间大半花在重新编译上。
+pub(super) struct RepeatingStatements<'c> {
+    conn: &'c Connection,
+    cache: usize,
+}
+
+/// `rusqlite` 缺省留多少条编译好的语句。
+pub(super) const DEFAULT_STATEMENT_CACHE: usize = 16;
+
+impl<'c> RepeatingStatements<'c> {
+    /// `cache` 是用完要还原的语句缓存条数。
+    pub(super) fn on(conn: &'c Connection, cache: usize) -> Self {
+        // 先前按绑定值编译过的语句会一直带着“换了值要重编”的标记，留着就等于没开。
+        conn.flush_prepared_statement_cache();
+        conn.set_prepared_statement_cache_capacity(cache.max(96));
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true);
+        Self { conn, cache }
+    }
+}
+
+impl Drop for RepeatingStatements<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .conn
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, false);
+        self.conn.set_prepared_statement_cache_capacity(self.cache);
+    }
+}
+
 impl Core {
+    pub(super) fn statement_cache(&self) -> usize {
+        self.statement_cache
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(super) fn lock_writer(&self) -> MutexGuard<'_, Writer> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -352,5 +390,40 @@ impl Core {
         let result = f(&Query::read_only(conn));
         guard.rollback();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::StatementStatus;
+
+    use super::*;
+
+    /// 先前按绑定值编译过的语句，进来以后也不再因为换了绑定值重新编译；用完还原。
+    #[test]
+    fn grf_005_repeating_statements_do_not_reprepare_warm_ones() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t(a INTEGER, b INTEGER);
+             CREATE INDEX t_big ON t(b) WHERE a > 5;
+             INSERT INTO t VALUES (1, 1), (9, 9);",
+        )
+        .unwrap();
+        let run = |from: i64| {
+            let mut statement = conn
+                .prepare_cached("SELECT count(*) FROM t WHERE a > ?1 AND b > 0")
+                .unwrap();
+            for value in from..from + 10 {
+                let _: i64 = statement.query_row([value], |row| row.get(0)).unwrap();
+            }
+            statement.reset_status(StatementStatus::RePrepare)
+        };
+        assert!(run(0) > 0, "缺省时换了绑定值要重新编译");
+        {
+            let _repeating = RepeatingStatements::on(&conn, DEFAULT_STATEMENT_CACHE);
+            run(20);
+            assert_eq!(run(30), 0);
+        }
+        assert!(run(40) > 0, "用完还原");
     }
 }
