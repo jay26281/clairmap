@@ -92,6 +92,7 @@ pub(crate) fn edit_note(
                 document_id: prepared.document_id.clone(),
                 content_sha256: hash,
                 unchanged,
+                origin: super::read::current_origin(&tx.query_view(), note)?,
                 parse: None,
             })
         },

@@ -4,10 +4,11 @@
   import { onMount } from "svelte";
 
   import type { NoteAddResult } from "../commands";
+  import { originSource, shortId } from "../doc-notes";
   import { timeText } from "../format";
   import { t } from "../i18n";
   import type { Outcome } from "../ipc";
-  import { app, call, closeOverlay, navigate, noteRegisterOnly, pushActivity, pushNotice, refreshStats, withProject } from "../state.svelte";
+  import { app, call, closeOverlay, navigate, noteRegisterOnly, pushActivity, pushNotice, refreshStats, withProject, type Route } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Overlay from "./Overlay.svelte";
   import SafeText from "./SafeText.svelte";
@@ -22,6 +23,11 @@
     app.notePrefill = "";
     input?.focus();
   });
+
+  /** 只有新记下的这条才带编号；没有新记时回来的是最早那条的，几条里要哪条由用户在资料页选。 */
+  function routeTo(result: NoteAddResult): Extract<Route, { page: "docs" }> {
+    return { page: "docs", filters: {}, doc: result.document_id, ...(result.created_note && result.note_id ? { note: result.note_id } : {}) };
+  }
 
   async function save(fromClipboard: boolean): Promise<void> {
     if (busy || (!fromClipboard && text.trim() === "")) {
@@ -47,7 +53,7 @@
       // 重复：留在对话框里，给出原文档的链接。
       return;
     }
-    const route = { page: "docs" as const, filters: {}, doc: result.document_id, ...(result.note_id ? { note: result.note_id } : {}) };
+    const route = routeTo(result);
     pushActivity({ kind: "note", ok: true, text: t("notes.saved"), route });
     pushNotice(t("notes.saved"), { action: { label: t("notes.open"), route }, sticky: false });
     closeOverlay();
@@ -78,9 +84,23 @@
     {#if last.data && (last.data.duplicate || last.data.restored)}
       {@const result = last.data}
       <div class="box warn">
-        {t(result.restored ? "notes.saved.restored" : "notes.saved.existing")}
-        {#if result.duplicate}{t("notes.duplicate")} <SafeText value={timeText(result.duplicate.first_imported_at)} />{/if}
-        <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: {}, doc: result.document_id, ...(result.note_id ? { note: result.note_id } : {}) })}>{t("notes.open")}</button>
+        {#if result.restored}<div>{t("notes.saved.restored")}</div>{/if}
+        {#if result.existing_notes?.length}
+          <div>{t(result.created_note ? "notes.duplicate.added" : "notes.duplicate.none", { count: result.existing_notes_total ?? result.existing_notes.length })}</div>
+          {#each result.existing_notes as entry (entry.note_id)}
+            <div>
+              {#if entry.origin}<SafeText value={originSource(entry.origin)} /> · {timeText(entry.origin.recorded_at)} · {/if}<span class="mono">{shortId(entry.note_id)}</span>
+            </div>
+          {/each}
+          {#if (result.existing_notes_total ?? 0) > result.existing_notes.length}
+            <div class="muted small">{t("notes.duplicate.more", { count: result.existing_notes.length })}</div>
+          {/if}
+        {:else}
+          <!-- 重新登记的以前可能是文件，也可能是删掉的随手记，不说它是文件 -->
+          {#if !result.restored}{t(result.created_note ? "notes.duplicate.file.added" : "notes.duplicate.file")}{/if}
+          {#if result.duplicate}{t("notes.duplicate")} <SafeText value={timeText(result.duplicate.first_imported_at)} />{/if}
+        {/if}
+        <button type="button" class="link" onclick={() => navigate(routeTo(result))}>{t("notes.open")}</button>
       </div>
     {/if}
   {/if}

@@ -22,7 +22,7 @@
 use std::fmt;
 
 use clairmap_contracts::audit::AuditAction;
-use clairmap_contracts::ingest::{DuplicateInfo, DuplicatePolicy};
+use clairmap_contracts::ingest::{DocumentNote, DuplicateInfo, DuplicatePolicy};
 use clairmap_contracts::note::NoteAddResult;
 
 use super::error::NoteError;
@@ -83,6 +83,10 @@ pub(crate) struct NoteAdded {
     pub(crate) provenance_id: Option<String>,
     /// 本次新建了笔记。
     pub(crate) created_note: bool,
+    /// 记这一条之前已有的、正文相同的几条（当前版本），先记下的在前。
+    pub(crate) existing_notes: Vec<DocumentNote>,
+    /// 上面那几条一共有多少（含没有列出的）。
+    pub(crate) existing_total: u64,
     /// 内容是第一次进库（本次新建了文档与加密对象）。
     pub(crate) created_document: bool,
     /// 注销过或只剩历史版本的资料重新登记了。
@@ -102,6 +106,7 @@ impl fmt::Debug for NoteAdded {
             .field("batch_id", &self.batch_id)
             .field("provenance_id", &self.provenance_id)
             .field("created_note", &self.created_note)
+            .field("existing_notes", &self.existing_total)
             .field("created_document", &self.created_document)
             .field("restored", &self.restored)
             .field("size", &self.size)
@@ -118,6 +123,8 @@ impl From<NoteAdded> for NoteAddResult {
             batch_id: added.batch_id,
             provenance_id: added.provenance_id,
             created_note: added.created_note,
+            existing_notes: added.existing_notes,
+            existing_notes_total: (added.existing_total > 0).then_some(added.existing_total),
             created_document: added.created_document,
             restored: added.restored,
             size: added.size,
@@ -190,7 +197,7 @@ pub(crate) fn add_note(
     let added = session.db.write(
         OpSpec::new(AuditAction::NoteAdd, session.via).target(target),
         |tx| {
-            let added = record(tx, &prepared, &ctx, &note_id, &version_id)?;
+            let added = record(tx, &prepared, &ctx, &ids, &note_id, &version_id)?;
             if added.created_note && (opts.category.is_some() || !opts.tags.is_empty()) {
                 let changes = crate::modules::classify::apply(
                     tx,
@@ -221,6 +228,7 @@ fn record(
     tx: &mut Tx<'_>,
     prepared: &Prepared,
     ctx: &ContentContext<'_>,
+    ids: &HmacIds,
     note_id: &str,
     version_id: &str,
 ) -> Result<NoteAdded, NoteError> {
@@ -254,6 +262,12 @@ fn record(
             });
         }
     };
+    // 本次新建了文档就没有已有的；否则列出除本次新建之外的几条与总数，不只报最早那条。
+    let (existing_notes, existing_total) = if recorded.new_document {
+        (Vec::new(), 0)
+    } else {
+        super::read::existing_notes(&tx.query_view(), ids, &prepared.document_id, note_id)?
+    };
     let note_id = if created_note {
         Some(note_id.to_string())
     } else {
@@ -275,6 +289,8 @@ fn record(
         batch_id: recorded.batch_id,
         provenance_id: recorded.provenance_id,
         created_note,
+        existing_notes,
+        existing_total,
         created_document: recorded.new_document,
         restored: recorded.restored,
         size: prepared.size,

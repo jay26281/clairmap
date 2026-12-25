@@ -163,7 +163,7 @@ describe("问答（gui.md 第 6.18 节）", () => {
     expect(qaState.qa.panel).toBe(false);
   });
 
-  it("引用的原文定位转成资料页的路由：块与区间按证据高亮，没有区间时滚到那一块，笔记带上笔记 ID", () => {
+  it("引用的原文定位转成资料页的路由：块与区间按证据高亮，没有区间时滚到那一块；笔记不带编号（它只是同正文几条里的代表）", () => {
     const block = { type: "block" as const, project_id: "p1", document_id: "doc_1", generation: 3, block_id: "blk_9", block_seq: 4, field: "text" };
     expect(qaState.routeOf({ ...block, range: { start: 2, end: 8 } }, "cit")).toEqual({
       page: "docs",
@@ -176,7 +176,6 @@ describe("问答（gui.md 第 6.18 节）", () => {
       page: "docs",
       filters: {},
       doc: "doc_2",
-      note: "n1",
     });
   });
 });
