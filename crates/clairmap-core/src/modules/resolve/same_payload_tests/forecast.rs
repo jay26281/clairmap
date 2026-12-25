@@ -122,6 +122,8 @@ struct World {
     listed: bool,
     /// 确认过的名单里写过的人，按人加资料记：为甲列过的，乙没列就不算。那份资料做完就清掉。
     said: BTreeMap<(String, usize), Said>,
+    /// 排上的时候暂时没显示的候选选择，按提及加资料记：再次重新解析时不列，是写明的已知限制，单独数。
+    hidden: BTreeSet<(String, usize)>,
     /// 清掉的里面，等都做完了数还在几个。
     settled: BTreeMap<String, Said>,
     /// 用户做过决定的人的全部成员。
@@ -202,6 +204,7 @@ impl World {
             ocr: true,
             listed: true,
             said: BTreeMap::new(),
+            hidden: BTreeSet::new(),
             settled: BTreeMap::new(),
             touched: BTreeSet::new(),
             story: String::new(),
@@ -662,6 +665,9 @@ impl World {
                 // 选候选只记提及：有人就列人，没有就列提及。换过读法以后，之前选的不算了。
                 "select_candidate" if written && self.selection_stands(logged) => {
                     let mention = logged.mention.clone().unwrap();
+                    if self.hidden.contains(&(mention.clone(), n)) {
+                        continue;
+                    }
                     let owners = self.owner_of(&mention);
                     if owners.is_empty() {
                         found.push((mention, "选定的候选在这份上，没有实体"));
@@ -681,6 +687,21 @@ impl World {
         found.sort();
         found.dedup();
         found
+    }
+
+    /// 刚排上：记下这份资料上选定过、现在暂时没显示的候选。
+    fn note_hidden(&mut self, n: usize) {
+        let doc = self.docs[n].id.clone();
+        for logged in self.log() {
+            if logged.kind == "select_candidate"
+                && logged.document.as_deref() == Some(doc.as_str())
+                && let Some(mention) = logged.mention
+                && !self.shown(&mention)
+            {
+                self.tally.saw("候选暂时没显示时排上（已知限制）");
+                self.hidden.insert((mention, n));
+            }
+        }
     }
 
     /// 提及还在。
@@ -1233,6 +1254,7 @@ impl World {
             self.note_people();
             if reply.error.is_none() {
                 self.agree(told);
+                self.note_hidden(n);
                 if let Some(read_as) = read_as {
                     self.docs[n].table = read_as == "table";
                 }
@@ -1274,6 +1296,9 @@ impl World {
             );
             if !took.is_empty() {
                 self.tally.saw("整批补做排上");
+                for &n in &took {
+                    self.note_hidden(n);
+                }
             }
             if again.is_null() {
                 self.agree(self.told(&held));
@@ -1337,6 +1362,7 @@ impl World {
             .collect();
         self.settled.extend(told);
         self.said.retain(|(_, doc), _| *doc != n);
+        self.hidden.retain(|(_, doc)| *doc != n);
         if (0..self.docs.len()).any(|n| self.queued(n).is_some()) {
             return;
         }
