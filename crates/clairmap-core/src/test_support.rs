@@ -108,11 +108,69 @@ pub(crate) fn cross_project_search_deadline_enabled() -> bool {
     CROSS_PROJECT_SEARCH_DEADLINE.get()
 }
 
+/// 仅在当前线程缩短问答单次请求“没数据就断”的时限，测试不用真等 60 秒。
+#[cfg(test)]
+pub(crate) enum IdleLimit {}
+
+#[cfg(test)]
+thread_local! {
+    static IDLE_LIMIT: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl IdleLimit {
+    pub(crate) fn with<T>(limit: std::time::Duration, run: impl FnOnce() -> T) -> T {
+        struct Reset(Option<std::time::Duration>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IDLE_LIMIT.set(self.0);
+            }
+        }
+        let _reset = Reset(IDLE_LIMIT.replace(Some(limit)));
+        run()
+    }
+
+    pub(crate) fn current() -> Option<std::time::Duration> {
+        IDLE_LIMIT.get()
+    }
+}
+
+/// 仅在当前线程让问答把一轮当作已经过了这么久，测试整轮时限不用真等。
+#[cfg(test)]
+pub(crate) enum TurnElapsed {}
+
+#[cfg(test)]
+thread_local! {
+    static TURN_ELAPSED: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+#[cfg(test)]
+impl TurnElapsed {
+    pub(crate) fn with<T>(elapsed: std::time::Duration, run: impl FnOnce() -> T) -> T {
+        struct Reset(std::time::Duration);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TURN_ELAPSED.set(self.0);
+            }
+        }
+        let _reset = Reset(TURN_ELAPSED.replace(elapsed));
+        run()
+    }
+
+    pub(crate) fn current() -> std::time::Duration {
+        TURN_ELAPSED.get()
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum ReadDeadline {
     Unbounded,
     Expired,
+    /// 只让追问读历史的期限已过，别的读取不设期限。
+    HistoryExpired,
 }
 
 #[cfg(test)]
@@ -135,11 +193,20 @@ impl ReadDeadline {
     }
 }
 
+/// 追问读历史用的期限。
+#[cfg(test)]
+pub(crate) fn history_deadline(deadline: std::time::Instant) -> Option<std::time::Instant> {
+    match READ_DEADLINE.get() {
+        Some(ReadDeadline::HistoryExpired) => Some(std::time::Instant::now()),
+        _ => read_deadline(deadline),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn read_deadline(deadline: std::time::Instant) -> Option<std::time::Instant> {
     match READ_DEADLINE.get() {
         None => Some(deadline),
-        Some(ReadDeadline::Unbounded) => None,
+        Some(ReadDeadline::Unbounded | ReadDeadline::HistoryExpired) => None,
         Some(ReadDeadline::Expired) => Some(std::time::Instant::now()),
     }
 }

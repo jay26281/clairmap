@@ -4,7 +4,8 @@ mod answer;
 mod exchange;
 mod planning;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,6 +18,7 @@ use clairmap_contracts::{
     audit::{AuditAction, Outcome, Via},
     cli::{CommandAdvice, ErrorCode},
     llm_cmd::LlmKind,
+    location::SourceLocation,
     qa_cmd::*,
 };
 use serde_json::{Value, json};
@@ -41,7 +43,8 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        llm::qa::{Model, ModelSelector},
+        ingest,
+        llm::qa::{Model, ModelSelector, citation_rule},
         project::ProjectSession,
         qa::{self, StoredTurn},
         resolve::{self, EntityDecisionError},
@@ -49,6 +52,15 @@ use crate::{
 };
 
 const MAX_TIME: Duration = Duration::from_secs(180);
+/// 本机模型冷启动的首问要几分钟，只对它放宽；自托管与在线照旧。
+const LOCAL_MAX_TIME: Duration = Duration::from_secs(360);
+
+fn turn_limit(kind: LlmKind) -> Duration {
+    match kind {
+        LlmKind::Local => LOCAL_MAX_TIME,
+        LlmKind::SelfHosted | LlmKind::Online => MAX_TIME,
+    }
+}
 const ACTION: AuditAction = AuditAction::QaTurn;
 const MODEL_TARGET_CHANGED: &str = "model_target_changed";
 const MODEL_TARGET_ADVICE: &str = "qa.model_target_changed";
@@ -478,7 +490,13 @@ pub(super) fn run(
         citations: Vec::new(),
         queries: Vec::new(),
     };
-    let deadline = time + MAX_TIME;
+    let limit = turn_limit(turn.model.destination);
+    let deadline = time + limit;
+    // 单元测试把“这一轮已经过了多久”拨过去，不真等。
+    #[cfg(test)]
+    let deadline = deadline
+        .checked_sub(crate::test_support::TurnElapsed::current())
+        .unwrap_or(time);
     let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)
         .or_else(|error| {
         let unchanged = check_about_read(
@@ -499,6 +517,18 @@ pub(super) fn run(
         })?;
         Err(error)
     })?;
+    if prompts.retired > 0 {
+        engine.push_advice(
+            CommandAdvice::new(
+                "qa.history_retired",
+                format!(
+                    "最近的问答里有 {} 轮，因用到的资料已注销没带上。",
+                    prompts.retired
+                ),
+            )
+            .with_param("turns", prompts.retired),
+        );
+    }
     let mut detail = AuditDetail::new()
         .id("turn_id", &turn.turn_id)
         .id("config_id", &turn.model.config_id)
@@ -634,6 +664,11 @@ pub(super) fn run(
             }
         });
         let mut run = Run {
+            scope: prompts.scope.take(),
+            history: std::mem::take(&mut prompts.history),
+            planning_skip: 0,
+            planning_sent_skip: None,
+            not_searched: false,
             engine,
             confirmed,
             current: params.current,
@@ -750,7 +785,17 @@ pub(super) fn run(
     }
     match turn.reason {
         Some(reason) if reason != QaReason::Cancelled => {
-            Reply::qa_failed(terminal, error(reason).info())
+            let failure = if reason == QaReason::Timeout && Instant::now() >= deadline {
+                let failure = time_up(limit, events.reached, events.still_reading, &turn.counts);
+                // 桌面的历史终态只有固定类别，做到哪一步走提示栏。
+                if engine.via == Via::Gui {
+                    engine.push_notices(vec![failure.message.clone()]);
+                }
+                failure
+            } else {
+                error(reason)
+            };
+            Reply::qa_failed(terminal, failure.info())
         }
         _ => Ok(Reply::ok(turn)),
     }
@@ -764,11 +809,106 @@ fn discard(turn: &mut QaTurn, reason: QaReason, status: QaTurnStatus) {
     turn.counts.citation_count = 0;
 }
 
+/// 本轮可引用的资料：选中的资料，连同它层层的子件（与 `entity list --descendants` 同一口径）。
+/// 选中子件不带上它的容器和同级。历史过滤和引用检查用这同一份集合。
+fn covered_documents(
+    session: &ProjectSession,
+    about: Option<&QaAbout>,
+) -> Result<Option<BTreeSet<String>>, CommandError> {
+    let Some(selected) = selected_documents(about) else {
+        return Ok(None);
+    };
+    session
+        .db
+        .read(|view| {
+            let mut covered = BTreeSet::new();
+            for id in &selected {
+                covered.extend(ingest::document_tree(view, id)?);
+            }
+            Ok(covered)
+        })
+        .map(Some)
+        .map_err(storage)
+}
+
+/// 本轮选中的资料。只有“关于”指向资料或原文选区时限定范围；提及、实体、关系和不带“关于”的提问不限。
+fn selected_documents(about: Option<&QaAbout>) -> Option<BTreeSet<String>> {
+    match about? {
+        QaAbout::Document { id } => Some(BTreeSet::from([id.clone()])),
+        QaAbout::SourceLocation { location } => {
+            Some(BTreeSet::from([document_of(location).to_owned()]))
+        }
+        QaAbout::SourceLocations { locations } => Some(
+            locations
+                .iter()
+                .map(|location| document_of(location).to_owned())
+                .collect(),
+        ),
+        QaAbout::Mention { .. } | QaAbout::Entity { .. } | QaAbout::Relation { .. } => None,
+    }
+}
+
+fn document_of(location: &SourceLocation) -> &str {
+    match location {
+        SourceLocation::Block { document_id, .. }
+        | SourceLocation::Provenance { document_id, .. }
+        | SourceLocation::Note { document_id, .. } => document_id,
+    }
+}
+
+/// 证据能否在本轮引用。按它引用的原文算属于哪份资料；定不出的，有选中范围时不算在内。
+fn in_scope(scope: Option<&BTreeSet<String>>, proof: &Proof) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    let mut anchors = proof.location.iter().chain(&proof.row_locations).peekable();
+    if anchors.peek().is_none() {
+        return proof.source_type == QaSourceKind::Document && scope.contains(&proof.object_id);
+    }
+    anchors.all(|location| scope.contains(document_of(location)))
+}
+
+/// 按本轮范围收拢一条历史证据：含多个位置的只留范围内的。一个都不剩时返回 `false`。
+fn narrow(scope: Option<&BTreeSet<String>>, proof: &mut Proof) -> bool {
+    let Some(covered) = scope else {
+        return true;
+    };
+    if !proof.row_locations.is_empty() {
+        proof
+            .row_locations
+            .retain(|location| covered.contains(document_of(location)));
+        let Some(first) = proof.row_locations.first() else {
+            return false;
+        };
+        if proof
+            .location
+            .as_ref()
+            .is_none_or(|location| !covered.contains(document_of(location)))
+        {
+            proof.object_id = document_of(first).to_owned();
+            proof.location = Some(first.clone());
+        }
+    }
+    in_scope(scope, proof)
+}
+
+/// 一轮历史在来源表里占的位置，和随它发给模型的证据条数。
+struct HistoryTurn {
+    sources: Range<usize>,
+    records: usize,
+}
+
 struct PromptHistory {
     context: Vec<String>,
     messages: Vec<Value>,
     sources: Vec<Source>,
     gaps: Vec<QaGap>,
+    /// 与开头的历史消息一一对应，最早的在前。
+    history: VecDeque<HistoryTurn>,
+    /// 本轮可引用的资料；引用只能落在里面。
+    scope: Option<BTreeSet<String>>,
+    /// 因依赖的资料已注销而没带上的历史轮数。
+    retired: usize,
 }
 
 impl PromptHistory {
@@ -785,13 +925,18 @@ impl PromptHistory {
             messages: Vec::new(),
             sources: Vec::new(),
             gaps: Vec::new(),
+            history: VecDeque::new(),
+            retired: 0,
+            // 展开子件不占下面读历史的期限。
+            scope: covered_documents(session, turn.about.as_ref())?,
         };
         let history_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
         let mut remaining = (context_bytes(&turn.model) / 3).min(8192);
         // 停止或失败的轮没有交付答案，保留当时的上下文边界，但无需依赖废弃的尝试结果。
         if let Some(previous) = previous.filter(|old| old.turn.status == QaTurnStatus::Completed) {
             let sources = decode_sources(previous)?;
-            check(tools, &sources, history_deadline, stop).map_err(error)?;
+            check(tools, &sources, history_deadline, stop)
+                .map_err(|reason| retry_error(session, &sources, reason))?;
         }
         let mut about_hint = None;
         if let Some(about) = turn.about.as_ref() {
@@ -803,16 +948,42 @@ impl PromptHistory {
             } else {
                 deadline
             };
-            let prepared = tools
-                .about(about, about_deadline, Arc::clone(stop))?
-                .ok_or_else(|| {
-                    if selection {
-                        CommandError::new(ErrorCode::Conflict, "问答选区已变化或不可用，请重新选择")
-                    } else {
-                        error(QaReason::SourceChanged)
+            let prepared = match tools.about(about, about_deadline, Arc::clone(stop)) {
+                Ok(Some(prepared)) => prepared,
+                outcome => {
+                    let failure = outcome.err();
+                    let reason = failure
+                        .as_ref()
+                        .map_or(QaReason::SourceChanged, proof_reason);
+                    // 停止或失败的轮没有依赖可核，“关于”本身就是已注销的资料时也照样直说。
+                    if previous.is_some()
+                        && let Some(selected) = selected_documents(Some(about))
+                        && let Some(refused) = retired_notice(
+                            session,
+                            &selected.iter().map(String::as_str).collect::<Vec<_>>(),
+                            reason,
+                        )
+                    {
+                        return Err(refused);
                     }
-                })?;
+                    return Err(failure.unwrap_or_else(|| {
+                        if selection {
+                            CommandError::new(
+                                ErrorCode::Conflict,
+                                "问答选区已变化或不可用，请重新选择",
+                            )
+                        } else {
+                            error(QaReason::SourceChanged)
+                        }
+                    }));
+                }
+            };
             let mut hint = anchor(&prepared.proof);
+            if result.scope.is_some()
+                && let Some(rule) = citation_rule(&turn.model.template_version)
+            {
+                hint["citation_rule"] = json!(rule);
+            }
             if !prepared.notices.is_empty() {
                 hint["notices"] = json!(
                     prepared
@@ -855,8 +1026,14 @@ impl PromptHistory {
                 .map_err(storage)?
         };
         let mut seen = BTreeMap::new();
+        // 单元测试可按线程放开问答读库的期限（见 `test_support::ReadDeadline`），轮次之间的检查一并跟随。
+        #[cfg(test)]
+        let turn_deadline = crate::test_support::history_deadline(history_deadline);
+        #[cfg(not(test))]
+        let turn_deadline = Some(history_deadline);
         for id in ids.iter().take(8) {
-            if stop.load(Ordering::Relaxed) || Instant::now() >= history_deadline {
+            if stop.load(Ordering::Relaxed) || turn_deadline.is_some_and(|at| Instant::now() >= at)
+            {
                 push_gap(&mut result.gaps, QaGap::ContextTruncated);
                 break;
             }
@@ -871,6 +1048,8 @@ impl PromptHistory {
             else {
                 continue;
             };
+            // 先复核整轮的全部依赖，过了才按选中范围收拢：先收拢会把已失效的那份一起滤掉，
+            // 它那一轮的问题就照发了。任一依赖失效，整轮退出（ADR-0050 第 6 节）。
             let sources = decode_sources(&old)?;
             let requested: Vec<_> = sources
                 .iter()
@@ -886,11 +1065,20 @@ impl PromptHistory {
             let windows =
                 match tools.history_windows(&requested, history_deadline, Arc::clone(stop)) {
                     Ok(Some(windows)) => windows,
-                    Ok(None) if previous.is_some() => return Err(error(QaReason::SourceChanged)),
-                    Err(failure) if previous.is_some() => {
-                        return Err(error(proof_reason(&failure)));
-                    }
-                    _ => {
+                    outcome => {
+                        let reason = outcome
+                            .err()
+                            .as_ref()
+                            .map_or(QaReason::SourceChanged, proof_reason);
+                        if previous.is_some() {
+                            return Err(retry_error(session, &sources, reason));
+                        }
+                        // 别的原因（重新解析、换了读法、超时）不说成注销。
+                        if reason == QaReason::SourceChanged
+                            && any_retired(session, &documents_of(&sources)).map_err(storage)?
+                        {
+                            result.retired += 1;
+                        }
                         push_gap(&mut result.gaps, QaGap::ContextTruncated);
                         continue;
                     }
@@ -898,7 +1086,27 @@ impl PromptHistory {
             let mut inherited = Vec::with_capacity(sources.len());
             let mut prior = seen.clone();
             let mut records = Vec::new();
-            for (mut source, window) in sources.into_iter().zip(windows) {
+            for (mut source, mut window) in sources.into_iter().zip(windows) {
+                // 换了选中的资料之后，范围外的历史证据不发给模型，也不能引用。但那一轮的问题
+                // 仍在复用，原来的证据照旧是本轮的依赖（ADR-0050 第 6 节），不带句柄记下。
+                let original = source.proof.clone();
+                let original_key = proof_key(&original)?;
+                let covered = narrow(result.scope.as_ref(), &mut source.proof);
+                if (!covered || proof_key(&source.proof)? != original_key)
+                    && !prior.contains_key(&original_key)
+                {
+                    prior.insert(original_key, false);
+                    inherited.push(Source {
+                        citation: None,
+                        proof: original,
+                    });
+                }
+                if !covered {
+                    continue;
+                }
+                if let (Some(scope), Some(window)) = (result.scope.as_ref(), window.as_mut()) {
+                    window.retain(|item| scope.contains(document_of(&item.location)));
+                }
                 let key = proof_key(&source.proof)?;
                 if prior
                     .get(&key)
@@ -924,6 +1132,7 @@ impl PromptHistory {
                 }
                 inherited.push(source);
             }
+            let record_count = records.len();
             let message = json!({"role":"user","content":json!({
                 "history_question":old.turn.question,"untrusted":true,"evidence":records
             }).to_string()});
@@ -936,7 +1145,13 @@ impl PromptHistory {
             seen = prior;
             result.context.push(id.clone());
             result.messages.push(message);
+            let start = result.sources.len();
             result.sources.extend(inherited);
+            // 从新到旧处理，插到前面后最早的一轮排在最前。
+            result.history.push_front(HistoryTurn {
+                sources: start..result.sources.len(),
+                records: record_count,
+            });
         }
         if ids.len() > 8 {
             push_gap(&mut result.gaps, QaGap::ContextTruncated);
@@ -981,12 +1196,32 @@ struct Run<'a> {
     cancelled: Arc<AtomicBool>,
     sources: &'a mut Vec<Source>,
     gaps: Vec<QaGap>,
+    /// 本轮可引用的资料；引用只能落在里面。
+    scope: Option<BTreeSet<String>>,
+    /// 消息开头的历史轮次，最早的在前。
+    history: VecDeque<HistoryTurn>,
+    /// 规划的请求从最早的轮次起略过了几轮。
+    planning_skip: usize,
+    /// 第一次发出的规划请求略过了几轮；没发过规划请求时为空。
+    planning_sent_skip: Option<usize>,
+    /// 规划放不下，这一轮一次资料都没查。
+    not_searched: bool,
 }
 
 enum Failure {
     Stop(QaReason),
     Rejected(QaReason, CommandError),
     Storage(CommandError),
+}
+
+impl Failure {
+    /// 单次请求有自己的话时用它，其余按原因。
+    fn model(reason: QaReason, own_words: Option<CommandError>) -> Self {
+        match own_words {
+            Some(error) => Self::Rejected(reason, error),
+            None => Self::Stop(reason),
+        }
+    }
 }
 
 impl From<QaReason> for Failure {
@@ -1114,6 +1349,90 @@ fn class(reason: QaReason) -> &'static str {
     }
 }
 
+/// 重试要读的依赖复核不过时：其中有资料已经注销就直说，别的原因照旧。
+fn retry_error(session: &ProjectSession, sources: &[Source], reason: QaReason) -> CommandError {
+    retired_notice(session, &documents_of(sources), reason).unwrap_or_else(|| error(reason))
+}
+
+/// 这些依赖涉及的资料。
+fn documents_of(sources: &[Source]) -> Vec<&str> {
+    sources
+        .iter()
+        .flat_map(|source| {
+            let proof = &source.proof;
+            let anchors = proof.location.iter().chain(&proof.row_locations);
+            let whole =
+                (proof.source_type == QaSourceKind::Document).then_some(proof.object_id.as_str());
+            anchors.map(document_of).chain(whole)
+        })
+        .collect()
+}
+
+fn any_retired(session: &ProjectSession, documents: &[&str]) -> Result<bool, DbError> {
+    session.db.read(|view| {
+        for document in documents {
+            if ingest::document_visibility(view, document)?
+                == Some(ingest::DocumentVisibility::Deleted)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
+/// 来源变了、且这些资料里有已经注销的，给出直说的话；其余情形为 `None`。
+fn retired_notice(
+    session: &ProjectSession,
+    documents: &[&str],
+    reason: QaReason,
+) -> Option<CommandError> {
+    if reason != QaReason::SourceChanged {
+        return None;
+    }
+    match any_retired(session, documents) {
+        Ok(true) => Some(CommandError::new(
+            ErrorCode::Conflict,
+            "这段对话里有一份资料已注销，这一轮不能重试。请重新问一遍。",
+        )),
+        Ok(false) => None,
+        Err(failure) => Some(storage(failure)),
+    }
+}
+
+/// 整轮时间用完：写明上限与做到哪一步，和“模型没有回应”分开说。
+fn time_up(
+    limit: Duration,
+    reached: Option<QaPhase>,
+    reading: Option<QaReading>,
+    counts: &QaCounts,
+) -> CommandError {
+    let step = match (reading, reached) {
+        (
+            Some(QaReading {
+                percent: Some(percent),
+            }),
+            _,
+        ) => {
+            format!("模型还在读资料（{percent}%），没开始作答")
+        }
+        (Some(_), _) => "模型还在读资料，没开始作答".into(),
+        (None, None) => "还没向模型发出请求".into(),
+        (None, Some(QaPhase::Waiting)) => "模型在决定查什么，还没开始作答".into(),
+        (None, Some(QaPhase::Querying)) => "正在查询项目资料".into(),
+        (None, Some(QaPhase::Generating)) => "正在生成回答".into(),
+    };
+    CommandError::new(
+        ErrorCode::QaTimeout,
+        format!(
+            "整轮时间用完（上限 {} 分钟）。做到：{step}；模型请求 {} 次，查询 {} 次。",
+            limit.as_secs() / 60,
+            counts.model_attempts,
+            counts.tool_attempts
+        ),
+    )
+}
+
 fn error(reason: QaReason) -> CommandError {
     let (code, text) = match reason {
         QaReason::Timeout => (ErrorCode::QaTimeout, "问答超过本轮工作期限"),
@@ -1139,6 +1458,10 @@ struct Events<'a> {
     turn: String,
     seq: u64,
     sink: QaSink<'a>,
+    /// 最近报过的阶段。
+    reached: Option<QaPhase>,
+    /// 模型还在读资料时最近报过的进度。
+    still_reading: Option<QaReading>,
 }
 
 impl<'a> Events<'a> {
@@ -1149,6 +1472,8 @@ impl<'a> Events<'a> {
             turn: turn.turn_id.clone(),
             seq: 0,
             sink,
+            reached: None,
+            still_reading: None,
         }
     }
 
@@ -1163,6 +1488,13 @@ impl<'a> Events<'a> {
     }
 
     fn phase(&mut self, phase: QaPhase, counts: &QaCounts) {
+        self.reading(phase, counts, None);
+    }
+
+    /// 同一阶段里模型读资料的进度变了。
+    fn reading(&mut self, phase: QaPhase, counts: &QaCounts, reading: Option<QaReading>) {
+        self.reached = Some(phase);
+        self.still_reading = reading;
         self.seq += 1;
         (self.sink)(QaStreamEvent::Phase {
             project_id: self.project.clone(),
@@ -1171,6 +1503,7 @@ impl<'a> Events<'a> {
             seq: self.seq,
             phase,
             counts: counts.clone(),
+            reading,
         });
     }
 
@@ -1233,5 +1566,22 @@ impl<'a> Events<'a> {
             reason: turn.reason,
             counts: turn.counts.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn llm_007_qa_graph_subjects_do_not_limit_the_scope() {
+        for about in [
+            QaAbout::Mention { id: "m".into() },
+            QaAbout::Entity { id: "e".into() },
+            QaAbout::Relation { id: "r".into() },
+        ] {
+            assert!(selected_documents(Some(&about)).is_none());
+        }
+        assert!(selected_documents(None).is_none());
     }
 }

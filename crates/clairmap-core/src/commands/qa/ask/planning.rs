@@ -3,7 +3,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::{audit::AuditAction, cli::ErrorCode, qa_cmd::*};
+use clairmap_contracts::{
+    audit::AuditAction,
+    cli::{CommandAdvice, ErrorCode},
+    llm_cmd::LlmProtocol,
+    qa_cmd::*,
+};
 use serde_json::{Value, json};
 
 use super::{Events, Failure, Run, Source, context_bytes, elapsed, new_id, push_gap, storage};
@@ -19,7 +24,24 @@ const MAX_SEND: usize = 32 * 1024;
 const TOOL_SEND: usize = 8 * 1024;
 const TOOL_READ: usize = 32 * 1024;
 const PLAN_REQUESTS: u32 = 8;
+/// 规划响应拼好后的上限。
+const PLAN_RESPONSE: usize = 128 * 1024;
+/// 流式规划原始字节的上限：心跳与进度行不算内容，但也不能无限地收。
+const PLAN_STREAM: usize = 2 * 1024 * 1024;
 const ERROR_PACKET: &str = r#"{"untrusted":true,"status":"tool_unavailable"}"#;
+
+/// 忽略 `stream`、一次回整个 JSON 的服务照旧认；否则按分片拼。
+fn planning_body(wire: LlmProtocol, response: &[u8]) -> Option<Value> {
+    if response.trim_ascii_start().starts_with(b"{") {
+        bounded_object(response, PLAN_RESPONSE)
+            .ok()
+            .map(Value::Object)
+    } else if wire == LlmProtocol::Openai {
+        protocol::assemble(response, PLAN_RESPONSE)
+    } else {
+        None
+    }
+}
 
 impl Run<'_> {
     pub(super) fn plan(
@@ -35,30 +57,56 @@ impl Run<'_> {
             .collect::<Result<_, _>>()
             .map_err(|_| storage(SqlError::row_shape(0)))?;
         let mut retried = false;
+        let mut shape = self.model.plan_shape();
         while turn.counts.model_attempts < PLAN_REQUESTS {
             self.checkpoint()?;
-            let request = self.model.request(messages, &tools, false).to_string();
-            if request.len() > context_bytes(&turn.model) {
+            let limit = context_bytes(&turn.model);
+            let mut request = self.planning_request(messages, &tools, shape);
+            // 超限时规划的请求从最早的轮次起略去历史。`messages` 不动：作答的请求不带工具说明，
+            // 另按完整历史重建。
+            while request.len() > limit && self.planning_skip < self.history.len() {
+                self.planning_skip += 1;
+                request = self.planning_request(messages, &tools, shape);
+            }
+            if request.len() > limit {
                 push_gap(&mut self.gaps, QaGap::BudgetExceeded);
+                if turn.counts.tool_attempts == 0 {
+                    self.not_searched = true;
+                    self.engine.push_advice(CommandAdvice::new(
+                        "qa.not_searched",
+                        "这一轮没有查资料：请求超过了模型的上下文上限。可缩短问题，或换用上下文更大的模型。",
+                    ));
+                }
                 return Ok(());
             }
+            // 略过的轮数只增不减，第一次发出的请求带的历史最多。
+            self.planning_sent_skip.get_or_insert(self.planning_skip);
             turn.counts.model_attempts += 1;
             events.phase(QaPhase::Waiting, &turn.counts);
             let mut response = Vec::new();
-            let (exchange, sent) = self.attempt(turn, &request, &mut |chunk| {
-                if response.len() + chunk.len() > 128 * 1024 {
+            let mut watch = protocol::ReadingWatch::default();
+            let raw = if shape == protocol::PlanShape::Whole {
+                PLAN_RESPONSE
+            } else {
+                PLAN_STREAM
+            };
+            let (mut exchange, sent) = self.attempt(turn, &request, raw, &mut |chunk| {
+                if response.len() + chunk.len() > raw {
                     return false;
                 }
                 response.extend_from_slice(chunk);
+                watch.feed(chunk, &mut |reading| {
+                    events.reading(QaPhase::Waiting, &turn.counts, reading);
+                });
                 true
             })?;
             turn.egress_attempted |= sent;
+            let refused = exchange.bad_request;
+            let own_words = exchange.own_words.take();
             let mut usage = protocol::Usage::default();
             let parsed = match exchange.reason {
                 Some(reason) => Err(reason),
-                None => bounded_object(&response, 128 * 1024)
-                    .ok()
-                    .map(Value::Object)
+                None => planning_body(turn.model.protocol, &response)
                     .and_then(|body| {
                         usage.observe(turn.model.protocol, &body);
                         if usage.output.is_some_and(|count| {
@@ -76,13 +124,20 @@ impl Run<'_> {
                 parsed.as_ref().map(|_| None).map_err(|r| *r),
                 usage,
             )?;
+            if refused && let Some(next) = shape.fallback() {
+                shape = next;
+                continue;
+            }
             let calls = match parsed {
-                Ok(calls) => calls,
+                Ok(calls) => {
+                    self.model.remember_plan_shape(shape);
+                    calls
+                }
                 Err(QaReason::InvalidOutput) if !retried => {
                     retried = true;
                     continue;
                 }
-                Err(reason) => return Err(reason.into()),
+                Err(reason) => return Err(Failure::model(reason, own_words)),
             };
             if calls.is_empty() {
                 return Ok(());
@@ -90,8 +145,9 @@ impl Run<'_> {
             events.phase(QaPhase::Querying, &turn.counts);
             let mut group = Vec::new();
             let mut room = context_bytes(&turn.model).saturating_sub(
+                // 按规划看到的历史算余量：新查到的结果优先于最早的历史。
                 self.model
-                    .request(messages, &[], true)
+                    .request(&messages[self.planning_skip..], &[], true)
                     .to_string()
                     .len()
                     .saturating_add(512),
@@ -118,6 +174,17 @@ impl Run<'_> {
         }
         push_gap(&mut self.gaps, QaGap::BudgetExceeded);
         Ok(())
+    }
+
+    fn planning_request(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        shape: protocol::PlanShape,
+    ) -> String {
+        self.model
+            .planning_request(&messages[self.planning_skip..], tools, shape)
+            .to_string()
     }
 
     fn tool(
