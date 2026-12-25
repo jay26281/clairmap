@@ -1592,12 +1592,15 @@ impl World {
             );
             if !took.is_empty() {
                 self.tally.saw("整批补做排上");
+                // 先记下确认过的名单，再查暂时没显示的列过没有。
+                let mut told = self.told(&held);
+                told.retain(|(_, n, _)| took.contains(n));
+                self.agree(told);
                 for &n in &took {
                     self.note_hidden(n);
                 }
             }
             if again.is_null() {
-                self.agree(self.told(&held));
                 if round > 0 {
                     self.tally.saw("整批确认");
                 }
