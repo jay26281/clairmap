@@ -386,6 +386,23 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     expect(rulesChanged({ caught_up: false, segments: [risk({ waiting: [{ condition: "rules_changed", count: 5 }] })] })).toBe(0);
   });
 
+  it("llm_009_stopped_model_segment_is_not_all_done：模型服务用不了、还有没做的，顶上不写“已全部处理完”", () => {
+    const parse = seg({ segment: "parse", total: 9, done: 9, state: "idle" });
+    const llm = (condition: "llm_stopped" | "llm_paused", count: number, pending = 0): PipelineStatus => ({
+      caught_up: pending === 0,
+      segments: [parse, seg({ segment: "llm", total: 9, done: 5, state: "waiting", pending, waiting: [{ condition, count }] })],
+    });
+    expect(overallMessage(overall(llm("llm_stopped", 4)), false)).toEqual({ key: "pipeline.overall.llm_stopped", vars: { count: "4" } });
+    // 没有剩下的、别处还有活的，照旧
+    expect(overallMessage(overall(llm("llm_stopped", 0)), false).key).toBe("pipeline.caught_up");
+    expect(overallMessage(overall(llm("llm_stopped", 4, 1)), false).key).toBe("pipeline.overall");
+  });
+
+  it("llm_009_paused_model_queue_is_not_all_done：模型队列暂停、还有没做的，顶上写已暂停和份数", () => {
+    const status: PipelineStatus = { caught_up: true, segments: [seg({ segment: "llm", total: 9, done: 5, state: "waiting", pending: 0, waiting: [{ condition: "llm_paused", count: 4 }] })] };
+    expect(overallMessage(overall(status), false)).toEqual({ key: "pipeline.overall.llm_paused", vars: { count: "4" } });
+  });
+
   it("grf_008_changed_risk_rules_are_not_all_done：风险规则变了，面板不写“已全部处理完”，也不多出风险行和按钮", () => {
     const parse = seg({ segment: "parse", total: 9, done: 9, state: "idle" });
     const changed: PipelineStatus = { caught_up: true, segments: [parse, risk({ state: "waiting", pending: 0, waiting: [{ condition: "rules_changed", count: 9 }] })] };

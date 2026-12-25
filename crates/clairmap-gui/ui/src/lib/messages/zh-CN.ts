@@ -512,6 +512,8 @@ export const zhCN = {
   "pipeline.held": "有资料的风险没有更新",
   "pipeline.held_and_rules": "有资料的风险没有更新；风险规则也已更新，旧结果要在发现页全部重算一次",
   "pipeline.caught_up": "已全部处理完",
+  "pipeline.overall.llm_stopped": "还有 {count} 份没做，模型服务用不了",
+  "pipeline.overall.llm_paused": "模型队列已暂停，还有 {count} 份没做",
   "pipeline.risk_rules": "风险规则已更新，旧结果要在发现页全部重算一次",
   "pipeline.consent": "{count} 份等你同意",
   "rules.changed": "规则已变：现在浏览的是上次规则抽取的结果，{count} 份资料待按新规则重抽。重抽要你同意后才开始。",

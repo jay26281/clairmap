@@ -257,6 +257,8 @@ export interface Overall {
   upkeep: PipelineSegment[];
   /** 没有活可做了，但有资料图谱放不下、风险停住（`unpublished`）：既不是处理中，也不是已全部处理完。没有时不带。 */
   held?: boolean;
+  /** 模型段停着、还有没做的：服务用不了或队列已暂停。核心把它们算作已追平，这里只用来不写“已全部处理完”。没有时不给。 */
+  model?: { condition: "llm_stopped" | "llm_paused"; count: number };
 }
 
 /** 风险段（核心 PR 144 起报的 `risk`）。 */
@@ -297,7 +299,8 @@ export function overall(status: PipelineStatus): Overall {
   if (status.unpublished && !working) {
     return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
-  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep };
+  const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
+  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(model ? { model: model as Overall["model"] } : {}) };
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -324,6 +327,9 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.held) {
     // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
     return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
+  }
+  if (!total.riskRules && total.model) {
+    return { key: `pipeline.overall.${total.model.condition}`, vars: { count: total.model.count.toLocaleString() } };
   }
   return { key: total.riskRules ? "pipeline.risk_rules" : "pipeline.caught_up", vars: {} };
 }
