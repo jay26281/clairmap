@@ -2,6 +2,7 @@
   // 后台任务面板（gui.md 第 6.16 节，原“活动中心”）：上面是本窗口发起的前台长任务，接着是流水线各段（PipelineSection），
   // 再是刚完成的结果与最近的批次。核心还没有 pipeline.* 时退回原来的写法，加一句“待核心更新”。
   // 文字只有计数，不含文件名与内容（失败项的资料名经 SafeText）。
+  import { batchCountsText } from "../batch-counts";
   import type { BatchList, LlmQueueReport } from "../commands";
   import { queueProgress } from "../llm";
   import { timeText } from "../format";
@@ -122,7 +123,7 @@
       <div class="activity-item">
         <span class="tag">{label("batch.state", summary.batch.state)}</span>
         <SafeText value={timeText(summary.batch.finished_at ?? summary.batch.created_at)} />
-        <span>{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
+        <span>{batchCountsText(summary.counts)}</span>
         <button type="button" class="link" onclick={() => BATCH_TYPE.open(summary.batch)}>{t("activity.open")}</button>
       </div>
     {/each}

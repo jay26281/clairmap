@@ -1,6 +1,7 @@
 // 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
+import { importDoneText } from "./batch-counts";
 import {
   COMMANDS,
   run,
@@ -1135,11 +1136,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const report = outcome.data;
   if (report) {
     app.staged = [];
-    const text = t("activity.import.done", {
-      imported: report.counts.imported,
-      duplicate: report.counts.duplicate,
-      failed: report.counts.failed,
-    });
+    const text = importDoneText(report.counts);
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
     pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
     // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的

@@ -733,10 +733,14 @@ fn verify_interruption(env: &Env, project_id: &str, point: &str) -> std::path::P
     let (origin, origin_terms, mut origin_steps) =
         read_old_project(env, &dir, project_id, &snapshot, old);
     assert_eq!(live_terms, origin_terms, "词条补登随未提交事务回滚");
-    // 每步迁移各自提交：排在这一步前面的（`ing`、`prs` 的读法列）已经提交，不多不少；升级起点随第一步登记，仍指向原备份。
-    origin_steps.extend([("ing".to_owned(), 5), ("prs".to_owned(), 4)]);
+    // 每步迁移各自提交：排在这一步前面的（`ing`、`prs` 的读法列，`ing` 的重新登记列）已经提交，不多不少；升级起点随第一步登记，仍指向原备份。
+    origin_steps.extend([
+        ("ing".to_owned(), 5),
+        ("ing".to_owned(), 6),
+        ("prs".to_owned(), 4),
+    ]);
     origin_steps.sort_unstable();
-    assert_eq!(live_steps, origin_steps, "只多了排在前面的两步");
+    assert_eq!(live_steps, origin_steps, "只多了排在前面的三步");
     let origin = origin.expect("备份里的版本登记");
     let origin = origin.strip_suffix('/').expect("备份取自升级之前");
     let mut target: Vec<_> = super::FREEZE_POINTS

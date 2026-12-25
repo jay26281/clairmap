@@ -1479,6 +1479,10 @@
         "null"
       ]
     },
+    "restored": {
+      "description": "内容对应的资料以前注销过，或只剩历史版本，这次重新登记了；此时 `created_document` 为 `false`。",
+      "type": "boolean"
+    },
     "size": {
       "description": "正文大小（UTF-8 字节数）。",
       "format": "uint64",

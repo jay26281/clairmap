@@ -412,6 +412,7 @@ fn ing_012_an_item_keeps_its_read_as_outcome_only_for_the_same_document() {
                     path_raw: None,
                     size: item.size,
                     finished_ms: item.finished_ms,
+                    restored: item.restored,
                 },
             )
         });
@@ -457,7 +458,7 @@ fn ing_011_retiring_a_document_clears_the_choice_and_changing_it_keeps_the_epoch
 }
 
 /// 注销一份资料，与 `doc delete` 撤下的一样：出处、可见状态、解析任务与结果。
-fn delete(session: &ProjectSession, document: &str) {
+pub(super) fn delete(session: &ProjectSession, document: &str) {
     write_tx(session, |tx| {
         let plan = ingest::file_removal(&tx.query_view(), document)
             .unwrap_or_else(|error| panic!("注销计划：{error:?}"));
