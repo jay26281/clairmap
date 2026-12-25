@@ -243,7 +243,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 "这个项目由更新版本的程序写过，这个版本做不了。请先升级程序"
             }
             Some(RunBlock::ClassifyRulesTooLarge) => {
-                "启用的文件分类规则合起来太大，装不下。停用一部分再运行，详情见 clairmap doctor"
+                "启用的文件分类规则合起来太大（上限 4,096 条、约 4 MiB）。用 clairmap rule list 查看，停用一部分再运行"
             }
             _ => continue,
         };
@@ -372,7 +372,7 @@ mod tests {
         // 再跑也做不了的：写原因，不叫人重跑。
         for (reason, advice) in [
             ("project_newer", "请先升级程序"),
-            ("classify_rules_too_large", "clairmap doctor"),
+            ("classify_rules_too_large", "clairmap rule list"),
         ] {
             let stuck = serde_json::json!({
                 "segments": [{"segment":"extract","processed":0,"failed":0,"remaining":6,"state":"queued","blocked":reason}],

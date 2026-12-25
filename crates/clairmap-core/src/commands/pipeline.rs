@@ -1377,7 +1377,12 @@ fn drive(
         row.remaining = status.pending;
         row.waiting = status.waiting;
         // 停在这里是因为做不了，不是没来得及：写明原因，免得叫人白跑。
-        if row.segment == PipelineSegment::Extract && row.remaining != 0 && !stop() {
+        // 等锁而停的，普通抽取可能还没做完，不能这么说。
+        if row.segment == PipelineSegment::Extract
+            && row.remaining != 0
+            && row.state != SegmentState::WaitingLock
+            && !stop()
+        {
             row.blocked = unworkable;
         }
     }
