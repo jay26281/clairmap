@@ -1199,16 +1199,19 @@ fn grf_008_nfr_002_rule_records_are_read_from_the_index_alone() {
     let engine = env.engine();
     let session = session(&engine);
     let plans = session.db.read(store::rules_query_plans).unwrap();
-    let profile: Vec<_> = plans
+    // 每一步读表都只走索引：按主键取整行，或者走了索引又回到表里，都会翻过长字段。
+    let reads: Vec<_> = plans
         .iter()
-        .filter(|plan| plan.contains("rsk_doc_profile") || plan.contains(" p "))
+        .filter(|plan| plan.starts_with("SEARCH") || plan.starts_with("SCAN"))
+        .filter(|plan| !plan.contains("CONSTANT ROW") && *plan != "SCAN stale")
         .collect();
-    assert_eq!(profile.len(), 4, "{plans:?}");
-    for plan in profile {
-        assert!(
-            plan.contains("USING COVERING INDEX rsk_doc_profile_rules"),
-            "{plan}"
-        );
-        assert!(plan.starts_with("SEARCH"), "{plan}");
+    assert!(reads.len() >= 12, "{plans:?}");
+    for plan in reads {
+        assert!(plan.contains("USING COVERING INDEX"), "{plan}");
     }
+    // 证据只按资料找，不拿每条旧发现去试每份资料。
+    assert!(
+        !plans.iter().any(|plan| plan.contains("AND finding_id=?")),
+        "{plans:?}"
+    );
 }
