@@ -771,10 +771,6 @@ impl World {
     fn snapshot(&self) -> Graph {
         let mut decided = BTreeMap::<String, BTreeSet<String>>::new();
         for logged in self.log() {
-            // 只加过撤过别名的，那个别名早没了就不算处理过；由固定测试看住。
-            if logged.kind.starts_with("alias") {
-                continue;
-            }
             let mut ids = Vec::new();
             entity_ids(&logged.payload, &mut ids);
             ids.extend(logged.entity.clone());
@@ -855,29 +851,48 @@ impl World {
                 .map(|row| row.basis.clone())
                 .collect()
         };
-        // 应该说到的：人与资料。`maybe` 是说了也不算错的：换代以前就没显示的登记。
+        let removed: BTreeSet<_> = self
+            .docs
+            .iter()
+            .filter(|doc| doc.deleted)
+            .map(|doc| doc.id.as_str())
+            .collect();
+        // 应该说到的：人与资料。`maybe` 是说了也不算错的：处理前就暂时没显示、这次换代以后真找不回来的；
+        // 用户自己注销、改掉的那份上的；只加过撤过别名的人（那个别名早没了就不算处理过，由固定测试看住）。
         let mut must = BTreeMap::<String, BTreeSet<String>>::new();
         let mut maybe = BTreeMap::<String, BTreeSet<String>>::new();
         for row in &before.rows {
             let stays = live.contains(&(row.basis.as_str(), row.document.as_str()));
             let entity = self.now(&row.basis).0;
+            let kinds = before.decided.get(&row.entity);
+            let hidden = !row.live
+                && redone.contains(row.document.as_str())
+                && before.generations[&row.document] == row.generation;
+            if removed.contains(row.document.as_str()) || (kinds.is_some() && hidden) {
+                maybe
+                    .entry(entity.clone())
+                    .or_default()
+                    .insert(row.document.clone());
+            }
+            if removed.contains(row.document.as_str()) {
+                continue;
+            }
             if row.manual && !stays {
                 if row.live {
                     must.entry(entity.clone())
                         .or_default()
                         .insert(row.document.clone());
-                } else if redone.contains(row.document.as_str())
-                    && before.generations[&row.document] == row.generation
-                {
+                } else if hidden {
                     maybe
                         .entry(entity.clone())
                         .or_default()
                         .insert(row.document.clone());
                 }
             }
-            let Some(kinds) = before.decided.get(&row.entity) else {
+            let Some(kinds) = kinds else {
                 continue;
             };
+            let aliased_only = kinds.iter().all(|kind| kind.starts_with("alias"));
             if !row.live || !redone.contains(row.document.as_str()) {
                 continue;
             }
@@ -889,7 +904,11 @@ impl World {
                     && state != "candidate"
                     && after.states.get(&entity) != Some(state));
             if lost {
-                must.entry(entity).or_default().insert(row.document.clone());
+                let expected = if aliased_only { &mut maybe } else { &mut must };
+                expected
+                    .entry(entity)
+                    .or_default()
+                    .insert(row.document.clone());
             }
         }
         let mut told = BTreeMap::<String, BTreeSet<String>>::new();

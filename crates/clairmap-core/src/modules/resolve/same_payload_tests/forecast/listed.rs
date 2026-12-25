@@ -848,6 +848,7 @@ fn ext_010_nte_003_a_split_party_already_told_gone_may_still_come_back() {
         args["until"] = "none".into();
         ok(&world.engine, "doc.reparse", args);
         world.docs[0].table = read_as.is_some();
+        done(&mut world, 0);
         dictionary(&world, true);
         let gone = world.now(&party).1;
         assert!(told, "第一次失效时点过名");
