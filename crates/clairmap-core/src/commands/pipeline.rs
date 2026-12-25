@@ -26,6 +26,7 @@ use crate::infra::jobs::{self, JobKind};
 use crate::modules::{
     extract as ext, graph, llm, navigation, parse as prs, project, rsk, search as sch,
 };
+use crate::risk_read::{LoadedRiskRules, RiskRules};
 use crate::runtime::Runtime;
 
 mod failure;
@@ -546,6 +547,7 @@ struct DriveContext<'a> {
     cooperative: bool,
     /// 带预算或会让行的调用，例如桌面后台。
     bounded: bool,
+    risk_rules: LoadedRiskRules,
     wait_for_risk_batch: bool,
     /// 别的段都没有活了才数全项目总数，新资料的风险不被它拖慢。
     count_totals: bool,
@@ -813,6 +815,16 @@ fn batch(
             if pending == 0 || (context.wait_for_risk_batch && pending < RISK_CATCHUP_MIN_PENDING) {
                 return Ok(Batch::Empty);
             }
+            // 先装好规则再取全局锁。大词典要装几秒，拿着锁装，点确认和改设置都得等。
+            runtime
+                .global
+                .read(|global| {
+                    Ok(session.db.read(|view| {
+                        RiskRules::load_again(global, view, &context.risk_rules).map(drop)
+                    }))
+                })
+                .map_err(db_error)?
+                .map_err(db_error)?;
             let Some(lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
@@ -823,6 +835,8 @@ fn batch(
             let halvings = &engine.pipeline_rates.risk_halvings;
             let before = halvings.load(Ordering::Relaxed);
             let batch_size = risk_batch_size(context.bounded, before);
+            #[cfg(test)]
+            let batch_size = TEST_RISK_BATCH.get().unwrap_or(batch_size);
             let result = rsk::run(
                 session,
                 &runtime.global,
@@ -833,6 +847,7 @@ fn batch(
                     interrupt: interrupt.as_deref(),
                     yield_now: &|| engine.pipeline_should_yield(),
                     pipeline_batch_size: Some(batch_size),
+                    loaded: Some(&context.risk_rules),
                 },
                 lock,
             );
@@ -945,6 +960,20 @@ const PIPELINE_SLICE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 thread_local! {
     static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// 每片只试一批、每批只算几份，好在两批之间插进别的操作。
+#[cfg(test)]
+pub(crate) fn with_risk_batch<T>(size: u32, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u32>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_RISK_BATCH.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_RISK_BATCH.replace(Some(size)));
+    with_expired_slices(f)
 }
 
 /// 每片都从一开始就到点，等于一台慢到什么都来不及做的机器。
@@ -1014,6 +1043,7 @@ fn drive(
         sandbox: OnceCell::new(),
         cooperative: stoppable,
         bounded,
+        risk_rules: LoadedRiskRules::default(),
         wait_for_risk_batch: false,
         count_totals: false,
     };

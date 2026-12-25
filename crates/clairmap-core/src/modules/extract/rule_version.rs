@@ -76,6 +76,14 @@ fn revision(view: &Query<'_>, project: bool) -> Result<String, SqlError> {
     Ok(hex_lower(&hash.finalize()))
 }
 
+/// 装配输入的摘要：词典与规则包的内容、启停和每一次改动。两次相同，装出来的规则就相同。
+pub(crate) fn rule_input_digest(
+    global: &Query<'_>,
+    project: &Query<'_>,
+) -> Result<String, SqlError> {
+    Ok(revision(global, false)? + &revision(project, true)?)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FingerprintUse {
     Extraction(RulesetOptions),

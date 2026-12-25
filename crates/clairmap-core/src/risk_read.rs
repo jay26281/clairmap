@@ -552,7 +552,38 @@ pub(crate) struct RiskRules {
     dictionaries: Dictionaries,
 }
 
+/// 一次流水线运行里装好的规则，跟着这次运行一起放掉。大词典装一次要几秒，不能每一片都重装。
+#[derive(Default)]
+pub(crate) struct LoadedRiskRules(std::cell::RefCell<Option<(String, Arc<RiskRules>)>>);
+
 impl RiskRules {
+    /// 词典与规则在当前快照里一点没变才接着用，别的进程改过就重新装。
+    pub fn load_again(
+        global: &Query<'_>,
+        project: &Query<'_>,
+        loaded: &LoadedRiskRules,
+    ) -> Result<Arc<Self>, SqlError> {
+        if !extract::has_user_dictionaries(global, project)? {
+            loaded.0.replace(None);
+            return Self::load(global, project);
+        }
+        let inputs = extract::rule_input_digest(global, project)?;
+        if let Some((known, rules)) = &*loaded.0.borrow()
+            && *known == inputs
+        {
+            return Ok(Arc::clone(rules));
+        }
+        // 先放掉旧的再装，大词典不在内存里留两份。
+        loaded.0.replace(None);
+        let rules = Self::load(global, project)?;
+        // 状态与写入前的核对只要指纹，顺手记下，免得再装一遍。
+        extract::cached_fingerprint(global, project, extract::FingerprintUse::Risk, || {
+            Ok(rules.fingerprint.clone())
+        })?;
+        loaded.0.replace(Some((inputs, Arc::clone(&rules))));
+        Ok(rules)
+    }
+
     /// 读命令只需要指纹。内置资料的摘要直接从内嵌文本计算。
     pub fn fingerprint(global: &Query<'_>, project: &Query<'_>) -> Result<String, SqlError> {
         static BUILTIN: OnceLock<String> = OnceLock::new();

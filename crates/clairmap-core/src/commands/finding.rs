@@ -473,6 +473,7 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             interrupt: interrupt.as_deref(),
             yield_now: &|| engine.pipeline_should_yield(),
             pipeline_batch_size: None,
+            loaded: None,
         },
         lock,
     )

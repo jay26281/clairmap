@@ -27,7 +27,7 @@ use crate::{
         project::{LifecycleLock, ProjectSession},
         resolve::{self, ReadError},
     },
-    risk_read::{RiskRules, RiskSnapshot},
+    risk_read::{LoadedRiskRules, RiskRules, RiskSnapshot},
 };
 
 const BATCH_SIZE: u32 = 32;
@@ -71,6 +71,8 @@ pub(crate) struct RunOptions<'a> {
     pub interrupt: Option<&'a AtomicBool>,
     pub yield_now: &'a dyn Fn() -> bool,
     pub pipeline_batch_size: Option<u32>,
+    /// 同一次流水线运行里前面几片装好的规则。
+    pub loaded: Option<&'a LoadedRiskRules>,
 }
 
 struct Prepared {
@@ -311,7 +313,10 @@ pub(crate) fn run(
     let (rules, has_work, waiting, rules_load_ms) = global.read(|global| {
         Ok(session.db.read(|view| {
             let load_started = Instant::now();
-            let rules = RiskRules::load(global, view)?;
+            let rules = match options.loaded {
+                Some(loaded) => RiskRules::load_again(global, view, loaded)?,
+                None => RiskRules::load(global, view)?,
+            };
             let rules_load_ms = elapsed_ms(load_started);
             let state = store::state(view)?;
             let approved = state.approved(&rules.fingerprint);
@@ -665,6 +670,13 @@ fn process(
                 continue;
             }
         };
+        // 写事务里还要核一次指纹。先在外面算好，词典刚改过也不会占着写锁装新规则。
+        let current = global
+            .read(|global| Ok(session.db.read(|view| RiskRules::fingerprint(global, view))))??;
+        if current != rules.fingerprint {
+            result.yielded = true;
+            break;
+        }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
         let batch = global.read(|global| {

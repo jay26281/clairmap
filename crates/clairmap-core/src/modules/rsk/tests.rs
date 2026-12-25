@@ -1242,6 +1242,7 @@ fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
                     interrupt: None,
                     yield_now: &|| false,
                     pipeline_batch_size: Some(1),
+                    loaded: None,
                 },
                 lock,
             )
@@ -2070,6 +2071,7 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
                 interrupt: None,
                 yield_now: &|| false,
                 pipeline_batch_size: Some(1),
+                loaded: None,
             },
             lock,
         )
@@ -2184,6 +2186,187 @@ fn plt_019_grf_008_run_stops_and_reports_the_rest_when_risk_cannot_write() {
     held.abort("interrupted").unwrap();
     assert_eq!(run()["caught_up"], true);
     assert_eq!(risk_row(&engine)["done"], 2);
+}
+
+/// 只有一个词的弱口令词典。
+fn weak_password_dictionary(version: &str, word: &str) -> String {
+    format!(
+        "format_version = 1\nid = \"example.weak-regression\"\nname = \"虚构弱口令\"\n\
+         version = \"{version}\"\nkind = \"weak_password\"\n\n[[entries]]\nkey = \"{word}\"\n"
+    )
+}
+
+#[test]
+fn grf_008_loaded_rules_are_reused_only_while_nothing_changed() {
+    use crate::modules::extract;
+    use crate::risk_read::{LoadedRiskRules, RiskRules};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let loaded = LoadedRiskRules::default();
+    let load = || {
+        runtime
+            .global
+            .read(|global| {
+                Ok(session.db.read(|view| {
+                    let rules = RiskRules::load_again(global, view, &loaded)?;
+                    assert_eq!(rules.fingerprint, RiskRules::fingerprint(global, view)?);
+                    Ok(rules)
+                }))
+            })
+            .unwrap()
+            .unwrap()
+    };
+    // 改动都由另一个引擎做，等于别的进程。
+    let other = env.engine();
+    let builtin = load();
+    let import = |to_project: bool, version: &str, word: &str| {
+        let db = if to_project {
+            &session.db
+        } else {
+            &runtime.global
+        };
+        let text = weak_password_dictionary(version, word);
+        extract::import_dict(db, session.via, &text, to_project).unwrap();
+    };
+    let mut seen = vec![builtin.fingerprint.clone()];
+    let mut last = builtin;
+    let mut changed = |what: &str| {
+        let rules = load();
+        assert!(!Arc::ptr_eq(&last, &rules), "{what}以后要重新装");
+        assert!(Arc::ptr_eq(&rules, &load()), "没再变就接着用");
+        last = rules;
+        last.fingerprint.clone()
+    };
+    import(true, "1.0.0", "Fictional-One-u73");
+    seen.push(changed("装上项目词典"));
+    import(true, "1.0.1", "Fictional-Two-u73");
+    seen.push(changed("换了词典内容"));
+    command(
+        &other,
+        "dict.remove",
+        json!({"id":"example.weak-regression","from_project":true}),
+    );
+    assert_eq!(changed("撤掉项目词典"), seen[0]);
+    import(false, "1.0.0", "Fictional-One-u73");
+    seen.push(changed("装上全局词典"));
+    command(
+        &other,
+        "dict.remove",
+        json!({"id":"example.weak-regression"}),
+    );
+    assert_eq!(changed("撤掉全局词典"), seen[0]);
+    assert_eq!(seen[1], seen[3], "同一份词典放在哪一层，算出来都一样");
+    seen.truncate(3);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 3);
+}
+
+#[test]
+fn grf_008_dictionary_removed_halfway_stops_later_slices_from_using_it() {
+    use crate::commands::ProgressPhase;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new();
+    let other = env.engine();
+    let removed = std::sync::Arc::new(AtomicBool::new(false));
+    let engine = {
+        let removed = removed.clone();
+        let other = env.engine();
+        env.engine().with_progress(move |event| {
+            // 风险算完第一片，另一个引擎撤掉词典。
+            if matches!(event.phase, ProgressPhase::AssessingRisk { .. })
+                && event.completed != 0
+                && !removed.swap(true, Ordering::Relaxed)
+            {
+                command(
+                    &other,
+                    "dict.remove",
+                    json!({"id":"example.weak-regression","from_project":true}),
+                );
+            }
+        })
+    };
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    crate::modules::extract::import_dict(
+        &session.db,
+        session.via,
+        &weak_password_dictionary("1.0.0", "Synthetic-Review-1-u73!"),
+        true,
+    )
+    .unwrap();
+    let old = risk_fingerprint(&runtime, &session);
+    for n in 1..=6 {
+        queue_risk_document(&engine, &session, n);
+    }
+    graph::with_test_run_budget(Duration::from_secs(60), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    crate::commands::pipeline::with_risk_batch(1, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+    });
+    assert!(removed.load(Ordering::Relaxed));
+    assert_ne!(risk_fingerprint(&runtime, &session), old);
+    let with_old = || {
+        session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT count(DISTINCT anchor_key) FROM rsk_finding
+                     WHERE active=1 AND anchor_kind='document' AND fingerprint=?1",
+                    &[old.as_str().into()],
+                )
+            })
+            .unwrap()
+    };
+    let first = with_old();
+    assert!(
+        first <= 1,
+        "只有撤词典以前那一片可以按旧规则算，实际 {first} 份"
+    );
+
+    // 重抽以后全部按新规则算，和从头全算一样。
+    graph::with_test_run_budget(Duration::from_secs(60), || {
+        command(&other, "extract.run", json!({"stale":true}));
+        command(&other, "pipeline.run", json!({}));
+    });
+    command(&other, "finding.run", json!({"stale":true}));
+    assert_eq!(with_old(), 0);
+    let again = command(&other, "finding.run", json!({"all":true}));
+    for key in ["findings_new", "findings_changed", "findings_gone"] {
+        assert_eq!(again[key], 0, "{key}");
+    }
+}
+
+fn risk_fingerprint(
+    runtime: &crate::runtime::Runtime,
+    session: &project::ProjectSession,
+) -> String {
+    runtime
+        .global
+        .read(|global| {
+            Ok(session
+                .db
+                .read(|view| crate::risk_read::RiskRules::fingerprint(global, view)))
+        })
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
