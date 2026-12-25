@@ -68,6 +68,13 @@
             }
           ],
           "description": "要改成的读法（D201）；确认时照样带上（`doc reparse --read-as`）。没有改读法则省略。"
+        },
+        "selections": {
+          "description": "选定过候选、但没有对应实体的文字；换了读法就不管用了。",
+          "items": {
+            "$ref": "#/$defs/SelectedText"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -397,7 +404,7 @@
           "type": "array"
         },
         "returns": {
-          "description": "事前的名单里：编号按值固定（IP、手机号、写明主机的账号等），又只是确认、驳回过，多半会自动接上。只管怎么显示。",
+          "description": "事前的名单里归第二段：编号按值固定（IP、手机号、写明主机的账号等）、只确认或驳回过的，多半会自动接上；\n看不出还有哪个决定管用的，多半不受影响。只管怎么显示。",
           "type": "boolean"
         },
         "state": {
@@ -464,6 +471,13 @@
             "string",
             "null"
           ]
+        },
+        "selections": {
+          "description": "不管用了的候选选择，那处文字没有对应的实体；要的话重新选。",
+          "items": {
+            "$ref": "#/$defs/SelectedText"
+          },
+          "type": "array"
         },
         "total": {
           "description": "本次已经失效、或少了证据的实体数。",
@@ -597,6 +611,33 @@
           "type": "string"
         }
       ]
+    },
+    "SelectedText": {
+      "additionalProperties": false,
+      "description": "选定过候选的一处文字，没有对应的实体。",
+      "properties": {
+        "document_id": {
+          "description": "所在的资料。",
+          "type": "string"
+        },
+        "mention_id": {
+          "description": "提及 ID。",
+          "type": "string"
+        },
+        "text": {
+          "description": "原文（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "mention_id",
+        "document_id"
+      ],
+      "type": "object"
     },
     "SplitTable": {
       "additionalProperties": false,
