@@ -959,6 +959,7 @@ const PIPELINE_SLICE: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
 thread_local! {
+    static TEST_BUDGET_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
@@ -974,6 +975,24 @@ pub(crate) fn with_risk_batch<T>(size: u32, f: impl FnOnce() -> T) -> T {
     }
     let _reset = Reset(TEST_RISK_BATCH.replace(Some(size)));
     with_expired_slices(f)
+}
+
+/// 运行期间调 [`end_test_budget`] 就算这次的总预算到点，不靠时钟。
+#[cfg(test)]
+pub(crate) fn with_test_budget<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BUDGET_OVER.set(false);
+        }
+    }
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+pub(crate) fn end_test_budget() {
+    TEST_BUDGET_OVER.set(true);
 }
 
 /// 每片都从一开始就到点，等于一台慢到什么都来不及做的机器。
@@ -1022,6 +1041,23 @@ fn parse_batch_size(previous: u64, maximum: u64, taken: u64, elapsed: Duration) 
     }
     let estimated = u128::from(taken) * PIPELINE_SLICE.as_micros() / elapsed.as_micros().max(1);
     estimated.clamp(1, u128::from(maximum.min(previous.saturating_mul(2)))) as u64
+}
+
+/// 图谱连着白跑了几片。
+#[derive(Default)]
+struct Stalled(u32);
+
+impl Stalled {
+    /// 还有待办而到了点，要不要接着跑下一片。什么也没写下，是和别的写入撞上了，再试几片；
+    /// 一直这样就停。中间写下过东西就重新数。
+    fn go_on(&mut self, advanced: bool, expired: bool) -> bool {
+        if advanced {
+            self.0 = 0;
+        } else if expired {
+            self.0 += 1;
+        }
+        expired && self.0 <= MAX_STALLED_SLICES
+    }
 }
 
 fn drive(
@@ -1077,7 +1113,13 @@ fn drive(
             .interrupt()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
-    let budget_now = || deadline.is_some_and(|t| Instant::now() >= t);
+    let budget_now = || {
+        #[cfg(test)]
+        if TEST_BUDGET_OVER.get() {
+            return true;
+        }
+        deadline.is_some_and(|t| Instant::now() >= t)
+    };
     let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
     let mut order = [0, 1, 2, 3, 4, 5];
     let rotate = bounded && selected.len() > 1;
@@ -1089,7 +1131,7 @@ fn drive(
         0
     };
     let mut certified = 0;
-    let mut stalled = 0;
+    let mut stalled = Stalled::default();
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
@@ -1237,16 +1279,10 @@ fn drive(
                     context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.xref_worked;
-                    if result.advanced {
-                        stalled = 0;
-                    }
-                    // 时限用完而什么也没写下，是和别的写入撞上了，再试几片；一直这样就不算进展。
-                    if result.projection.reason == Some(ProjectionReason::BudgetExceeded)
-                        && row.remaining != 0
-                    {
-                        stalled += u32::from(!result.advanced);
-                        progress |= result.advanced || stalled <= MAX_STALLED_SLICES;
-                    }
+                    let expired = result.projection.reason
+                        == Some(ProjectionReason::BudgetExceeded)
+                        && row.remaining != 0;
+                    progress |= stalled.go_on(result.advanced, expired);
                     (result.published + result.failed, result.failed)
                 }
 

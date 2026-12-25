@@ -2370,6 +2370,55 @@ fn risk_fingerprint(
 }
 
 #[test]
+fn plt_019_grf_008_run_out_of_budget_keeps_finished_batches_and_goes_on_next_time() {
+    use crate::commands::{ProgressPhase, pipeline};
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine().with_progress(|event| {
+        // 风险做完一批，总预算就到点。
+        if matches!(event.phase, ProgressPhase::AssessingRisk { .. }) && event.completed != 0 {
+            pipeline::end_test_budget();
+        }
+    });
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    change_risk_dictionary(&session);
+    for n in 1..=10 {
+        queue_risk_document(&engine, &session, n);
+    }
+    graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    let run = || {
+        let result = pipeline::with_test_budget(|| {
+            command(
+                &engine,
+                "pipeline.run",
+                json!({"segment":["risk"],"budget_secs":3600}),
+            )
+        });
+        let row = result["segments"].as_array().unwrap().iter();
+        let row = row.clone().find(|row| row["segment"] == "risk").unwrap();
+        let counts = (row["processed"].clone(), row["remaining"].clone());
+        (result["budget_reached"].clone(), counts)
+    };
+    assert_eq!(run(), (json!(true), (json!(8), json!(2))));
+    assert_eq!(risk_row(&engine)["done"], 8, "做完的一批留着");
+    assert_eq!(run().1, (json!(2), json!(0)), "下次只做剩下的");
+    let again = command(&engine, "finding.run", json!({"all":true}));
+    for key in ["findings_new", "findings_changed", "findings_gone"] {
+        assert_eq!(again[key], 0, "{key}");
+    }
+}
+
+#[test]
 fn plt_019_grf_008_expired_slices_pass_waiting_documents_and_stop() {
     use crate::commands::pipeline::with_expired_slices;
     use serde_json::json;
