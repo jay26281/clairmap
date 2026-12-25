@@ -604,6 +604,7 @@ fn finish_batch(
 /// - `dirs_skipped` 是被整棵跳过的目录（条目里的，加上超出持久化上限而没有逐条记录的）；
 /// - 超出持久化上限的被跳过的文件只计数（`omitted_skipped`），它们也属于 `skipped`；
 /// - `files_seen = imported + duplicate + skipped + failed`（与遍历器的枚举数一致）；
+/// - `restored` 是 `duplicate` 的一部分；有一条重复项没有标记（旧版记下的）就分不出来；
 /// - `repaired` 与 `streams` 不能由条目推出（条目表不区分文件与备用数据流），调用方取库里已累计的值。
 pub(super) fn recompute(totals: &[StatusTotal], summary: &WalkSummary, repaired: u64) -> Counts {
     use codes::status;
@@ -617,6 +618,8 @@ pub(super) fn recompute(totals: &[StatusTotal], summary: &WalkSummary, repaired:
             }
             status::DUPLICATE if !is_dir => {
                 counts.duplicate += total.count;
+                counts.restored += total.restored;
+                counts.restored_unknown |= total.unmarked > 0;
                 counts.bytes_dup += total.bytes;
             }
             status::SKIPPED if is_dir => counts.dirs_skipped += total.count,
@@ -635,7 +638,7 @@ pub(super) fn recompute(totals: &[StatusTotal], summary: &WalkSummary, repaired:
 
 /// 长操作结束时的审计 detail：只有计数。
 fn finish_detail(counts: &Counts) -> AuditDetail {
-    AuditDetail::new()
+    let detail = AuditDetail::new()
         .count("files_seen", counts.files_seen)
         .count("imported", counts.imported)
         .count("duplicate", counts.duplicate)
@@ -644,5 +647,11 @@ fn finish_detail(counts: &Counts) -> AuditDetail {
         .count("dirs_skipped", counts.dirs_skipped)
         .count("bytes_new", counts.bytes_new)
         .count("bytes_dup", counts.bytes_dup)
-        .count("repaired", counts.repaired)
+        .count("repaired", counts.repaired);
+    // 只在有的时候记：旧的记录没有这一项，不改它们的读法。
+    if counts.restored > 0 {
+        detail.count("restored", counts.restored)
+    } else {
+        detail
+    }
 }

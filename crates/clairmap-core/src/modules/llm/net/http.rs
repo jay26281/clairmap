@@ -116,11 +116,13 @@ pub(crate) fn post(
         limits,
         cancel,
         &mut || true,
+        &mut |_| {},
         sink,
     )
 }
 
 /// 问答在闸门、建连与握手之后，紧贴首次写出前提交资料复核和发送审计。
+/// 非 2xx 时响应体开头一段交给 `refused` 判错误类型，不记录。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn post_admitted(
     addr: SocketAddr,
@@ -131,6 +133,7 @@ pub(crate) fn post_admitted(
     limits: &Limits,
     cancel: &dyn Fn() -> bool,
     admit: &mut dyn FnMut() -> bool,
+    refused: &mut dyn FnMut(&[u8]),
     sink: &mut dyn FnMut(&[u8]) -> Result<(), HttpError>,
 ) -> Result<u16, HttpError> {
     let started = Instant::now();
@@ -213,12 +216,13 @@ pub(crate) fn post_admitted(
         });
     }
     if !(200..300).contains(&response.status) {
-        // 读掉（至多）一小段响应体就断开：内容不看、不记。
-        let mut drained = 0usize;
+        // 读掉（至多）一小段响应体就断开：只交给调用方判类型，不记，用完清零。
+        let mut body = Zeroizing::new(Vec::new());
         let _ = reader.read_body(&response, ERROR_BODY_MAX, &mut |chunk| {
-            drained += chunk.len();
+            body.extend_from_slice(chunk);
             Ok(())
         });
+        refused(&body);
         return Err(match response.status {
             status @ (408 | 429) => HttpError::Busy {
                 status,

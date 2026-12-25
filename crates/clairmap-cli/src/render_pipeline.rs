@@ -48,6 +48,10 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
     let _ = writeln!(out, "注意：{}", hint.message());
     for item in &hint.documents {
         let name = safe_display(item.file_name.as_deref().unwrap_or(&item.document_id));
+        if item.reprocessing {
+            let _ = writeln!(out, "  {name}：正在重新处理，处理完才知道结果");
+            continue;
+        }
         let _ = match &item.command {
             Some(command) => writeln!(
                 out,
@@ -63,8 +67,17 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
                 "  {name}：原因见 clairmap pipeline failures --segment graph"
             ),
         };
-        if let Some(split) = item.split {
-            let _ = writeln!(out, "    {}", split.message());
+        if let Some((_, project)) = item
+            .command
+            .as_deref()
+            .and_then(|command| command.rsplit_once(" --project "))
+        {
+            let _ = writeln!(
+                out,
+                "    能不能拆、按多少行拆，见 clairmap doc show {} --project {}",
+                safe_display(&item.document_id),
+                safe_display(project)
+            );
         }
     }
     let more = hint.total.saturating_sub(hint.documents.len() as u64);
@@ -77,19 +90,22 @@ fn waiting(
     out: &mut String,
     segment: PipelineSegment,
     items: &[WaitCount],
+    pending: u64,
     reextract: Option<&ReextractHint>,
 ) {
     let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
     for item in items {
+        if segment == PipelineSegment::Risk && item.condition == WaitCondition::RulesChanged {
+            // 计数为 0：要重算的都在待办里，或只差项目级的。
+            super::finding::rules_changed(out, item.count, item.count == 0, pending);
+            continue;
+        }
         let (description, advice) = match item.condition {
             WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
             WaitCondition::Held => ("长树已暂缓", "clairmap parse run --resume-held"),
             WaitCondition::SandboxUnavailable => ("沙箱不可用", "clairmap doctor"),
             WaitCondition::BackfillRequired if segment == PipelineSegment::Risk => {
                 ("等待开始风险分析", "clairmap finding run --all")
-            }
-            WaitCondition::RulesChanged if segment == PipelineSegment::Risk => {
-                ("风险规则已变，等待确认重算", "clairmap finding run --stale")
             }
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
             WaitCondition::RulesChanged if unreadable => {
@@ -165,10 +181,14 @@ fn render_status(data: &Value) -> Option<String> {
             }
             out.push('\n');
         }
+        if row.segment == PipelineSegment::Risk && row.failed != 0 {
+            super::finding::failures(&mut out, row.failed);
+        }
         waiting(
             &mut out,
             row.segment,
             &row.waiting,
+            row.pending + row.running,
             result.reextract.as_ref(),
         );
     }
@@ -200,7 +220,13 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment.as_str()
             );
         }
-        waiting(&mut out, row.segment, &row.waiting, run.reextract.as_ref());
+        waiting(
+            &mut out,
+            row.segment,
+            &row.waiting,
+            row.remaining,
+            run.reextract.as_ref(),
+        );
     }
     unpublished(&mut out, run.unpublished.as_ref());
     for (flag, text) in [
@@ -275,7 +301,7 @@ mod tests {
                 condition: WaitCondition::UpstreamPublication,
                 count: 1,
             };
-            waiting(&mut out, segment, &[wait], Some(&hint));
+            waiting(&mut out, segment, &[wait], 0, Some(&hint));
             out
         };
         let render = |segment, waiting_risk| render_with(segment, waiting_risk, false);

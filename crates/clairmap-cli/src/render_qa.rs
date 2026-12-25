@@ -109,13 +109,23 @@ pub(crate) fn preview(event: &QaStreamEvent, started: &mut bool) -> Option<Strin
 }
 
 pub(crate) fn progress(event: &QaStreamEvent) -> Option<String> {
-    let QaStreamEvent::Phase { phase, counts, .. } = event else {
+    let QaStreamEvent::Phase {
+        phase,
+        counts,
+        reading,
+        ..
+    } = event
+    else {
         return None;
     };
-    let phase = match phase {
-        QaPhase::Waiting => "等模型许可",
-        QaPhase::Querying => "查询证据",
-        QaPhase::Generating => "生成回答",
+    let phase = match (reading, phase) {
+        (Some(reading), _) => match reading.percent {
+            Some(percent) => format!("模型在读资料（{percent}%）"),
+            None => "模型在读资料".into(),
+        },
+        (None, QaPhase::Waiting) => "等模型许可".into(),
+        (None, QaPhase::Querying) => "查询证据".into(),
+        (None, QaPhase::Generating) => "生成回答".into(),
     };
     Some(format!(
         "{phase}，模型请求 {} 次，查询 {} 次",

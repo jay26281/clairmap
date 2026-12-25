@@ -1,6 +1,7 @@
 <script lang="ts">
   // 概览（gui.md 第 6.3 节）：项目头、待处理摘要、数量、解析健康、最近导入。空项目时是一个大拖放区与“导入…”“记一条”。
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
+  import { batchCountsText } from "../lib/batch-counts";
   import { byValue } from "../lib/value-order";
   import { untrack } from "svelte";
 
@@ -36,7 +37,13 @@
   let batches = $state<BatchList | null>(null);
   let extract = $state<ExtractStatus | null>(null);
   // extract.status 在调试构建下要几秒：这期间先放一张占位卡片（走查时卡片迟迟不出现）。
-  let extractLoading = $state(false);
+  let extractLoading = $state(untrack(() => available("extract.status")));
+  // 每一块读过没有：读过却没有结果，就在那一块写“没读到”，不整块不见。
+  let extractRead = $state(false);
+  let batchesRead = $state(false);
+  let statsRead = $state(false);
+  let modelsRead = $state(false);
+  let queueRead = $state(false);
   // 高价值的类型（口令、密钥、账号、主机）排在前面，同档再按数量（试用评测第 4 节第 11 条）。
   const mentionCounts = $derived(byValue([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0), (type) => entityType(type).secret));
   const extractFailed = $derived(extract?.tasks.find((task) => task.state === "failed")?.count ?? 0);
@@ -48,6 +55,7 @@
         extract = (await call<ExtractStatus>("extract.status", withProject({}))).data ?? null;
       } finally {
         extractLoading = false;
+        extractRead = true;
       }
     }
   }
@@ -87,6 +95,7 @@
     if (!findingsShown) {
       return;
     }
+    findingsLoading = true;
     try {
       findings = (await call<FindingStats>("finding.stats", withProject({}))).data ?? null;
     } finally {
@@ -104,12 +113,22 @@
     const shown = await call<ProjectDetail>("project.show", withProject({}));
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
-    await refreshStats();
-    if (available("batch.list")) {
-      batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
-    }
+    await loadStats();
+    await loadBatches();
     await loadExtract();
     await totals;
+  }
+
+  async function loadStats(): Promise<void> {
+    await refreshStats();
+    statsRead = true;
+  }
+
+  async function loadBatches(): Promise<void> {
+    if (available("batch.list")) {
+      batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
+      batchesRead = true;
+    }
   }
 
   /** 实体计数（entity stats 沿游标链求和）；图谱还没投影完时写成“至少”。 */
@@ -118,6 +137,7 @@
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
   async function loadEntities(): Promise<void> {
+    entitiesLoading = true;
     try {
       entities = await entityTotals();
     } finally {
@@ -136,8 +156,10 @@
       return;
     }
     models = (await call<LlmConfigList>("llm.config-list", {})).data ?? null;
+    modelsRead = true;
     if (models && models.configs.length > 0 && available("llm.queue")) {
       queue = (await call<LlmQueueReport>("llm.queue", withProject({}))).data ?? null;
+      queueRead = true;
     }
   }
 
@@ -149,6 +171,10 @@
   void loadModels();
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
+
+{#snippet unread(retry: () => Promise<void>)}
+  <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void retry()}>{t("notice.retry")}</button></div>
+{/snippet}
 
 <div class="panel-page">
   <ErrorBox {error} />
@@ -191,8 +217,13 @@
         {/if}
       </div>
     </section>
-  {:else if stats}
-    {#if pending.some((entry) => entry.count > 0)}
+  {:else}
+    {#if statsRead && !stats}
+      <section class="card">
+        <div class="card-head"><h2>{t("nav.pending")}</h2></div>
+        {@render unread(loadStats)}
+      </section>
+    {:else if pending.some((entry) => entry.count > 0)}
       <div class="section-title"><Icon name="inbox" size={14} />{t("nav.pending")}</div>
       <section class="card flush">
         {#each pending as entry (entry.category.id)}
@@ -209,6 +240,7 @@
     {/if}
 
     <section class="metrics">
+      {#if stats}
       <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: { kind: "file" } })}>
         <span class="metric-k">{t("overview.files")}</span><span class="metric-v">{stats.files}</span>
         <span class="metric-sub">{t("overview.size")} {bytesText(stats.total_size)}</span>
@@ -219,7 +251,23 @@
       <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
         <span class="metric-k">{t("overview.batches")}</span><span class="metric-v">{stats.batches}</span>
       </button>
-      {#if entitiesCounted && (entities || entitiesLoading)}
+      {:else if !statsRead}
+        <div class="card metric">
+          <span class="metric-k">{t("overview.files")} · {t("overview.notes")} · {t("overview.batches")}</span>
+          <span class="metric-v muted">—</span><span class="metric-sub">{t("overview.extract.loading")}</span>
+        </div>
+      {:else}
+        <div class="card metric">
+          <span class="metric-k">{t("overview.files")} · {t("overview.notes")} · {t("overview.batches")}</span>
+          <span class="metric-sub"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadStats()}>{t("notice.retry")}</button></span>
+        </div>
+      {/if}
+      {#if entitiesCounted && !entities && !entitiesLoading}
+        <div class="card metric">
+          <span class="metric-k">{t("overview.entities")}</span>
+          <span class="metric-sub"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadEntities()}>{t("notice.retry")}</button></span>
+        </div>
+      {:else if entitiesCounted}
         <button type="button" class="card metric" onclick={() => navigate({ page: "entities" })}>
           <span class="metric-k">{t("overview.entities")}</span>
           {#if entities}
@@ -232,7 +280,7 @@
       {/if}
     </section>
 
-    {#if findingsShown && (findings || findingsLoading)}
+    {#if findingsShown}
       <section class="card findings-card">
         <div class="card-head">
           <h2>{t("overview.findings")}</h2>
@@ -253,7 +301,9 @@
             {/if}
           </div>
         {/if}
-        {#if findingsText.key}
+        {#if !findings && !findingsLoading}
+          {@render unread(loadFindings)}
+        {:else if findingsText.key}
           <div class="muted">{t(findingsText.key, findingsText.vars)}</div>
         {/if}
       </section>
@@ -262,9 +312,11 @@
     <div class="two-col">
       <section class="card">
         <div class="card-head"><h2>{t("overview.parse")}</h2></div>
+        {#if stats}
+        {@const documents = Math.max(stats.documents, 1)}
         <div class="seg-bar">
           {#each parseCounts as entry (entry.state)}
-            <i style:width="{(entry.count / Math.max(stats.documents, 1)) * 100}%" style:background={STATE_COLOR[entry.state] ?? "var(--risk-info)"}></i>
+            <i style:width="{(entry.count / documents) * 100}%" style:background={STATE_COLOR[entry.state] ?? "var(--risk-info)"}></i>
           {/each}
         </div>
         <div class="kv-list">
@@ -273,6 +325,11 @@
             <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: { status: [entry.state] } })}>{entry.count}</button>
           {/each}
         </div>
+        {:else if !statsRead}
+          <div class="muted">{t("overview.extract.loading")}</div>
+        {:else}
+          {@render unread(loadStats)}
+        {/if}
       </section>
 
       {#if batches && batches.batches.length > 0}
@@ -287,9 +344,19 @@
                 <span class="block"><SafeText value={summary.batch.source ?? timeText(summary.batch.created_at)} /></span>
                 <span class="block muted small">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{label("batch.state", summary.batch.state)}</span>
               </span>
-              <span class="muted">{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
+              <span class="muted">{batchCountsText(summary.counts)}</span>
             </button>
           {/each}
+        </section>
+      {:else if batchesRead && !batches}
+        <section class="card">
+          <div class="card-head"><h2>{t("overview.recent")}</h2></div>
+          {@render unread(loadBatches)}
+        </section>
+      {:else if !batchesRead && available("batch.list")}
+        <section class="card">
+          <div class="card-head"><h2>{t("overview.recent")}</h2></div>
+          <div class="muted">{t("overview.extract.loading")}</div>
         </section>
       {/if}
     </div>
@@ -328,8 +395,20 @@
             {#if available("llm.run")}
               <div class="row"><button type="button" class="link" onclick={() => navigate({ page: "analysis" })}>{t("overview.model.queue.open")}</button></div>
             {/if}
+          {:else if queueRead}
+            {@render unread(loadModels)}
           {/if}
         {/if}
+      </section>
+    {:else if modelsRead}
+      <section class="card model-card">
+        <div class="card-head"><h2><Icon name="spark" /> {t("overview.model")}</h2></div>
+        {@render unread(loadModels)}
+      </section>
+    {:else if available("llm.config-list")}
+      <section class="card model-card">
+        <div class="card-head"><h2><Icon name="spark" /> {t("overview.model")}</h2></div>
+        <div class="muted">{t("overview.extract.loading")}</div>
       </section>
     {/if}
     {#if extract}
@@ -380,6 +459,11 @@
       <section class="card">
         <div class="card-head"><h2>{t("overview.extract")}</h2></div>
         <div class="muted">{t("overview.extract.loading")}</div>
+      </section>
+    {:else if extractRead}
+      <section class="card">
+        <div class="card-head"><h2>{t("overview.extract")}</h2></div>
+        {@render unread(loadExtract)}
       </section>
     {/if}
   {/if}

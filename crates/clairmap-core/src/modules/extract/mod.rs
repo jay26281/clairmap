@@ -102,9 +102,12 @@ pub(crate) use self::graph_read::{
     near_hosts, risk_account_mentions,
 };
 
+#[cfg(test)]
+pub(crate) use self::arbitration::set_recorded_mentions_for_tests;
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
 pub(crate) use self::arbitration::{
-    ArbitrationSnapshot, MAX_BLOCKS, MAX_MENTIONS, arbitrate_document, mention_count,
+    ArbitrationSnapshot, MAX_BLOCKS, MAX_MENTIONS, arbitrate_document, mention_blocks,
+    mention_count, recorded_mentions,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};

@@ -246,6 +246,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             name: "read_as",
             sql: include_str!("migrations/0005_read_as.sql"),
         },
+        Migration {
+            version: 6,
+            name: "restored",
+            sql: include_str!("migrations/0006_restored.sql"),
+        },
     ],
 };
 

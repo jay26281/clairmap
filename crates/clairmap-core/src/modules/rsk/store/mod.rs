@@ -678,11 +678,82 @@ pub(super) fn indexed_count(view: &Query<'_>) -> Result<u64, SqlError> {
     Ok(view.query_i64("SELECT count(*) FROM rsk_doc_profile WHERE indexed=1", &[])? as u64)
 }
 
+/// 要指定索引，理由同 [`PII_BY_THESE_RULES`]：状态对每份待办都问一次。
+const PROFILE_INDEXED: &str =
+    "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile INDEXED BY rsk_doc_profile_indexed
+       WHERE document_id=?1 AND indexed=1)";
+
 pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile WHERE document_id=?1 AND indexed=1)",
-        &[doc.into()],
-    )? != 0)
+    Ok(view.query_i64(PROFILE_INDEXED, &[doc.into()])? != 0)
+}
+
+/// 分三段按索引查：都是现在这一版时，三段都是空的，不用逐份翻资料。
+const DOCUMENTS_BY_OTHER_RULES: &str =
+    "SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint IS NULL
+     UNION ALL SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint<?1
+     UNION ALL SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint>?1";
+
+/// 贡献个人信息的资料都按这一版算过。要指定索引：不指定会按主键取整行，翻过资料的长字段。
+const PII_BY_THESE_RULES: &str =
+    "SELECT EXISTS(SELECT 1 FROM rsk_input_scope WHERE scope_key='project_pii')
+        AND NOT EXISTS(SELECT 1 FROM rsk_input_scope s WHERE s.scope_key='project_pii'
+          AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
+            WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND p.document_id=s.document_id))";
+
+/// 分析过的资料里，现在的结果不是按这一版规则算的。`stale_findings` 是旧规则的发现数（[`stale`]）。
+pub(super) fn documents_by_other_rules(
+    view: &Query<'_>,
+    fingerprint: &str,
+    stale_findings: u64,
+) -> Result<BTreeSet<String>, SqlError> {
+    // 升级前以只读方式打开的旧项目没有这一列，都是旧结果。
+    if !crate::infra::db::has_migration(view, "rsk", 9)? {
+        return Ok(indexed_profiles(view)?.into_iter().collect());
+    }
+    let mut documents: BTreeSet<_> = view
+        .query_all(DOCUMENTS_BY_OTHER_RULES, &[fingerprint.into()], |r| {
+            r.get_text(0)
+        })?
+        .into_iter()
+        .collect();
+    // 大量个人信息没按这一版算过，又没有排着的复核时，要由贡献它的资料带着重算。
+    if project_pii_by_other_rules(view, fingerprint)? && !state(view)?.project_pii_recheck {
+        documents.extend(project_pii_documents(view)?);
+    }
+    // 资料算过而发现还是旧的，也要重算。项目级的发现看上面那一列。
+    if stale_findings != 0 {
+        documents.extend(query::stale_current_documents(view, fingerprint)?);
+    }
+    Ok(documents)
+}
+
+/// 贡献个人信息的资料都按这一版规则算过，项目级的大量个人信息却没有。
+///
+/// 还有资料没算时不算这一种：算到最后一份时会一并重算项目级的。
+pub(super) fn project_pii_by_other_rules(
+    view: &Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    if !crate::infra::db::has_migration(view, "rsk", 9)?
+        || view.query_i64(
+            "SELECT project_rules_fingerprint IS ?1 FROM rsk_state WHERE key='project'",
+            &[fingerprint.into()],
+        )? != 0
+    {
+        return Ok(false);
+    }
+    Ok(view.query_i64(PII_BY_THESE_RULES, &[fingerprint.into()])? != 0)
+}
+
+/// 大量个人信息刚按这一版规则算完。还有资料没按这一版算时不记，留给最后一份。
+pub(super) fn record_project_pii_rules(tx: &mut Tx<'_>, fingerprint: &str) -> Result<(), SqlError> {
+    if project_pii_by_other_rules(&tx.query_view(), fingerprint)? {
+        tx.execute(
+            "UPDATE rsk_state SET project_rules_fingerprint=?1 WHERE key='project'",
+            &[fingerprint.into()],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn input_keys(view: &Query<'_>, docs: &[String]) -> Result<BTreeSet<String>, SqlError> {
@@ -816,11 +887,13 @@ pub(super) fn pii_summaries(view: &Query<'_>) -> Result<Vec<PiiSummary>, SqlErro
     )
 }
 
+/// `rules` 是这次计算所用的规则。只补旧发现的计算不找资料的新发现，不给，保留原来的记录。
 pub(super) fn update_profile(
     tx: &mut Tx<'_>,
     doc: &str,
     profile: Option<&Profile>,
     exclusions: Option<&ExclusionCounts>,
+    rules: Option<&str>,
 ) -> Result<(), SqlError> {
     let summary = profile
         .and_then(|profile| profile.pii.as_ref())
@@ -872,11 +945,12 @@ pub(super) fn update_profile(
     if let Some(profile) = profile {
         let counters = encode(&profile.counts)?;
         let exclusions = exclusions.map(encode).transpose()?;
-        tx.execute("INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed,pii_summary) VALUES (?1,?2,?3,?4,1,?5)
+        tx.execute("INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed,pii_summary,rules_fingerprint) VALUES (?1,?2,?3,?4,1,?5,?6)
             ON CONFLICT(document_id) DO UPDATE SET input_revision=excluded.input_revision,
-                counters=excluded.counters,exclusions=excluded.exclusions,indexed=1,pii_summary=excluded.pii_summary",
+                counters=excluded.counters,exclusions=excluded.exclusions,indexed=1,pii_summary=excluded.pii_summary,
+                rules_fingerprint=coalesce(excluded.rules_fingerprint,rsk_doc_profile.rules_fingerprint)",
             &[doc.into(), profile.revision.as_str().into(), counters.as_str().into(),
-              exclusions.as_deref().unwrap_or("{}").into(), new.as_deref().into()])?;
+              exclusions.as_deref().unwrap_or("{}").into(), new.as_deref().into(), rules.into()])?;
     } else {
         tx.execute(
             "DELETE FROM rsk_doc_profile WHERE document_id=?1",
@@ -1279,4 +1353,23 @@ pub(super) fn append_decisions(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let mut plans = Vec::new();
+    for sql in [
+        DOCUMENTS_BY_OTHER_RULES,
+        PII_BY_THESE_RULES,
+        query::STALE,
+        query::STALE_CURRENT_DOCUMENTS,
+        PROFILE_INDEXED,
+    ] {
+        plans.extend(view.query_all(
+            &format!("EXPLAIN QUERY PLAN {sql}"),
+            &["fingerprint".into()],
+            |row| row.get_text(3),
+        )?);
+    }
+    Ok(plans)
 }
