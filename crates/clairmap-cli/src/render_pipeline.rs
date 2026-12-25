@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use clairmap_contracts::pipeline::{
-    NotReadHint, OcrSkippedHint, PartlyReadHint, PipelineFailures, PipelineRetryResult,
-    PipelineRun, PipelineSegment, PipelineStatus, ReextractHint, SegmentState, UnpublishedHint,
-    WaitCondition, WaitCount,
+    NotReadHint, NotReadKind, OcrSkippedHint, PartlyReadHint, PipelineFailures,
+    PipelineRetryResult, PipelineRun, PipelineSegment, PipelineStatus, ReextractHint, SegmentState,
+    UnpublishedHint, WaitCondition, WaitCount,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -100,15 +100,20 @@ pub(super) fn unread(
 ) {
     if let Some(message) = not_read.and_then(NotReadHint::message) {
         let _ = writeln!(out, "注意：{message}");
-        let _ = writeln!(
-            out,
-            "  是哪几份：{}",
-            safe_display(
-                &not_read
-                    .map(|hint| hint.command.clone())
-                    .unwrap_or_default()
-            )
-        );
+        if let Some(hint) = not_read {
+            for (kind, count) in [
+                (NotReadKind::ParseFailed, hint.parse_failed),
+                (NotReadKind::AwaitingPassword, hint.awaiting_password),
+                (NotReadKind::Held, hint.held),
+                (NotReadKind::Unreadable, hint.unreadable),
+            ] {
+                if count != 0 {
+                    let names = not_read_names(hint, kind, count);
+                    let _ = writeln!(out, "  {}{names}", kind.text());
+                }
+            }
+            not_read_rest(out, hint);
+        }
     }
     unpublished(out, hint);
     if let Some(ocr) = ocr {
@@ -147,7 +152,29 @@ pub(super) fn unread(
     // 不是出错，放在最后、不写“注意”。
     if let Some(message) = not_read.and_then(NotReadHint::unsupported_message) {
         let _ = writeln!(out, "{message}");
+        if let Some(hint) = not_read {
+            let names = not_read_names(hint, NotReadKind::Unsupported, hint.unsupported);
+            let _ = writeln!(out, "  还不支持{names}");
+            if hint.total == 0 {
+                not_read_rest(out, hint);
+            }
+        }
     }
+}
+
+fn not_read_names(hint: &NotReadHint, kind: NotReadKind, count: u64) -> String {
+    let documents = hint.documents.iter().filter(|d| d.kind == kind);
+    names(documents.map(|d| (&d.file_name, &d.document_id)), count)
+}
+
+/// 还有几份没列、怎么看全部。
+fn not_read_rest(out: &mut String, hint: &NotReadHint) {
+    if hint.unlisted != 0 {
+        let _ = write!(out, "  还有 {} 份没有列出，", hint.unlisted);
+    } else {
+        out.push_str("  ");
+    }
+    let _ = writeln!(out, "看全部与原因：{}", safe_display(&hint.command));
 }
 
 /// 图谱没能更新的资料：哪几份、连累几份、怎么改回来。

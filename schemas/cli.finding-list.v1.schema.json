@@ -819,6 +819,33 @@
       ],
       "type": "object"
     },
+    "NotReadDocument": {
+      "additionalProperties": false,
+      "description": "没有读到内容的一份资料。",
+      "properties": {
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "kind": {
+          "$ref": "#/$defs/NotReadKind",
+          "description": "停在哪一步。"
+        }
+      },
+      "required": [
+        "document_id",
+        "kind"
+      ],
+      "type": "object"
+    },
     "NotReadHint": {
       "additionalProperties": false,
       "description": "没有任何读到的内容的资料。以前读成过、这次没读成的不算，它们的结果还是上一次的；正在排队、正在做的也不算。",
@@ -830,8 +857,15 @@
           "type": "integer"
         },
         "command": {
-          "description": "看是哪几份的完整命令。",
+          "description": "看全部的完整命令。",
           "type": "string"
+        },
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，按种类排；每种都列得到。",
+          "items": {
+            "$ref": "#/$defs/NotReadDocument"
+          },
+          "type": "array"
         },
         "held": {
           "description": "暂缓的。",
@@ -855,6 +889,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "unlisted": {
+          "description": "还有几份没有列出。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "unreadable": {
           "description": "整份加密而本版只识别、不解密的，与分卷压缩包：任务照常做完，但没有读到内容。",
           "format": "uint64",
@@ -862,7 +902,7 @@
           "type": "integer"
         },
         "unsupported": {
-          "description": "程序还不支持的格式，包括只试着找文字、一段也没找到的。",
+          "description": "程序还不支持的格式，包括做完了却没有读到内容、又对不上别的说法的。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -873,6 +913,36 @@
         "command"
       ],
       "type": "object"
+    },
+    "NotReadKind": {
+      "description": "没有读到内容的几种。",
+      "oneOf": [
+        {
+          "const": "parse_failed",
+          "description": "解析失败。",
+          "type": "string"
+        },
+        {
+          "const": "awaiting_password",
+          "description": "等口令。",
+          "type": "string"
+        },
+        {
+          "const": "held",
+          "description": "暂缓。",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "加密或分卷，读不了。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "还不支持的格式。",
+          "type": "string"
+        }
+      ]
     },
     "OcrSkippedHint": {
       "additionalProperties": false,

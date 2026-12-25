@@ -218,16 +218,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             .map(|row| self.summary(row, None))
             .collect::<Result<_, _>>()?;
         let document_not_read = match &filter.doc {
-            Some(document) => {
-                let view = self.graph.view;
-                crate::modules::parse::not_read(view)?
-                    .iter()
-                    .any(|(id, _)| id == document)
-                    || {
-                        let flagged = crate::modules::parse::flagged(view)?;
-                        flagged.unreadable.contains(document) || flagged.unparsed.contains(document)
-                    }
-            }
+            Some(document) => crate::modules::parse::document_not_read(self.graph.view, document)?,
             None => false,
         };
         Ok(FindingList {

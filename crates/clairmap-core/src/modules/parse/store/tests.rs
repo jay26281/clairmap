@@ -2179,3 +2179,93 @@ fn prs_008_read_as_summary_follows_successful_generations() {
     assert!(replaced(10).is_empty());
     assert_eq!(read_as_of(&project, 1), gen1);
 }
+
+// REQ: FND-001（每个解析器、每种质量标记、有没有内容逐个对一遍：没读到内容的一定有说法，漏一种就红）
+#[test]
+fn fnd_001_every_result_without_content_has_a_stated_outcome() {
+    use super::{ENCRYPTED_WHOLE, FORMAT_PARSERS, Reading, reading};
+    use crate::infra::sandbox::parsers::{
+        container_parsers, image_parsers, pdf_parsers, text_parsers,
+    };
+
+    /// 没有内容时该怎么说；`None` 是标记自己另有一行说明，或不改变算不算读成。
+    fn stated(flag: QualityFlag, detected: &str) -> Option<Reading> {
+        match flag {
+            QualityFlag::PasswordRequired => Some(Reading::Waiting),
+            QualityFlag::MultiVolume => Some(Reading::Unreadable),
+            QualityFlag::Encrypted => ENCRYPTED_WHOLE
+                .contains(&detected)
+                .then_some(Reading::Unreadable),
+            QualityFlag::UnparsedFormat => Some(Reading::Unparsed),
+            QualityFlag::PartialFailure
+            | QualityFlag::Truncated
+            | QualityFlag::OcrSkipped
+            | QualityFlag::NoTextLayer
+            | QualityFlag::PossiblyOutOfOrder
+            | QualityFlag::OcrApplied
+            | QualityFlag::GarbledTextLayer => None,
+        }
+    }
+    let flags = [
+        QualityFlag::PasswordRequired,
+        QualityFlag::MultiVolume,
+        QualityFlag::Encrypted,
+        QualityFlag::UnparsedFormat,
+        QualityFlag::PartialFailure,
+        QualityFlag::Truncated,
+        QualityFlag::OcrSkipped,
+        QualityFlag::NoTextLayer,
+        QualityFlag::PossiblyOutOfOrder,
+        QualityFlag::OcrApplied,
+        QualityFlag::GarbledTextLayer,
+    ];
+    let mut parsers: Vec<_> = [
+        text_parsers(),
+        container_parsers(),
+        image_parsers(),
+        pdf_parsers(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|parser| parser.id)
+    .collect();
+    parsers.push("clairmap.later".to_owned());
+    for parser in &parsers {
+        // 只识别的、只找文字的，与以后新加的：没有内容就是没有读。
+        let fallback = match parser.as_str() {
+            "clairmap.identify" | "clairmap.strings" | "clairmap.later" => Reading::Unparsed,
+            "clairmap.archive" | "clairmap.mail" => Reading::Container,
+            known => {
+                assert!(FORMAT_PARSERS.contains(&known), "{known} 没有归类");
+                Reading::Read
+            }
+        };
+        assert_eq!(
+            reading(parser, "ole", |_| false, false),
+            fallback,
+            "{parser}"
+        );
+        assert_eq!(
+            reading(parser, "ole", |_| false, true),
+            Reading::Read,
+            "{parser}"
+        );
+        for flag in flags {
+            let text = enum_text(&flag);
+            for detected in ENCRYPTED_WHOLE.iter().copied().chain(["ole", ""]) {
+                let got = |content| reading(parser, detected, |name| name == text, content);
+                assert_eq!(
+                    got(false),
+                    stated(flag, detected).unwrap_or(fallback),
+                    "{parser} {text} {detected}"
+                );
+                let with_content = match flag {
+                    QualityFlag::PasswordRequired => Reading::Waiting,
+                    QualityFlag::MultiVolume => Reading::Unreadable,
+                    _ => Reading::Read,
+                };
+                assert_eq!(got(true), with_content, "{parser} {text} {detected}");
+            }
+        }
+    }
+}

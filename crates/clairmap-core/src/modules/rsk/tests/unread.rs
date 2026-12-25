@@ -605,3 +605,267 @@ fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_wa
         assert!(list.get("document_not_read").is_none(), "{list}");
     }
 }
+
+/// 把一份资料的解析结果改成给定的解析器、种类与质量标记，内容块都改成 `kind`。
+fn set_result(
+    fixture: &Fixture,
+    doc: &str,
+    parser: &str,
+    detected: &str,
+    quality: Option<&str>,
+    kind: &str,
+) {
+    fixture
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::Parse, fixture.session.via),
+            |tx| -> Result<(), SqlError> {
+                tx.execute(
+                    // xtask-allow(R1): 测试造没读到内容的解析结果
+                    "UPDATE prs_result SET parser_id=?2,detected=?3,quality=?4 WHERE document_id=?1",
+                    &[doc.into(), parser.into(), detected.into(), quality.into()],
+                )?;
+                tx.execute(
+                    // xtask-allow(R1): 测试造只有元数据或成员名的内容块
+                    "UPDATE prs_block SET kind=?2 WHERE document_id=?1",
+                    &[doc.into(), kind.into()],
+                )?;
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+// REQ: FND-001（口令填错几次都还是等口令：前几代也只是等口令的结果，不算以前读成过）
+#[test]
+fn fnd_001_documents_still_waiting_after_wrong_passwords_stay_counted() {
+    let fixture = Fixture::new();
+    let doc = unread_document(&fixture, "加密包", "blocked");
+    for generation in 1_i64..=3 {
+        fixture
+            .session
+            .db
+            .write(
+                OpSpec::new(AuditAction::Parse, fixture.session.via),
+                |tx| -> Result<(), SqlError> {
+                    tx.execute(
+                        // xtask-allow(R1): 测试造又一代等口令的任务
+                        "UPDATE job_task SET generation=?2 WHERE kind='parse' AND subject_id=?1",
+                        &[(&doc).into(), generation.into()],
+                    )?;
+                    tx.execute(
+                        // xtask-allow(R1): 测试造又一代等口令的结果，前一代仍是生效的
+                        "INSERT INTO prs_result(document_id,generation,state,task_id,parser_id,\
+                         detected,quality,created_hlc,created_by) \
+                         VALUES(?1,?2,'current','t','clairmap.archive','zip',\
+                         '[\"password_required\"]',1,'c')",
+                        &[(&doc).into(), generation.into()],
+                    )?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        for (name, value) in fixture.everywhere() {
+            let hint = &value["not_read"];
+            assert_eq!(hint["awaiting_password"], 1, "{name} {generation}: {value}");
+            assert_eq!(hint["total"], 1, "{name} {generation}: {value}");
+            assert_eq!(hint["nothing_read"], true, "{name} {generation}: {value}");
+        }
+        let list = fixture.run("finding.list", json!({"doc": doc}));
+        assert_eq!(list["document_not_read"], true, "{generation}: {list}");
+    }
+}
+
+// REQ: FND-001（没有标记、只列了内部流名的，与只写了一条 format 元数据的：都没读到内容，归到还不支持的格式）
+#[test]
+fn fnd_001_results_without_any_content_fall_back_to_unsupported() {
+    let fixture = Fixture::new();
+    let unparsed = Some("[\"unparsed_format\"]");
+    for (name, parser, detected, quality, kind) in [
+        ("安装包", "clairmap.identify", "ole", None, "member"),
+        (
+            "认不出的二进制",
+            "clairmap.identify",
+            "unknown",
+            unparsed,
+            "metadata",
+        ),
+        ("认不出的证书", "clairmap.keys", "der", unparsed, "metadata"),
+        (
+            "以后新加的解析器",
+            "clairmap.later",
+            "later",
+            None,
+            "metadata",
+        ),
+    ] {
+        let doc = fixture.document(name, false, &["占位"]);
+        set_result(&fixture, &doc, parser, detected, quality, kind);
+        let list = fixture.run("finding.list", json!({"doc": doc}));
+        assert_eq!(list["document_not_read"], true, "{name}: {list}");
+    }
+    // 整份加密的 Office 会列出内部流名，仍是没读到内容。
+    let office = fixture.document("整份加密", false, &["EncryptedPackage"]);
+    set_result(
+        &fixture,
+        &office,
+        "clairmap.identify",
+        "encrypted_office",
+        Some("[\"encrypted\"]"),
+        "member",
+    );
+    let hint = fixture.run("pipeline.status", json!({}))["not_read"].clone();
+    assert_eq!(hint["unsupported"], 4, "{hint}");
+    assert_eq!(hint["unreadable"], 1, "{hint}");
+    assert_eq!(hint["nothing_read"], true, "{hint}");
+    // 读得懂的种类里，证书这类本来就只交出元数据的算读成。
+    let certificate = fixture.document("证书", false, &["CN"]);
+    set_result(
+        &fixture,
+        &certificate,
+        "clairmap.keys",
+        "der",
+        None,
+        "metadata",
+    );
+    let hint = fixture.run("pipeline.status", json!({}))["not_read"].clone();
+    assert_eq!(hint["unsupported"], 4, "{hint}");
+    assert!(hint.get("nothing_read").is_none(), "{hint}");
+}
+
+// REQ: FND-001（只装东西的自己不算读成；空文件、识别过没有字的图片、有正文的邮件算）
+#[test]
+fn fnd_001_containers_do_not_count_as_read_by_themselves() {
+    for (name, parser, detected, quality, kind, read) in [
+        ("压缩包", "clairmap.archive", "zip", None, "member", false),
+        (
+            "没有正文的邮件",
+            "clairmap.mail",
+            "eml",
+            None,
+            "metadata",
+            false,
+        ),
+        (
+            "有正文的邮件",
+            "clairmap.mail",
+            "eml",
+            None,
+            "paragraph",
+            true,
+        ),
+        (
+            "没有字的图片",
+            "clairmap.image",
+            "png",
+            Some("[\"ocr_applied\"]"),
+            "image",
+            true,
+        ),
+        ("空文件", "clairmap.text", "text", None, "", true),
+    ] {
+        let fixture = Fixture::new();
+        unread_document(&fixture, "程序", "unsupported");
+        let doc = fixture.document(name, false, &["占位"]);
+        set_result(&fixture, &doc, parser, detected, quality, kind);
+        if kind.is_empty() {
+            fixture
+                .session
+                .db
+                .write(
+                    OpSpec::new(AuditAction::Parse, fixture.session.via),
+                    |tx| -> Result<(), SqlError> {
+                        tx.execute(
+                            // xtask-allow(R1): 测试造空文件的解析结果
+                            "DELETE FROM prs_block WHERE document_id=?1",
+                            &[(&doc).into()],
+                        )?;
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+        let list = fixture.run("finding.list", json!({"doc": doc}));
+        let hint = &list["coverage"]["not_read"];
+        assert_eq!(hint["nothing_read"] == true, !read, "{name}: {list}");
+        assert_eq!(list["document_not_read"] == true, !read, "{name}: {list}");
+    }
+}
+
+// REQ: FND-001（列出是哪几份，至多 20 份，写明还有几份没列；给的命令列得出全部）
+#[test]
+fn fnd_001_unread_documents_are_named_up_to_a_limit_and_all_listed_by_the_command() {
+    let fixture = Fixture::new();
+    let volume = fixture.document("分卷", false, &["成员名"]);
+    set_result(
+        &fixture,
+        &volume,
+        "clairmap.archive",
+        "zip",
+        Some("[\"multi_volume\"]"),
+        "member",
+    );
+    let program = fixture.document("安装包", false, &["流名"]);
+    set_result(
+        &fixture,
+        &program,
+        "clairmap.identify",
+        "ole",
+        None,
+        "member",
+    );
+    let failed = unread_document(&fixture, "坏文件", "failed");
+    let hint = fixture.run("pipeline.status", json!({}))["not_read"].clone();
+    let listed: Vec<_> = hint["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["document_id"].as_str().unwrap(),
+                row["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (failed.as_str(), "parse_failed"),
+            (volume.as_str(), "unreadable"),
+            (program.as_str(), "unsupported")
+        ],
+        "{hint}"
+    );
+    assert!(hint.get("unlisted").is_none(), "{hint}");
+
+    for n in 0..22 {
+        unread_document(&fixture, &format!("坏文件 {n}"), "failed");
+    }
+    let hint = fixture.run("pipeline.status", json!({}))["not_read"].clone();
+    assert_eq!(hint["documents"].as_array().unwrap().len(), 20, "{hint}");
+    assert_eq!(hint["unlisted"], 5, "{hint}");
+    // 每种至少列得出一份，不被排在前面的一种占满。
+    for kind in ["parse_failed", "unreadable", "unsupported"] {
+        assert!(
+            hint["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["kind"] == kind),
+            "{kind}: {hint}"
+        );
+    }
+    let all = fixture.run("parse.status", json!({"failed": true}))["failed"].clone();
+    assert_eq!(all["page"]["total"], 25, "{all}");
+    for (doc, reason) in [(&volume, "unreadable"), (&program, "unparsed_format")] {
+        let row = all["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["document_id"] == **doc)
+            .unwrap_or_else(|| panic!("没有列出：{all}"));
+        assert_eq!(row["state"], "done", "{all}");
+        assert_eq!(row["reason"], reason, "{all}");
+    }
+}

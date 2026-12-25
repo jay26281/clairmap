@@ -76,7 +76,28 @@ export interface NotReadHint {
   unsupported?: number;
   /** 项目里一份都没读成。 */
   nothing_read?: boolean;
+  /** 是哪几份，至多 20 份。文件名是资料里的文字，只经 SafeText 显示。 */
+  documents?: { document_id: string; file_name?: string; kind: string }[];
+  /** 还有几份没有列出。 */
+  unlisted?: number;
+  /** 看全部的完整命令。 */
   command: string;
+}
+
+/** 没读到内容的一份停在哪一步；不认识的按“还不支持”说，不漏掉。 */
+export function notReadKind(kind: string): string {
+  switch (kind) {
+    case "parse_failed":
+      return t("not_read.kind.parse_failed");
+    case "awaiting_password":
+      return t("not_read.kind.awaiting_password");
+    case "held":
+      return t("not_read.kind.held");
+    case "unreadable":
+      return t("not_read.kind.unreadable");
+    default:
+      return t("not_read.kind.unsupported");
+  }
 }
 
 /** 本来该读、没读成的一句话；没有时为空。 */

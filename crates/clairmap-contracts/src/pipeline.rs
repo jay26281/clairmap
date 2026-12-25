@@ -347,14 +347,66 @@ pub struct NotReadHint {
     /// 整份加密而本版只识别、不解密的，与分卷压缩包：任务照常做完，但没有读到内容。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unreadable: u64,
-    /// 程序还不支持的格式，包括只试着找文字、一段也没找到的。
+    /// 程序还不支持的格式，包括做完了却没有读到内容、又对不上别的说法的。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unsupported: u64,
     /// 项目里一份都没读成。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_read: bool,
-    /// 看是哪几份的完整命令。
+    /// 是哪几份，至多 [`UnpublishedHint::LISTED`] 份，按种类排；每种都列得到。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<NotReadDocument>,
+    /// 还有几份没有列出。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unlisted: u64,
+    /// 看全部的完整命令。
     pub command: String,
+}
+
+/// 没有读到内容的一份资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotReadDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 首次出处的文件名（untrusted）；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub file_name: Option<String>,
+    /// 停在哪一步。
+    pub kind: NotReadKind,
+}
+
+/// 没有读到内容的几种。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NotReadKind {
+    /// 解析失败。
+    ParseFailed,
+    /// 等口令。
+    AwaitingPassword,
+    /// 暂缓。
+    Held,
+    /// 加密或分卷，读不了。
+    Unreadable,
+    /// 还不支持的格式。
+    Unsupported,
+}
+
+impl NotReadKind {
+    /// 中文名称。
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::ParseFailed => "解析失败",
+            Self::AwaitingPassword => "等口令",
+            Self::Held => "暂缓",
+            Self::Unreadable => "加密或分卷，读不了",
+            Self::Unsupported => "还不支持的格式",
+        }
+    }
 }
 
 impl NotReadHint {
@@ -365,14 +417,14 @@ impl NotReadHint {
             return None;
         }
         let kinds: Vec<_> = [
-            ("解析失败", self.parse_failed),
-            ("等口令", self.awaiting_password),
-            ("暂缓", self.held),
-            ("加密或分卷，读不了", self.unreadable),
+            (NotReadKind::ParseFailed, self.parse_failed),
+            (NotReadKind::AwaitingPassword, self.awaiting_password),
+            (NotReadKind::Held, self.held),
+            (NotReadKind::Unreadable, self.unreadable),
         ]
         .into_iter()
         .filter(|(_, count)| *count != 0)
-        .map(|(name, count)| format!("{name} {count} 份"))
+        .map(|(kind, count)| format!("{} {count} 份", kind.text()))
         .collect();
         Some(format!(
             "有 {} 份资料没读成，没有算风险：{}。{}",

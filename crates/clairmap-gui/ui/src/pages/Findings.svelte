@@ -7,6 +7,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import NotReadList from "../lib/components/NotReadList.svelte";
   import OcrSkippedBox from "../lib/components/OcrSkippedBox.svelte";
   import PartlyReadBox from "../lib/components/PartlyReadBox.svelte";
   import UnpublishedBox from "../lib/components/UnpublishedBox.svelte";
@@ -1019,7 +1020,7 @@
         {#if runRetry}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
-    {#if notReadText(coverage.not_read) !== ""}<div class="box warn" role="status">{notReadText(coverage.not_read)}<div class="muted small">{t("not_read.how")}</div></div>{/if}
+    {#if notReadText(coverage.not_read) !== ""}<div class="box warn" role="status">{notReadText(coverage.not_read)}<NotReadList hint={coverage.not_read} /></div>{/if}
     <UnpublishedBox hint={coverage.unpublished} />
     <ReextractBox />
     <OcrSkippedBox hint={coverage.ocr_skipped} />
@@ -1195,7 +1196,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{list?.document_not_read ? t("findings.empty.not_read") : coverage && coverage.risk !== "current" ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
+          <div class="empty">{list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage && coverage.risk !== "current" ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">
@@ -1206,7 +1207,7 @@
         {/if}
       {/each}
     </div>
-    {#if unsupportedText(coverage?.not_read) !== ""}<div class="muted small">{unsupportedText(coverage?.not_read)}</div>{/if}
+    {#if unsupportedText(coverage?.not_read) !== ""}<div class="muted small">{unsupportedText(coverage?.not_read)}<NotReadList hint={coverage?.not_read} unsupported /></div>{/if}
     {#if list?.next_cursor || pageCursor}
       <div class="pager">
         <button type="button" class="sm" disabled={!pageCursor || listLoading} onclick={() => loadList()}>{t("findings.page.first")}</button>

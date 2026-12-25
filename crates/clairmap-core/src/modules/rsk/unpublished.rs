@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::pipeline::{
-    NotAnalyzedCause, NotAnalyzedCount, NotReadHint, OcrSkippedHint, PartlyReadHint,
-    UnpublishedDocument, UnpublishedHint, UnreadDocument,
+    NotAnalyzedCause, NotAnalyzedCount, NotReadDocument, NotReadHint, NotReadKind, OcrSkippedHint,
+    PartlyReadHint, UnpublishedDocument, UnpublishedHint, UnreadDocument,
 };
 
 use super::store;
@@ -36,12 +36,7 @@ impl Unread {
             unpublished: hint(view, project)?,
             ocr_skipped: ocr_skipped(view, project, &flagged.ocr_skipped)?,
             partly_read: partly_read(view, &flagged.partly_read)?,
-            not_read: not_read(
-                view,
-                project,
-                flagged.unreadable.len() as u64,
-                flagged.unparsed.len() as u64,
-            )?,
+            not_read: not_read(view, project, flagged.unreadable, flagged.unparsed)?,
         };
         if archived {
             for row in out
@@ -216,30 +211,72 @@ fn partly_read(view: &Query<'_>, partly: &[String]) -> Result<Option<PartlyReadH
 fn not_read(
     view: &Query<'_>,
     project: &str,
-    unreadable: u64,
-    unparsed: u64,
+    unreadable: Vec<String>,
+    unparsed: Vec<String>,
 ) -> Result<Option<NotReadHint>, SqlError> {
-    let documents = parse::not_read(view)?;
-    if documents.is_empty() && unreadable + unparsed == 0 {
-        return Ok(None);
+    let mut kinds: BTreeMap<NotReadKind, Vec<String>> = BTreeMap::new();
+    let marked: Vec<_> = unreadable.iter().chain(&unparsed).collect();
+    let nothing_read = !parse::any_read(view, &marked, None)?;
+    for (document, state) in parse::not_read(view)? {
+        let kind = match state {
+            TaskState::Blocked => NotReadKind::AwaitingPassword,
+            TaskState::Held => NotReadKind::Held,
+            TaskState::Unsupported => NotReadKind::Unsupported,
+            _ => NotReadKind::ParseFailed,
+        };
+        kinds.entry(kind).or_default().push(document);
     }
-    let mut hint = NotReadHint {
-        nothing_read: parse::results_read(view)? == unreadable + unparsed,
-        unreadable,
-        unsupported: unparsed,
-        command: format!("clairmap parse status --failed --project {project}"),
-        ..NotReadHint::default()
-    };
-    for (_, state) in documents {
-        match state {
-            TaskState::Blocked => hint.awaiting_password += 1,
-            TaskState::Held => hint.held += 1,
-            TaskState::Unsupported => hint.unsupported += 1,
-            _ => hint.parse_failed += 1,
+    for (kind, documents) in [
+        (NotReadKind::Unreadable, unreadable),
+        (NotReadKind::Unsupported, unparsed),
+    ] {
+        if !documents.is_empty() {
+            kinds.entry(kind).or_default().extend(documents);
         }
     }
-    hint.total = hint.parse_failed + hint.awaiting_password + hint.held + hint.unreadable;
-    Ok(Some(hint))
+    let count = |kind| kinds.get(&kind).map_or(0, Vec::len) as u64;
+    let all: u64 = kinds.values().map(|documents| documents.len() as u64).sum();
+    if all == 0 {
+        return Ok(None);
+    }
+    // 几种轮着取，哪一种都不会被排在前面的占满。
+    let longest = kinds.values().map(Vec::len).max().unwrap_or(0);
+    let mut listed: Vec<_> = (0..longest)
+        .flat_map(|index| {
+            kinds
+                .iter()
+                .filter_map(move |(kind, documents)| Some((*kind, documents.get(index)?)))
+        })
+        .take(UnpublishedHint::LISTED)
+        .collect();
+    listed.sort();
+    let documents = listed
+        .into_iter()
+        .map(|(kind, document)| {
+            Ok(NotReadDocument {
+                file_name: ingest::pipeline_file_name(view, document)?,
+                document_id: document.clone(),
+                kind,
+            })
+        })
+        .collect::<Result<Vec<_>, SqlError>>()?;
+    let mut command = format!("clairmap parse status --failed --project {project}");
+    // 这条命令缺省只列 100 份。
+    if all > 100 {
+        command.push_str(&format!(" --limit {}", all.min(10_000)));
+    }
+    Ok(Some(NotReadHint {
+        total: all - count(NotReadKind::Unsupported),
+        parse_failed: count(NotReadKind::ParseFailed),
+        awaiting_password: count(NotReadKind::AwaitingPassword),
+        held: count(NotReadKind::Held),
+        unreadable: count(NotReadKind::Unreadable),
+        unsupported: count(NotReadKind::Unsupported),
+        nothing_read,
+        unlisted: all - documents.len() as u64,
+        documents,
+        command,
+    }))
 }
 
 fn named(view: &Query<'_>, ids: &[String]) -> Result<Vec<UnreadDocument>, SqlError> {

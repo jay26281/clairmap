@@ -1108,6 +1108,18 @@ pub(crate) fn status_report(
             total: 0,
         },
     });
+    // 任务做完了、却没有读到内容的，也列在清单里。
+    let mut unread = HashMap::new();
+    if failed.is_some() {
+        let flagged = flagged(view)?;
+        unread.extend(flagged.unreadable.into_iter().map(|id| (id, "unreadable")));
+        unread.extend(
+            flagged
+                .unparsed
+                .into_iter()
+                .map(|id| (id, "unparsed_format")),
+        );
+    }
     visit_current_tasks(view, |task| {
         *counts.entry(task.state.as_str()).or_insert(0) += 1;
         if task.state == TaskState::Failed
@@ -1115,16 +1127,27 @@ pub(crate) fn status_report(
         {
             *reasons.entry(reason).or_insert(0) += 1;
         }
+        let empty = (task.state == TaskState::Done)
+            .then(|| unread.get(&task.subject_id).copied())
+            .flatten();
         if let Some(page) = &mut failed
-            && matches!(
-                task.state,
-                TaskState::Failed | TaskState::Unsupported | TaskState::Blocked | TaskState::Held
-            )
+            && (empty.is_some()
+                || matches!(
+                    task.state,
+                    TaskState::Failed
+                        | TaskState::Unsupported
+                        | TaskState::Blocked
+                        | TaskState::Held
+                ))
         {
             if page.page.total >= u64::from(page.page.offset)
                 && page.items.len() < page.page.limit as usize
             {
-                page.items.push(failed_document(view, task)?);
+                let mut item = failed_document(view, task)?;
+                if let Some(reason) = empty {
+                    item.reason = Some(reason.to_owned());
+                }
+                page.items.push(item);
             }
             page.page.total += 1;
         }
@@ -1669,14 +1692,31 @@ pub(crate) fn not_read(view: &Query<'_>) -> Result<Vec<(String, TaskState)>, Sql
         .collect())
 }
 
-/// 项目里现行的结果有几份；等口令的只列出了成员，不算。
-pub(crate) fn results_read(view: &Query<'_>) -> Result<u64, SqlError> {
-    view.query_i64(
-        "SELECT count(DISTINCT r.document_id) FROM prs_result r WHERE r.state='current' \
-         AND coalesce(r.quality,'') NOT LIKE '%\"password_required\"%'",
-        &[],
-    )
-    .map(i64::unsigned_abs)
+/// 有没有读成的资料，见 [`store::any_read`]。
+pub(crate) fn any_read(
+    view: &Query<'_>,
+    unread: &[&String],
+    among: Option<&[String]>,
+) -> Result<bool, SqlError> {
+    store::any_read(view, unread, among)
+}
+
+/// 这份资料没有读到内容：没读成的、加密或分卷的、还不支持的，与里面一份都没读成的压缩包。
+pub(crate) fn document_not_read(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+    if not_read(view)?.iter().any(|(id, _)| id == document) {
+        return Ok(true);
+    }
+    let flagged = flagged(view)?;
+    let mut unread = flagged.unreadable.iter().chain(&flagged.unparsed);
+    if unread.clone().any(|id| id == document) {
+        return Ok(true);
+    }
+    if !store::is_container(view, document)? {
+        return Ok(false);
+    }
+    let inside = crate::modules::ingest::document_tree(view, document)?;
+    let unread: Vec<_> = unread.by_ref().collect();
+    Ok(!any_read(view, &unread, Some(&inside))?)
 }
 
 /// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。

@@ -975,7 +975,7 @@ pub(crate) fn ocr_skipped_current(
     )
 }
 
-/// 这些资料里，哪些有比给定代次更早、仍生效的结果。
+/// 这些资料里，哪些有比给定代次更早、仍生效的结果。等口令的那几代没有读到内容，不算。
 pub(crate) fn with_earlier_result(
     view: &Query<'_>,
     documents: &[(String, u32)],
@@ -985,7 +985,8 @@ pub(crate) fn with_earlier_result(
         .query_all(
             "SELECT DISTINCT r.document_id FROM json_each(?1) j CROSS JOIN prs_result r \
              ON r.document_id = j.value ->> 0 AND r.generation < j.value ->> 1 \
-             WHERE r.state = 'current'",
+             WHERE r.state = 'current' \
+               AND coalesce(r.quality, '') NOT LIKE '%\"password_required\"%'",
             &[pairs.as_str().into()],
             |row| row.get_text(0),
         )?
@@ -1002,51 +1003,127 @@ pub(crate) struct Flagged {
     pub(crate) partly_read: Vec<String>,
     /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
     pub(crate) unreadable: Vec<String>,
-    /// 认不出的格式只试着找文字，一段也没找到：任务照常做完，等于没有读。
+    /// 没有读到内容、又对不上别的说法的：认不出的格式、只列了内部流名的。任务照常做完，等于没有读。
     pub(crate) unparsed: Vec<String>,
 }
 
 /// 整份加密时只交出元数据的种类。加密的私钥、密钥库也带 `encrypted`，但读出过内容，不在里面。
 const ENCRYPTED_WHOLE: &[&str] = &["encrypted_office", "doc", "ppt", "pdf", "kdbx", "pgp"];
 
-/// 按质量标记挑出最新一代生效结果里没有读全的，一次扫完。等口令的资料会有两代都生效，只看新的那一代。
+const ARCHIVE: &str = "clairmap.archive";
+const MAIL: &str = "clairmap.mail";
+
+/// 读得懂格式的解析器：做完了就算读成，没有内容的是空文件，或像证书那样本来就只交出元数据。
+/// 只识别不解析的、只试着找文字的不在里面；以后新加的没有列进来，没读到内容时就当还不支持，不会漏掉不说。
+const FORMAT_PARSERS: &[&str] = &[
+    "clairmap.text",
+    "clairmap.config",
+    "clairmap.table",
+    "clairmap.html",
+    "clairmap.drawio",
+    "clairmap.keys",
+    "clairmap.connection",
+    "clairmap.reg",
+    "clairmap.evtx",
+    "clairmap.provision",
+    ARCHIVE,
+    "clairmap.workbook",
+    MAIL,
+    "clairmap.visio",
+    "clairmap.ofd",
+    "clairmap.app",
+    "clairmap.docx",
+    "clairmap.pptx",
+    "clairmap.doc",
+    "clairmap.ppt",
+    "clairmap.image",
+    "clairmap.pdf",
+];
+
+/// 一份生效的结果算不算读到了内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// 读成了，包括空文件与识别过、没有字的图片。
+    Read,
+    /// 只装着别的文件，自己没有内容：看里面的。
+    Container,
+    /// 等口令：由任务状态说明。
+    Waiting,
+    /// 加密或分卷。
+    Unreadable,
+    /// 还不支持的格式。
+    Unparsed,
+}
+
+/// `content` 是有没有内容块，见 [`HAS_CONTENT`]。
+fn reading(parser: &str, detected: &str, has: impl Fn(&str) -> bool, content: bool) -> Reading {
+    if has("password_required") {
+        Reading::Waiting
+    } else if has("multi_volume")
+        || has("encrypted") && !content && ENCRYPTED_WHOLE.contains(&detected)
+    {
+        Reading::Unreadable
+    } else if content {
+        Reading::Read
+    } else if has("unparsed_format") || !FORMAT_PARSERS.contains(&parser) {
+        Reading::Unparsed
+    } else if parser == ARCHIVE || parser == MAIL {
+        Reading::Container
+    } else {
+        Reading::Read
+    }
+}
+
+/// `r` 这一代有没有内容块：元数据与成员名不算，邮件里内嵌图片的占位也不算（图片是另一份资料）。
+const HAS_CONTENT: &str = "EXISTS(SELECT 1 FROM prs_block b \
+     WHERE b.document_id = r.document_id AND b.generation = r.generation \
+       AND b.kind NOT IN ('metadata', 'member') \
+       AND (b.kind <> 'image' OR r.parser_id <> 'clairmap.mail'))";
+
+/// 挑出最新一代生效结果里没有读全的，一次扫完。等口令的资料会有两代都生效，只看新的那一代。
+/// 读得懂的格式又没有标记的不必看，只有这样的才跳过。
 pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
+    let known = FORMAT_PARSERS.join("','");
     let rows = view.query_all(
-        "SELECT r.document_id, r.quality, r.omitted_blocks = 0 AND r.omitted_bytes = 0, r.detected, \
-                r.generation, r.blocks = 0 \
-         FROM prs_result r WHERE r.state = 'current' AND r.quality IS NOT NULL \
-         AND (r.quality LIKE '%\"ocr_skipped\"%' OR r.quality LIKE '%\"partial_failure\"%' \
-              OR r.quality LIKE '%\"encrypted\"%' OR r.quality LIKE '%\"multi_volume\"%' \
-              OR (r.blocks = 0 AND r.quality LIKE '%\"unparsed_format\"%')) \
-         AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
-             AND n.generation > r.generation AND n.state = 'current') \
-         ORDER BY r.document_id",
+        &format!(
+            "SELECT r.document_id, coalesce(r.quality, ''), \
+                    r.omitted_blocks = 0 AND r.omitted_bytes = 0, coalesce(r.detected, ''), \
+                    coalesce(r.parser_id, ''), {HAS_CONTENT} \
+             FROM prs_result r WHERE r.state = 'current' \
+             AND (r.quality LIKE '%\"ocr_skipped\"%' OR r.quality LIKE '%\"partial_failure\"%' \
+                  OR r.quality LIKE '%\"encrypted\"%' OR r.quality LIKE '%\"multi_volume\"%' \
+                  OR r.quality LIKE '%\"unparsed_format\"%' \
+                  OR coalesce(r.parser_id, '') NOT IN ('{known}')) \
+             AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
+                 AND n.generation > r.generation AND n.state = 'current') \
+             ORDER BY r.document_id"
+        ),
         &[],
         |row| {
             Ok((
                 row.get_text(0)?,
                 row.get_text(1)?,
                 row.get_i64(2)? != 0,
-                row.get_opt_text(3)?,
-                row.get_i64(4)?,
+                row.get_text(3)?,
+                row.get_text(4)?,
                 row.get_i64(5)? != 0,
             ))
         },
     )?;
     let mut out = Flagged::default();
-    for (document, quality, complete, detected, generation, empty) in rows {
+    for (document, quality, complete, detected, parser, content) in rows {
         let has = |flag: &str| quality.contains(&format!("\"{flag}\""));
-        let encrypted = has("encrypted")
-            && detected
-                .as_deref()
-                .is_some_and(|detected| ENCRYPTED_WHOLE.contains(&detected));
-        if has("multi_volume") || encrypted && only_metadata(view, &document, generation)? {
-            out.unreadable.push(document);
-            continue;
-        }
-        if empty && has("unparsed_format") {
-            out.unparsed.push(document);
-            continue;
+        match reading(&parser, &detected, has, content) {
+            Reading::Waiting => continue,
+            Reading::Unreadable => {
+                out.unreadable.push(document);
+                continue;
+            }
+            Reading::Unparsed => {
+                out.unparsed.push(document);
+                continue;
+            }
+            Reading::Read | Reading::Container => {}
         }
         if has("ocr_skipped") {
             out.ocr_skipped.push(document.clone());
@@ -1058,12 +1135,41 @@ pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
     Ok(out)
 }
 
-fn only_metadata(view: &Query<'_>, document: &str, generation: i64) -> Result<bool, SqlError> {
+/// 有没有读成的资料，找到一份就停。`unread` 是已知没读到内容的；给了 `among` 时只在这些里找。
+/// 压缩包、没有正文的邮件只装着别的文件，自己不算。
+pub(crate) fn any_read(
+    view: &Query<'_>,
+    unread: &[&String],
+    among: Option<&[String]>,
+) -> Result<bool, SqlError> {
+    let json = |ids: Result<String, _>| ids.map_err(|_: serde_json::Error| SqlError::row_shape(0));
+    let unread = json(serde_json::to_string(unread))?;
+    let among = among
+        .map(|ids| json(serde_json::to_string(ids)))
+        .transpose()?;
     Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM prs_block \
-         WHERE document_id = ?1 AND generation = ?2 AND kind <> 'metadata')",
-        &[Param::from(document), Param::from(generation)],
-    )? == 0)
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM prs_result r WHERE r.state = 'current' \
+             AND coalesce(r.quality, '') NOT LIKE '%\"password_required\"%' \
+             AND coalesce(r.parser_id, '') <> '{ARCHIVE}' \
+             AND (coalesce(r.parser_id, '') <> '{MAIL}' OR {HAS_CONTENT}) \
+             AND r.document_id NOT IN (SELECT value FROM json_each(?1)) \
+             AND (?2 IS NULL OR r.document_id IN (SELECT value FROM json_each(?2))))"
+        ),
+        &[unread.as_str().into(), among.as_deref().into()],
+    )? != 0)
+}
+
+/// 这份资料是不是只装着别的文件：压缩包，或没有正文的邮件。
+pub(crate) fn is_container(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM prs_result r WHERE r.document_id = ?1 \
+             AND r.state = 'current' AND (r.parser_id = '{ARCHIVE}' \
+                 OR r.parser_id = '{MAIL}' AND NOT {HAS_CONTENT}))"
+        ),
+        &[document.into()],
+    )? != 0)
 }
 
 /// 多个文档各自的最新一代结果：按文档 ID 排序；每行是（文档 ID，state，task_id）。测试读回核对代次用；`doc list` 的状态列

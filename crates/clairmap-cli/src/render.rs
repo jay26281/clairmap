@@ -2303,13 +2303,18 @@ fn parse_status(status: &ParseStatus) -> String {
                     "unsupported" => "暂不支持",
                     "blocked" => "等待条件",
                     "held" => "已暂缓",
+                    "done" => "没读到内容",
                     other => other,
                 },
                 item.generation,
                 item.attempts,
                 item.reason
                     .as_deref()
-                    .map(|reason| format!("  原因 {}", safe_display(reason)))
+                    .map(|reason| match reason {
+                        "unreadable" => "  原因 加密或分卷，读不了".to_owned(),
+                        "unparsed_format" => "  原因 还不支持的格式".to_owned(),
+                        reason => format!("  原因 {}", safe_display(reason)),
+                    })
                     .unwrap_or_default()
             ));
         }

@@ -24,6 +24,7 @@
   import Icon from "./Icon.svelte";
   import ReextractBox from "./ReextractBox.svelte";
   import SafeText from "./SafeText.svelte";
+  import NotReadList from "./NotReadList.svelte";
   import OcrSkippedBox from "./OcrSkippedBox.svelte";
   import PartlyReadBox from "./PartlyReadBox.svelte";
   import UnpublishedBox from "./UnpublishedBox.svelte";
@@ -174,12 +175,12 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
-{#if notReadText(status?.not_read) !== ""}<div class="box warn" role="status">{notReadText(status?.not_read)}<div class="muted small">{t("not_read.how")}</div></div>{/if}
+{#if notReadText(status?.not_read) !== ""}<div class="box warn" role="status">{notReadText(status?.not_read)}<NotReadList hint={status?.not_read} /></div>{/if}
 <UnpublishedBox hint={status?.unpublished} />
 <ReextractBox />
 <OcrSkippedBox hint={status?.ocr_skipped} />
 <PartlyReadBox hint={status?.partly_read} />
-{#if unsupportedText(status?.not_read) !== ""}<div class="muted small">{unsupportedText(status?.not_read)}</div>{/if}
+{#if unsupportedText(status?.not_read) !== ""}<div class="muted small">{unsupportedText(status?.not_read)}<NotReadList hint={status?.not_read} unsupported /></div>{/if}
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}

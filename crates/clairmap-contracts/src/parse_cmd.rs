@@ -325,7 +325,7 @@ pub struct ParseStatus {
     /// 已暂缓的任务数（`held`）：大于 0 时下一步建议 `clairmap parse run --resume-held`。
     #[serde(default)]
     pub held: u64,
-    /// 失败、暂不支持、被阻塞或已暂缓的文档清单（`--failed` 时才有）。
+    /// 失败、暂不支持、被阻塞、已暂缓，与做完了却没有读到内容的文档清单（`--failed` 时才有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<FailedPage>,
 }
@@ -364,10 +364,11 @@ pub struct FailedPage {
 pub struct FailedDocument {
     /// 文档 ID（`doc_` 加 32 位十六进制）。
     pub document_id: String,
-    /// 任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）。
-    #[schemars(extend("examples" = ["failed", "unsupported", "blocked", "held"]))]
+    /// 任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）；做完了却没有读到内容的是 `done`。
+    #[schemars(extend("examples" = ["failed", "unsupported", "blocked", "held", "done"]))]
     pub state: String,
-    /// 最近一次失败的原因；`unsupported`、`blocked` 为空。
+    /// 最近一次失败的原因；`unsupported`、`blocked` 为空。`done` 的是 `unreadable`（加密或分卷）或
+    /// `unparsed_format`（还不支持的格式）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// 识别出的魔数族（`unsupported` 且是“认得出但这一版不能解析”时有）。
