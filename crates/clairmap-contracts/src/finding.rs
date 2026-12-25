@@ -478,6 +478,9 @@ structure!(FindingList {
     /// 按某份资料筛、而这份资料没有读到内容：没有匹配的不等于没有发现。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub document_not_read: bool,
+    /// 按某份资料筛、而它或它里面的资料还在排队或正在处理：没有匹配的不等于没有发现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_processing: bool,
 });
 
 structure!(FindingStatsParams {

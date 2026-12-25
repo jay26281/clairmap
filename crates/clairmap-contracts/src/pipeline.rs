@@ -368,6 +368,9 @@ pub struct NotReadHint {
     /// 整份加密而本版只识别、不解密的，与分卷压缩包：任务照常做完，但没有读到内容。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unreadable: u64,
+    /// `unreadable` 里正文加密、只读到了宏代码的份数；宏里的风险照常算。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub macros_only: u64,
     /// 程序还不支持的格式，包括做完了却没有读到内容、又对不上别的说法的。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unsupported: u64,
@@ -447,16 +450,21 @@ impl NotReadHint {
         .filter(|(_, count)| *count != 0)
         .map(|(kind, count)| format!("{} {count} 份", kind.text()))
         .collect();
-        Some(format!(
-            "有 {} 份资料没读成，没有算风险：{}。{}",
+        let mut out = format!(
+            "有 {} 份资料没读成，没有算风险：{}。",
             self.total,
-            kinds.join("、"),
-            if self.unreadable == 0 {
-                ""
-            } else {
-                "加密或分卷的，先自己解开或合并，再导入。"
-            }
-        ))
+            kinds.join("、")
+        );
+        if self.macros_only != 0 {
+            out.push_str(&format!(
+                "其中 {} 份只读到了宏代码，只算了宏里的风险。",
+                self.macros_only
+            ));
+        }
+        if self.unreadable != 0 {
+            out.push_str("加密或分卷的，先自己解开或合并，再导入。");
+        }
+        Some(out)
     }
 
     /// 还不支持的格式；没有时为空。

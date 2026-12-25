@@ -1424,6 +1424,19 @@ pub(crate) fn reprocessing_among(
         .collect())
 }
 
+/// 这些资料里，有没有解析或抽取还在排队、正在做的；暂缓的不算。
+pub(crate) fn processing_any(view: &Query<'_>, documents: &[String]) -> Result<bool, SqlError> {
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view.query_i64(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM json_each(?1) j CROSS JOIN job_task t \
+               ON t.kind IN ('parse', 'extract') AND t.subject_id = j.value \
+             WHERE t.state IN ('queued', 'running') AND {CURRENT_GENERATION})"
+        ),
+        &[ids.as_str().into()],
+    )? != 0)
+}
+
 /// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
 pub(crate) fn latest_task_of(
     view: &Query<'_>,

@@ -1346,6 +1346,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "macros_only": {
+          "description": "`unreadable` 里正文加密、只读到了宏代码的份数；宏里的风险照常算。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "nothing_read": {
           "description": "项目里一份都没读成。",
           "type": "boolean"

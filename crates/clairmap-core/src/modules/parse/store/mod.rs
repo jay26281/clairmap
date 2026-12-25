@@ -994,19 +994,6 @@ pub(crate) fn with_earlier_result(
         .collect())
 }
 
-/// 没有读全的几种，各按文档 ID 排序。
-#[derive(Default)]
-pub(crate) struct Flagged {
-    /// 图片没有识别文字。
-    pub(crate) ocr_skipped: Vec<String>,
-    /// 有的部分没读出来；有截断或省略的不算，那些进不了图谱，另有说明。
-    pub(crate) partly_read: Vec<String>,
-    /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
-    pub(crate) unreadable: Vec<String>,
-    /// 没有读到内容、又对不上别的说法的：认不出的格式、只列了内部流名的。任务照常做完，等于没有读。
-    pub(crate) unparsed: Vec<String>,
-}
-
 /// 整份加密时只交出元数据的种类。加密的私钥、密钥库也带 `encrypted`，但读出过内容，不在里面。
 const ENCRYPTED_WHOLE: &[&str] = &["encrypted_office", "doc", "ppt", "pdf", "kdbx", "pgp"];
 
@@ -1040,6 +1027,9 @@ const FORMAT_PARSERS: &[&str] = &[
     "clairmap.pdf",
 ];
 
+/// 加密时仍交出宏代码的种类：正文没有读，有内容块也不算读成。
+const ENCRYPTED_WITH_MACROS: &str = "doc";
+
 /// 一份生效的结果算不算读到了内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
@@ -1060,7 +1050,9 @@ fn reading(parser: &str, detected: &str, has: impl Fn(&str) -> bool, content: bo
     if has("password_required") {
         Reading::Waiting
     } else if has("multi_volume")
-        || has("encrypted") && !content && ENCRYPTED_WHOLE.contains(&detected)
+        || has("encrypted")
+            && (!content || detected == ENCRYPTED_WITH_MACROS)
+            && ENCRYPTED_WHOLE.contains(&detected)
     {
         Reading::Unreadable
     } else if content {
@@ -1082,7 +1074,7 @@ const HAS_CONTENT: &str = "EXISTS(SELECT 1 FROM prs_block b \
 
 /// 挑出最新一代生效结果里没有读全的，一次扫完。等口令的资料会有两代都生效，只看新的那一代。
 /// 读得懂的格式又没有标记的不必看，只有这样的才跳过。
-pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
+pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<super::Flagged, SqlError> {
     let known = FORMAT_PARSERS.join("','");
     let rows = view.query_all(
         &format!(
@@ -1110,12 +1102,15 @@ pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
             ))
         },
     )?;
-    let mut out = Flagged::default();
+    let mut out = super::Flagged::default();
     for (document, quality, complete, detected, parser, content) in rows {
         let has = |flag: &str| quality.contains(&format!("\"{flag}\""));
         match reading(&parser, &detected, has, content) {
             Reading::Waiting => continue,
             Reading::Unreadable => {
+                if content && detected == ENCRYPTED_WITH_MACROS {
+                    out.macros_only.push(document.clone());
+                }
                 out.unreadable.push(document);
                 continue;
             }

@@ -1789,8 +1789,23 @@ pub(crate) fn requeue_ocr_pending(
     Ok(requeued)
 }
 
+/// 没有读全的几种，各按文档 ID 排序。
+#[derive(Default)]
+pub(crate) struct Flagged {
+    /// 图片没有识别文字。
+    pub(crate) ocr_skipped: Vec<String>,
+    /// 有的部分没读出来；有截断或省略的不算，那些进不了图谱，另有说明。
+    pub(crate) partly_read: Vec<String>,
+    /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
+    pub(crate) unreadable: Vec<String>,
+    /// 上一项里正文加密、只读到了宏代码的。
+    pub(crate) macros_only: Vec<String>,
+    /// 没有读到内容、又对不上别的说法的：认不出的格式、只列了内部流名的。任务照常做完，等于没有读。
+    pub(crate) unparsed: Vec<String>,
+}
+
 /// 现行结果里没有读全的资料，按原因分开。
-pub(crate) fn flagged(view: &Query<'_>) -> Result<store::Flagged, SqlError> {
+pub(crate) fn flagged(view: &Query<'_>) -> Result<Flagged, SqlError> {
     store::flagged_documents(view)
 }
 
@@ -1822,22 +1837,36 @@ pub(crate) fn any_read(
     store::any_read(view, unread, among)
 }
 
-/// 这份资料没有读到内容：没读成的、加密或分卷的、还不支持的，与里面一份都没读成的压缩包。
-pub(crate) fn document_not_read(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-    if not_read(view)?.iter().any(|(id, _)| id == document) {
-        return Ok(true);
+/// 按一份资料筛、没有匹配时要另说的情形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DocumentGap {
+    /// 没有读到内容：没读成的、加密或分卷的、还不支持的，与里面一份都没读成的压缩包。
+    NotRead,
+    /// 它或它里面的资料还在排队、正在做。
+    Processing,
+}
+
+/// 这份资料属于上面哪一种；都不是时为空。
+pub(crate) fn document_gap(
+    view: &Query<'_>,
+    flagged: &Flagged,
+    document: &str,
+) -> Result<Option<DocumentGap>, SqlError> {
+    let unread: Vec<_> = flagged.unreadable.iter().chain(&flagged.unparsed).collect();
+    if unread.iter().any(|id| *id == document)
+        || not_read(view)?.iter().any(|(id, _)| id == document)
+    {
+        return Ok(Some(DocumentGap::NotRead));
     }
-    let flagged = flagged(view)?;
-    let mut unread = flagged.unreadable.iter().chain(&flagged.unparsed);
-    if unread.clone().any(|id| id == document) {
-        return Ok(true);
+    let container = store::is_container(view, document)?;
+    let mut inside = crate::modules::ingest::document_tree(view, document)?;
+    if container {
+        inside.retain(|id| id != document);
     }
-    if !store::is_container(view, document)? {
-        return Ok(false);
+    if jobs::processing_any(view, &inside)? {
+        return Ok(Some(DocumentGap::Processing));
     }
-    let inside = crate::modules::ingest::document_tree(view, document)?;
-    let unread: Vec<_> = unread.by_ref().collect();
-    Ok(!any_read(view, &unread, Some(&inside))?)
+    Ok((container && !any_read(view, &unread, Some(&inside))?).then_some(DocumentGap::NotRead))
 }
 
 /// 等着补做文字识别的（文档，生效代次），按文档 ID 升序。

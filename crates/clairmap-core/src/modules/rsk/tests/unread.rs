@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{command, queue_risk_document, risk_row};
-use crate::infra::db::{OpSpec, SqlError};
+use crate::infra::db::{OpSpec, Param, SqlError};
 use crate::modules::{graph, parse, project};
 use crate::runtime::test_support::Env;
 use clairmap_contracts::audit::AuditAction;
@@ -867,5 +867,86 @@ fn fnd_001_unread_documents_are_named_up_to_a_limit_and_all_listed_by_the_comman
             .unwrap_or_else(|| panic!("没有列出：{all}"));
         assert_eq!(row["state"], "done", "{all}");
         assert_eq!(row["reason"], reason, "{all}");
+    }
+}
+
+// REQ: FND-001（加密的旧版 Word 只交得出宏代码：正文没读，不算读成，宏里的风险照常报；没加密、只有宏的算读成）
+#[test]
+fn fnd_001_an_encrypted_word_file_with_macros_is_still_unread() {
+    let fixture = Fixture::new();
+    let lines = ["username=review-macro", "password=Synthetic-Macro-7319!"];
+    let doc = fixture.document("带宏", false, &lines);
+    fixture.settle();
+    fixture.assert_nothing_unread();
+    let found = fixture.run("finding.list", json!({"doc": doc}))["items"].clone();
+    assert!(!found.as_array().unwrap().is_empty(), "{found}");
+
+    set_result(&fixture, &doc, "clairmap.doc", "doc", None, "code");
+    fixture.assert_nothing_unread();
+
+    let quality = Some("[\"encrypted\"]");
+    set_result(&fixture, &doc, "clairmap.doc", "doc", quality, "code");
+    for (name, value) in fixture.everywhere() {
+        let hint = &value["not_read"];
+        assert_eq!(hint["total"], 1, "{name}: {value}");
+        assert_eq!(hint["unreadable"], 1, "{name}: {value}");
+        assert_eq!(hint["macros_only"], 1, "{name}: {value}");
+        assert_eq!(hint["nothing_read"], true, "{name}: {value}");
+        assert_eq!(hint["documents"][0]["document_id"], *doc, "{name}: {value}");
+    }
+    let list = fixture.run("finding.list", json!({"doc": doc}));
+    assert_eq!(list["items"], found, "宏里的发现照常报：{list}");
+    assert_eq!(list["document_not_read"], true, "{list}");
+}
+
+// REQ: FND-001（压缩包里的还在排队：按这个包筛时写还在处理，做完了才说没读成）
+#[test]
+fn fnd_001_a_container_whose_members_are_queued_is_still_processing() {
+    let fixture = Fixture::new();
+    let archive = fixture.document("压缩包", false, &["成员名"]);
+    set_result(
+        &fixture,
+        &archive,
+        "clairmap.archive",
+        "zip",
+        None,
+        "member",
+    );
+    let member = unread_document(&fixture, "成员", "queued");
+    let set = |sql: &str, params: &[Param<'_>]| {
+        fixture
+            .session
+            .db
+            .write(
+                OpSpec::new(AuditAction::Parse, fixture.session.via),
+                |tx| -> Result<(), SqlError> {
+                    assert_eq!(tx.execute(sql, params)?, 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+    };
+    set(
+        // xtask-allow(R1): 测试造压缩包里的成员
+        "UPDATE ing_provenance SET method='member',parent_document_id=?2 WHERE document_id=?1",
+        &[(&member).into(), (&archive).into()],
+    );
+    for (state, processing) in [("queued", true), ("unsupported", false)] {
+        set(
+            // xtask-allow(R1): 测试造成员的解析状态
+            "UPDATE job_task SET state=?2 WHERE kind='parse' AND subject_id=?1",
+            &[(&member).into(), state.into()],
+        );
+        let list = fixture.run("finding.list", json!({"doc": archive}));
+        assert_eq!(
+            list["document_processing"] == true,
+            processing,
+            "{state}: {list}"
+        );
+        assert_eq!(
+            list["document_not_read"] == true,
+            !processing,
+            "{state}: {list}"
+        );
     }
 }

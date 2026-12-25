@@ -82,6 +82,8 @@ export interface NotReadHint {
   held?: number;
   /** 加密或分卷，读不了的。 */
   unreadable?: number;
+  /** 上一项里正文加密、只读到了宏代码的。 */
+  macros_only?: number;
   unsupported?: number;
   /** 项目里一份都没读成。 */
   nothing_read?: boolean;
@@ -121,7 +123,8 @@ export function notReadText(hint: NotReadHint | undefined): string {
     ["not_read.unreadable", hint.unreadable],
   ] as const;
   const parts = kinds.filter(([, count]) => (count ?? 0) > 0).map(([key, count]) => t(key, { count: (count ?? 0).toLocaleString() }));
-  const text = t("not_read.text", { count: hint.total.toLocaleString(), kinds: parts.join("、") });
+  const macros = (hint.macros_only ?? 0) > 0 ? t("not_read.macros_only", { count: (hint.macros_only ?? 0).toLocaleString() }) : "";
+  const text = `${t("not_read.text", { count: hint.total.toLocaleString(), kinds: parts.join("、") })}${macros}`;
   return (hint.unreadable ?? 0) > 0 ? `${text}${t("not_read.unreadable.how")}` : text;
 }
 

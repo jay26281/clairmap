@@ -31,12 +31,21 @@ pub(crate) struct Unread {
 impl Unread {
     /// 归档的项目照样说明结果不全，只是不给做不了的命令。
     pub(crate) fn read(view: &Query<'_>, project: &str, archived: bool) -> Result<Self, SqlError> {
-        let flagged = parse::flagged(view)?;
+        Self::with(view, project, archived, &parse::flagged(view)?)
+    }
+
+    /// 同上，没读全的已经扫过一遍。
+    pub(crate) fn with(
+        view: &Query<'_>,
+        project: &str,
+        archived: bool,
+        flagged: &parse::Flagged,
+    ) -> Result<Self, SqlError> {
         let mut out = Self {
             unpublished: hint(view, project)?,
             ocr_skipped: ocr_skipped(view, project, &flagged.ocr_skipped)?,
             partly_read: partly_read(view, &flagged.partly_read)?,
-            not_read: not_read(view, project, flagged.unreadable, flagged.unparsed)?,
+            not_read: not_read(view, project, flagged)?,
         };
         if archived {
             for row in out
@@ -211,11 +220,10 @@ fn partly_read(view: &Query<'_>, partly: &[String]) -> Result<Option<PartlyReadH
 fn not_read(
     view: &Query<'_>,
     project: &str,
-    unreadable: Vec<String>,
-    unparsed: Vec<String>,
+    flagged: &parse::Flagged,
 ) -> Result<Option<NotReadHint>, SqlError> {
     let mut kinds: BTreeMap<NotReadKind, Vec<String>> = BTreeMap::new();
-    let marked: Vec<_> = unreadable.iter().chain(&unparsed).collect();
+    let marked: Vec<_> = flagged.unreadable.iter().chain(&flagged.unparsed).collect();
     let nothing_read = !parse::any_read(view, &marked, None)?;
     for (document, state) in parse::not_read(view)? {
         let kind = match state {
@@ -227,11 +235,14 @@ fn not_read(
         kinds.entry(kind).or_default().push(document);
     }
     for (kind, documents) in [
-        (NotReadKind::Unreadable, unreadable),
-        (NotReadKind::Unsupported, unparsed),
+        (NotReadKind::Unreadable, &flagged.unreadable),
+        (NotReadKind::Unsupported, &flagged.unparsed),
     ] {
         if !documents.is_empty() {
-            kinds.entry(kind).or_default().extend(documents);
+            kinds
+                .entry(kind)
+                .or_default()
+                .extend(documents.iter().cloned());
         }
     }
     let count = |kind| kinds.get(&kind).map_or(0, Vec::len) as u64;
@@ -271,6 +282,7 @@ fn not_read(
         awaiting_password: count(NotReadKind::AwaitingPassword),
         held: count(NotReadKind::Held),
         unreadable: count(NotReadKind::Unreadable),
+        macros_only: flagged.macros_only.len() as u64,
         unsupported: count(NotReadKind::Unsupported),
         nothing_read,
         unlisted: all - documents.len() as u64,

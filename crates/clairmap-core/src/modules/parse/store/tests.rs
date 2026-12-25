@@ -2262,6 +2262,8 @@ fn fnd_001_every_result_without_content_has_a_stated_outcome() {
                 let with_content = match flag {
                     QualityFlag::PasswordRequired => Reading::Waiting,
                     QualityFlag::MultiVolume => Reading::Unreadable,
+                    // 加密的旧版 Word 只交得出宏代码，正文没有读。
+                    QualityFlag::Encrypted if detected == "doc" => Reading::Unreadable,
                     _ => Reading::Read,
                 };
                 assert_eq!(got(true), with_content, "{parser} {text} {detected}");

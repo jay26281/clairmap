@@ -93,6 +93,7 @@ describe("后台流水线的换算", () => {
     expect(ocrSkippedText(ocr)).toContain("4 份资料的图片没有识别");
     const failed = { total: 3, awaiting_password: 2, unreadable: 1, unsupported: 5, command: "" };
     expect(notReadText(failed)).toBe("有 3 份资料没读成，没有算风险：等口令 2 份、加密或分卷，读不了 1 份。加密或分卷的，先自己解开或合并，再导入。");
+    expect(notReadText({ total: 1, unreadable: 1, macros_only: 1, command: "" })).toContain("其中 1 份只读到了宏代码，只算了宏里的风险。");
     expect(overallMessage(overall({ caught_up: true, segments, not_read: failed }), false).key).toBe("pipeline.incomplete");
     // 只有还不支持的格式、别的都读成时，不算没读全；一份都没读成时算。
     const unsupported = { total: 0, unsupported: 1, command: "" };

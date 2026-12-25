@@ -94,6 +94,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     }
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
+        self.coverage_with(&parse::flagged(self.graph.view)?)
+    }
+
+    fn coverage_with(&self, flagged: &parse::Flagged) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
         let projection = self.graph.projection().state;
         let state = store::state(view)?;
@@ -112,7 +116,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             super::pipeline::OtherRules::load(view, approved, self.fingerprint, &old)?
                 .changed(&work);
         let archived = project::archived_in(self.global, self.project)?;
-        let unread = super::Unread::read(view, self.project, archived)?;
+        let unread = super::Unread::with(view, self.project, archived, flagged)?;
         let oversized = unread
             .unpublished
             .as_ref()
@@ -233,15 +237,18 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             .iter()
             .map(|row| self.summary(row, None))
             .collect::<Result<_, _>>()?;
-        let document_not_read = match &filter.doc {
-            Some(document) => crate::modules::parse::document_not_read(self.graph.view, document)?,
-            None => false,
+        let view = self.graph.view;
+        let flagged = parse::flagged(view)?;
+        let gap = match &filter.doc {
+            Some(document) => parse::document_gap(view, &flagged, document)?,
+            None => None,
         };
         Ok(FindingList {
             items,
             next_cursor,
-            coverage: Some(self.coverage()?),
-            document_not_read,
+            coverage: Some(self.coverage_with(&flagged)?),
+            document_not_read: gap == Some(parse::DocumentGap::NotRead),
+            document_processing: gap == Some(parse::DocumentGap::Processing),
         })
     }
 

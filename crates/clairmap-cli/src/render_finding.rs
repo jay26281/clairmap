@@ -239,7 +239,9 @@ fn list(value: &Value) -> Option<String> {
             .as_ref()
             .and_then(|item| item.not_read.as_ref())
             .is_some_and(|hint| hint.nothing_read);
-        out.push_str(if value.document_not_read {
+        out.push_str(if value.document_processing {
+            "这份资料还在处理，说不上有没有发现\n"
+        } else if value.document_not_read {
             "这份资料没有读到内容，说不上有没有发现\n"
         } else if nothing_read {
             "一份资料都没读成，说不上有没有发现\n"

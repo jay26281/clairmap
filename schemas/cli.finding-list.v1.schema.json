@@ -917,6 +917,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "macros_only": {
+          "description": "`unreadable` 里正文加密、只读到了宏代码的份数；宏里的风险照常算。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "nothing_read": {
           "description": "项目里一份都没读成。",
           "type": "boolean"
@@ -1348,6 +1354,10 @@
     },
     "document_not_read": {
       "description": "按某份资料筛、而这份资料没有读到内容：没有匹配的不等于没有发现。",
+      "type": "boolean"
+    },
+    "document_processing": {
+      "description": "按某份资料筛、而它或它里面的资料还在排队或正在处理：没有匹配的不等于没有发现。",
       "type": "boolean"
     },
     "items": {

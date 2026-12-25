@@ -154,6 +154,8 @@ export interface FindingList {
   coverage?: FindingCoverage;
   /** 按某份资料筛、而这份资料没有读到内容。 */
   document_not_read?: boolean;
+  /** 按某份资料筛、而它或它里面的资料还在排队或正在处理。 */
+  document_processing?: boolean;
 }
 
 export interface FindingCount<K extends string = string> {
