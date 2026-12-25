@@ -84,7 +84,7 @@
       pushNotice(t("pipeline.retried", { count: outcome.data.requeued }));
     }
     error = outcome.ok ? null : (outcome.error ?? null);
-    await refreshPipeline();
+    await refreshPipeline(true);
     await loadFailures(segment);
   }
 
@@ -139,10 +139,10 @@
         return;
       case "backfill":
         // 回填与重抽必须经用户同意（ADR-0045 D155、用户 2026-12-13）：点了才开始。
-        void startExtract({ all: true }).then(() => refreshPipeline());
+        void startExtract({ all: true }).then(() => refreshPipeline(true));
         return;
       case "restale":
-        void startExtract({ stale: true }).then(() => refreshPipeline());
+        void startExtract({ stale: true }).then(() => refreshPipeline(true));
         return;
     }
   }

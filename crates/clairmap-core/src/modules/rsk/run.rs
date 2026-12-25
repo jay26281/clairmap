@@ -420,6 +420,8 @@ fn empty() -> FindingRun {
         yielded: false,
         rules_changed: None,
         reextract_first: None,
+        reextracting: None,
+        upstream_failed: None,
         shared_pending: false,
     }
 }

@@ -67,6 +67,8 @@ export interface ReextractHint {
   waiting_risk: number;
   /** 模型词表读不出来，现在重抽一定失败。 */
   dictionary_unreadable?: boolean;
+  /** 按旧规则抽过、已经排队或正在重抽的资料数。 */
+  reextracting?: number;
   /** 有旧版的模型判断、现在又没有可用的模型：有几份可能先别重抽。 */
   judgements_at_risk?: boolean;
 }
@@ -181,15 +183,16 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
 /**
  * 风险结果可能变了没有：发现页与概览据此重读，不用离开再回来。还有没有资料等重抽、整条追平没有、风险段在不在做、
  * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做，不跟着每一批重读。状态还没取到时为 null。
+ * `runs` 是后台做过几次风险（`pipeline.riskRuns`）：在两次刷新之间就做完、份数又没变的，靠它看出来。
  */
-export function riskProgress(status: PipelineStatus | null): string | null {
+export function riskProgress(status: PipelineStatus | null, runs = 0): string | null {
   if (!status) {
     return null;
   }
   const risk = status.segments.find((segment) => isRisk(segment));
   const working = risk?.state === "queued" || risk?.state === "running";
-  const settled = risk && !working ? [risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
-  return [status.reextract?.rules_changed ?? 0, status.caught_up, working, ...settled].join("/");
+  const settled = risk && !working ? [runs, risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
+  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, working, ...settled].join("/");
 }
 
 export interface SegmentRun {
@@ -486,7 +489,8 @@ export interface LoopDeps {
   /** 能发调用：有数据来源、有当前项目、没有整体暂停、本窗口没有写命令在跑。 */
   ready(): boolean;
   /** 取一次 `pipeline.status`。 */
-  refresh(): Promise<void>;
+  /** 取一次状态。`after` 为真表示刚做完一件事：正有一次在取时，取完要再取，不然读到的是做完之前的。 */
+  refresh(after?: boolean): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
   run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
@@ -539,7 +543,7 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     if (deps.stopped()) {
       break;
     }
-    await deps.refresh();
+    await deps.refresh(true);
     // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
     if (!(outcome.ok && outcome.data?.yielded)) {
       budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;

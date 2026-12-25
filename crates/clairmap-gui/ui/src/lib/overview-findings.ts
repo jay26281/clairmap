@@ -23,14 +23,16 @@ export function everFound(stats: FindingStats | null): boolean {
 
 /** 这几步各有一句：有发现与没有发现时分开写。 */
 const STEP_TEXT: Partial<Record<NonNullable<FindingStep>, [MessageKey, MessageKey]>> = {
+  reextracting: ["overview.findings.partial.reextracting", "overview.findings.reextracting"],
   reextract: ["overview.findings.partial.reextract", "overview.findings.reextract"],
+  blocked: ["overview.findings.partial.blocked", "overview.findings.blocked"],
   outdated: ["overview.findings.partial.outdated", "overview.findings.rules"],
   first: ["overview.findings.partial", "overview.findings.never"],
   wait: ["overview.findings.partial.waiting", "overview.findings.waiting"],
 };
 
-/** `stats` 为 null 表示还没取到（写“统计中”）。 */
-export function overviewFindingsText(stats: FindingStats | null): OverviewFindingsText {
+/** `stats` 为 null 表示还没取到（写“统计中”）。`extracting` 同 `findingStep`。 */
+export function overviewFindingsText(stats: FindingStats | null, extracting = false): OverviewFindingsText {
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -43,7 +45,7 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
   // 用户现在该做哪一步，与发现页同一个判断。
-  const step = findingStep(coverage, everFound(stats));
+  const step = findingStep(coverage, everFound(stats), extracting);
   const said = step && !(step === "wait" && coverage.unpublished) ? STEP_TEXT[step] : undefined;
   if (said) {
     return { counts, key: said[counts ? 0 : 1], vars: {} };

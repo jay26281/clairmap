@@ -555,9 +555,21 @@ pub(super) struct LegacyDocuments {
     pub(super) blocked: Vec<(String, OutdatedJudgementBlock)>,
 }
 
-/// 项目里有没有旧版的判断。找到一条就停，不逐份核对还用不用得上。
-pub(super) fn has_legacy(view: &Query<'_>) -> Result<bool, SqlError> {
-    meta_any(view, META_PREFIX, |text| text_legacy(text).is_some())
+/// 会被重抽碰到的资料里，有没有旧版的判断。找到一份就停，不逐份核对还用不用得上。
+/// `valid` 是用户重抽所用的指纹在最前的有效指纹；已经按它抽过的不会再抽，已删除的也不算。
+pub(super) fn has_legacy(view: &Query<'_>, valid: &[String]) -> Result<bool, SqlError> {
+    meta_any(view, META_PREFIX, |key, text| {
+        if text_legacy(text).is_none() {
+            return Ok(false);
+        }
+        let doc = key.strip_prefix(META_PREFIX).unwrap_or_default().to_owned();
+        if !crate::modules::ingest::search_document(view, &doc)? {
+            return Ok(false);
+        }
+        Ok(store::fingerprints_of(view, &[doc])?
+            .first()
+            .is_some_and(|(fingerprint, _)| Some(fingerprint) != valid.first()))
+    })
 }
 
 /// 只读缓存和各份资料的状态，给 `extract status` 用。`unavailable` 是整个项目现在都不能重判的原因。

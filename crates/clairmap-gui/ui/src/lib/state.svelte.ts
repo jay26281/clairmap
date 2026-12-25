@@ -399,11 +399,16 @@ export function openOverlay(overlay: Overlay): void {
 }
 
 /** 打开后台任务面板时要展开失败项的段（实体页、图谱页与提示条的“查看原因与重试”）；面板展开后清掉。 */
-export const failuresFocus = $state({ segment: null as "graph" | null });
+export const failuresFocus = $state({ segment: null as "graph" | "extract" | null });
 
 /** 打开后台任务面板，并展开图谱段的失败项。 */
 export function openGraphFailures(): void {
-  failuresFocus.segment = "graph";
+  openFailures("graph");
+}
+
+/** 打开后台任务面板，并展开这一段的失败项。 */
+export function openFailures(segment: "graph" | "extract"): void {
+  failuresFocus.segment = segment;
   app.overlay = "activity";
 }
 
@@ -1253,6 +1258,9 @@ export function findingRunning(): boolean {
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
   // 资料要先重抽：接着算也是 0 份，只说重抽。
+  if (data.reextracting) {
+    return t("findings.run.reextracting", { count: data.reextracting.toLocaleString() });
+  }
   if (data.reextract_first) {
     const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
     return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
@@ -1280,7 +1288,7 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
       unpublishedText(data.unpublished),
       rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
-      data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
+      data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
       data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",
     ].join("");
     if (reasons !== "") {
@@ -1318,7 +1326,7 @@ export async function startFindingRun(
   }
   const ok = outcome.ok && data !== undefined && data !== null;
   findingRunSeq += 1;
-  app.findingRun = { projectId, ok, text, stamp: findingRunSeq, reextract: Boolean(data?.reextract_first) };
+  app.findingRun = { projectId, ok, text, stamp: findingRunSeq, reextract: Boolean(data?.reextract_first || data?.reextracting) };
   activitySeq += 1;
   app.activity.unshift({ kind: "finding", ok, text, id: activitySeq, projectId, route: { page: "findings", filters: {} } });
   if (app.activity.length > 20) {

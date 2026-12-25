@@ -16,7 +16,7 @@
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
   import { riskProgress } from "../lib/pipeline";
-  import { currentStatus } from "../lib/pipeline-state.svelte";
+  import { currentStatus, pipeline } from "../lib/pipeline-state.svelte";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
   import {
     app,
@@ -98,19 +98,20 @@
     }
     findingsLoading = true;
     try {
-      findings = (await call<FindingStats>("finding.stats", withProject({}))).data ?? null;
+      // 重读没读到时留着上一次的，不退回“统计中”
+      findings = (await call<FindingStats>("finding.stats", withProject({}))).data ?? findings;
     } finally {
       findingsLoading = false;
     }
   }
   // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
-  const findingsText = $derived(overviewFindingsText(findings));
+  const findingsText = $derived(overviewFindingsText(findings, app.job?.kind === "extract" && app.job.projectId === app.currentId));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   let seenProgress: string | null = null;
   $effect(() => {
-    const progress = riskProgress(currentStatus());
+    const progress = riskProgress(currentStatus(), pipeline.riskRuns);
     if (progress === null || progress === seenProgress) {
       return;
     }

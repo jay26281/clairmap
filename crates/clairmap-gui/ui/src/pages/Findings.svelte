@@ -73,10 +73,10 @@
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { backgroundDoesRisk, riskProgress } from "../lib/pipeline";
-  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStatus, pipeline } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
-  import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
+  import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
   type FindingsRoute = Extract<typeof app.route, { page: "findings" }>;
@@ -494,7 +494,7 @@
   // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
   let seenProgress: string | null = null;
   $effect(() => {
-    const progress = riskProgress(currentStatus());
+    const progress = riskProgress(currentStatus(), pipeline.riskRuns);
     if (progress === null || progress === seenProgress) {
       return;
     }
@@ -998,7 +998,7 @@
       {t("findings.run.running")}
       <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
     </div>
-  {:else if lastRun && !(lastRun.reextract && coverage && !coverage.reextract_first)}
+  {:else if lastRun && !(lastRun.reextract && coverage && !coverage.reextract_first && !coverage.reextracting)}
     <!-- “要先重抽”那句，重抽做完就过时了 -->
     <div class={lastRun.ok ? "muted small" : "box warn"} role={lastRun.ok ? "status" : "alert"}>
       {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
@@ -1007,9 +1007,35 @@
   {#if coverage}
     {@const rulesMode = rulesChangedMode(coverage)}
     {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
-    {@const step = findingStep(coverage, known)}
+    {@const extracting = app.job?.kind === "extract" && app.job.projectId === app.currentId}
+    {@const step = findingStep(coverage, known, extracting)}
     <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
-    {#if step === "reextract"}
+    {#if step === "reextracting"}
+      <!-- 份数随后台变，状态里的比这一页读到的新 -->
+      {@const left = currentStatus()?.reextract?.reextracting ?? coverage.reextracting ?? 0}
+      <div class="box notice" role="status">
+        <div>
+          {#if left === 0}
+            {t("findings.coverage.reextracting.now")}
+          {:else}
+            {t(anyPaused() && !extracting ? "findings.coverage.reextracting.paused" : "findings.coverage.reextracting", { count: left.toLocaleString() })}
+          {/if}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "blocked"}
+      <div class="box warn">
+        {#each ["extract", "graph"] as const as segment (segment)}
+          {@const failed = coverage.upstream_failed?.[segment] ?? 0}
+          {#if failed > 0}
+            <div class="row">
+              <span>{t(`findings.coverage.blocked.${segment}`, { count: failed.toLocaleString() })}</span>
+              <button type="button" class="link" onclick={() => openFailures(segment)}>{t("findings.coverage.blocked.open")}</button>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {:else if step === "reextract"}
       <ReextractBox
         lead={t(known ? "findings.coverage.reextract" : "findings.coverage.reextract.none", { count: (coverage.reextract_first ?? 0).toLocaleString() })}
         next={t(anyPaused() ? "findings.coverage.reextract.paused" : "findings.coverage.reextract.next")}
@@ -1047,10 +1073,10 @@
     {#if step === "wait" && !coverage.unpublished}
       <div class="box notice">{t("findings.coverage.waiting", { count: (coverage.waiting_upstream ?? 0).toLocaleString() })}</div>
     {/if}
-    {#if coverage.failed && step !== "reextract"}
+    {#if coverage.failed}
       <div class="box warn">
         <div>{t("findings.coverage.failed", { count: coverage.failed })}</div>
-        {#if runRetry && (step === "retry" || step === "wait")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
+        {#if runRetry && (step === "retry" || step === "wait" || step === "blocked")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
     <UnpublishedBox hint={coverage.unpublished} />

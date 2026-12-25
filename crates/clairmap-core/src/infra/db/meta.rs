@@ -40,11 +40,11 @@ pub(crate) fn meta_scan<T>(
     Ok(rows.into_iter().flatten().collect())
 }
 
-/// 前缀下有没有一个键的值满足 `found`。按键的顺序分批看，找到就停。前缀以 `:` 结尾。
+/// 前缀下有没有一个键值满足 `found`。按键的顺序分批看，找到就停。前缀以 `:` 结尾。
 pub(crate) fn meta_any(
     view: &Query<'_>,
     prefix: &str,
-    found: impl Fn(&str) -> bool,
+    found: impl Fn(&str, &str) -> Result<bool, SqlError>,
 ) -> Result<bool, SqlError> {
     const BATCH: usize = 32;
     let end = format!("{};", prefix.trim_end_matches(':'));
@@ -55,10 +55,12 @@ pub(crate) fn meta_any(
                 "SELECT key, value FROM sys_meta WHERE key > ?1 AND key < ?2 ORDER BY key LIMIT {BATCH}"
             ),
             &[Param::from(after.as_str()), Param::from(end.as_str())],
-            |row| Ok((row.get_text(0)?, found(&row.get_text(1)?))),
+            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
         )?;
-        if rows.iter().any(|(_, hit)| *hit) {
-            return Ok(true);
+        for (key, value) in &rows {
+            if found(key, value)? {
+                return Ok(true);
+            }
         }
         match rows.into_iter().nth(BATCH - 1) {
             Some((last, _)) => after = last,

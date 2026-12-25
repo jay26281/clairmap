@@ -187,8 +187,8 @@ describe("重抽提示", () => {
     // 有旧版的模型判断、又没有可用的模型：先提醒别急着重抽
     const hold = reextractText({ rules_changed: 5, missing_model_terms: 0, waiting_risk: 0, judgements_at_risk: true });
     expect(hold).toContain("5 份资料要重抽");
-    expect(hold).toContain("先别急着重抽");
-    expect(hold).toContain("clairmap extract status");
+    expect(hold).toContain("先配好模型并测试，再重抽");
+    expect(hold).toContain("clairmap extract status --outdated-judgements");
   });
 
   it("只是没用上词表时不写规则变过，也不写在等", () => {

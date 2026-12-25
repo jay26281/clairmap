@@ -14,7 +14,7 @@
   const runnable = $derived(available("extract.run") && hasArg("extract.run", "stale"));
 
   function restale(): void {
-    void startExtract({ stale: true }).then(() => refreshPipeline());
+    void startExtract({ stale: true }).then(() => refreshPipeline(true));
   }
 </script>
 

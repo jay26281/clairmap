@@ -7,6 +7,7 @@ use crate::infra::jobs::JobKind;
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::finding::UpstreamFailed;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::IndexState;
@@ -403,18 +404,37 @@ pub(in crate::commands) fn reextract(
     reextract_among(view, global, &completed, waiting_risk)
 }
 
+/// 有资料在等，而上游有失败的。只数失败的份数，不逐份认谁在等谁：图谱与抽取都不动了还在等的，就是等它们。
+pub(in crate::commands) fn upstream_failed(
+    view: &Query<'_>,
+) -> Result<Option<UpstreamFailed>, SqlError> {
+    let extract = jobs::pipeline_counts(view, kinds(PipelineSegment::Extract))?
+        .into_iter()
+        .filter(|(state, _, _)| state == "failed")
+        .map(|(_, _, count)| count)
+        .sum();
+    let graph = graph::pipeline_counts(view)?
+        .failed
+        .iter()
+        .map(|reason| reason.count)
+        .sum();
+    Ok((extract + graph != 0).then_some(UpstreamFailed { extract, graph }))
+}
+
 fn reextract_among(
     view: &Query<'_>,
     global: &Query<'_>,
     completed: &[(String, u64)],
     waiting_risk: u64,
 ) -> Result<Option<ReextractHint>, SqlError> {
-    if completed.is_empty() || !table(view, "grf_projection_state")? {
+    if !table(view, "grf_projection_state")? {
         return Ok(None);
     }
     let valid = match graph::valid_fingerprints(view, global)? {
         Some(valid) => valid,
-        None if ext::count_pipeline_rules_changed(view, global, completed, None)? == 0 => {
+        None if ext::count_pipeline_rules_changed(view, global, completed, None)? == 0
+            && ext::count_reextracting(view, global, None)? == 0 =>
+        {
             return Ok(None);
         }
         None => graph::computed_fingerprints(view, global)?,
@@ -439,6 +459,8 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
     // 词表读不出来时重抽一定失败，不能叫人去跑。
     let code = if hint.dictionary_unreadable {
         "extract.model_dictionary_broken"
+    } else if hint.reextracting != 0 {
+        "extract.reextracting"
     } else {
         "extract.reextract"
     };
@@ -448,6 +470,7 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
             .with_param("rules_changed", hint.rules_changed)
             .with_param("missing_model_terms", hint.missing_model_terms)
             .with_param("waiting_risk", hint.waiting_risk)
+            .with_param("reextracting", hint.reextracting)
             .with_param("judgements_at_risk", hint.judgements_at_risk),
     );
 }

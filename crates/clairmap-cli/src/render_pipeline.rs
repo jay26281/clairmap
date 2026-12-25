@@ -104,15 +104,23 @@ fn waiting(
     let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
     // 旧判断重抽后补不回来的那几份，要在给重抽命令的地方当场提醒。
     let hold = if reextract.is_some_and(|hint| hint.judgements_at_risk) && !unreadable {
-        "；先看 clairmap extract status，有几份先别重抽"
+        "；先配好模型再重抽，见最后的说明"
     } else {
         ""
     };
     // 资料要先重抽时，风险段只说这一步，说一次：这时先算风险一份也不会做。
     if segment == PipelineSegment::Risk
         && !items.is_empty()
-        && let Some(hint) = reextract.filter(|hint| hint.rules_changed != 0)
+        && let Some(hint) = reextract.filter(|hint| hint.rules_changed + hint.reextracting != 0)
     {
+        if hint.reextracting != 0 {
+            let _ = writeln!(
+                out,
+                "  等正在重抽的 {} 份资料做完再算 · clairmap pipeline run",
+                hint.reextracting
+            );
+            return;
+        }
         let command = if unreadable {
             "clairmap doctor"
         } else {
@@ -182,7 +190,7 @@ fn render_status(data: &Value) -> Option<String> {
     let reextract_first = result
         .reextract
         .as_ref()
-        .is_some_and(|hint| hint.rules_changed != 0);
+        .is_some_and(|hint| hint.rules_changed + hint.reextracting != 0);
     let stuck = failed_upstream(result.segments.iter().map(|row| (row.segment, row.failed)));
     for row in result.segments {
         let _ = writeln!(
@@ -345,6 +353,25 @@ mod tests {
             render(PipelineSegment::Risk, 15, true),
             "  等 15 份资料重抽以后再算 · clairmap doctor\n"
         );
+        // 排进队以后规则变过的份数就归零了，仍要说在重抽，不叫人算风险。
+        let hint = ReextractHint {
+            reextracting: 7,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        let items = [wait(WaitCondition::RulesChanged, 15)];
+        waiting(
+            &mut out,
+            PipelineSegment::Risk,
+            &items,
+            0,
+            Some(&hint),
+            None,
+        );
+        assert_eq!(
+            out,
+            "  等正在重抽的 7 份资料做完再算 · clairmap pipeline run\n"
+        );
         // 有旧判断又没有模型：两段给重抽命令时都提醒先看哪几份。
         let hint = ReextractHint {
             rules_changed: 15,
@@ -356,7 +383,7 @@ mod tests {
             let items = [wait(WaitCondition::RulesChanged, 15)];
             waiting(&mut out, segment, &items, 0, Some(&hint), None);
             assert!(
-                out.contains("extract run --stale；先看 clairmap extract status，有几份先别重抽"),
+                out.contains("extract run --stale；先配好模型再重抽"),
                 "{out}"
             );
         }

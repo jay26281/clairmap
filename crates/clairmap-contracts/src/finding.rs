@@ -352,6 +352,13 @@ structure!(RiskRulesChanged {
     pub documents: u64,
 });
 
+structure!(UpstreamFailed {
+    /// 抽取失败的资料数。
+    pub extract: u64,
+    /// 图谱没处理成功的资料数。
+    pub graph: u64,
+});
+
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
@@ -373,6 +380,12 @@ structure!(FindingCoverage {
     /// 抽取规则变过、要先重抽的资料数。不为空时先重抽（`extract run --stale`）再推进流水线，风险不必先算；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract_first: Option<u64>,
+    /// 按旧规则抽过、已经排队或正在重抽的资料数。做完以前仍算重抽这一步，不必算风险；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reextracting: Option<u64>,
+    /// 有资料在等，而上游有失败的：和失败的那几份有关联的会一直等。没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_failed: Option<UpstreamFailed>,
     /// 没有资料待办，但还有跨资料的发现可以接着算；没有时省略。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_pending: bool,
@@ -709,6 +722,12 @@ structure!(FindingRun {
     /// 抽取规则变过、要先重抽的资料数。不为空时先重抽（`extract run --stale`）再推进流水线，风险不必先算；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract_first: Option<u64>,
+    /// 按旧规则抽过、已经排队或正在重抽的资料数。做完以前仍算重抽这一步，不必算风险；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reextracting: Option<u64>,
+    /// 有资料在等，而上游有失败的：和失败的那几份有关联的会一直等。没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_failed: Option<UpstreamFailed>,
     /// 没有资料待办，但还有跨资料的发现可以接着算；没有时省略。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_pending: bool,

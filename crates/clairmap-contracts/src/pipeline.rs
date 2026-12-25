@@ -232,6 +232,9 @@ pub struct ReextractHint {
     /// 模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dictionary_unreadable: bool,
+    /// 按旧规则抽过、已经排队或正在重抽的资料数。它们做完以前仍算重抽这一步。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reextracting: u64,
     /// 项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。
     /// 只看这两样，不逐份核对。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -257,6 +260,9 @@ impl ReextractHint {
     #[must_use]
     pub fn message(&self) -> String {
         let mut out = String::new();
+        if self.reextracting != 0 {
+            out.push_str(&format!("正在重抽，还差 {} 份资料。", self.reextracting));
+        }
         if self.rules_changed != 0 {
             let sources: Vec<_> = self
                 .changed
@@ -290,7 +296,7 @@ impl ReextractHint {
             ));
         }
         if self.judgements_at_risk {
-            out.push_str("有旧版的模型判断，现在又没有可用的模型，有几份可能先别重抽：重抽后靠它列出的提及会没有，补不回来。");
+            out.push_str("有旧版的模型判断，现在又没有可用的模型：先配好模型并测过再重抽。不配就重抽，靠旧判断列出的提及会没有，补不回来。");
         }
         out
     }
@@ -752,7 +758,7 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            hold.message().contains("有几份可能先别重抽"),
+            hold.message().contains("先配好模型并测过再重抽"),
             "{}",
             hold.message()
         );

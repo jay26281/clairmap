@@ -33,6 +33,8 @@ export const pipeline = $state({
   paused: {} as Partial<Record<PipelineSegment, boolean>>,
   /** 失败列表或重试之后要求立即刷新。 */
   stamp: 0,
+  /** 后台做过几次风险：发现页与概览据此看出“两次刷新之间就做完了”。 */
+  riskRuns: 0,
 });
 
 /** 能不能在后台任务面板里看某段的失败项（原因与重试）。 */
@@ -74,18 +76,19 @@ export function activeSegments(): PipelineSegment[] {
 }
 
 let inflight = false;
-/** 正在取的时候又有人要：那一次可能是做完之前读的，取完马上再取一次，不等下一轮定时。 */
+/** 正在取的时候刚做完一件事：那一次可能是做完之前读的，取完马上再取一次，不等下一轮定时。 */
 let again = false;
 
 /** 取一次当前项目的状态。 */
-export async function refreshPipeline(): Promise<Outcome<PipelineStatus> | null> {
+export async function refreshPipeline(after = false): Promise<Outcome<PipelineStatus> | null> {
   const source = pipelineSource();
   const project = app.currentId;
   if (!source || project === null) {
     return null;
   }
   if (inflight) {
-    again = true;
+    // 定时来的撞上就丢掉。都补读的话，状态读得慢时两个定时器会互相撞、一直读下去。
+    again ||= after;
     return null;
   }
   inflight = true;
@@ -194,8 +197,8 @@ export function startRunner(): () => void {
     runLoop({
       stopped: () => stopped,
       ready: () => pipelineSource() !== null && app.currentId !== null && !app.opening && !allPaused() && !foregroundBusy(),
-      refresh: async () => {
-        await refreshPipeline();
+      refresh: async (after) => {
+        await refreshPipeline(after);
       },
       hasWork: () => hasWork(currentStatus(), isPaused),
       run: async () => {
@@ -208,8 +211,12 @@ export function startRunner(): () => void {
         const token = `pipeline-${runSeq}`;
         const segments = activeSegments();
         current = { token, project };
+        const risky = currentStatus()?.segments.some((segment) => (segment.segment as string) === "risk" && (segment.state === "queued" || segment.state === "running"));
         const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token);
         current = null;
+        if (risky) {
+          pipeline.riskRuns += 1;
+        }
         return outcome;
       },
       sleep,

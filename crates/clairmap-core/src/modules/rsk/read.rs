@@ -130,14 +130,16 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             projection,
             risk,
             pending_documents: work.ready_documents,
-            waiting_upstream: (upstream != 0).then_some(upstream),
+            waiting_upstream: (upstream != 0 && !archived).then_some(upstream),
             stale_findings,
             failed: (failed != 0 && !archived).then_some(failed),
             rules_changed: rules_changed.filter(|_| !archived),
             unpublished,
             // 要看抽取段，由命令补上。
             reextract_first: None,
-            shared_pending: work.shared_only(),
+            reextracting: None,
+            upstream_failed: None,
+            shared_pending: work.shared_only() && !archived,
         })
     }
 

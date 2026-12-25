@@ -30,7 +30,7 @@ vi.mock("../lib/state.svelte", () => ({
 vi.mock("../lib/pipeline-state.svelte", async () => {
   const { fromStore, writable } = await import("svelte/store");
   const status = fromStore(writable<unknown>(null));
-  return { currentStatus: () => status.current, setStatus: (next: unknown) => (status.current = next) };
+  return { currentStatus: () => status.current, pipeline: { riskRuns: 0 }, setStatus: (next: unknown) => (status.current = next) };
 });
 vi.mock("../lib/ipc", () => ({ pickPaths: vi.fn() }));
 vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePending: () => [{ id: "failed", title: "nav.pending", icon: "inbox", count: () => 1 }] }));
@@ -151,6 +151,15 @@ test("grf_008 重抽、重算在后台做完，概览自己换成新结果", asy
       await Promise.resolve();
     }
     expect(block(root, "风险发现")?.textContent).toContain("4");
+    // 重读没读到：留着上一次的数，不退回统计中
+    call.mockResolvedValue(failure);
+    setStatus(risk("waiting"));
+    for (let turn = 0; turn < 10; turn += 1) {
+      await tick();
+      await Promise.resolve();
+    }
+    expect(block(root, "风险发现")?.textContent).toContain("4");
+    expect(block(root, "风险发现")?.textContent).not.toContain("统计");
   });
   setStatus(null);
 });

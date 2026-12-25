@@ -106,14 +106,20 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
             format!("{message} 撤销用 clairmap llm dictionary-revoke{project}。")
         }
         "extract.reextract" => {
-            let check = if advice.params.get("judgements_at_risk") == Some(&Value::Bool(true)) {
-                format!("先看 clairmap extract status{project}，有几份先别重抽；其余的")
+            let steps = format!(
+                "先运行 clairmap extract run --stale{project}，再运行 clairmap pipeline run{project}。"
+            );
+            if advice.params.get("judgements_at_risk") == Some(&Value::Bool(true)) {
+                // 整批重抽没有排除几份的办法，所以先配模型；真要避开只能逐份抽。
+                format!(
+                    "{message} 模型配置见 clairmap llm config-list，测试用 clairmap llm test。配好以后，{steps} 不想配模型的，用 clairmap extract status --outdated-judgements{project} 看是哪几份，其余的逐份运行 clairmap extract run --doc <资料编号>{project}。"
+                )
             } else {
-                String::new()
-            };
-            format!(
-                "{message} {check}先运行 clairmap extract run --stale{project}，再运行 clairmap pipeline run{project}。"
-            )
+                format!("{message} {steps}")
+            }
+        }
+        "extract.reextracting" => {
+            format!("{message} 没在跑的话，运行 clairmap pipeline run{project} 接着做。")
         }
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),
         "extract.retry_failed" => format!("clairmap extract run --retry-failed  # {message}"),
@@ -137,9 +143,32 @@ mod tests {
              --project 01a2a206-3c61-7788-b2a2-97acc78883cd，再运行 clairmap pipeline run \
              --project 01a2a206-3c61-7788-b2a2-97acc78883cd。"
         );
+        // 整批重抽会连旧判断补不回来的几份一起抽：先叫人配模型，要避开就逐份，不能说“其余的先整批跑”。
         let hold = text(&advice.with_param("judgements_at_risk", true));
-        let check = hold.find("先看 clairmap extract status --project").unwrap();
-        assert!(check < hold.find("extract run --stale").unwrap(), "{hold}");
-        assert!(hold.contains("有几份先别重抽"), "{hold}");
+        let at = |part: &str| {
+            hold.find(part)
+                .unwrap_or_else(|| panic!("没有 {part}：{hold}"))
+        };
+        assert!(
+            at("clairmap llm test") < at("extract run --stale"),
+            "{hold}"
+        );
+        assert!(
+            at("extract status --outdated-judgements") < at("extract run --doc"),
+            "{hold}"
+        );
+        assert!(!hold.contains("其余的先"), "{hold}");
+    }
+
+    // REQ: PLT-019
+    #[test]
+    fn plt_019_running_reextraction_is_continued_not_restarted() {
+        let advice = CommandAdvice::new("extract.reextracting", "正在重抽，还差 3 份资料。");
+        let shown = text(&advice);
+        assert!(shown.contains("clairmap pipeline run"), "{shown}");
+        assert!(
+            !shown.contains("--stale") && !shown.contains("finding run"),
+            "{shown}"
+        );
     }
 }

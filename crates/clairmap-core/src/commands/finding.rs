@@ -369,8 +369,10 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
         )?;
         if let Some(coverage) = &mut list.coverage {
             let waiting = coverage.waiting_upstream.unwrap_or(0);
-            coverage.reextract_first =
-                advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+            let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+            coverage.reextract_first = next.first;
+            coverage.reextracting = next.running;
+            coverage.upstream_failed = next.failed;
         }
         Ok(list)
     })
@@ -389,8 +391,10 @@ fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, 
             },
         )?)?;
         let waiting = stats.coverage.waiting_upstream.unwrap_or(0);
-        stats.coverage.reextract_first =
-            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+        let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+        stats.coverage.reextract_first = next.first;
+        stats.coverage.reextracting = next.running;
+        stats.coverage.upstream_failed = next.failed;
         Ok(stats)
     })
 }
@@ -485,7 +489,7 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
         let waiting = outcome.summary.waiting_upstream.unwrap_or(0);
         let mut summary = outcome.summary;
         // 分析已经写好，提示取不到不算失败。
-        summary.reextract_first = runtime
+        let next = runtime
             .global
             .read(|global| {
                 Ok(session
@@ -494,27 +498,55 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             })
             .ok()
             .and_then(Result::ok)
-            .flatten();
+            .unwrap_or_default();
+        summary.reextract_first = next.first;
+        summary.reextracting = next.running;
+        summary.upstream_failed = next.failed;
         Reply::ok(summary)
     })
     .map_err(error)
 }
 
-/// 发现不全可能是因为资料值得重抽，在结果后面提示，并给出要先重抽的份数（规则变过的）。
-/// 算不出来时不提示，不影响命令本身的结果。归档项目不能重抽，不提。
+/// 发现还不全时先做什么。
+#[derive(Default)]
+struct NextStep {
+    /// 要先重抽的份数（规则变过的）。
+    first: Option<u64>,
+    /// 正在重抽的份数。
+    running: Option<u64>,
+    /// 在等的资料里，上游有失败的。
+    failed: Option<UpstreamFailed>,
+}
+
+/// 发现不全可能是因为资料值得重抽，在结果后面提示，并给出份数。
+/// 算不出来时不提示，不影响命令本身的结果。归档项目什么都不能做，不提。
 fn advise_reextract(
     engine: &Engine,
     view: &Query<'_>,
     global: &Query<'_>,
     project: &str,
     waiting_risk: u64,
-) -> Option<u64> {
+) -> NextStep {
     if project::archived_in(global, project).unwrap_or(false) {
-        return None;
+        return NextStep::default();
     }
-    let hint = super::pipeline::reextract(view, global, waiting_risk).ok()??;
+    let failed = if waiting_risk == 0 {
+        None
+    } else {
+        super::pipeline::upstream_failed(view).unwrap_or_default()
+    };
+    let Ok(Some(hint)) = super::pipeline::reextract(view, global, waiting_risk) else {
+        return NextStep {
+            failed,
+            ..NextStep::default()
+        };
+    };
     super::pipeline::advise_reextract(engine, project, &hint);
-    (hint.rules_changed != 0).then_some(hint.rules_changed)
+    NextStep {
+        first: (hint.rules_changed != 0).then_some(hint.rules_changed),
+        running: (hint.reextracting != 0).then_some(hint.reextracting),
+        failed,
+    }
 }
 
 fn export(

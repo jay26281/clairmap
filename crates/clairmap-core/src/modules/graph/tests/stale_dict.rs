@@ -442,11 +442,74 @@ fn plt_019_llm_006_reextract_hint_warns_when_old_judgements_cannot_be_redone() {
     let hints = case.hints();
     assert_eq!(hints.len(), 5, "{hints:?}");
     for (name, message) in &hints {
-        assert!(message.contains("有几份可能先别重抽"), "{name} {message}");
+        assert!(
+            message.contains("先配好模型并测过再重抽"),
+            "{name} {message}"
+        );
     }
     // 配好能用的模型，重抽以后就能重判。
     case.add_model();
     assert_eq!(risk(), Value::Null, "有模型");
+}
+
+/// 点了重抽以后按真实的次序走：资料先排进队，“规则变过”的份数随即归零。做完以前仍算重抽这一步，
+/// 有一份抽取失败的，与它有关联的不会自己好，要说清是抽取失败。
+#[test]
+fn plt_019_queued_reextraction_is_still_the_step_and_failures_are_named() {
+    use crate::infra::jobs::{self, JobKind};
+    let case = Case::new();
+    let docs = [case.add(1), case.add(2)];
+    case.run("extract.run", json!({}));
+    case.pipeline();
+    let old = "0".repeat(64);
+    write_tx(&case.p.session, |tx| {
+        tx.execute(
+            // xtask-allow(R1): 测试造旧版引擎留下的抽取状态
+            "UPDATE ext_doc_state SET ruleset_fp=?1",
+            &[old.as_str().into()],
+        )?;
+        crate::modules::graph::rule_version::remove_proof_for_test(tx)
+    });
+    let coverage = || case.run("finding.list", json!({}))["coverage"].clone();
+    assert_eq!(coverage()["reextract_first"], 2);
+    assert_eq!(coverage()["reextracting"], Value::Null);
+
+    write_tx(&case.p.session, |tx| {
+        for doc in &docs {
+            jobs::enqueue_next(tx, JobKind::Extract, doc)?;
+        }
+        Ok::<_, crate::infra::db::SqlError>(())
+    });
+    let waiting = coverage();
+    assert_eq!(waiting["reextract_first"], Value::Null, "{waiting}");
+    assert_eq!(waiting["reextracting"], 2, "{waiting}");
+    let hint = case.run("pipeline.status", json!({}))["reextract"].clone();
+    assert_eq!(hint["reextracting"], 2, "{hint}");
+    // 这时算风险，回执也说在重抽，不叫人接着算。
+    let run = case.run("finding.run", json!({"all": true}));
+    assert_eq!(
+        (&run["documents"], &run["reextracting"]),
+        (&json!(0), &json!(2)),
+        "{run}"
+    );
+
+    case.run("extract.run", json!({}));
+    write_tx(&case.p.session, |tx| {
+        jobs::enqueue_next(tx, JobKind::Extract, &docs[0])?;
+        jobs::fail_latest_for_test(tx, JobKind::Extract, &docs[0])
+    });
+    case.pipeline();
+    let run = case.run("finding.run", json!({"all": true}));
+    assert_eq!(run["reextracting"], Value::Null, "{run}");
+    if run["waiting_upstream"].is_u64() {
+        assert_eq!(
+            run["upstream_failed"],
+            json!({"extract": 1, "graph": 0}),
+            "{run}"
+        );
+    } else {
+        assert_eq!(run["upstream_failed"], Value::Null, "{run}");
+    }
 }
 
 /// 带与不带词表的结果各两份，换着次序跑，发布状态和风险编号都不变。

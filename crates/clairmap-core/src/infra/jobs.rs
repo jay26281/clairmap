@@ -2005,6 +2005,19 @@ pub(crate) fn pipeline_counts(
 
 /// 当前代次有抽取或分类任务不是做完的资料：在排队、在做、失败、在等，或已退役。
 pub(crate) fn pipeline_unsettled_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    extractions_in(
+        view,
+        "'queued','running','failed','blocked','held','retired'",
+    )
+}
+
+/// 当前代次的抽取或分类在排队、在做的资料。
+pub(crate) fn pipeline_moving_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    extractions_in(view, "'queued','running'")
+}
+
+/// `states` 是写死的状态名单。
+fn extractions_in(view: &Query<'_>, states: &'static str) -> Result<Vec<String>, SqlError> {
     if !crate::infra::db::has_migration(view, "job", 1)? {
         return Ok(Vec::new());
     }
@@ -2015,7 +2028,7 @@ pub(crate) fn pipeline_unsettled_extractions(view: &Query<'_>) -> Result<Vec<Str
     view.query_all(
         &format!(
             "SELECT DISTINCT subject_id FROM job_task t INDEXED BY job_task_queue
-             WHERE state IN ('queued','running','failed','blocked','held','retired')
+             WHERE state IN ({states})
                AND {kinds} AND {CURRENT_GENERATION}"
         ),
         &[],
