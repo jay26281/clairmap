@@ -1588,12 +1588,15 @@ impl World {
             .into_iter()
             .filter(|id| self.manual(id))
             .collect();
+        // 决定都不算数了的（比如改过读法之前选定的候选）不要求列。
+        let mut decided = BTreeSet::new();
         for (id, why) in self.decided_on(n) {
             self.require_listed(&id, n, why);
+            decided.insert(self.now(&id).0);
         }
         let affected: Vec<_> = before
             .iter()
-            .filter(|id| self.evidence_on(id, n))
+            .filter(|id| decided.contains(*id) && self.evidence_on(id, n))
             .cloned()
             .collect();
         for id in &affected {
