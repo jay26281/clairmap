@@ -418,7 +418,7 @@ export function decisionDisposition(entry: FindingDecisionHistory): DecideAction
 
 /**
  * 用 `parallel` 路依次处理 `items`：每一路做完一条再取下一条。`alive()` 为假（页面已关）时不再取下一条，
- * 已经发出的那几条照常做完（BUG-10：发现详情为证据逐条取文件名与片段，离开发现页后不再接着取）。
+ * 已经发出的那几条照常做完（为列出的条目逐条取文件名与片段，离开页面后不再接着取；实体页用。发现页见 click-reads.ts）。
  */
 export async function drain<T>(items: readonly T[], parallel: number, work: (item: T) => Promise<void>, alive: () => boolean): Promise<void> {
   let next = 0;

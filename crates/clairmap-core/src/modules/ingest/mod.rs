@@ -111,8 +111,8 @@ pub(crate) use self::children::{
 pub(crate) use self::content::{
     ContentContext, DOCUMENT_ID_PREFIX, FileOrigin, ItemIds, ObjectPlan, ObjectState,
     PROVENANCE_ID_PREFIX, Prepared, ProvenanceKind, Recorded, document_id_of, file_item_ids,
-    note_item_ids, plan_object, prepare_bytes, prepare_bytes_with, record_content, request_key,
-    sha256_hex, stored_len_for,
+    hlc_wall_ms, note_item_ids, plan_object, prepare_bytes, prepare_bytes_with, record_content,
+    request_key, sha256_hex, stored_len_for,
 };
 #[allow(unused_imports)]
 pub(crate) use self::error::IngestError;

@@ -2,12 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use clairmap_contracts::qa_cmd::*;
+use clairmap_contracts::{audit::Via, cli::CommandAdvice, qa_cmd::*};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Events, Failure, Run, Source, context_bytes, push_gap, visible};
-use crate::{commands::qa_tools::input::bounded_object, modules::llm::qa::Stream};
+use super::{Events, Failure, Run, Source, context_bytes, in_scope, push_gap, visible};
+use crate::{
+    commands::qa_tools::input::bounded_object,
+    modules::llm::qa::{ReadingWatch, Stream},
+};
 
 const MAX_OUTPUT: usize = 32 * 1024;
 const MAX_LINE: usize = 4 * 1024;
@@ -25,6 +28,9 @@ enum Frame {
     Insufficient {},
 }
 
+/// 作答响应原始字节的上限。
+const MAX_STREAM: usize = 256 * 1024;
+
 #[derive(Default)]
 struct Frames {
     pending: String,
@@ -32,13 +38,16 @@ struct Frames {
     segments: Vec<QaSegment>,
     kind: Option<QaAnswerKind>,
     insufficient: bool,
+    /// 因引用了选中范围外的原文而整段丢掉的段数。
+    out_of_scope: usize,
 }
 
 impl Frames {
+    /// `emit` 返回 `false` 表示这一段不能发布，整段丢掉并记证据不足。
     fn feed(
         &mut self,
         text: &str,
-        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<bool, QaReason>,
     ) -> Result<(), QaReason> {
         self.bytes += text.len();
         if self.bytes > MAX_OUTPUT {
@@ -58,7 +67,7 @@ impl Frames {
     fn line(
         &mut self,
         row: &str,
-        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<bool, QaReason>,
     ) -> Result<(), QaReason> {
         if self.kind.is_some() {
             return Err(QaReason::InvalidOutput);
@@ -83,8 +92,12 @@ impl Frames {
                     return Err(QaReason::InvalidOutput);
                 }
                 let segment = QaSegment { text, citation_ids };
-                emit(&segment)?;
-                self.segments.push(segment);
+                if emit(&segment)? {
+                    self.segments.push(segment);
+                } else {
+                    self.insufficient = true;
+                    self.out_of_scope += 1;
+                }
             }
             Frame::End { kind } => self.kind = Some(kind),
         }
@@ -94,7 +107,7 @@ impl Frames {
     // 只有传输与模型协议都正常结束时，才验证末尾无换行的一帧。
     fn seal(
         &mut self,
-        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<bool, QaReason>,
     ) -> Result<QaAnswerKind, QaReason> {
         if !self.pending.is_empty() {
             let last = std::mem::take(&mut self.pending);
@@ -156,28 +169,31 @@ impl Run<'_> {
         messages: &[Value],
         events: &mut Events<'_>,
     ) -> Result<(), Failure> {
-        let request = self.model.request(messages, &[], true).to_string();
-        if request.len() > context_bytes(&turn.model) {
-            return Err(QaReason::BudgetExceeded.into());
-        }
+        let request = self.answer_request(turn, messages)?;
         for round in 0..=1 {
             turn.counts.model_attempts += 1;
             events.phase(QaPhase::Generating, &turn.counts);
             let mut stream = Stream::default();
             let mut frames = Frames::default();
             let mut failure = None;
-            let (exchange, admitted) = self.attempt(turn, &request, &mut |chunk| {
-                stream.feed(turn.model.protocol, chunk, &mut |delta| match frames
-                    .feed(delta, &mut |segment| self.publish(segment, events))
-                {
-                    Ok(()) => true,
-                    Err(reason) => {
-                        failure = Some(reason);
-                        false
-                    }
-                })
-            })?;
+            let mut watch = ReadingWatch::default();
+            let (mut exchange, admitted) =
+                self.attempt(turn, &request, MAX_STREAM, &mut |chunk| {
+                    watch.feed(chunk, &mut |reading| {
+                        events.reading(QaPhase::Generating, &turn.counts, reading);
+                    });
+                    stream.feed(turn.model.protocol, chunk, &mut |delta| match frames
+                        .feed(delta, &mut |segment| self.publish(segment, events))
+                    {
+                        Ok(()) => true,
+                        Err(reason) => {
+                            failure = Some(reason);
+                            false
+                        }
+                    })
+                })?;
             turn.egress_attempted |= admitted;
+            let own_words = exchange.own_words.take();
             let verdict = failure.or(exchange.reason).map_or_else(
                 || {
                     if stream.finished()
@@ -251,17 +267,105 @@ impl Run<'_> {
                         })
                         .collect();
                     turn.counts.citation_count = turn.citations.len() as u32;
+                    self.report_scope(&answer, frames.out_of_scope);
                     turn.answer = Some(answer);
                     return Ok(());
                 }
                 Err(QaReason::InvalidOutput) if round == 0 && frames.segments.is_empty() => {}
-                Err(reason) => return Err(reason.into()),
+                Err(reason) => return Err(Failure::model(reason, own_words)),
             }
         }
         Err(QaReason::InvalidOutput.into())
     }
 
-    fn publish(&self, segment: &QaSegment, events: &mut Events<'_>) -> Result<(), QaReason> {
+    /// 限定了资料而答不全时说明原因和绕法：缺口类型里只有“证据不足”，用提示带出。
+    fn report_scope(&self, answer: &QaAnswer, segments: usize) {
+        // 桌面上没有命令行参数可说。
+        let about = if self.engine.via == Via::Gui {
+            "“关于”"
+        } else {
+            "“关于”（命令行是 --about）"
+        };
+        if segments > 0 {
+            self.engine.push_advice(
+                CommandAdvice::new(
+                    "qa.citation_out_of_scope",
+                    format!(
+                        "有 {segments} 段回答的引用不在选中的资料里，已整段去掉。要问别处，去掉{about}再问整个项目。"
+                    ),
+                )
+                .with_param("segments", segments),
+            );
+        } else if self.scope.is_some()
+            // 已经说了这一轮没有查资料，就不再说“只看了选中的资料”。
+            && !self.not_searched
+            && answer.gaps.contains(&QaGap::InsufficientEvidence)
+        {
+            self.engine.push_advice(CommandAdvice::new(
+                "qa.scope_insufficient",
+                format!("只看了选中的资料，要查别处请去掉{about}再问。"),
+            ));
+        }
+    }
+
+    /// 作答的请求带完整历史；超限时才从最早的轮次裁历史证据。裁掉的句柄作废，
+    /// 规划也没带过的来源没有发给模型，不再算本轮的依赖。
+    fn answer_request(&mut self, turn: &QaTurn, messages: &[Value]) -> Result<String, QaReason> {
+        let limit = context_bytes(&turn.model);
+        let mut skip = 0;
+        let mut request = self.model.answer_request(messages).to_string();
+        while request.len() > limit && skip < self.history.len() {
+            skip += 1;
+            request = self.model.answer_request(&messages[skip..]).to_string();
+        }
+        if request.len() > limit {
+            return Err(QaReason::BudgetExceeded);
+        }
+        let unsent = self
+            .planning_sent_skip
+            .unwrap_or(self.history.len())
+            .min(skip);
+        for old in self.history.iter().take(skip) {
+            for source in &mut self.sources[old.sources.clone()] {
+                source.citation = None;
+            }
+        }
+        // 历史从新到旧排进来源表，最早几轮的来源连在一起。删在它们后面的只有工具结果，
+        // 按句柄查找，不按位置。
+        if unsent > 0 {
+            let from = self.history[unsent - 1].sources.start;
+            let to = self.history[0].sources.end;
+            self.sources.drain(from..to);
+        }
+        if skip > 0 {
+            push_gap(&mut self.gaps, QaGap::ContextTruncated);
+        }
+        // 没带证据的轮不算进提示的数字。
+        let (turns, records) = self
+            .history
+            .iter()
+            .take(skip)
+            .filter(|old| old.records > 0)
+            .fold((0, 0), |(turns, records), old| {
+                (turns + 1, records + old.records)
+            });
+        if turns > 0 {
+            self.engine.push_advice(
+                CommandAdvice::new(
+                    "qa.history_trimmed",
+                    format!(
+                        "为放下本轮请求，去掉了较早 {turns} 轮对话的历史证据（共 {records} 条）。"
+                    ),
+                )
+                .with_param("turns", turns)
+                .with_param("records", records),
+            );
+        }
+        Ok(request)
+    }
+
+    /// 句柄须本轮签发、原文仍有效、落在选中的资料里。范围外的返回 `false`，不发布。
+    fn publish(&self, segment: &QaSegment, events: &mut Events<'_>) -> Result<bool, QaReason> {
         self.checkpoint()?;
         let selected: Vec<Source> = segment
             .citation_ids
@@ -274,9 +378,16 @@ impl Run<'_> {
                     .ok_or(QaReason::InvalidOutput)
             })
             .collect::<Result<_, _>>()?;
+        if !selected
+            .iter()
+            .all(|source| in_scope(self.scope.as_ref(), &source.proof))
+        {
+            return Ok(false);
+        }
         super::check(self.tools, &selected, self.deadline, &self.cancelled)?;
         self.checkpoint()?;
-        events.segment(segment, &self.session.db, &self.cancelled)
+        events.segment(segment, &self.session.db, &self.cancelled)?;
+        Ok(true)
     }
 }
 

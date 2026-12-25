@@ -427,6 +427,50 @@
         }
       ]
     },
+    "NoteOrigin": {
+      "description": "一条笔记的某个版本是从哪里、什么时候记下的。只取自这个版本自己的那条出处，不拿同一份资料的别的出处代替；\n那条出处已经撤下（版本被替代、笔记已删）时，引用它的字段整个省略。",
+      "properties": {
+        "batch_id": {
+          "description": "记下这个版本的批次。",
+          "type": "string"
+        },
+        "recorded_at": {
+          "description": "记下这个版本的时间（RFC 3339，UTC），与同一条出处的 `imported_at` 相同。",
+          "type": "string"
+        },
+        "source": {
+          "description": "来源（untrusted），规则同 `ProvenanceEntry.source`；没有填时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "source_auto": {
+          "description": "`source` 是自动取得的，不是用户填写的；为 `false` 时不输出。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "是这条笔记的第几版，从 1 起。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "versions": {
+          "description": "这条笔记共有几版。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "batch_id",
+        "recorded_at",
+        "version",
+        "versions"
+      ],
+      "type": "object"
+    },
     "OverLimit": {
       "additionalProperties": false,
       "description": "图谱放不下按表格读的这份资料：它的风险不会更新。",
@@ -1380,6 +1424,17 @@
     },
     "note_id": {
       "type": "string"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoteOrigin"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "当前版本的来源、时间与第几版，取自它自己的出处；那条出处不在时省略。"
     },
     "parse": {
       "anyOf": [

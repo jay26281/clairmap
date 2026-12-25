@@ -146,6 +146,8 @@ export interface DocumentSummary {
   first_source?: string | null;
   first_method?: string | null;
   first_batch_id?: string | null;
+  /** 首次来源那几项所取的那条出处的时间；更早的出处已撤下时比 `created_at` 晚。显示来源时配这个时间（#369）。 */
+  first_imported_at?: string | null;
   parse_status?: string | null;
   provenance_count: number;
   /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */
@@ -209,6 +211,17 @@ export interface ContentBlock {
 /** 用户指定的读取方式（D201）：省略是沿用已存的选择，`auto` 是撤回。 */
 export type ReadAs = "auto" | "table";
 
+/** 一条笔记的某个版本自己的来源、时间与第几版；那条出处已撤下时整个没有。 */
+export interface NoteOrigin {
+  batch_id: string;
+  /** 资料里的文字，只经 SafeText 显示。 */
+  source?: string;
+  source_auto?: boolean;
+  recorded_at: string;
+  version: number;
+  versions: number;
+}
+
 export interface DocDetail {
   document: DocumentSummary;
   /** 能不能指定按表格读，以及已存的选择（D201）；核心没给时不显示入口。 */
@@ -226,8 +239,8 @@ export interface DocDetail {
     /** 太大、图谱放不下（`certain` 为假是只能估）；`holds_others` 是写着同一口令的别的资料也会停住。 */
     over_limit?: { certain: boolean; holds_others: boolean; split?: SplitTable } | null;
   } | null;
-  /** 这份资料是哪些笔记的哪个版本（10b，核心待补；同样的内容可能被几条笔记共用）。没有时界面从路由取。 */
-  notes?: { note_id: string; version_id: string; state: "current" | "superseded" }[];
+  /** 这份资料是哪些笔记的哪个版本；同样的内容可能被几条笔记共用，各带自己的来源与时间。 */
+  notes?: { note_id: string; version_id: string; state: "current" | "superseded"; origin?: NoteOrigin }[];
   parse?: {
     state: string;
     task_state: string;
@@ -250,11 +263,15 @@ export interface DocDetail {
 }
 
 export interface NoteAddResult {
-  /** 新建或已有的笔记；内容只作为文件导入过时没有。 */
+  /** `created_note` 为真时是新建的这条；为假时没有新建，是已有几条里最早的一条，不能当成用户要的那条。 */
   note_id?: string;
   document_id: string;
   created_document: boolean;
   created_note: boolean;
+  /** 之前已有的、正文相同的几条（不含新建的这条），各带来源与时间。 */
+  existing_notes?: NonNullable<DocDetail["notes"]>;
+  /** 上面那几条一共有多少（至多列 20 条）。 */
+  existing_notes_total?: number;
   /** 内容对应的资料以前注销过或只剩历史版本，这次重新登记了。 */
   restored?: boolean;
   /** 本次指定了类别，资料已有别的人工类别，没有改。 */

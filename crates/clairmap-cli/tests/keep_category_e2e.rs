@@ -344,6 +344,64 @@ fn nte_002_a_note_with_the_same_text_keeps_the_category() {
     assert_eq!(categories(&sandbox)["a-manual.txt"].0, LATER);
 }
 
+// REQ: NTE-002、ING-017（同正文的几条、重新登记、类别没用上：各说各的，都在，不打架）
+#[test]
+fn nte_002_a_note_receipt_says_duplicates_restoring_and_category_together() {
+    let sandbox = Sandbox::new("keep-note-together");
+    sandbox.init();
+    let add = |category: &str, policy: &str| {
+        let args = [
+            "note", "add", "--text", "-", "--no-parse", "--category", category, "--on-duplicate", policy,
+        ];
+        let run = |args: &[&str]| sandbox.run_stdin(args, "虚构的交接记录".as_bytes()).success();
+        run(&[&args[..], &["--json"]].concat()).data()
+    };
+    let shown = |category: &str, policy: &str| {
+        let args = [
+            "note", "add", "--text", "-", "--no-parse", "--category", category, "--on-duplicate", policy,
+        ];
+        sandbox.run_stdin(&args, "虚构的交接记录".as_bytes()).success().stdout
+    };
+    let check = |text: &str, said: &[&str], unsaid: &[&str]| {
+        for part in said {
+            assert!(text.contains(part), "应写 {part}\n{text}");
+        }
+        for part in unsaid {
+            assert!(!text.contains(part), "不应写 {part}\n{text}");
+        }
+    };
+    let first = add(MANUAL, "append");
+    let again = add(LATER, "append");
+    assert_eq!(again["existing_notes_total"], 1);
+    assert_eq!(again["kept_category"]["category"], MANUAL);
+    let text = shown(LATER, "append");
+    check(
+        &text,
+        &["已记下一条笔记", "已有同样内容的 2 条随手记", "类别没有改", "要改过去"],
+        &["没有用上", "重新登记", "没有新记一条"],
+    );
+    let text = shown(LATER, "remind");
+    check(
+        &text,
+        &["没有新记一条", "已有同样内容的 3 条随手记", "这次指定的类别没有用上"],
+        &["类别没有改", "重新登记", "已记下"],
+    );
+
+    // 几条都删掉以后再记：重新登记，没有同正文的可列，原来的类别还在。
+    let document = first["document_id"].as_str().expect("文档");
+    let notes = sandbox.json_data(&["doc", "show", document]);
+    for note in notes["notes"].as_array().expect("随手记") {
+        let note = note["note_id"].as_str().expect("编号");
+        sandbox.json_data(&["note", "delete", note, "--yes"]);
+    }
+    let text = shown(LATER, "remind");
+    check(
+        &text,
+        &["已记下一条笔记", "已重新登记", "类别没有改"],
+        &["已有同样内容", "没有用上", "没有新记一条"],
+    );
+}
+
 // REQ: ING-017、ING-009（外层与子文件各按自己的判，回执把子文件也算进去）
 #[test]
 fn ing_017_container_members_count_in_the_receipt() {

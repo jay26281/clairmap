@@ -84,7 +84,7 @@ export type Route =
       view?: "docs" | "batches";
       /** 从检索结果打开：定位到这一块（解析代与块序），并在阅读器里查找检索词。 */
       at?: DocTarget;
-      /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
+      /** 用户要的是这份资料的哪条笔记：只有刚记下的、刚编辑过的与用户点选的才写；检索与问答的命中只是代表，不写（#356）。 */
       note?: string;
     }
   | { page: "search"; query?: string; allProjects?: boolean; doc?: string }
@@ -647,6 +647,44 @@ export async function callPage<T>(name: CommandName, params: object): Promise<Ou
     return { ok: false, dropped: true, notices: [], suggestions: [] };
   }
   return outcome;
+}
+
+/** 一轮能整轮摘掉的普通读取（见 [`readRound`]）。 */
+export interface ReadRound {
+  call<T>(name: CommandName, params: object): Promise<Outcome<T>>;
+  /** 摘掉这一轮排着、还没开始的，之后再用这一轮发的也不执行；已经开始的照常做完。 */
+  drop(): void;
+}
+
+let roundSeq = 0;
+
+/**
+ * 页内也要能摘的普通读取：换了选中的一条、换了筛选，页面没变，[`callPage`] 的标签不会换。自成一轮，带自己的队列标签，
+ * 不要了就 `drop()`。被摘掉的返回 `dropped`，不带错误、不进提示条。离开页面时由用它的页面自己 `drop()`。
+ */
+export function readRound(): ReadRound {
+  roundSeq += 1;
+  const tag = `round-${roundSeq}`;
+  let open = 0;
+  let dropped = false;
+  const gone = <T>(): Outcome<T> => ({ ok: false, dropped: true, notices: [], suggestions: [] });
+  return {
+    async call<T>(name: CommandName, params: object): Promise<Outcome<T>> {
+      if (dropped) {
+        return gone<T>();
+      }
+      open += 1;
+      const outcome = await callWith<T>(name, params, undefined, false, false, tag);
+      open -= 1;
+      return dropped && !outcome.ok && outcome.error?.code === "CONFLICT" ? gone<T>() : outcome;
+    },
+    drop(): void {
+      if (!dropped && open > 0) {
+        void cancelCommand(tag).catch(() => false);
+      }
+      dropped = true;
+    },
+  };
 }
 
 /** 当前页面的队列标签。 */

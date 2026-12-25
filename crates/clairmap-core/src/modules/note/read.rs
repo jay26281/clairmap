@@ -5,7 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clairmap_contracts::common::Hlc;
 use clairmap_contracts::ingest::DocumentNote;
 use clairmap_contracts::note::{
-    NoteHistory, NoteVersion, NoteVersionInfo, NoteVersionState, NoteWindow,
+    NoteHistory, NoteOrigin, NoteVersion, NoteVersionInfo, NoteVersionState, NoteWindow,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -164,6 +164,95 @@ fn verified_facts(
     )))
 }
 
+/// 一个版本自己的来源、时间与第几版；它的出处已撤下时没有，不用同一份资料的别的出处代替。
+fn origin(
+    view: &Query<'_>,
+    note: &str,
+    version: &store::VersionFacts,
+) -> Result<Option<NoteOrigin>, SqlError> {
+    let Some(row) =
+        ingest::live_note_provenance(view, &version.document_id, &version.provenance_id)?
+    else {
+        return Ok(None);
+    };
+    let (position, versions) = store::version_position(view, note, version.order_key())?;
+    Ok(Some(NoteOrigin {
+        batch_id: row.batch_id,
+        source: row.source,
+        source_auto: row.source_auto,
+        recorded_at: ingest::rfc3339_hlc(row.created_hlc),
+        version: position,
+        versions,
+    }))
+}
+
+/// 正文相同的已有笔记至多列几条。
+pub(crate) const EXISTING_LISTED: usize = 20;
+
+/// 一份资料下当前版本的几条笔记（`except` 除外），先记下的在前：至多 [`EXISTING_LISTED`] 条的说明与总数。
+/// 在写事务里调用，只逐条核对要列出的几条。
+pub(super) fn existing_notes(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    document: &str,
+    except: &str,
+) -> Result<(Vec<DocumentNote>, u64), SqlError> {
+    let mut rows: Vec<_> = store::versions_for_document(view, document)?
+        .into_iter()
+        .filter(|(note, version, current)| note != except && version.version_id == *current)
+        .collect();
+    rows.sort_by(|(_, a, _), (_, b, _)| a.order_key().cmp(&b.order_key()));
+    let total = rows.len() as u64;
+    let mut notes = Vec::new();
+    for (note, version, current_id) in rows.into_iter().take(EXISTING_LISTED) {
+        let origin = origin(view, &note, &version)?;
+        if let Some((info, _)) = verified_facts(view, ids, &note, version, &current_id)? {
+            notes.push(DocumentNote {
+                note_id: info.note_id,
+                version_id: info.version_id,
+                state: info.state,
+                origin,
+            });
+        }
+    }
+    Ok((notes, total))
+}
+
+/// 笔记当前版本的来源、时间与第几版。
+pub(crate) fn current_origin(view: &Query<'_>, note: &str) -> Result<Option<NoteOrigin>, SqlError> {
+    match store::current_version(view, note)? {
+        Some(version) => origin(view, note, &version),
+        None => Ok(None),
+    }
+}
+
+/// 给人确认时说明是哪一条笔记：当前版本的来源、本地时间、第几版，以及另有几条正文相同的笔记。
+pub(crate) struct NoteIdentity {
+    pub(crate) origin: Option<NoteOrigin>,
+    pub(crate) local_time: Option<String>,
+    pub(crate) same_body: usize,
+}
+
+pub(crate) fn identity(view: &Query<'_>, note: &str) -> Result<NoteIdentity, SqlError> {
+    let Some(version) = store::current_version(view, note)? else {
+        return Ok(NoteIdentity {
+            origin: None,
+            local_time: None,
+            same_body: 0,
+        });
+    };
+    let same_body = store::versions_for_document(view, &version.document_id)?
+        .into_iter()
+        .filter(|(other, row, current)| other != note && row.version_id == *current)
+        .count();
+    let local_time = store::local_time(view, ingest::hlc_wall_ms(version.created_hlc))?;
+    Ok(NoteIdentity {
+        origin: origin(view, note, &version)?,
+        local_time,
+        same_body,
+    })
+}
+
 /// 在文档已通过普通读入口可见性检查的同一快照里，核对各版本及其确切出处。
 pub(crate) fn document_notes(
     view: &Query<'_>,
@@ -172,6 +261,7 @@ pub(crate) fn document_notes(
 ) -> Result<Vec<DocumentNote>, SqlError> {
     let mut notes = Vec::new();
     for (note, version, current_id) in store::versions_for_document(view, document)? {
+        let origin = origin(view, &note, &version)?;
         if is_uuid_v7(&note)
             && let Some((info, _)) = verified_facts(view, ids, &note, version, &current_id)?
         {
@@ -179,6 +269,7 @@ pub(crate) fn document_notes(
                 note_id: info.note_id,
                 version_id: info.version_id,
                 state: info.state,
+                origin,
             });
         }
     }
