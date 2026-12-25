@@ -917,28 +917,57 @@ fn grf_005_totals_advance_across_short_runs() {
         document(&p, &engine, &format!("节点 198.51.100.{n} 端口 443/tcp"));
     }
     ok(&engine, "extract.run", json!({}));
-    let mut runs = 0;
-    loop {
-        // 一问就停：每个进程只走一步。
+    // 问到第几次就停，停下进程就退出。核资料时一问就停，数数时给够走一格的时间。
+    let run = |limit: u32| {
         let calls = std::cell::Cell::new(0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
         crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &|| {
             calls.set(calls.get() + 1);
-            calls.get() > 1
+            calls.get() > limit
         })
         .unwrap();
         forget_checked_documents(&p);
-        runs += 1;
         let saved = saved_totals(&p);
-        if totals_done(&saved) {
-            break;
-        }
-        // 数完还没重核时，不认识新字段的旧版程序也看得出没完。
-        assert!(!saved["nodes"].is_null() || !saved["edges"].is_null());
-        assert!(runs < 200, "短跑也要数得完");
+        // 没重核完时，不认识新字段的旧版程序也看得出没完。
+        assert_eq!(
+            totals_done(&saved),
+            saved["counted"].is_null() && saved["edges"].is_null()
+        );
+        saved
+    };
+    let mut saved = run(1);
+    let mut checking = 1;
+    while saved["documents"].is_null() {
+        saved = run(1);
+        checking += 1;
+        assert!(checking < 100, "核资料也要核得完");
     }
-    assert!(runs > 8, "{runs} 次");
-    totals_match_lists(&p, &saved_totals(&p));
+    assert!(checking > 2, "{checking} 次");
+    let mut counting = 0;
+    while !totals_done(&saved) {
+        saved = run(60);
+        counting += 1;
+        assert!(counting < 200, "数也要数得完：{saved}");
+    }
+    let whole = saved;
+    totals_match_lists(&p, &whole);
+
+    // 从数完、还没重核开始。
+    let mut counted = whole.clone();
+    counted["edges"] = json!("");
+    counted["relations"] = json!(0);
+    counted["counted"] = json!({
+        "entities": whole["entities"], "relations": whole["relations"], "unavailable": false,
+    });
+    put_totals(&p, &counted);
+    let mut rechecking = 0;
+    while !totals_done(&counted) {
+        counted = run(1);
+        rechecking += 1;
+        assert!(rechecking < 100, "重核也要核得完");
+    }
+    assert!(rechecking > 2, "{rechecking} 次");
+    assert_eq!(counted, whole);
 }
 
 /// 存盘时库正忙：报忙，但内存里的进度留着，下一片接着数。
