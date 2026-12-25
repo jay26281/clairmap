@@ -304,6 +304,13 @@ fn render_status(data: &Value) -> Option<String> {
             row.pending,
             row.failed
         );
+        if row.summary_pending == Some(true) {
+            let text = match row.segment {
+                PipelineSegment::Graph => "正在整理图谱总览",
+                _ => "正在补齐资料导航的统计",
+            };
+            let _ = writeln!(out, "  {text}，运行 clairmap pipeline run 可以做完");
+        }
         for reason in row.failed_by_reason {
             let _ = writeln!(out, "  {} × {}", safe_display(&reason.reason), reason.count);
         }

@@ -13,6 +13,7 @@
 //! `doc show` 的解析摘要、处理链与内容页，以及 `doc list` 的解析状态列（PRV-001、PRV-002、LOG-005；ADR-0035 D55）在
 //! 子模块 [`doc`]（`render_doc.rs`）里。
 
+use clairmap_contracts::classify::category_name;
 use clairmap_contracts::cli::VersionInfo;
 use clairmap_contracts::config_cmd::{
     ConfigChangeResult, ConfigEntry, ConfigList, ConfigSource, ConfigValueType,
@@ -1400,6 +1401,14 @@ fn item_line(item: &ImportItem) -> String {
     } else {
         format!("  {kind}{path}  {detail}\n")
     };
+    let line = match &item.kept_category {
+        Some(kept) => format!(
+            "{line}    类别没有改，现在是“{}”（{}）\n",
+            safe_display(category_name(&kept.category)),
+            kept.source.label()
+        ),
+        None => line,
+    };
     match &item.read_as {
         Some(read_as) => line + &crate::render_read_as::item(read_as),
         None => line,
@@ -1520,6 +1529,9 @@ fn import_report(report: &ImportReport, past: bool) -> String {
     }
     for limit in &report.limits_hit {
         text.push_str(&format!("命中限额：{}\n", limit_label(limit)));
+    }
+    if let Some(category) = &report.category {
+        text.push_str(&doc::category_receipt(category));
     }
     if let Some(read_as) = &report.read_as {
         text.push_str(&crate::render_read_as::summary(
@@ -1771,6 +1783,12 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
             origin_text(Some(source), document.first_source_auto)
         ));
     }
+    // 来源取最早一条还在用的出处；它不是首次入库的那条时，写明它自己的时间，不让人把两个时间配错（#369）。
+    if let Some(time) = &document.first_imported_at
+        && *time != document.created_at
+    {
+        text.push_str(&format!("首次来源的时间：{}（UTC）\n", safe_display(time)));
+    }
     match &detail.object {
         Some(object) => text.push_str(&format!(
             "加密对象：密文 {}，密钥 ID {}\n",
@@ -1791,6 +1809,9 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
                 safe_display(&entry.version_id),
                 note::version_state(entry.state),
             ));
+            if let Some(origin) = &entry.origin {
+                text.push_str(&format!("  {}\n", note::origin_line(origin)));
+            }
         }
     }
     // 所在位置（D61 第 7 点）：从容器里展开出来的子文件才有。
@@ -1977,10 +1998,35 @@ fn note_add(result: &NoteAddResult) -> String {
             "已记下一条笔记。\n"
         });
     } else {
-        text.push_str("这段内容已经入库过，按 remind 策略没有新建笔记。\n");
+        text.push_str("没有新记一条：这段内容已经入库过，按 remind 策略没有新建笔记。\n");
     }
-    if let Some(note) = &result.note_id {
+    // 没有新建时 `note_id` 是最早那条的编号，单写出来会被当成刚记下的；下面把已有的几条都列出来。
+    if result.created_note
+        && let Some(note) = &result.note_id
+    {
         text.push_str(&format!("笔记 ID：{note}\n"));
+    }
+    let listed = result.existing_notes.len() as u64;
+    let total = result.existing_notes_total.unwrap_or(listed).max(listed);
+    if total > 0 {
+        text.push_str(&format!("已有同样内容的 {total} 条随手记：\n"));
+        for entry in &result.existing_notes {
+            let origin = entry
+                .origin
+                .as_ref()
+                .map_or_else(|| "来源未知".to_owned(), note::origin_line);
+            text.push_str(&format!(
+                "  {origin}，编号 {}\n",
+                safe_display(&entry.note_id)
+            ));
+        }
+        if total > listed {
+            text.push_str(&format!(
+                "  另有 {} 条没有列出，全部几条看 clairmap doc show {}\n",
+                total - listed,
+                safe_display(&result.document_id)
+            ));
+        }
     }
     text.push_str(&format!(
         "文档 ID：{}\n大小：{}\n",
@@ -1992,6 +2038,19 @@ fn note_add(result: &NoteAddResult) -> String {
     }
     if let Some(info) = &result.duplicate {
         text.push_str(&format!("提醒：{}\n", duplicate_text(info)));
+    }
+    if result.category_not_used {
+        text.push_str("只提醒，没有登记：这次指定的类别没有用上\n");
+    }
+    if let Some(kept) = &result.kept_category {
+        text.push_str(&format!(
+            "类别没有改：这份资料现在是“{}”（{}）\n",
+            safe_display(category_name(&kept.category)),
+            kept.source.label()
+        ));
+        if let Some(command) = &result.classify_command {
+            text.push_str(&format!("  要改过去：{}\n", safe_display(command)));
+        }
     }
     // 接着解析的结果（ADR-0035 D55 第 1 点）：`--no-parse` 或没有东西可消费时没有。
     if let Some(parse) = &result.parse {

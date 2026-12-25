@@ -34,7 +34,7 @@ use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::config::{Config, ImportConfig};
 use clairmap_contracts::ingest::{
     BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams, DocListParams,
-    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList,
+    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList, DocumentNote,
     DocumentProvenance, DocumentSummary, DuplicateInfo, ImportParams, ImportReport,
     ProvenanceEntry,
 };
@@ -266,7 +266,7 @@ static DOC_LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
     ArgSpec::option(
         "source",
         "文字",
-        "只列首次来源包含这段文字的文档（不分大小写）",
+        "只列来源包含这段文字的文档（看全部还在用的出处，不分大小写）",
     ),
     ArgSpec::option(
         "name",
@@ -709,6 +709,25 @@ fn import_next_steps(data: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
+    // 没改的类别：命令由核心给出，只含 ID。
+    steps.extend(
+        data.pointer("/category/commands")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let source = if row["source"] == "import" {
+                    "以前导入时指定的"
+                } else {
+                    "手动归的"
+                };
+                Some(format!(
+                    "{}  # 把没改的 {} 份（{source}）改成这次指定的类别",
+                    row["command"].as_str()?,
+                    row["count"].as_u64()?
+                ))
+            }),
+    );
     // `doc list --batch` 列的是“出处在这个批次里出现过”的文档：只有新增或重新登记了内容，或者重复的内容追加了出处（append）时，
     // 这个批次才有出处记录；remind 真正重复的项没有追加出处，只有跳过与失败项的批次也没有，建议它只会得到一个空列表。
     let appended = data.pointer("/batch/on_duplicate").and_then(Value::as_str) == Some("append")
@@ -1016,7 +1035,7 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
                 )
             };
             let mut outcome = outcome;
-            fill_read_as(&session, &mut outcome.report, &follow)?;
+            fill_outcomes(&session, &mut outcome.report, &follow)?;
             // 先放进报告再遮挡：摘要里也有文件名。
             outcome.report.pipeline = pipeline;
             Ok(import_reply(outcome, parsed, masked))
@@ -1074,7 +1093,7 @@ pub(crate) fn mcp_upload(
             parse_limit: None,
         },
     );
-    fill_read_as(&session, &mut report, "")?;
+    fill_outcomes(&session, &mut report, "")?;
     super::log::checkpoint_global_chain(engine);
     Ok(report)
 }
@@ -1122,8 +1141,8 @@ fn import_reply(
     Reply::failed(report, error)
 }
 
-/// 读法的汇总与逐条回执（D201）：接续解析之后再算，按关联任务的实际结果说。
-fn fill_read_as(
+/// 没改的类别（ING-017），读法的汇总与逐条回执（D201）：接续解析之后再算，子文件与任务的实际结果才在里面。
+fn fill_outcomes(
     session: &ProjectSession,
     report: &mut ImportReport,
     follow: &str,
@@ -1134,7 +1153,10 @@ fn fill_read_as(
     };
     session
         .db
-        .read(|view| ingest::read_as_report::fill(view, report, &context))
+        .read(|view| {
+            ingest::kept_category::fill(view, report, &session.id)?;
+            ingest::read_as_report::fill(view, report, &context)
+        })
         .map_err(|error| ingest_error(error.into()))
 }
 
@@ -1154,7 +1176,7 @@ fn batch_show(engine: &Engine, params: &BatchShowParams) -> Result<ImportReport,
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, false)?;
     let mut report = ingest::batch_report(&session, params).map_err(ingest_error)?;
-    fill_read_as(&session, &mut report, "")?;
+    fill_outcomes(&session, &mut report, "")?;
     if masked {
         mask_import_report(&mut report);
     }
@@ -1367,6 +1389,9 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         if let Some(entry) = &mut detail.first_provenance {
             mask_provenance(entry);
         }
+        if let Some(notes) = &mut detail.notes {
+            mask_note_origins(notes);
+        }
         if let Some(location) = &mut detail.location {
             mask_text(&mut location.member_name);
             for container in &mut location.containers {
@@ -1449,6 +1474,13 @@ fn mask_batch_info(batch: &mut BatchInfo) {
     }
 }
 
+/// 各条随手记的来源按出处的规则遮挡。
+pub(super) fn mask_note_origins(notes: &mut [DocumentNote]) {
+    for origin in notes.iter_mut().filter_map(|note| note.origin.as_mut()) {
+        project_source(&mut origin.source, origin.source_auto);
+    }
+}
+
 pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
     mask_optional_text(&mut duplicate.first_file_name);
     project_source(&mut duplicate.first_source, duplicate.first_source_auto);
@@ -1474,6 +1506,11 @@ fn mask_import_report(report: &mut ImportReport) {
         && read_as.undo_command.take().is_some()
     {
         read_as.undo_unavailable = Some(no_command::HIDDEN.to_string());
+    }
+    if let Some(category) = &mut report.category {
+        for document in &mut category.documents {
+            mask_optional_text(&mut document.file_name);
+        }
     }
     for item in &mut report.items {
         mask_text(&mut item.path);

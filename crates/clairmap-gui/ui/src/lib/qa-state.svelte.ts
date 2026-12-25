@@ -450,7 +450,7 @@ export function goneKey(turn: string, citation: string): string {
   return `${turn}|${citation}`;
 }
 
-/** 原文定位 → 资料页的路由：块与区间按证据高亮；出处打开检视器；笔记版本带上笔记 ID。 */
+/** 原文定位 → 资料页的路由：块与区间按证据高亮；出处打开检视器；笔记不带编号，它可能只是同正文几条里的代表，由用户在资料页选。 */
 export function routeOf(location: SourceLocation, key: string): Route {
   switch (location.type) {
     case "block": {
@@ -461,9 +461,8 @@ export function routeOf(location: SourceLocation, key: string): Route {
       return { page: "docs", filters: {}, doc: location.document_id, at };
     }
     case "provenance":
-      return { page: "docs", filters: {}, doc: location.document_id };
     case "note":
-      return { page: "docs", filters: {}, doc: location.document_id, note: location.note_id };
+      return { page: "docs", filters: {}, doc: location.document_id };
   }
 }
 

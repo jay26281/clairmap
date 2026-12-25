@@ -1042,6 +1042,49 @@ mod tests {
         assert!(!env.project_ids().contains(&id));
     }
 
+    // REQ: ING-017（界面传来的 `yes` 一律丢掉，确认改过去用的参数要真的到得了核心）
+    #[test]
+    fn ing_017_gui_changes_the_kept_categories_through_the_bridge() {
+        let env = Env::new();
+        let project = env.create_project();
+        let file = env.dir.path().join("虚构资料.txt");
+        std::fs::write(&file, "虚构资料").expect("写样本");
+        let dialogs = Scripted::new(false);
+        let ok = |name: &str, mut params: Value| {
+            params["project"] = json!(project);
+            let outcome = env.run(name, params, &dialogs);
+            assert!(outcome.ok, "{name}: {outcome:?}");
+            outcome.data.expect("结果")
+        };
+        let import = |category: &str| {
+            ok(
+                "import",
+                json!({"paths": [file.to_str().expect("路径")], "category": category, "no_parse": true}),
+            )
+        };
+        import("credentials");
+        let again = import("business_data");
+        assert_eq!(again["category"]["kept"], 1, "{again}");
+        let params = json!({
+            "batch": again["batch"]["batch_id"], "category": "business_data", "only_kept": "import",
+        });
+        let look = ok("doc.classify", params.clone());
+        assert_eq!(
+            (&look["category_changed"], look["preview"].is_array()),
+            (&json!(0), true)
+        );
+        let mut apply = params;
+        apply["apply"] = json!(true);
+        let changed = ok("doc.classify", apply);
+        assert_eq!(changed["category_changed"], 1, "{changed}");
+        assert!(changed.get("preview").is_none());
+        assert_eq!(
+            ok("doc.list", json!({}))["documents"][0]["category"]["value"],
+            "business_data"
+        );
+        assert!(dialogs.asked.borrow().is_empty());
+    }
+
     #[test]
     fn sec_011_gui_destructive_command_on_a_missing_object_fails_without_asking() {
         let env = Env::new();

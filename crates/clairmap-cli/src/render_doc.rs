@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use clairmap_contracts::classify::{CategoryReceipt, KeptGroup, category_name};
 use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::extract_cmd::DocExtraction;
 use clairmap_contracts::ingest::{DeleteResult, DocGcResult};
@@ -36,6 +37,9 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("doc.classify", |data| {
         let result: clairmap_contracts::classify::DocClassifyResult =
             serde_json::from_value(data.clone()).ok()?;
+        if let Some(groups) = &result.preview {
+            return Some(render_kept_preview(result.documents, groups));
+        }
         Some(format!(
             "分类涉及 {} 份资料，类别变化 {}，敏感级别变化 {}，增加标签 {}，去除标签 {}。\n",
             result.documents,
@@ -59,6 +63,83 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
         ))
     }),
 ];
+
+fn kept_groups(groups: &[KeptGroup]) -> String {
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|group| {
+            format!(
+                "{} {} 份（{}）",
+                safe_display(category_name(&group.category)),
+                group.count,
+                group.source.label()
+            )
+        })
+        .collect();
+    parts.join("，")
+}
+
+fn render_kept_preview(total: u64, groups: &[KeptGroup]) -> String {
+    if total == 0 {
+        return "这一批里没有这样的资料，什么都不用改。\n".to_string();
+    }
+    format!(
+        "会改 {total} 份，它们现在是：{}。\n还没有改。确认就在同一条命令后面加 --apply。\n",
+        kept_groups(groups)
+    )
+}
+
+/// 导入与批次报告里的说明：没改的有几份、现在是什么、怎样改过去。
+pub(super) fn category_receipt(receipt: &CategoryReceipt) -> String {
+    let mut out = String::new();
+    let requested = safe_display(category_name(&receipt.requested));
+    if receipt.kept > 0 {
+        out.push_str(&format!(
+            "类别：{} 份已有人工类别，没有改成这次指定的“{requested}”。现在是：{}\n",
+            receipt.kept,
+            kept_groups(&receipt.groups)
+        ));
+        for document in &receipt.documents {
+            let name = document.file_name.as_deref().unwrap_or("（没有文件名）");
+            let member = if document.member {
+                "，压缩包等容器里的"
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "    {}  {}  {}{member}\n",
+                safe_display(&document.document_id),
+                safe_display(name),
+                safe_display(category_name(&document.category)),
+            ));
+        }
+        let more = receipt.kept.saturating_sub(receipt.documents.len() as u64);
+        if more > 0 {
+            out.push_str(&format!("    另有 {more} 份没有列出\n"));
+        }
+        for command in &receipt.commands {
+            out.push_str(&format!(
+                "  要把{} {} 份也改过去（以执行时为准，之后才展开的子文件也算）：{}\n",
+                command.source.label(),
+                command.count,
+                safe_display(&command.command)
+            ));
+        }
+    }
+    if receipt.not_registered > 0 {
+        out.push_str(&format!(
+            "类别：{} 份重复的资料只提醒、什么都没登记，这次指定的“{requested}”没有用在它们上面\n",
+            receipt.not_registered
+        ));
+    }
+    if receipt.members_unclassified > 0 {
+        out.push_str(&format!(
+            "类别：压缩包等容器里有 {} 份子文件没归过类；重复导入时不重新展开，没有按这次指定的“{requested}”归，要归请用 clairmap doc classify 逐份设置\n",
+            receipt.members_unclassified
+        ));
+    }
+    out
+}
 
 pub(super) fn render_deletion(result: DeleteResult) -> String {
     let id = result.note_id.or(result.document_id).unwrap_or_default();

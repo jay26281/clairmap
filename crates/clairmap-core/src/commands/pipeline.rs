@@ -521,7 +521,10 @@ enum Batch {
     Preparing,
     Parsed(prs::ParseOutcome),
     Summarized(u64),
-    GraphMaintained,
+    /// 数了一片全项目总数。
+    TotalsCounted,
+    /// 总数该算了，但先让别的段做完。
+    TotalsDeferred,
     /// 补了一份图谱的规则证明。
     RulesCertified,
     Analyzed(u64, u64),
@@ -544,6 +547,8 @@ struct DriveContext<'a> {
     cooperative: bool,
     risk_batch_size: u32,
     wait_for_risk_batch: bool,
+    /// 别的段都没有活了才数全项目总数，新资料的风险不被它拖慢。
+    count_totals: bool,
 }
 
 impl DriveContext<'_> {
@@ -762,6 +767,18 @@ fn batch(
             if !projection_due && !proof_due && !summary_due {
                 return Ok(Batch::Empty);
             }
+            if summary_due {
+                if !context.count_totals {
+                    return Ok(Batch::TotalsDeferred);
+                }
+                match session.db.read(graph::summary_timing).map_err(db_error)? {
+                    graph::SummaryTiming::Now => {}
+                    // 导入等命令自带的后续处理不为它多等，留给后台或下一次 `pipeline run`。
+                    _ if params.trigger != prs::Trigger::Manual => return Ok(Batch::Empty),
+                    graph::SummaryTiming::Settling => return Ok(Batch::Preparing),
+                    graph::SummaryTiming::Long => {}
+                }
+            }
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
@@ -780,7 +797,7 @@ fn batch(
             }
             if summary_due {
                 return match graph::summarize_batch(session, runtime, slice_end, stop) {
-                    Ok(true) => Ok(Batch::GraphMaintained),
+                    Ok(true) => Ok(Batch::TotalsCounted),
                     Ok(false) => Ok(Batch::Empty),
                     Err(error) => failure(error),
                 };
@@ -953,6 +970,7 @@ fn drive(
         cooperative: stoppable,
         risk_batch_size: if bounded { 8 } else { 32 },
         wait_for_risk_batch: false,
+        count_totals: false,
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)
@@ -998,6 +1016,8 @@ fn drive(
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
+        let mut others = false;
+        let mut deferred = false;
         context.wait_for_risk_batch = false;
         for position in (first..order.len()).chain(0..first) {
             if stop() {
@@ -1039,6 +1059,18 @@ fn drive(
                 slice_end,
                 &stop,
             )?;
+            // 模型段可以跑很久，不算在内。
+            others |= segment != PipelineSegment::Llm
+                && !matches!(
+                    work,
+                    Batch::Empty
+                        | Batch::Waiting
+                        | Batch::Preparing
+                        | Batch::Locked
+                        | Batch::ParseError(_)
+                        | Batch::TotalsCounted
+                        | Batch::TotalsDeferred
+                );
             let (done, failed) = match work {
                 Batch::Empty | Batch::Waiting => continue,
                 Batch::Preparing => {
@@ -1106,8 +1138,12 @@ fn drive(
                     progress |= certified <= MAX_RULE_CERTIFICATIONS;
                     continue;
                 }
-                Batch::GraphMaintained => {
+                Batch::TotalsCounted => {
                     progress = true;
+                    continue;
+                }
+                Batch::TotalsDeferred => {
+                    deferred = true;
                     continue;
                 }
                 Batch::Analyzed(done, failed) => (done, failed),
@@ -1183,7 +1219,11 @@ fn drive(
                 stalled: 0,
             });
         }
-        if !progress {
+        if progress {
+            context.count_totals = !others;
+        } else if deferred {
+            context.count_totals = true;
+        } else {
             if !preparing || stop() {
                 break;
             }

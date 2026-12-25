@@ -84,7 +84,7 @@ export type Route =
       view?: "docs" | "batches";
       /** 从检索结果打开：定位到这一块（解析代与块序），并在阅读器里查找检索词。 */
       at?: DocTarget;
-      /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
+      /** 用户要的是这份资料的哪条笔记：只有刚记下的、刚编辑过的与用户点选的才写；检索与问答的命中只是代表，不写（#356）。 */
       note?: string;
     }
   | { page: "search"; query?: string; allProjects?: boolean; doc?: string }
@@ -1174,7 +1174,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const report = outcome.data;
   if (report) {
     app.staged = [];
-    const text = importDoneText(report.counts);
+    const text = importDoneText(report.counts, report.category?.kept);
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
     pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
     // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的
