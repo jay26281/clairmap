@@ -2084,6 +2084,117 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
 }
 
 #[test]
+fn plt_019_grf_008_one_run_catches_up_when_every_slice_is_already_over() {
+    use crate::commands::pipeline::with_expired_slices;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    // 有自定义词典时，风险规则每一片都要重新装。
+    change_risk_dictionary(&session);
+    for n in 1..=10 {
+        queue_risk_document(&engine, &session, n);
+    }
+
+    let result = with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    assert_eq!(result["caught_up"], true, "{result}");
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 10);
+    assert_eq!(risk["pending"], 0);
+    assert!(
+        !session.db.read(graph::pipeline_due).unwrap(),
+        "发布与跨文件关系都应做完"
+    );
+
+    let again = command(&engine, "finding.run", json!({"all":true}));
+    for key in ["findings_new", "findings_changed", "findings_gone"] {
+        assert_eq!(again[key], 0, "一片一步与一次算完应得到同样的发现：{key}");
+    }
+}
+
+#[test]
+fn plt_019_grf_008_run_stops_and_reports_the_rest_when_risk_cannot_write() {
+    use crate::commands::pipeline::with_expired_slices;
+    use crate::infra::db::OpSpec;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    change_risk_dictionary(&session);
+    for n in 1..=2 {
+        queue_risk_document(&engine, &session, n);
+    }
+    let run = || with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+
+    // 别处一直占着风险段的长操作：写不进去，应当停下并报出剩几份，不空转。
+    let held = session
+        .db
+        .begin_op(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via)
+                .target(&session.id)
+                .exclusive(),
+        )
+        .unwrap();
+    let result = run();
+    let risk = &result["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "risk")
+        .unwrap();
+    assert_eq!(risk["processed"], 0);
+    assert_eq!(risk["remaining"], 2);
+    assert_eq!(risk["state"], "waiting_lock");
+    assert_eq!(result["caught_up"], false);
+
+    held.abort("interrupted").unwrap();
+    assert_eq!(run()["caught_up"], true);
+    assert_eq!(risk_row(&engine)["done"], 2);
+}
+
+#[test]
+fn plt_019_grf_008_expired_slices_pass_waiting_documents_and_stop() {
+    use crate::commands::pipeline::with_expired_slices;
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    for n in 1..=3 {
+        queue_risk_document(&engine, &session, n);
+    }
+    with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    change_risk_dictionary(&session);
+    command(&engine, "finding.run", json!({"stale":true}));
+    let tail = queue_risk_document(&engine, &session, 4);
+
+    let result = with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
+    assert_eq!(result["caught_up"], false, "旧资料还在等重抽");
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":tail}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "一次运行应越过等待的资料，处理后来的一份"
+    );
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"upstream_publication","count":3}])
+    );
+}
+
+#[test]
 fn plt_019_grf_008_risk_slices_resume_past_waiting_prefix() {
     use serde_json::json;
 

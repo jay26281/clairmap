@@ -489,7 +489,13 @@ fn process(
             .interrupt
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
-    #[cfg(test)]
+    // 流水线的一片从这里起算，规则已经装好。每片至少试一批再看时间：慢机器上光装规则就可能用完一片，
+    // 一批都不试就算没进展，待办便一直排着。
+    let begun = if options.pipeline_batch_size.is_some() {
+        Instant::now()
+    } else {
+        started
+    };
     let attempts = std::cell::Cell::new(0u32);
     let budget_reached = || {
         #[cfg(test)]
@@ -498,9 +504,12 @@ fn process(
         {
             return attempts.get() >= limit;
         }
+        if options.pipeline_batch_size.is_some() && attempts.get() == 0 {
+            return false;
+        }
         options
             .budget
-            .is_some_and(|budget| started.elapsed() >= budget)
+            .is_some_and(|budget| begun.elapsed() >= budget)
     };
     let stopped = |result: &mut FindingRun| {
         result.interrupted = interrupted();
@@ -579,7 +588,6 @@ fn process(
                 batch
             }
         };
-        #[cfg(test)]
         attempts.set(attempts.get() + 1);
         let stale = ready.first().is_some_and(|item| item.stale);
         let mut upstream_wait = None;

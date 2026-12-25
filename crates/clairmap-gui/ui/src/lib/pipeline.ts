@@ -444,6 +444,14 @@ export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
 }
 
+/**
+ * 调用成功、什么也没推进，却还有活排着（不是等锁、不是等用户）：隔 5 秒就再试，不越等越久（BUG-111）。
+ * 只看这次调用自己的返回；状态说法由 runLoop 另外核对，两边都说有才算，免得过时的状态引起空转（BUG-28）。
+ */
+export function leftQueued(run: PipelineRun | null | undefined): boolean {
+  return (run?.segments ?? []).some((segment) => segment.remaining > 0 && (segment.state === "queued" || segment.state === "running"));
+}
+
 /** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
 export interface LoopDeps {
   stopped(): boolean;
@@ -507,8 +515,9 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
     if (next === "backoff") {
-      // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
-      backoff = nextBackoff(backoff);
+      // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时每次都只等 5 秒。
+      const queued = outcome.ok && leftQueued(outcome.data) && deps.hasWork();
+      backoff = nextBackoff(queued ? 0 : backoff);
       await deps.sleep(backoff);
       continue;
     }

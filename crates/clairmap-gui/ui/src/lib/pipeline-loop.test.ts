@@ -112,6 +112,24 @@ describe("后台推进不空转（BUG-28）", () => {
     await loop.stop();
   });
 
+  it("plt_019 还有活排着却没推进：每次只等 5 秒，不越等越久；等锁照旧退避（BUG-111）", async () => {
+    const risk = (state: "queued" | "waiting_lock"): PipelineRun => ({
+      caught_up: false,
+      segments: [{ segment: "risk", processed: 0, failed: 0, remaining: 6, state }],
+    });
+    const gapsOf = async (run: PipelineRun, until: number): Promise<number[]> => {
+      const loop = harness({ work: () => true, run: () => run });
+      await loop.advance(until);
+      const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
+      await loop.stop();
+      return gaps;
+    };
+    expect(await gapsOf(risk("queued"), 30_000)).toEqual([5000, 5000, 5000, 5000, 5000, 5000]);
+    expect(await gapsOf(risk("waiting_lock"), 35_000)).toEqual([5000, 10_000, 20_000]);
+    const stuck = await gapsOf({ ...risk("queued"), budget_reached: true }, 15_000);
+    expect(stuck.slice(BUDGET_ONLY_LIMIT)).toEqual([5000, 5000, 5000]);
+  });
+
   it("plt_019 兜底的例外：零进展但这次用完了预算（核心一直在干活，如单项的图谱投影或索引跨片），不算没进展", () => {
     // 核心一轮有进展就推到预算用完，没进展才提前收；所以预算用完时处理数全 0 也不是空转，且本来至多 30 秒一次
     expect(afterRun(true, { ...nothing(false), budget_reached: true })).toBe("again");

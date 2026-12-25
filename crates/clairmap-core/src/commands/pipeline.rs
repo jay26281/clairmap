@@ -915,9 +915,35 @@ fn batch(
 
 /// 一次运行里至多补几份图谱的规则证明。有模型词表的项目一次要两份。
 const MAX_RULE_CERTIFICATIONS: u32 = 8;
-/// 一次运行里图谱至多白跑几片。
+/// 图谱至多连着白跑几片。每片至少做一步，还白跑只能是一直和别的写入撞上。
 const MAX_STALLED_SLICES: u32 = 3;
 const PIPELINE_SLICE: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// 每片都从一开始就到点，等于一台慢到什么都来不及做的机器。
+#[cfg(test)]
+pub(crate) fn with_expired_slices<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Duration>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SLICE.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_SLICE.replace(Some(Duration::ZERO)));
+    f()
+}
+
+fn slice_time() -> Duration {
+    #[cfg(test)]
+    if let Some(time) = TEST_SLICE.get() {
+        return time;
+    }
+    PIPELINE_SLICE
+}
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 
 /// 用整批耗时估算一秒能接续多少份资料。遇到慢批立即缩小，恢复时最多翻倍。
@@ -1012,12 +1038,11 @@ fn drive(
                 continue;
             }
             let start = Instant::now();
-            let slice_end =
-                deadline.map_or(start + PIPELINE_SLICE, |d| d.min(start + PIPELINE_SLICE));
+            let slice_end = deadline.map_or(start + slice_time(), |d| d.min(start + slice_time()));
             // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
             let parse_slice = sliced_parse.then_some(prs::ParseSlice {
-                time: PIPELINE_SLICE,
+                time: slice_time(),
                 stop: stoppable.then_some(&stop as &(dyn Fn() -> bool + Sync)),
             });
             if rotate {
@@ -1117,7 +1142,10 @@ fn drive(
                     context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.xref_worked;
-                    // 时限用完而什么也没写下，多半是机器忙，再试几片；一直这样就不算进展。
+                    if result.advanced {
+                        stalled = 0;
+                    }
+                    // 时限用完而什么也没写下，是和别的写入撞上了，再试几片；一直这样就不算进展。
                     if result.projection.reason == Some(ProjectionReason::BudgetExceeded)
                         && row.remaining != 0
                     {

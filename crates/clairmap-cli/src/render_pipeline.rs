@@ -192,6 +192,18 @@ pub(super) fn summary(run: &PipelineRun) -> String {
         waiting(&mut out, row.segment, &row.waiting, run.reextract.as_ref());
     }
     unpublished(&mut out, run.unpublished.as_ref());
+    let stopped = run.budget_reached || run.yielded || run.interrupted;
+    if let Some(left) = left(run) {
+        let _ = writeln!(
+            out,
+            "还没做完：{left}。{}",
+            if stopped {
+                ""
+            } else {
+                "再运行一次 clairmap pipeline run。"
+            }
+        );
+    }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),
         (run.yielded, "本次运行已让行"),
@@ -202,6 +214,23 @@ pub(super) fn summary(run: &PipelineRun) -> String {
         }
     }
     out
+}
+
+/// 停下时各段还排着的份数。等用户处理的条件与失败项另有说明，不算在内。
+fn left(run: &PipelineRun) -> Option<String> {
+    let rows: Vec<_> = run
+        .segments
+        .iter()
+        .filter(|row| {
+            row.remaining != 0
+                && matches!(
+                    row.state,
+                    SegmentState::Queued | SegmentState::Running | SegmentState::WaitingLock
+                )
+        })
+        .map(|row| format!("{}还有 {} 份", stage(row.segment), row.remaining))
+        .collect();
+    (!rows.is_empty()).then(|| rows.join("，"))
 }
 
 fn render_failures(data: &Value) -> Option<String> {
@@ -250,6 +279,32 @@ mod tests {
     use super::*;
 
     // REQ: PLT-019
+    #[test]
+    fn plt_019_run_says_what_is_left_and_how_to_go_on() {
+        let run = |state: &str, remaining: u64, budget: bool| {
+            let mut run = serde_json::json!({
+                "segments": [{"segment":"risk","processed":0,"failed":0,"remaining":remaining,"state":state}],
+                "caught_up": remaining == 0
+            });
+            if budget {
+                run["budget_reached"] = true.into();
+            }
+            super::render_run(&run).unwrap()
+        };
+        let left = "还没做完：风险还有 6 份。";
+        let again = "再运行一次 clairmap pipeline run。";
+        for state in ["queued", "waiting_lock"] {
+            assert!(run(state, 6, false).contains(&format!("{left}{again}")));
+        }
+        let budget = run("queued", 6, true);
+        assert!(budget.contains(left) && !budget.contains(again));
+        assert!(budget.contains("可用 clairmap pipeline run 继续"));
+        // 做完了，或在等用户处理：不叫人白跑一次。
+        for (state, remaining) in [("idle", 0), ("waiting", 6), ("disabled", 6)] {
+            assert!(!run(state, remaining, false).contains("还没做完"));
+        }
+    }
+
     #[test]
     fn plt_019_risk_wait_says_when_reextraction_is_what_it_waits_for() {
         let render_with = |segment, waiting_risk, dictionary_unreadable| {
