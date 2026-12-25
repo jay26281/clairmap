@@ -107,6 +107,8 @@ fn counts_of(counts: &Counts) -> BatchCounts {
         files_seen: counts.files_seen,
         imported: counts.imported,
         duplicate: counts.duplicate,
+        restored: counts.restored,
+        restored_unknown: counts.restored_unknown && counts.duplicate > 0,
         skipped: counts.skipped,
         failed: counts.failed,
         dirs_skipped: counts.dirs_skipped,
@@ -294,6 +296,7 @@ fn import_item(view: &Query<'_>, row: &ItemRow) -> Result<ImportItem, IngestErro
         size: row.size,
         document_id: row.document_id.clone(),
         provenance_id: row.provenance_id.clone(),
+        restored: row.restored == Some(true),
         duplicate_of,
         read_as: None,
     })

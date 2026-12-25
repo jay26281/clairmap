@@ -2,6 +2,7 @@
   // 资料（gui.md 第 6.4 节）：项目里所有文档的家——导入的文件、展开出来的子文件、随手记。列表—详情页型：
   // 左边列表（筛选条、排序、分页），中间阅读器，右边检视器（出处、文件信息、动作）。筛选与选中写进路由，前进后退可恢复。
   // 筛选与排序是 doc.list 的参数（D136）；视图“导入记录”列出批次（batch.list）。
+  import { batchCountsText } from "../lib/batch-counts";
   import { onDestroy, tick, untrack } from "svelte";
 
   import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList, ReadAs } from "../lib/commands";
@@ -655,7 +656,7 @@
             <span class="item-icon"><Icon name="batch" /></span>
             <span class="item-main">
               <span class="item-name ell">{#if summary.batch.source}<SafeText value={summary.batch.source} />{:else}<SafeText value={timeText(summary.batch.created_at)} />{/if}</span>
-              <span class="item-sub"><span class="ell">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span><span class="spacer"></span><span class="tag">{label("batch.state", summary.batch.state)}</span></span>
+              <span class="item-sub"><span class="ell">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{batchCountsText(summary.counts)}</span><span class="spacer"></span><span class="tag">{label("batch.state", summary.batch.state)}</span></span>
             </span>
           </button>
         {:else}

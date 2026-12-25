@@ -56,6 +56,23 @@
       ],
       "type": "string"
     },
+    "QaReading": {
+      "additionalProperties": false,
+      "description": "模型服务还在读提示、没开始作答时的进度。不带任何提示内容。",
+      "properties": {
+        "percent": {
+          "description": "读完的百分比；服务只发心跳、没报进度时缺省。",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "QaReason": {
       "description": "安全的终止原因，适配层按类别选择固定文案。",
       "enum": [
@@ -157,6 +174,17 @@
         },
         "project_id": {
           "type": "string"
+        },
+        "reading": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QaReading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "有值表示模型还在读资料；缺省表示服务没报过，或已经开始回话。"
         },
         "seq": {
           "format": "uint64",

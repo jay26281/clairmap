@@ -1203,15 +1203,24 @@ fn grf_008_nfr_002_rule_records_are_read_from_the_index_alone() {
     let reads: Vec<_> = plans
         .iter()
         .filter(|plan| plan.starts_with("SEARCH") || plan.starts_with("SCAN"))
-        .filter(|plan| !plan.contains("CONSTANT ROW") && *plan != "SCAN stale")
+        .filter(|plan| {
+            // 常量行，与只有几种版本的中间结果
+            !plan.contains("CONSTANT ROW") && !["SCAN old", "SCAN step"].contains(&plan.as_str())
+        })
         .collect();
     assert!(reads.len() >= 12, "{plans:?}");
     for plan in reads {
         assert!(plan.contains("USING COVERING INDEX"), "{plan}");
     }
-    // 证据只按资料找，不拿每条旧发现去试每份资料。
+    // 证据只按资料找；旧发现按“版本加编号”命中，不先列出全部。
     assert!(
         !plans.iter().any(|plan| plan.contains("AND finding_id=?")),
+        "{plans:?}"
+    );
+    assert!(
+        plans
+            .iter()
+            .any(|plan| plan.contains("(fingerprint=? AND id=?")),
         "{plans:?}"
     );
 }
