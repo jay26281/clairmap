@@ -442,7 +442,7 @@ pub(crate) struct Recorded {
     pub(crate) batch_id: Option<String>,
     /// 内容已存在时，首次出处的信息（首次导入时间、原文件名、批次、来源）。
     pub(crate) duplicate_of: Option<DuplicateInfo>,
-    /// 这条出处让注销或归档的资料恢复了；只有文件导入区分，其他入口一律为假。
+    /// 这条出处让注销过或只剩历史版本的资料重新登记了。
     pub(crate) restored: bool,
 }
 
@@ -619,7 +619,9 @@ fn record(
                     }
                     inserted
                 } else {
-                    store::insert_provenance(tx, &new_origin)?
+                    let inserted;
+                    (inserted, restored) = store::insert_provenance(tx, &new_origin)?;
+                    inserted
                 };
                 (inserted
                     || super::search_provenance(
@@ -691,19 +693,7 @@ fn record(
                     on_duplicate: duplicate_policy_text(ctx.on_duplicate),
                 },
             )?;
-            store::insert_run(
-                tx,
-                &NewRun {
-                    batch_id: &batch_id,
-                    state: codes::state::DONE,
-                    request: None,
-                    request_key: None,
-                    started_ms: now_ms,
-                    finished_ms: Some(now_ms),
-                    counts,
-                },
-            )?;
-            store::insert_provenance(
+            let (_, restored) = store::insert_provenance(
                 tx,
                 &NewProvenance {
                     provenance_id: &item.provenance_id,
@@ -727,6 +717,19 @@ fn record(
                     zone_raw: None,
                 },
             )?;
+            counts.restored = u64::from(restored);
+            store::insert_run(
+                tx,
+                &NewRun {
+                    batch_id: &batch_id,
+                    state: codes::state::DONE,
+                    request: None,
+                    request_key: None,
+                    started_ms: now_ms,
+                    finished_ms: Some(now_ms),
+                    counts,
+                },
+            )?;
             store::upsert_item(
                 tx,
                 &NewItem {
@@ -742,6 +745,7 @@ fn record(
                     path_raw: None,
                     size: Some(prepared.size),
                     finished_ms: now_ms,
+                    restored: (!new_document).then_some(restored),
                 },
             )?;
             let duplicate_of = if new_document {
@@ -758,7 +762,7 @@ fn record(
                 provenance_id: Some(item.provenance_id),
                 batch_id: Some(batch_id),
                 duplicate_of,
-                restored: false,
+                restored,
             })
         }
     }

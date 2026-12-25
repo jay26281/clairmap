@@ -12,6 +12,7 @@
   import Icon from "./lib/components/Icon.svelte";
   import ImportPanel from "./lib/components/ImportPanel.svelte";
   import NoteDialog from "./lib/components/NoteDialog.svelte";
+  import ProjectOpening from "./lib/components/ProjectOpening.svelte";
   import ProjectSwitcher from "./lib/components/ProjectSwitcher.svelte";
   import QaPanel from "./lib/components/QaPanel.svelte";
   import SafeText from "./lib/components/SafeText.svelte";
@@ -67,6 +68,8 @@
   const importVisible = $derived(available("import"));
   const settingsVisible = $derived(available("config.get"));
   const qaVisible = $derived(qaReady());
+  // 项目库升级完才放出读项目的页面；项目管理与应用设置照常能用。
+  const opening = $derived(app.opening !== null && app.route.page !== "projects" && app.route.page !== "settings");
 
   let htOpen = $state(false);
   // 后台流水线的状态：面板开着 2 秒、关着 5 秒刷新（没有数据来源时什么也不做）。
@@ -293,7 +296,9 @@
           <button type="button" onclick={() => navigate({ page: "projects" })}>{t("banner.archived.manage")}</button>
         </div>
       {/if}
-      {#if app.route.page === "overview"}
+      {#if opening}
+        <ProjectOpening />
+      {:else if app.route.page === "overview"}
         {#key app.currentId}<Overview />{/key}
       {:else if app.route.page === "docs"}
         {#key app.currentId}<Docs />{/key}
@@ -322,7 +327,7 @@
       {/if}
     </main>
 
-    {#if qa.panel && qaVisible && app.route.page !== "qa"}
+    {#if qa.panel && qaVisible && app.opening === null && app.route.page !== "qa"}
       {#key app.currentId}<QaPanel />{/key}
     {/if}
     {#if app.overlay === "import"}<ImportPanel />{/if}

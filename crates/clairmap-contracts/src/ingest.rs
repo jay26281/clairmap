@@ -20,7 +20,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::note::NoteVersionState;
+use crate::note::{NoteOrigin, NoteVersionState};
 use crate::parse_cmd::{ContentPage, DocDetailChain, DocDetailParse, ParseSummary};
 
 /// 条目状态、原因码等字符串取值的常量。
@@ -527,7 +527,8 @@ DocListParams, DocListDisplayParams {
     /// 写 `-` 表示没有扩展名的文档（含随手记）。
     #[serde(default)]
     pub r#type: Vec<String>,
-    /// 只列首次来源包含这段文字的文档（D136，不分大小写）：来源的取法同摘要的 `first_source`（用户填的，没有时取下载地址）。
+    /// 只列来源包含这段文字的文档（D136，不分大小写）：看全部还在用的出处，任一条对得上就列，与 `doc facets` 的来源计数同一口径；
+    /// 每条出处的来源取用户填的，没有时取下载地址。
     #[serde(default)]
     pub source: Option<String>,
     /// 只列首次文件名包含这段文字的文档（D136，按名查找，不分大小写）；随手记没有文件名，给了它就不会列出随手记。
@@ -722,8 +723,15 @@ pub struct BatchCounts {
     pub files_seen: u64,
     /// 新增的文件数（内容第一次进库）。
     pub imported: u64,
-    /// 重复的文件数。
+    /// 内容已在库里登记过的文件数，含 `restored`。
     pub duplicate: u64,
+    /// `duplicate` 里重新登记的份数：资料以前注销过，或只剩历史版本，这次交回后又能查到了。它是 `duplicate` 的一部分，
+    /// 不要再加一次；真正只是重复的是 `duplicate - restored`，命令行与桌面显示的“重复”就是这个数。为 0 时不输出。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub restored: u64,
+    /// 这一批有重复项是旧版程序记下的，其中有没有重新登记的没有记录：没有 `restored` 不等于 0。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restored_unknown: bool,
     /// 被跳过的文件数。
     pub skipped: u64,
     /// 失败的文件数；续导时重试。
@@ -787,6 +795,10 @@ pub struct ImportItem {
     /// 出处 ID（`imported`；`duplicate` 在策略为 `append` 时有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance_id: Option<String>,
+    /// 这一条把注销过或只剩历史版本的资料重新登记了（只有 `duplicate` 会有）。批次的 `counts.restored_unknown` 为真时，
+    /// 没有这一项不等于没有重新登记。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restored: bool,
     /// 重复项的首次出现（`duplicate`）：首次导入时间、原文件名、批次与来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<DuplicateInfo>,
@@ -838,6 +850,10 @@ pub struct DocumentSummary {
     /// 首次出现的批次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_batch_id: Option<String>,
+    /// `first_batch_id`、`first_source` 等几项所取的那条出处的时间（RFC 3339，UTC）。它们都取最早一条还在用的出处；更早的出处已撤下时
+    /// 比 `created_at` 晚，展示来源时配这一个时间。没有还在用的出处时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_imported_at: Option<String>,
     /// 首次出现时的文件名（untrusted）；首次是随手记时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-untrusted" = true))]
@@ -1079,6 +1095,9 @@ pub struct DocumentNote {
     pub version_id: String,
     /// 此版本相对于所属笔记当前版本的状态。
     pub state: NoteVersionState,
+    /// 此版本的来源、时间与第几版，取自它自己的出处；那条出处已撤下（版本已被替代）时省略，不用别的出处代替。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<NoteOrigin>,
 }
 
 /// `doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。
@@ -1139,7 +1158,7 @@ pub struct DocumentProvenance {
     pub page: PageInfo,
 }
 
-fn is_zero(value: &u64) -> bool {
+pub(crate) fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
@@ -1306,6 +1325,7 @@ mod tests {
 
     fn sample_item(status: &str) -> ImportItem {
         ImportItem {
+            restored: false,
             status: status.into(),
             entry: codes::entry::FILE.into(),
             reason: None,
@@ -1846,6 +1866,7 @@ mod tests {
             created_at: "2026-11-30T08:00:00.000Z".into(),
             provenance_count: 2,
             first_batch_id: Some("01900000-0000-7000-8000-000000000001".into()),
+            first_imported_at: Some("2026-11-30T08:00:00.000Z".into()),
             first_file_name: Some("a.txt".into()),
             first_source: None,
             first_source_auto: false,

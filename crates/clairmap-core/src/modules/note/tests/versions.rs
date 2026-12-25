@@ -51,10 +51,19 @@ fn nte_003_doc_show_omits_a_version_with_another_notes_provenance() {
     });
 
     let engine = project.env.engine();
-    let shown = ok(
+    let mut shown = ok(
         &engine,
         "doc.show",
         json!({ "document": first.document_id }),
+    );
+    // 来源与时间取自它自己的出处；其余字段逐字核对。
+    let origin = shown["notes"][0]
+        .as_object_mut()
+        .and_then(|note| note.remove("origin"))
+        .expect("当前版本带来源");
+    assert_eq!(
+        Some(&origin["batch_id"]),
+        other.batch_id.as_deref().map(Value::from).as_ref()
     );
     assert_eq!(
         shown["notes"],

@@ -220,12 +220,11 @@ pub(in crate::modules::rsk) fn counts(
     )
 }
 
+pub(super) const STALE: &str = "SELECT (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<?1)
+         + (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint>?1)";
+
 pub(in crate::modules::rsk) fn stale(view: &Query<'_>, fp: &str) -> Result<u64, SqlError> {
-    Ok(view.query_i64(
-        "SELECT (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<?1)
-         + (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint>?1)",
-        &[fp.into()],
-    )? as u64)
+    Ok(view.query_i64(STALE, &[fp.into()])? as u64)
 }
 
 pub(in crate::modules::rsk) fn stale_documents(
@@ -236,6 +235,30 @@ pub(in crate::modules::rsk) fn stale_documents(
         WHERE f.id=f.canonical_id AND f.active=1 AND f.fingerprint<>?1 AND e.deleted=0 AND e.document_id IS NOT NULL
         UNION SELECT DISTINCT anchor_key FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<>?1 AND anchor_kind='document'",
         &[fp.into()], |r| r.get_text(0))
+}
+
+/// 从按这一版算过的资料找起，全程只读索引：旧发现可以有上万条，逐条或逐份取整行都会翻过长字段。
+/// 旧发现用过的规则版本只有几种，先跳着查出是哪几种，再拿“版本加编号”逐条命中，不列出全部旧发现；
+/// 一份资料查到一条就停。
+pub(super) const STALE_CURRENT_DOCUMENTS: &str = "WITH RECURSIVE step(fp) AS (
+       SELECT min(fingerprint) FROM rsk_finding WHERE id=canonical_id AND active=1
+       UNION ALL SELECT (SELECT min(n.fingerprint) FROM rsk_finding n WHERE n.id=n.canonical_id AND n.active=1 AND n.fingerprint>step.fp)
+         FROM step WHERE step.fp IS NOT NULL),
+     old(fp) AS MATERIALIZED (SELECT fp FROM step WHERE fp<>?1)
+     SELECT p.document_id FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
+      WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND (
+        EXISTS(SELECT 1 FROM rsk_finding_evidence e INDEXED BY rsk_finding_evidence_document
+            CROSS JOIN old CROSS JOIN rsk_finding f INDEXED BY rsk_finding_fingerprint
+              ON f.fingerprint=old.fp AND f.id=e.finding_id AND f.id=f.canonical_id AND f.active=1 AND f.anchor_kind<>'project'
+           WHERE e.document_id=p.document_id AND e.deleted=0)
+        OR EXISTS(SELECT 1 FROM rsk_finding a INDEXED BY rsk_finding_anchor
+            CROSS JOIN old CROSS JOIN rsk_finding f INDEXED BY rsk_finding_fingerprint
+              ON f.fingerprint=old.fp AND f.id=a.id AND f.id=f.canonical_id AND f.active=1
+           WHERE a.anchor_kind='document' AND a.anchor_key=p.document_id))";
+
+/// 资料按这一版规则算过，它的发现却还是旧规则的，不含项目级的发现。
+pub(super) fn stale_current_documents(view: &Query<'_>, fp: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(STALE_CURRENT_DOCUMENTS, &[fp.into()], |r| r.get_text(0))
 }
 
 pub(in crate::modules::rsk) fn affected(

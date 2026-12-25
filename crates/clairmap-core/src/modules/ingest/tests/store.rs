@@ -155,6 +155,7 @@ fn item<'a>(batch: &'a str, key: &'a str, seq: u64, status: &'a str, finished: i
         path_raw: None,
         size: Some(100),
         finished_ms: finished,
+        restored: (status == codes::status::DUPLICATE).then_some(false),
     }
 }
 
@@ -302,7 +303,7 @@ fn ing_005_provenance_round_trips_binary_columns_and_counts() {
         store::insert_provenance(tx, &with_blobs)?;
         // 同一个出处 ID 再写一次：什么也不改。
         let again = store::insert_provenance(tx, &provenance("prv_blob", BATCH, &doc, 99))?;
-        assert!(!again);
+        assert_eq!(again, (false, false));
         Ok::<(), SqlError>(())
     });
     let row = session
@@ -473,6 +474,8 @@ fn ing_004_batches_and_runs_round_trip_with_counters_and_derived_listing_order()
             files_seen: 5,
             imported: 3,
             duplicate: 2,
+            restored: 1,
+            restored_unknown: false,
             skipped: 0,
             failed: 0,
             dirs_skipped: 0,
@@ -744,7 +747,7 @@ fn ing_009_container_provenance_queries_back_the_location_and_the_child_list() {
             zone_raw: None,
         }
     }
-    let inserted = write_tx(session, |tx| -> Result<Vec<bool>, SqlError> {
+    let inserted = write_tx(session, |tx| -> Result<Vec<(bool, bool)>, SqlError> {
         Ok(vec![
             // 同一个成员在同一个容器里出现两次（内容重复时追加的出处）：最早一条是 prv_1，另有 1 处
             store::insert_provenance(
@@ -796,7 +799,7 @@ fn ing_009_container_provenance_queries_back_the_location_and_the_child_list() {
             store::insert_provenance(tx, &provenance("prv_6", BATCH, &plain, 5))?,
         ])
     });
-    assert_eq!(inserted, [true; 6]);
+    assert_eq!(inserted, [(true, false); 6]);
 
     // 所在位置：从最早一条成员出处回溯；磁盘上导入的文档没有。
     let earliest = session

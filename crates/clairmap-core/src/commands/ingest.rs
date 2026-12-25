@@ -34,7 +34,7 @@ use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::config::{Config, ImportConfig};
 use clairmap_contracts::ingest::{
     BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams, DocListParams,
-    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList,
+    DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList, DocumentNote,
     DocumentProvenance, DocumentSummary, DuplicateInfo, ImportParams, ImportReport,
     ProvenanceEntry,
 };
@@ -151,7 +151,7 @@ const IMPORT_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "on_duplicate",
         "策略",
-        "内容已在库里时：append 不重复存储与解析、追加一条出处（缺省，可由配置 import.on_duplicate 改），remind 不追加出处、只在报告里提醒",
+        "内容已在库里时：append 不重复存储与解析、追加一条出处（缺省，可由配置 import.on_duplicate 改），remind 不追加出处、只在报告里提醒；两种策略下，以前注销过的内容都会重新登记，报告里写明份数",
     )
     .choices(&["append", "remind"]),
     ArgSpec::flag(
@@ -266,7 +266,7 @@ static DOC_LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
     ArgSpec::option(
         "source",
         "文字",
-        "只列首次来源包含这段文字的文档（不分大小写）",
+        "只列来源包含这段文字的文档（看全部还在用的出处，不分大小写）",
     ),
     ArgSpec::option(
         "name",
@@ -691,7 +691,12 @@ fn import_next_steps(data: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
-    if count("duplicate") > 0 {
+    // `restored` 是 `duplicate` 的一部分，`--status duplicate` 把两种都列出来。
+    if count("restored") > 0 {
+        steps.push(format!(
+            "clairmap batch show {id} --status duplicate  # 查看重新登记的资料，以及重复的文件与哪个文档相同"
+        ));
+    } else if count("duplicate") > 0 {
         steps.push(format!(
             "clairmap batch show {id} --status duplicate  # 查看重复的文件：与哪个文档相同、首次是什么时候导入的"
         ));
@@ -704,11 +709,11 @@ fn import_next_steps(data: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
-    // `doc list --batch` 列的是“出处在这个批次里出现过”的文档：只有新增了内容，或者重复的内容追加了出处（append）时，
-    // 这个批次才有出处记录；remind 的重复项没有追加出处，只有跳过与失败项的批次也没有，建议它只会得到一个空列表。
+    // `doc list --batch` 列的是“出处在这个批次里出现过”的文档：只有新增或重新登记了内容，或者重复的内容追加了出处（append）时，
+    // 这个批次才有出处记录；remind 真正重复的项没有追加出处，只有跳过与失败项的批次也没有，建议它只会得到一个空列表。
     let appended = data.pointer("/batch/on_duplicate").and_then(Value::as_str) == Some("append")
         && count("duplicate") > 0;
-    if count("imported") > 0 || appended {
+    if count("imported") > 0 || count("restored") > 0 || appended {
         steps.push(format!(
             "clairmap doc list --batch {id}  # 列出这个批次里的文档"
         ));
@@ -1012,11 +1017,9 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
             };
             let mut outcome = outcome;
             fill_read_as(&session, &mut outcome.report, &follow)?;
-            let mut reply = import_reply(outcome, parsed, masked);
-            if let Some(report) = &mut reply.data {
-                report.pipeline = pipeline;
-            }
-            Ok(reply)
+            // 先放进报告再遮挡：摘要里也有文件名。
+            outcome.report.pipeline = pipeline;
+            Ok(import_reply(outcome, parsed, masked))
         }
         Err(IngestError::Denied {
             error_class: "mcp_root_denied",
@@ -1364,6 +1367,9 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         if let Some(entry) = &mut detail.first_provenance {
             mask_provenance(entry);
         }
+        if let Some(notes) = &mut detail.notes {
+            mask_note_origins(notes);
+        }
         if let Some(location) = &mut detail.location {
             mask_text(&mut location.member_name);
             for container in &mut location.containers {
@@ -1446,6 +1452,13 @@ fn mask_batch_info(batch: &mut BatchInfo) {
     }
 }
 
+/// 各条随手记的来源按出处的规则遮挡。
+pub(super) fn mask_note_origins(notes: &mut [DocumentNote]) {
+    for origin in notes.iter_mut().filter_map(|note| note.origin.as_mut()) {
+        project_source(&mut origin.source, origin.source_auto);
+    }
+}
+
 pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
     mask_optional_text(&mut duplicate.first_file_name);
     project_source(&mut duplicate.first_source, duplicate.first_source_auto);
@@ -1453,6 +1466,20 @@ pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
 
 fn mask_import_report(report: &mut ImportReport) {
     mask_batch_info(&mut report.batch);
+    // 图谱放不下的资料不写文件名，显示时改用文档 ID 称呼。
+    let parsed = report
+        .parse
+        .as_mut()
+        .and_then(|parse| parse.pipeline.as_mut());
+    for run in parsed.into_iter().chain(report.pipeline.as_mut()) {
+        for document in run
+            .unpublished
+            .iter_mut()
+            .flat_map(|hint| &mut hint.documents)
+        {
+            document.file_name = None;
+        }
+    }
     if let Some(read_as) = &mut report.read_as
         && read_as.undo_command.take().is_some()
     {

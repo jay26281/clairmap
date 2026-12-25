@@ -181,6 +181,35 @@ pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<Stri
     .map(|documents| documents.into_iter().flatten().collect())
 }
 
+/// 某个版本是这条笔记的第几版、共几版（只数未删除的，次序同 [`current_version`]）。
+pub(super) fn version_position(
+    view: &Query<'_>,
+    note: &str,
+    (hlc, by, version): (i64, &str, &str),
+) -> Result<(u64, u64), SqlError> {
+    let count = |value: i64| u64::try_from(value).map_err(|_| SqlError::row_shape(0));
+    let (position, total) = view
+        .query_opt(
+            "SELECT count(*) FILTER (WHERE (created_hlc, created_by, version_id) <= (?2, ?3, ?4)), count(*) \
+             FROM nte_note_version WHERE note_id = ?1 AND deleted = 0",
+            &[note.into(), hlc.into(), by.into(), version.into()],
+            |row| Ok((row.get_i64(0)?, row.get_i64(1)?)),
+        )?
+        .ok_or_else(|| SqlError::row_shape(0))?;
+    Ok((count(position)?, count(total)?))
+}
+
+/// 登记时间按操作系统时区写成 `2026-12-20 14:03:05`，与界面列表的写法一致，只用在给人看的确认文字里。
+pub(super) fn local_time(view: &Query<'_>, wall_ms: u64) -> Result<Option<String>, SqlError> {
+    let seconds = i64::try_from(wall_ms / 1000).map_err(|_| SqlError::row_shape(0))?;
+    view.query_opt(
+        "SELECT strftime('%Y-%m-%d %H:%M:%S', ?1, 'unixepoch', 'localtime')",
+        &[seconds.into()],
+        |row| row.get_opt_text(0),
+    )
+    .map(Option::flatten)
+}
+
 /// 笔记总数。
 // 只有测试使用；笔记列表与计数（切片 10）接入时使用
 #[cfg_attr(not(test), allow(dead_code))]

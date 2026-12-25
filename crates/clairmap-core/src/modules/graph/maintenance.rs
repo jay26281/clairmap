@@ -1769,8 +1769,20 @@ pub(crate) fn risk_waiting_account_documents(
     if docs.is_empty() {
         return Ok(waiting);
     }
+    let published = published_among(view, docs)?;
+    waiting.extend(current_risk_sources(
+        view,
+        parse::replaced_risk_generations(view, &published)?,
+    )?);
+    waiting.sort_unstable();
+    waiting.dedup();
+    Ok(waiting)
+}
+
+/// 里面已发布的资料与发布时的解析代次。
+fn published_among(view: &Query<'_>, docs: &[String]) -> Result<Vec<(String, u32)>, SqlError> {
     let docs = serde_json::to_string(docs).map_err(|_| SqlError::row_shape(0))?;
-    let published = view.query_all(
+    view.query_all(
         "SELECT p.document_id,p.published_generation FROM json_each(?1) j
          CROSS JOIN grf_doc_projection p ON p.document_id=j.value
          WHERE p.state='current' AND p.published_generation IS NOT NULL",
@@ -1779,14 +1791,27 @@ pub(crate) fn risk_waiting_account_documents(
             let generation = u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?;
             Ok((row.get_text(0)?, generation))
         },
-    )?;
-    waiting.extend(current_risk_sources(
-        view,
-        parse::replaced_risk_generations(view, &published)?,
-    )?);
-    waiting.sort_unstable();
-    waiting.dedup();
-    Ok(waiting)
+    )
+}
+
+/// 里面最新一代已经发布进图谱的：放得下，不用再逐份算大小。
+pub(crate) fn settled_among(
+    view: &Query<'_>,
+    docs: &[String],
+) -> Result<std::collections::BTreeSet<String>, SqlError> {
+    if docs.is_empty() || !crate::infra::db::has_migration(view, "grf", 1)? {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let published = published_among(view, docs)?;
+    let replaced = parse::replaced_risk_generations(view, &published)?;
+    let mut settled: std::collections::BTreeSet<_> = published
+        .into_iter()
+        .map(|(document, _)| document)
+        .collect();
+    for document in replaced {
+        settled.remove(&document);
+    }
+    Ok(settled)
 }
 
 /// 有上一版的待发布资料，供风险段查找已登记的证据依赖。

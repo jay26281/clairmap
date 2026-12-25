@@ -33,7 +33,7 @@ use clairmap_contracts::note::{
 use clairmap_platform::clipboard::{self, ClipboardError};
 use serde_json::{Value, json};
 
-use super::ingest::{ingest_error, mask_duplicate, write_config, write_session};
+use super::ingest::{ingest_error, mask_duplicate, mask_note_origins, write_config, write_session};
 use super::project::command_error as project_command_error;
 use super::search::{fixed_error, read_target};
 use super::{
@@ -76,7 +76,7 @@ const ADD_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "on_duplicate",
         "策略",
-        "同样内容已存在时：append 仍新建笔记并追加出处（缺省，可由配置 import.on_duplicate 改），remind 不新建笔记、只提醒",
+        "同样内容已存在时：append 仍新建笔记并追加出处（缺省，可由配置 import.on_duplicate 改），remind 不新建笔记、只提醒；以前注销过的内容两种策略都会记下并重新登记",
     )
     .choices(&["append", "remind"]),
     PROJECT_ARG,
@@ -522,11 +522,11 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         no_parse,
         engine.via == clairmap_contracts::audit::Via::Cli,
     );
-    if engine.mcp_access.is_none()
-        && config.display.mask_secrets
-        && let Some(duplicate) = &mut result.duplicate
-    {
-        mask_duplicate(duplicate);
+    if engine.mcp_access.is_none() && config.display.mask_secrets {
+        if let Some(duplicate) = &mut result.duplicate {
+            mask_duplicate(duplicate);
+        }
+        mask_note_origins(&mut result.existing_notes);
     }
     Ok(result)
 }

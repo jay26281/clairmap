@@ -13,9 +13,10 @@ use clairmap_contracts::entity::{
 use clairmap_contracts::ontology::{CANON_VERSION, EntityType, OntologyPhase, Source, Status};
 use clairmap_contracts::relation::RelationEndpoint;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::store::{self, Basis};
-use crate::infra::db::{Query, SqlError, enum_text};
+use crate::infra::db::{Query, SqlError, enum_text, hex_lower};
 use crate::modules::{extract, ingest};
 
 mod location;
@@ -79,6 +80,18 @@ pub(crate) struct Snapshot<'a, 'db> {
     yielded: Cell<bool>,
 }
 
+/// 核过的资料状态，跨快照沿用。只在内存里。
+#[derive(Default)]
+pub(in crate::modules) struct CheckedDocuments(HashMap<String, DocumentCheck>);
+
+/// 把项目里的资料全部核一遍，分批往下走；走到哪可以落盘，换了进程接着核。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::modules) struct DocumentPass {
+    after: String,
+    /// 逐批串起来的摘要，核完就是全部资料状态的摘要。
+    digest: String,
+}
+
 #[derive(Clone, Copy)]
 struct DocumentCheck {
     exists: bool,
@@ -118,21 +131,75 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         }
     }
 
-    fn document(&self, id: &str) -> ReadResult<DocumentCheck> {
-        if let Some(result) = self.docs.borrow().get(id).copied() {
-            return Ok(result);
+    /// 接着往下核一批资料。核完时给出摘要。与 `checked` 里沿用着的状态对不上时给空摘要。
+    pub(in crate::modules) fn check_documents(
+        &self,
+        pass: &mut DocumentPass,
+        checked: &mut CheckedDocuments,
+    ) -> ReadResult<Option<String>> {
+        const PAGE: u32 = if cfg!(test) { 2 } else { 256 };
+        let ids = ingest::search_document_ids(self.view, &pass.after, PAGE)?;
+        let last = ids.len() < PAGE as usize;
+        let mut hasher = Sha256::new();
+        hasher.update(pass.digest.as_bytes());
+        for id in ids {
+            let check = self.check_document(&id)?;
+            let state = |check: &DocumentCheck| {
+                let published = check
+                    .published
+                    .map(|p| (p.generation, p.old_rules, p.replacing_rules));
+                (check.exists, check.located, published)
+            };
+            let known = checked.0.insert(id.clone(), check);
+            if known.is_some_and(|known| state(&known) != state(&check)) {
+                return Ok(Some(String::new()));
+            }
+            let row = serde_json::to_vec(&(&id, state(&check)));
+            hasher.update(row.map_err(|_| SqlError::row_shape(0))?);
+            pass.after = id;
         }
+        pass.digest = hex_lower(&hasher.finalize());
+        Ok(last.then(|| pass.digest.clone()))
+    }
+
+    /// 接着用核过的资料状态，不再逐份重核。
+    pub(in crate::modules) fn resume_documents(&self, checked: &mut CheckedDocuments) {
+        *self.docs.borrow_mut() = std::mem::take(&mut checked.0);
+    }
+
+    /// 取回交给 `resume_documents` 的那些，供下一片用。
+    pub(in crate::modules) fn return_documents(&self, checked: &mut CheckedDocuments) {
+        checked.0 = std::mem::take(&mut self.docs.borrow_mut());
+    }
+
+    fn document(&self, id: &str) -> ReadResult<DocumentCheck> {
+        let known = self.docs.borrow().get(id).copied();
+        let result = match known {
+            Some(result) => result,
+            None => {
+                let result = self.check_document(id)?;
+                let mut docs = self.docs.borrow_mut();
+                if docs.len() < 4096 {
+                    docs.insert(id.to_owned(), result);
+                }
+                result
+            }
+        };
+        if result.published.is_some_and(|proof| proof.old_rules) {
+            self.old_rules.set(true);
+        }
+        Ok(result)
+    }
+
+    fn check_document(&self, id: &str) -> ReadResult<DocumentCheck> {
         let visibility = ingest::document_visibility(self.view, id)?;
         let exists = matches!(
             visibility,
             Some(ingest::DocumentVisibility::Current | ingest::DocumentVisibility::History)
         );
-        let result = if visibility == Some(ingest::DocumentVisibility::Current) {
+        Ok(if visibility == Some(ingest::DocumentVisibility::Current) {
             let located = (self.location_generation)(id)?;
             let published = (self.document_generation)(id, located)?;
-            if published.is_some_and(|proof| proof.old_rules) {
-                self.old_rules.set(true);
-            }
             DocumentCheck {
                 exists,
                 published,
@@ -144,12 +211,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
                 published: None,
                 located: None,
             }
-        };
-        let mut docs = self.docs.borrow_mut();
-        if docs.len() < 4096 {
-            docs.insert(id.to_owned(), result);
-        }
-        Ok(result)
+        })
     }
 
     pub(in crate::modules) fn mention(

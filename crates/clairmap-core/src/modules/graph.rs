@@ -24,12 +24,15 @@ pub(crate) use tests::{
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
-pub(crate) use limit::{may_exceed, over_limit, split_table, unpublished};
+#[cfg(test)]
+pub(crate) use limit::set_failure_for_tests;
+pub(crate) use limit::{OVER_LIMIT, Unpublished, may_exceed, over_limit, unpublished};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, refresh_rule_proof, refresh_rule_proof_step,
     retry_pipeline_document, risk_input, risk_republishing_documents,
-    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, waiting_publications,
+    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, settled_among,
+    waiting_publications,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
@@ -44,7 +47,13 @@ pub(crate) use read::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};
-pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
+pub(crate) use summary_cache::{
+    SummaryTiming, Totals, summarize_batch, summary_due, summary_timing, totals,
+};
+#[cfg(test)]
+pub(crate) use summary_cache::{
+    counting_position, forget_counting, set_counting_digest, with_test_save_every_stop,
+};
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };

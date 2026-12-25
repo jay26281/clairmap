@@ -63,6 +63,40 @@
       ],
       "type": "object"
     },
+    "DocumentNote": {
+      "description": "`doc show` 中引用此文档的一个笔记版本。",
+      "properties": {
+        "note_id": {
+          "description": "完整笔记 UUID。",
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "此版本的来源、时间与第几版，取自它自己的出处；那条出处已撤下（版本已被替代）时省略，不用别的出处代替。"
+        },
+        "state": {
+          "$ref": "#/$defs/NoteVersionState",
+          "description": "此版本相对于所属笔记当前版本的状态。"
+        },
+        "version_id": {
+          "description": "完整版本 UUID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id",
+        "version_id",
+        "state"
+      ],
+      "type": "object"
+    },
     "DuplicateInfo": {
       "description": "内容已在库里时，它第一次是什么时候、以什么名字、从哪里进来的（ING-004、NTE-002）。",
       "properties": {
@@ -159,6 +193,18 @@
         "interrupted": {
           "description": "被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。",
           "type": "boolean"
+        },
+        "judgements_unjudged": {
+          "description": "只有旧版判断、重抽后按未判断处理的命中数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "judgements_unpublished": {
+          "description": "其中原先判真、因此暂不发布的放宽命中数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "mentions_new": {
           "description": "新增的提及数。",
@@ -469,6 +515,58 @@
           "type": "string"
         }
       ]
+    },
+    "NoteOrigin": {
+      "description": "一条笔记的某个版本是从哪里、什么时候记下的。只取自这个版本自己的那条出处，不拿同一份资料的别的出处代替；\n那条出处已经撤下（版本被替代、笔记已删）时，引用它的字段整个省略。",
+      "properties": {
+        "batch_id": {
+          "description": "记下这个版本的批次。",
+          "type": "string"
+        },
+        "recorded_at": {
+          "description": "记下这个版本的时间（RFC 3339，UTC），与同一条出处的 `imported_at` 相同。",
+          "type": "string"
+        },
+        "source": {
+          "description": "来源（untrusted），规则同 `ProvenanceEntry.source`；没有填时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "source_auto": {
+          "description": "`source` 是自动取得的，不是用户填写的；为 `false` 时不输出。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "是这条笔记的第几版，从 1 起。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "versions": {
+          "description": "这条笔记共有几版。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "batch_id",
+        "recorded_at",
+        "version",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "NoteVersionState": {
+      "description": "版本相对于该笔记当前版本的状态。",
+      "enum": [
+        "current",
+        "superseded"
+      ],
+      "type": "string"
     },
     "OverLimit": {
       "additionalProperties": false,
@@ -1169,7 +1267,7 @@
           "type": "integer"
         },
         "columns": {
-          "description": "这份表有几列；还没读完时省略。",
+          "description": "这份表多数行有几列，只用来显示；还没读完时省略。",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1177,8 +1275,12 @@
             "null"
           ]
         },
+        "estimated": {
+          "description": "只是估算：还没抽取完（只按单元格算），或没读完整、抽取被截断（没读到的部分可能更密），到时可能要再少一些；算准了的省略。",
+          "type": "boolean"
+        },
         "rows": {
-          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "description": "按内容最密的一段算，每份大约多少行以内（不含表头）；还没读完时省略。",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1239,7 +1341,7 @@
       "description": "图谱放不下新结果的一份资料。",
       "properties": {
         "command": {
-          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "description": "改回来的完整命令；不是因为指定了读法放不下的没有。",
           "type": [
             "string",
             "null"
@@ -1261,6 +1363,10 @@
           "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
           "type": "string"
         },
+        "reprocessing": {
+          "description": "正在重新处理，上面的原因是上一次的。",
+          "type": "boolean"
+        },
         "split": {
           "anyOf": [
             {
@@ -1270,7 +1376,7 @@
               "type": "null"
             }
           ],
-          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
+          "description": "不再给出：算行数要读内容，而状态会被反复查。拆法见 `doc show` 与导入回执的 `over_limit.split`。"
         }
       },
       "required": [
@@ -1290,8 +1396,14 @@
           },
           "type": "array"
         },
+        "reprocessing": {
+          "description": "其中正在重新处理的（解析或抽取任务还没做完），处理完才知道结果；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "tables": {
-          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "description": "其中用户指定按表格读、图谱放不下的，改回原来的读法就能恢复。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1410,7 +1522,7 @@
       "type": "boolean"
     },
     "created_note": {
-      "description": "本次新建了笔记。",
+      "description": "本次新建了笔记；为 `false` 时没有新记一条。",
       "type": "boolean"
     },
     "document_id": {
@@ -1428,8 +1540,25 @@
       ],
       "description": "内容已存在时：它第一次是什么时候、以什么名字或笔记、从哪里进来的（NTE-002）。"
     },
+    "existing_notes": {
+      "description": "记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。\n至多列 20 条，总数看 `existing_notes_total`，全部几条用 `doc show` 看。没有时省略。",
+      "items": {
+        "$ref": "#/$defs/DocumentNote"
+      },
+      "maxItems": 20,
+      "type": "array"
+    },
+    "existing_notes_total": {
+      "description": "之前已有的、正文相同的随手记一共几条（含没有列出的）；没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "note_id": {
-      "description": "笔记 ID（UUIDv7）。`remind` 且内容已存在时，是已有的那条笔记；内容只作为文件导入过（没有对应笔记）时为空。",
+      "description": "笔记 ID（UUIDv7）。`created_note` 为 `false`（`remind` 且内容已存在）时没有新建，这里是已有的几条里最早的一条，\n不一定是调用方要的那条：编辑、删除之前先看 `existing_notes`。内容只作为文件导入过（没有对应笔记）时为空。",
       "type": [
         "string",
         "null"
@@ -1452,6 +1581,10 @@
         "string",
         "null"
       ]
+    },
+    "restored": {
+      "description": "内容对应的资料以前注销过，或只剩历史版本，这次重新登记了；此时 `created_document` 为 `false`。",
+      "type": "boolean"
     },
     "size": {
       "description": "正文大小（UTF-8 字节数）。",

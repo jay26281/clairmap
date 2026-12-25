@@ -147,7 +147,8 @@ pub(crate) fn find_object(
     )
 }
 
-/// `doc list` 的筛选与排序（ADR-0043 D136）。筛选都按文档的首次出处（与摘要里的文件名、来源、方式同一行）判断。
+/// `doc list` 的筛选与排序（ADR-0043 D136）。文件名、扩展名与种类按文档的首次出处（与摘要里的同一行）判断；
+/// 批次与来源看全部还在用的出处，与分面的计数同一口径。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DocQuery<'a> {
     /// 只看在这个批次里有出处的文档。
@@ -156,7 +157,7 @@ pub(crate) struct DocQuery<'a> {
     pub(crate) notes: Option<bool>,
     /// 扩展名（小写、不带点；空串表示没有扩展名），取并集；空表示不限。
     pub(crate) types: &'a [String],
-    /// 首次来源（用户填的，没有时取下载地址）包含这段文字，不分大小写。
+    /// 任一条还在用的出处的来源（用户填的，没有时取下载地址）包含这段文字，不分大小写。
     pub(crate) source: Option<&'a str>,
     /// 首次文件名包含这段文字，不分大小写。
     pub(crate) name: Option<&'a str>,
@@ -223,7 +224,8 @@ fn query_clause<'a>(
     if let Some(source) = query.source {
         let at = push(&mut params, Param::from(source));
         sql.push_str(&format!(
-            " AND instr(lower(COALESCE(p.source, p.origin_url)), lower({at})) > 0"
+            " AND EXISTS (SELECT 1 FROM ing_provenance s WHERE s.document_id = d.document_id \
+             AND s.deleted = 0 AND instr(lower(COALESCE(s.source, s.origin_url)), lower({at})) > 0)"
         ));
     }
     if let Some(name) = query.name {

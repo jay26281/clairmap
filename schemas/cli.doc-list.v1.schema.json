@@ -107,6 +107,13 @@
           ],
           "x-untrusted": true
         },
+        "first_imported_at": {
+          "description": "`first_batch_id`、`first_source` 等几项所取的那条出处的时间（RFC 3339，UTC）。它们都取最早一条还在用的出处；更早的出处已撤下时\n比 `created_at` 晚，展示来源时配这一个时间。没有还在用的出处时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "first_method": {
           "description": "首次出现的导入方式。",
           "examples": [

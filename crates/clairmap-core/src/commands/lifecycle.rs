@@ -325,21 +325,63 @@ pub(super) fn confirm_note(engine: &Engine, params: &Value) -> Result<Confirmati
     let mut params: NoteDeleteParams = parse_confirmation(params)?;
     check_note(engine, &params.note)?;
     let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
-    let plan = load_note_plan(&session, &params).map_err(ingest_error)?;
+    let (plan, identity) = note_prompt(&session, &params).map_err(ingest_error)?;
     let stamp = plan_stamp(&session, "note", &params.note, &plan).map_err(ingest_error)?;
     params.if_plan = Some(pinned_plan(params.if_plan.as_deref(), stamp).map_err(ingest_error)?);
     let text = format!(
-        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n注销后无法从产品恢复。",
+        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n{}注销后无法从产品恢复。",
         params.note,
         plan.versions(),
         plan.plan.documents(),
-        plan.plan.retained()
+        plan.plan.retained(),
+        describe_note(&identity),
     );
     params.project = Some(session.id.clone());
     Ok(Confirmation {
         text,
         params: serde_json::to_value(params).map_err(|_| confirmation_error())?,
     })
+}
+
+/// 计划与说明取自同一个读快照：确认文字写的就是计划戳固定下来的那一条。
+fn note_prompt(
+    session: &ProjectSession,
+    params: &NoteDeleteParams,
+) -> Result<(note::NoteRemoval, note::NoteIdentity), IngestError> {
+    session.db.read(|view| {
+        let plan = note::note_removal(view, &params.note);
+        Ok(match current_plan(plan, params.if_plan.is_some()) {
+            Ok(plan) => Ok((plan, note::identity(view, &params.note)?)),
+            Err(error) => Err(error),
+        })
+    })?
+}
+
+/// 确认文字里说明是哪一条笔记（来源是不可信文本，转义后再写）。
+fn describe_note(identity: &note::NoteIdentity) -> String {
+    let mut text = String::new();
+    if let Some(origin) = &identity.origin {
+        let source = origin.source.as_deref().map_or_else(
+            || "没有写来源".to_owned(),
+            |source| format!("来源“{}”", crate::text::safe_display(source)),
+        );
+        text.push_str(&format!(
+            "这一条：{source}，记于 {}，当前是第 {} 版。\n",
+            // 命令行的回执写 UTC：写明是哪种时间，免得在不可恢复的一步上对不上。
+            identity.local_time.as_deref().map_or_else(
+                || format!("{}（UTC）", origin.recorded_at),
+                |time| format!("{time}（本地时间）")
+            ),
+            origin.version,
+        ));
+    }
+    if identity.same_body > 0 {
+        text.push_str(&format!(
+            "另有 {} 条正文相同的随手记不受影响。\n",
+            identity.same_body
+        ));
+    }
+    text
 }
 
 fn check_note(engine: &Engine, id: &str) -> Result<(), CommandError> {
@@ -381,26 +423,27 @@ pub(super) fn delete_note(
             params.if_plan.as_deref(),
             plan_stamp(&session, "note", id, &plan)?,
         )?;
-        let result = session.db.write(
+        let deleted = session.db.write(
             OpSpec::new(AuditAction::NoteDelete, session.via).target(id),
             |tx| {
                 let plan = current_plan(note::note_removal(&tx.query_view(), id), true)?;
                 pinned_plan(Some(&stamp), plan_stamp(&session, "note", id, &plan)?)?;
+                let origin = note::current_origin(&tx.query_view(), id)?;
                 let dictionary = dictionary_deletion(&tx.query_view(), &plan.plan)?;
                 plan.retire(tx, id)?;
                 let mut result = apply(tx, &plan.plan, false, &dictionary)?;
                 result.note_id = Some(id.clone());
                 result.versions = plan.versions() as u64;
                 tx.set_detail(delete_detail(&result));
-                Ok::<_, IngestError>(result)
+                Ok::<_, IngestError>(NoteDeleteResult { result, origin })
             },
         )?;
-        Ok(result)
+        Ok(deleted)
     };
     let result = run().map_err(ingest_error)?;
     drop(lock);
     super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
-    Ok(Reply::ok(NoteDeleteResult { result }))
+    Ok(Reply::ok(result))
 }
 
 fn delete_detail(result: &DeleteResult) -> AuditDetail {
@@ -659,6 +702,291 @@ mod tests {
                 .iter()
                 .any(|event| event.action == "note_delete" && event.outcome == "success")
         );
+    }
+
+    /// 正文一字不差的几条随手记：各自的编号、来源与时间，按给的先后。
+    fn same_body(engine: &Engine, sources: &[&str]) -> Vec<Value> {
+        sources
+            .iter()
+            .map(|source| {
+                ok(
+                    engine,
+                    "note.add",
+                    json!({"text":"同样的交接正文","source":source,"on_duplicate":"append","no_parse":true}),
+                )
+            })
+            .collect()
+    }
+
+    fn delete_prompt(engine: &Engine, note: &Value) -> Confirmation {
+        let mut prompt = super::super::confirmation(engine, "note.delete", &json!({"note":note}))
+            .unwrap()
+            .unwrap();
+        prompt.params["yes"] = json!(true);
+        prompt
+    }
+
+    // 试用反馈 #356、#365：同一份资料下的每条笔记都带自己的批次、来源、时间与版本，回执也带。
+    #[test]
+    fn nte_003_every_note_of_a_document_carries_its_own_origin() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接", "夜班补记"]);
+        let doc = &added[0]["document_id"];
+        let shown = ok(&engine, "doc.show", json!({"document":doc}));
+        let notes = shown["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 3);
+        let provenance = ok(&engine, "doc.provenance", json!({"document":doc}));
+        for (item, source) in added.iter().zip(["早班交接", "夜班交接", "夜班补记"]) {
+            let note = notes
+                .iter()
+                .find(|note| note["note_id"] == item["note_id"])
+                .unwrap();
+            let entry = provenance["provenance"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["provenance_id"] == item["provenance_id"])
+                .unwrap();
+            let origin = &note["origin"];
+            assert_eq!(origin["source"], source);
+            assert_eq!(origin["batch_id"], item["batch_id"]);
+            assert_eq!(origin["recorded_at"], entry["imported_at"]);
+            assert_eq!(origin["version"], 1);
+            assert_eq!(origin["versions"], 1);
+        }
+
+        let night = &added[1]["note_id"];
+        let base = &notes.iter().find(|note| note["note_id"] == *night).unwrap()["version_id"];
+        let edited = ok(
+            &engine,
+            "note.edit",
+            json!({"note":night,"base_version":base,"text":"夜班改过的正文","no_parse":true}),
+        );
+        assert_eq!(edited["origin"]["source"], "夜班交接");
+        assert_eq!(edited["origin"]["version"], 2);
+        assert_eq!(edited["origin"]["versions"], 2);
+        let deleted = ok(&engine, "note.delete", json!({"note":night,"yes":true}));
+        assert_eq!(deleted["origin"]["source"], "夜班交接");
+        assert_eq!(
+            deleted["origin"]["recorded_at"],
+            edited["origin"]["recorded_at"]
+        );
+        assert_eq!(
+            ok(&engine, "doc.show", json!({"document":doc}))["notes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    // 试用反馈 #365：确认框写明是哪一条；确认之后别处改了就停下，不换成另一条。
+    #[test]
+    fn nte_003_sec_011_delete_prompt_names_the_note_and_stops_when_it_changed() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        let night = &added[1]["note_id"];
+        let prompt = delete_prompt(&engine, night);
+        assert!(prompt.text.contains("夜班交接"), "{}", prompt.text);
+        assert!(!prompt.text.contains("早班交接"), "{}", prompt.text);
+        assert!(prompt.text.contains("第 1 版"), "{}", prompt.text);
+        assert!(prompt.text.contains("（本地时间）"), "{}", prompt.text);
+        assert!(
+            prompt.text.contains("另有 1 条正文相同的随手记不受影响"),
+            "{}",
+            prompt.text
+        );
+
+        // 命令行又加了一条同正文的。
+        same_body(&engine, &["夜班补记"]);
+        let stale = engine
+            .run_command("note.delete", prompt.params)
+            .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Conflict);
+
+        // 那一条先被别处删了：不落到另一条上。
+        let prompt = delete_prompt(&engine, night);
+        ok(&engine, "note.delete", json!({"note":night,"yes":true}));
+        assert!(engine.run_command("note.delete", prompt.params).is_err());
+        let left = ok(
+            &engine,
+            "doc.show",
+            json!({"document":added[0]["document_id"]}),
+        );
+        assert_eq!(left["notes"].as_array().unwrap().len(), 2);
+    }
+
+    // 重复提醒与“只提醒”：已有的每一条都列出来，没有新建就照实说，不让人把最早那条当成自己刚记的。
+    #[test]
+    fn nte_002_duplicate_reply_lists_every_existing_note() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        assert!(added[0].get("existing_notes").is_none(), "头一条没有重复");
+        let sources = |reply: &Value| -> Vec<(Value, Value)> {
+            reply["existing_notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|note| (note["note_id"].clone(), note["origin"]["source"].clone()))
+                .collect()
+        };
+        assert_eq!(added[1]["created_note"], true);
+        assert_eq!(
+            sources(&added[1]),
+            [(added[0]["note_id"].clone(), json!("早班交接"))],
+            "不把刚记下的这条算进已有的"
+        );
+        let reminded = ok(
+            &engine,
+            "note.add",
+            json!({"text":"同样的交接正文","source":"夜班补记","on_duplicate":"remind","no_parse":true}),
+        );
+        assert_eq!(reminded["created_note"], false);
+        assert!(reminded.get("batch_id").is_none());
+        assert_eq!(
+            sources(&reminded),
+            [
+                (added[0]["note_id"].clone(), json!("早班交接")),
+                (added[1]["note_id"].clone(), json!("夜班交接")),
+            ]
+        );
+        assert_eq!(reminded["existing_notes_total"], 2);
+        for note in reminded["existing_notes"].as_array().unwrap() {
+            assert_eq!(note["state"], "current");
+            assert!(note["origin"]["recorded_at"].is_string());
+        }
+    }
+
+    // 注销过的正文再记一条：写明重新登记，删掉的那条不算“已有同样内容”的。
+    #[test]
+    fn nte_002_restored_note_does_not_list_the_retired_one() {
+        for command in ["note.delete", "doc.delete"] {
+            let p = TestProject::new();
+            let engine = p.env.engine();
+            let first = same_body(&engine, &["早班交接"]).remove(0);
+            let target = if command == "note.delete" {
+                json!({"note":first["note_id"],"yes":true})
+            } else {
+                json!({"document":first["document_id"],"yes":true})
+            };
+            ok(&engine, command, target);
+            let again = same_body(&engine, &["夜班交接"]).remove(0);
+            assert_eq!(again["created_note"], true, "{command}");
+            assert_eq!(again["restored"], true, "{command}");
+            assert!(again.get("existing_notes").is_none(), "{command}：{again}");
+            assert!(again.get("existing_notes_total").is_none(), "{command}");
+        }
+    }
+
+    // 同样的内容记过很多条：只列前 20 条，另给总数。
+    #[test]
+    fn nte_002_duplicate_reply_caps_the_list_and_reports_the_total() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let sources: Vec<_> = (1..=22).map(|index| format!("第{index}班")).collect();
+        let names: Vec<_> = sources.iter().map(String::as_str).collect();
+        let added = same_body(&engine, &names);
+        let last = added.last().unwrap();
+        assert_eq!(last["existing_notes_total"], 21);
+        let listed = last["existing_notes"].as_array().unwrap();
+        assert_eq!(listed.len(), 20);
+        for (note, source) in listed.iter().zip(&sources) {
+            assert_eq!(note["origin"]["source"], source.as_str(), "先记下的在前");
+        }
+    }
+
+    // 试用反馈 #357：侧栏的来源按全部还在用的出处计数，点进去的列表也要按同样的口径筛。
+    #[test]
+    fn sch_004_source_filter_matches_every_live_origin_like_the_facet() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        let doc = &added[0]["document_id"];
+        let total = |params: Value| ok(&engine, "doc.list", params)["page"]["total"].clone();
+        ok(
+            &engine,
+            "doc.classify",
+            json!({"documents":[doc],"tag":["合成"]}),
+        );
+        for source in ["早班交接", "夜班交接"] {
+            // 两条查询路径：只有资料筛选的，与带导航筛选（标签）的。
+            assert_eq!(total(json!({"source":source})), 1, "{source}");
+            assert_eq!(
+                total(json!({"source":source,"tag":["合成"]})),
+                1,
+                "{source}"
+            );
+            let facets = ok(
+                &engine,
+                "doc.facets",
+                json!({"source":source,"facet":["source","format"]}),
+            );
+            assert_eq!(facets["total"], 1, "{source}");
+            let values = facets["facets"][0]["values"].as_array().unwrap();
+            assert_eq!(values.len(), 2, "来源分面不受自己的筛选影响");
+            assert!(values.iter().all(|value| value["count"] == 1));
+        }
+        assert_eq!(total(json!({"source":"交接"})), 1, "两条都对得上也只列一次");
+        assert_eq!(total(json!({"source":"午班"})), 0);
+        ok(
+            &engine,
+            "note.delete",
+            json!({"note":added[1]["note_id"],"yes":true}),
+        );
+        assert_eq!(total(json!({"source":"夜班"})), 0, "撤下的出处不再算");
+        assert_eq!(total(json!({"source":"夜班","tag":["合成"]})), 0);
+        assert_eq!(total(json!({"source":"早班"})), 1);
+    }
+
+    // 检索给的笔记编号只是同正文几条里的一条代表，不说明用户要的是哪条：界面不能拿它当选定的。
+    #[test]
+    fn nte_003_a_search_hit_represents_all_notes_with_the_same_body() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        ok(&engine, "search.index-run", json!({}));
+        let found = ok(&engine, "search.text", json!({"query":"交接正文"}));
+        let hits: Vec<_> = found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|hit| hit["kind"] == "note_text")
+            .collect();
+        assert_eq!(hits.len(), 1, "两条笔记合成一处命中");
+        assert_eq!(hits[0]["location"]["note_id"], added[0]["note_id"]);
+        let shown = ok(
+            &engine,
+            "doc.show",
+            json!({"document":hits[0]["document_id"]}),
+        );
+        assert_eq!(shown["notes"].as_array().unwrap().len(), 2);
+    }
+
+    // 试用反馈 #369：早班那条删了以后，资料的来源与时间都取还在用的那条。
+    #[test]
+    fn ing_006_first_source_and_time_come_from_the_same_live_origin() {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let added = same_body(&engine, &["早班交接", "夜班交接"]);
+        let doc = &added[0]["document_id"];
+        ok(
+            &engine,
+            "note.delete",
+            json!({"note":added[0]["note_id"],"yes":true}),
+        );
+        let provenance = ok(&engine, "doc.provenance", json!({"document":doc}));
+        let live = &provenance["provenance"][0];
+        assert_eq!(live["source"], "夜班交接");
+        for summary in [
+            &ok(&engine, "doc.show", json!({"document":doc}))["document"],
+            &ok(&engine, "doc.list", json!({}))["documents"][0],
+        ] {
+            assert_eq!(summary["first_source"], "夜班交接");
+            assert_eq!(summary["first_imported_at"], live["imported_at"]);
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::Hlc;
-use crate::ingest::{DuplicateInfo, DuplicatePolicy};
+use crate::ingest::{DocumentNote, DuplicateInfo, DuplicatePolicy};
 use crate::parse_cmd::ParseSummary;
 
 /// `note add` 的参数。`text` 与 `from_clipboard` 互斥；都没有给时由命令行适配层在终端里交互输入，
@@ -51,7 +51,8 @@ pub struct NoteAddParams {
 /// 笔记按 UTF-8 文本文档保存，与导入的文件共用文档与出处（`method` 为 `note`）：同样的文本再作为文件导入，会被识别为重复。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoteAddResult {
-    /// 笔记 ID（UUIDv7）。`remind` 且内容已存在时，是已有的那条笔记；内容只作为文件导入过（没有对应笔记）时为空。
+    /// 笔记 ID（UUIDv7）。`created_note` 为 `false`（`remind` 且内容已存在）时没有新建，这里是已有的几条里最早的一条，
+    /// 不一定是调用方要的那条：编辑、删除之前先看 `existing_notes`。内容只作为文件导入过（没有对应笔记）时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
     /// 内容对应的文档 ID。
@@ -62,10 +63,21 @@ pub struct NoteAddResult {
     /// 本次追加的出处 ID；`remind` 且内容已存在时没有追加，为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance_id: Option<String>,
-    /// 本次新建了笔记。
+    /// 本次新建了笔记；为 `false` 时没有新记一条。
     pub created_note: bool,
+    /// 记这一条之前已有的、正文一字不差的随手记（当前版本），先记下的在前，各带自己的来源与时间；不含本次新建的这条。
+    /// 至多列 20 条，总数看 `existing_notes_total`，全部几条用 `doc show` 看。没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 20))]
+    pub existing_notes: Vec<DocumentNote>,
+    /// 之前已有的、正文相同的随手记一共几条（含没有列出的）；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_notes_total: Option<u64>,
     /// 内容是第一次进库（本次新建了文档与加密对象）。
     pub created_document: bool,
+    /// 内容对应的资料以前注销过，或只剩历史版本，这次重新登记了；此时 `created_document` 为 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
     /// 正文大小（UTF-8 字节数）。
     pub size: u64,
     /// 内容已存在时：它第一次是什么时候、以什么名字或笔记、从哪里进来的（NTE-002）。
@@ -139,6 +151,40 @@ pub struct NoteVersionInfo {
     pub state: NoteVersionState,
 }
 
+/// 一条笔记的某个版本是从哪里、什么时候记下的。只取自这个版本自己的那条出处，不拿同一份资料的别的出处代替；
+/// 那条出处已经撤下（版本被替代、笔记已删）时，引用它的字段整个省略。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteOrigin {
+    /// 记下这个版本的批次。
+    pub batch_id: String,
+    /// 来源（untrusted），规则同 `ProvenanceEntry.source`；没有填时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub source: Option<String>,
+    /// `source` 是自动取得的，不是用户填写的；为 `false` 时不输出。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_auto: bool,
+    /// 记下这个版本的时间（RFC 3339，UTC），与同一条出处的 `imported_at` 相同。
+    pub recorded_at: String,
+    /// 是这条笔记的第几版，从 1 起。
+    #[schemars(range(min = 1))]
+    pub version: u64,
+    /// 这条笔记共有几版。
+    #[schemars(range(min = 1))]
+    pub versions: u64,
+}
+
+// 来源是用户写的自由文本，不进调试输出（LOG-004）。
+impl std::fmt::Debug for NoteOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoteOrigin")
+            .field("batch_id", &self.batch_id)
+            .field("version", &self.version)
+            .field("versions", &self.versions)
+            .finish_non_exhaustive()
+    }
+}
+
 /// `note history` 的一页结果，按新到旧排列。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +247,9 @@ pub struct NoteEditResult {
     pub document_id: String,
     pub content_sha256: String,
     pub unchanged: bool,
+    /// 当前版本的来源、时间与第几版，取自它自己的出处；那条出处不在时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<NoteOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse: Option<ParseSummary>,
 }
@@ -224,6 +273,9 @@ pub struct NoteDeleteParams {
 pub struct NoteDeleteResult {
     #[serde(flatten)]
     pub result: crate::ingest::DeleteResult,
+    /// 被注销的这条笔记在注销前的当前版本的来源、时间与第几版，取自它自己的出处；那条出处不在时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<NoteOrigin>,
 }
 
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
@@ -277,11 +329,14 @@ mod tests {
     #[test]
     fn nte_002_result_reports_the_first_appearance_of_a_duplicate() {
         let fresh = NoteAddResult {
+            restored: false,
             note_id: Some("01900000-0000-7000-8000-000000000002".into()),
             document_id: format!("doc_{}", "ab".repeat(16)),
             batch_id: Some("01900000-0000-7000-8000-000000000001".into()),
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             created_note: true,
+            existing_notes: Vec::new(),
+            existing_notes_total: None,
             created_document: true,
             size: 21,
             duplicate: None,
@@ -296,11 +351,14 @@ mod tests {
 
         // remind：内容已存在，没有新建笔记、批次与出处。
         let remind = NoteAddResult {
+            restored: false,
             note_id: None,
             document_id: fresh.document_id.clone(),
             batch_id: None,
             provenance_id: None,
             created_note: false,
+            existing_notes: Vec::new(),
+            existing_notes_total: None,
             created_document: false,
             size: 21,
             duplicate: Some(DuplicateInfo {

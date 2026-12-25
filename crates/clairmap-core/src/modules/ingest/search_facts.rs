@@ -156,6 +156,38 @@ pub(crate) fn retained_note_provenance(
     )
 }
 
+/// 笔记版本自己的那条活出处：批次、有效来源（及是否自动取得）与登记时间。已撤下时没有，不用别的出处代替。
+pub(crate) struct NoteProvenance {
+    pub(crate) batch_id: String,
+    pub(crate) source: Option<String>,
+    pub(crate) source_auto: bool,
+    pub(crate) created_hlc: i64,
+}
+
+pub(crate) fn live_note_provenance(
+    view: &Query<'_>,
+    document: &str,
+    provenance: &str,
+) -> Result<Option<NoteProvenance>, SqlError> {
+    view.query_opt(
+        "SELECT batch_id,source,origin_url,created_hlc FROM ing_provenance \
+         WHERE document_id=?1 AND provenance_id=?2 AND method='note' AND deleted=0",
+        &[document.into(), provenance.into()],
+        |row| {
+            let (source, source_auto) = super::content::effective_source(
+                row.get_opt_text(1)?.as_deref(),
+                row.get_opt_text(2)?.as_deref(),
+            );
+            Ok(NoteProvenance {
+                batch_id: row.get_text(0)?,
+                source,
+                source_auto,
+                created_hlc: row.get_i64(3)?,
+            })
+        },
+    )
+}
+
 /// 流水线只显示首个活出处的文件名。
 pub(crate) fn pipeline_file_name(
     view: &Query<'_>,

@@ -20,7 +20,8 @@ use clairmap_contracts::config_cmd::{
 };
 use clairmap_contracts::extract_cmd::{
     ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
-    MentionList, MentionShowOutput, StaleReasons,
+    MentionList, MentionShowOutput, OutdatedJudgementBlock, OutdatedJudgementList,
+    OutdatedJudgements, StaleReasons,
 };
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
@@ -211,7 +212,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("import", |data| {
         serde_json::from_value(data.clone())
-            .map(|report: ImportReport| import_report(&report))
+            .map(|report: ImportReport| import_report(&report, false))
             .ok()
     }),
     ("batch.list", |data| {
@@ -221,7 +222,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("batch.show", |data| {
         serde_json::from_value(data.clone())
-            .map(|report: ImportReport| import_report(&report))
+            .map(|report: ImportReport| import_report(&report, true))
             .ok()
     }),
     ("doc.list", |data| {
@@ -1320,9 +1321,23 @@ fn limit_label(limit: &str) -> String {
 }
 
 fn counts_line(counts: &BatchCounts) -> String {
+    // `restored` 是 `duplicate` 的一部分：这里显示的重复不含它，几项加起来仍是扫描到的文件数。
+    let restored = if counts.restored > 0 {
+        format!("重新登记 {}、", counts.restored)
+    } else {
+        String::new()
+    };
+    let unknown = if counts.restored_unknown {
+        "（旧版没有记录其中有没有重新登记的）"
+    } else {
+        ""
+    };
     format!(
-        "新增 {}、重复 {}、跳过 {}、失败 {}",
-        counts.imported, counts.duplicate, counts.skipped, counts.failed
+        "新增 {}、{restored}重复 {}{unknown}、跳过 {}、失败 {}",
+        counts.imported,
+        counts.duplicate.saturating_sub(counts.restored),
+        counts.skipped,
+        counts.failed
     )
 }
 
@@ -1359,6 +1374,13 @@ fn item_line(item: &ImportItem) -> String {
                 parts.push(format!("文档 {document}"));
             }
             parts.join("  ")
+        }
+        codes::status::DUPLICATE if item.restored => {
+            let mut text = "以前注销过或只剩历史版本，由这一批重新登记".to_string();
+            if let Some(document) = &item.document_id {
+                text.push_str(&format!("  文档 {document}"));
+            }
+            text
         }
         codes::status::DUPLICATE => {
             let mut text = match (&item.duplicate_of, &item.document_id) {
@@ -1431,7 +1453,7 @@ fn batch_head(batch: &BatchInfo) -> String {
 }
 
 /// `import` 与 `batch show` 的导入报告：先一行摘要，再分段列条目。
-fn import_report(report: &ImportReport) -> String {
+fn import_report(report: &ImportReport, past: bool) -> String {
     let counts = &report.counts;
     let mut text = format!(
         "批次 {}，扫描 {} 个文件：{}；新增数据 {}\n",
@@ -1455,9 +1477,28 @@ fn import_report(report: &ImportReport) -> String {
             counts.repaired
         ));
     }
-    if counts.duplicate > 0 {
+    if counts.restored > 0 {
+        // 查看过去的批次时，资料可能后来又注销了，只说当时。
+        let effect = if past {
+            "当时重新登记了"
+        } else {
+            "现在又能查到；里面的风险处理完后会重新列出，用 clairmap finding list 查看"
+        };
         text.push_str(&format!(
-            "重复内容 {}，没有重复存储\n",
+            "重新登记 {} 份：这些资料以前注销过或只剩历史版本，{effect}\n",
+            counts.restored
+        ));
+    }
+    if counts.duplicate > 0 {
+        let label = if counts.restored == 0 {
+            "重复内容"
+        } else if counts.restored == counts.duplicate {
+            "重新登记的内容"
+        } else {
+            "重复与重新登记的内容"
+        };
+        text.push_str(&format!(
+            "{label} {}，没有重复存储\n",
             bytes_text(counts.bytes_dup)
         ));
     }
@@ -1487,16 +1528,17 @@ fn import_report(report: &ImportReport) -> String {
         ));
     }
     let sections = [
-        (codes::status::IMPORTED, "新增"),
-        (codes::status::DUPLICATE, "重复"),
-        (codes::status::SKIPPED, "跳过"),
-        (codes::status::FAILED, "失败"),
+        (codes::status::IMPORTED, false, "新增"),
+        (codes::status::DUPLICATE, true, "重新登记"),
+        (codes::status::DUPLICATE, false, "重复"),
+        (codes::status::SKIPPED, false, "跳过"),
+        (codes::status::FAILED, false, "失败"),
     ];
-    for (status, title) in sections {
+    for (status, restored, title) in sections {
         let members: Vec<&ImportItem> = report
             .items
             .iter()
-            .filter(|item| item.status == status)
+            .filter(|item| item.status == status && item.restored == restored)
             .collect();
         if !members.is_empty() {
             let lines: String = members.iter().map(|item| item_line(item)).collect();
@@ -1510,7 +1552,7 @@ fn import_report(report: &ImportReport) -> String {
     let others: String = report
         .items
         .iter()
-        .filter(|item| !sections.iter().any(|(status, _)| item.status == *status))
+        .filter(|item| !sections.iter().any(|(status, ..)| item.status == *status))
         .map(|item| {
             format!(
                 "  [{}] {}",
@@ -1729,6 +1771,12 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
             origin_text(Some(source), document.first_source_auto)
         ));
     }
+    // 来源取最早一条还在用的出处；它不是首次入库的那条时，写明它自己的时间，不让人把两个时间配错（#369）。
+    if let Some(time) = &document.first_imported_at
+        && *time != document.created_at
+    {
+        text.push_str(&format!("首次来源的时间：{}（UTC）\n", safe_display(time)));
+    }
     match &detail.object {
         Some(object) => text.push_str(&format!(
             "加密对象：密文 {}，密钥 ID {}\n",
@@ -1749,6 +1797,9 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
                 safe_display(&entry.version_id),
                 note::version_state(entry.state),
             ));
+            if let Some(origin) = &entry.origin {
+                text.push_str(&format!("  {}\n", note::origin_line(origin)));
+            }
         }
     }
     // 所在位置（D61 第 7 点）：从容器里展开出来的子文件才有。
@@ -1927,16 +1978,43 @@ fn password_remove(result: &PasswordRemoveResult) -> String {
 fn note_add(result: &NoteAddResult) -> String {
     let mut text = String::new();
     if result.created_note {
-        text.push_str(if result.duplicate.is_some() {
+        text.push_str(if result.restored {
+            "已记下一条笔记（这段内容的资料以前注销过或只剩历史版本，已重新登记；里面的风险处理完后会重新列出，用 clairmap finding list 查看）。\n"
+        } else if result.duplicate.is_some() {
             "已记下一条笔记（这段内容之前已经入库过，没有重复存储，已追加一条出处）。\n"
         } else {
             "已记下一条笔记。\n"
         });
     } else {
-        text.push_str("这段内容已经入库过，按 remind 策略没有新建笔记。\n");
+        text.push_str("没有新记一条：这段内容已经入库过，按 remind 策略没有新建笔记。\n");
     }
-    if let Some(note) = &result.note_id {
+    // 没有新建时 `note_id` 是最早那条的编号，单写出来会被当成刚记下的；下面把已有的几条都列出来。
+    if result.created_note
+        && let Some(note) = &result.note_id
+    {
         text.push_str(&format!("笔记 ID：{note}\n"));
+    }
+    let listed = result.existing_notes.len() as u64;
+    let total = result.existing_notes_total.unwrap_or(listed).max(listed);
+    if total > 0 {
+        text.push_str(&format!("已有同样内容的 {total} 条随手记：\n"));
+        for entry in &result.existing_notes {
+            let origin = entry
+                .origin
+                .as_ref()
+                .map_or_else(|| "来源未知".to_owned(), note::origin_line);
+            text.push_str(&format!(
+                "  {origin}，编号 {}\n",
+                safe_display(&entry.note_id)
+            ));
+        }
+        if total > listed {
+            text.push_str(&format!(
+                "  另有 {} 条没有列出，全部几条看 clairmap doc show {}\n",
+                total - listed,
+                safe_display(&result.document_id)
+            ));
+        }
     }
     text.push_str(&format!(
         "文档 ID：{}\n大小：{}\n",
@@ -2301,6 +2379,19 @@ fn extract_summary(summary: &ExtractSummary) -> String {
         summary.tags_new,
         summary.tags_retired
     ));
+    if summary.judgements_unjudged > 0 {
+        out.push_str(&format!(
+            "  有 {} 处命中退回未判断：原来的模型判断是旧版做的，不再沿用",
+            summary.judgements_unjudged
+        ));
+        if summary.judgements_unpublished > 0 {
+            out.push_str(&format!(
+                "（其中 {} 处原先判真的放宽命中暂不列为提及）",
+                summary.judgements_unpublished
+            ));
+        }
+        out.push_str("。怎么重判：clairmap extract status --outdated-judgements\n");
+    }
     out.push_str(&format!(
         "  规则集 {}（canon_v {}）\n",
         short_fingerprint(&summary.ruleset),
@@ -2327,6 +2418,137 @@ fn extract_summary(summary: &ExtractSummary) -> String {
     }
     if summary.documents > 0 {
         out.push_str("  查看提及：clairmap mention list\n");
+    }
+    out
+}
+
+fn blocked_reason(reason: OutdatedJudgementBlock) -> &'static str {
+    match reason {
+        OutdatedJudgementBlock::ProjectArchived => "项目已归档",
+        OutdatedJudgementBlock::NoModel => "没有可用的模型",
+        OutdatedJudgementBlock::NotParsed => "没有可用的解析结果",
+        OutdatedJudgementBlock::ExtractFailed => "最近一次抽取失败",
+        OutdatedJudgementBlock::ExtractIncomplete => "抽取结果不完整",
+        OutdatedJudgementBlock::RelaxedIncomplete => "放宽扫描做不完",
+        OutdatedJudgementBlock::HitsUnchecked => "命中没有核对全",
+        OutdatedJudgementBlock::CacheUnreadable => "判断记录读不出来",
+    }
+}
+
+/// 缺模型时提醒先别重抽：旧判断一退回，没有模型就补不回来。
+fn missing_model(mut reasons: impl Iterator<Item = OutdatedJudgementBlock>) -> &'static str {
+    if reasons.any(|reason| reason == OutdatedJudgementBlock::NoModel) {
+        "  先配好能用的本地或自托管模型并测过档位（clairmap llm config-list 查看）。在那之前不要重抽这些资料，重抽后旧判断失效，靠它列出的提及会暂时没有\n"
+    } else {
+        ""
+    }
+}
+
+/// `extract status` 里旧版判断的提醒：要重跑的与现在没法重判的分开说。
+fn outdated_judgements(outdated: &OutdatedJudgements) -> String {
+    let mut out = String::new();
+    if outdated.documents > 0 {
+        out.push_str(&format!(
+            "模型判断：至多 {} 份资料的模型判断是旧版做的，要重跑。已有结果不变，重抽后旧判断不再沿用\n",
+            outdated.documents
+        ));
+    }
+    let blocked: u64 = outdated.blocked.iter().map(|item| item.count).sum();
+    if blocked > 0 {
+        let reasons: Vec<_> = outdated
+            .blocked
+            .iter()
+            .map(|item| format!("{} {} 份", blocked_reason(item.reason), item.count))
+            .collect();
+        out.push_str(&format!(
+            "模型判断：有 {blocked} 份资料的旧判断现在没法重判（{}），旧记录保留\n",
+            reasons.join("，")
+        ));
+        out.push_str(missing_model(outdated.blocked.iter().map(|b| b.reason)));
+    }
+    out.push_str(&format!(
+        "  查看是哪几份与要跑的命令：{}\n",
+        safe_display(&outdated.command)
+    ));
+    out
+}
+
+/// 逐份核对旧版判断的结果：几份、这几份合计退回多少条、逐份按顺序跑什么。
+fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
+    let returned = |unjudged: u64, unpublished: u64| match (unjudged, unpublished) {
+        (0, _) => String::new(),
+        (_, 0) => format!("，已退回未判断 {unjudged} 条"),
+        _ => format!(
+            "，已退回未判断 {unjudged} 条（其中 {unpublished} 条原先判真的放宽命中暂不列为提及）"
+        ),
+    };
+    if list.is_empty() {
+        return "模型判断：没有旧版判断要重跑\n".into();
+    }
+    let mut out = String::new();
+    if !list.items.is_empty() {
+        out.push_str(&format!(
+            "模型判断：{}{} 份资料的模型判断是旧版做的，要重跑。已有结果不变，重抽后旧判断不再沿用\n",
+            if list.complete { "" } else { "至多 " },
+            list.documents
+        ));
+        out.push_str(&format!(
+            "  以下 {} 份合计：{} 处命中{}。逐份按顺序运行：\n",
+            list.items.len(),
+            list.hits,
+            returned(list.unjudged, list.unpublished)
+        ));
+        for item in &list.items {
+            out.push_str(&format!(
+                "  - {}：{} 处命中{}\n",
+                safe_display(&item.document_id),
+                item.hits,
+                returned(item.unjudged, item.unpublished)
+            ));
+            for (index, command) in item.commands.iter().enumerate() {
+                out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
+            }
+        }
+        if !list.complete {
+            out.push_str("  后面的还没核对。做完这一批再运行本命令，会列出下一批\n");
+        }
+        if !list.batch_commands.is_empty() {
+            out.push_str("  也可以整个项目一起做，按顺序运行下面两条。没判断过的资料也会送去判断；两条都做完之前，退回未判断的命中按未判断处理：\n");
+            for (index, command) in list.batch_commands.iter().enumerate() {
+                out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
+            }
+        } else if list.documents > 1 && list.blocked_documents > 0 {
+            out.push_str("  请逐份做，不要对整个项目重抽：下面没法重判的资料靠旧判断列出的提及会被收回，再判断也补不回来\n");
+        }
+    }
+    if list.leftover_documents > 0 {
+        out.push_str(&format!(
+            "模型判断：另有 {} 份资料只剩用不上的旧记录（对应的命中已经不在），不用重判，重抽一次就不再提示：\n",
+            list.leftover_documents
+        ));
+        for item in &list.leftovers {
+            out.push_str(&format!("  - {}\n", safe_display(&item.command)));
+        }
+        if list.leftover_documents > list.leftovers.len() as u64 {
+            out.push_str(&format!("  只列了前 {} 份\n", list.leftovers.len()));
+        }
+    }
+    if list.blocked_documents > 0 {
+        out.push_str(&format!(
+            "模型判断：有 {} 份资料的旧判断现在没法重判，旧记录保留，原因消除后再提示：\n",
+            list.blocked_documents
+        ));
+        out.push_str(missing_model(list.blocked.iter().map(|b| b.reason)));
+        for item in &list.blocked {
+            out.push_str(&format!(
+                "  - {}：{}\n",
+                safe_display(&item.document_id),
+                blocked_reason(item.reason)
+            ));
+        }
+        if list.blocked_documents > list.blocked.len() as u64 {
+            out.push_str(&format!("  只列了前 {} 份\n", list.blocked.len()));
+        }
     }
     out
 }
@@ -2434,6 +2656,11 @@ fn extract_status(status: &ExtractStatus) -> String {
     out.push('\n');
     if status.yara_rules > 0 {
         out.push_str(&format!("启用的 YARA 规则：{}\n", status.yara_rules));
+    }
+    if let Some(list) = &status.outdated_judgement_list {
+        out.push_str(&outdated_judgement_list(list));
+    } else if let Some(outdated) = &status.outdated_judgements {
+        out.push_str(&outdated_judgements(outdated));
     }
     out
 }
@@ -3668,6 +3895,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn llm_006_withheld_whole_project_commands_are_explained() {
+        let doc = |id: &str| serde_json::json!({"document_id": id, "needs_extract": true, "hits": 1, "unjudged": 0, "unpublished": 0, "commands": []});
+        let mut list: super::OutdatedJudgementList = serde_json::from_value(serde_json::json!({
+            "complete": true, "documents": 2, "hits": 2, "unjudged": 0, "unpublished": 0,
+            "items": [doc("a"), doc("b")], "leftover_documents": 0, "leftovers": [],
+            "blocked_documents": 1, "blocked": [{"document_id": "c", "reason": "not_parsed"}],
+        }))
+        .unwrap();
+        let text = super::outdated_judgement_list(&list);
+        assert!(text.contains("不要对整个项目重抽") && !text.contains("--all"));
+        (list.blocked_documents, list.blocked) = (0, Vec::new());
+        list.batch_commands = super::OutdatedJudgementList::batch(None);
+        let text = super::outdated_judgement_list(&list);
+        assert!(!text.contains("不要对整个项目重抽") && text.contains("--all"));
     }
 
     /// 渲染表分成了几张：同一个命令不能登记两次（先找到的那个会悄悄盖住后一个），

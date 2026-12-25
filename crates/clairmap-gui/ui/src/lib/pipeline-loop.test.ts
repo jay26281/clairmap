@@ -196,3 +196,31 @@ describe("后台推进不空转（BUG-28）", () => {
     await loop2.stop();
   });
 });
+
+describe("取状态的时候情况变了", () => {
+  it("plt_019 取完状态、发推进之前再核一次能不能发", async () => {
+    let ready = true;
+    let stopped = false;
+    let sends = 0;
+    await runLoop({
+      stopped: () => stopped,
+      ready: () => ready,
+      refresh: () => {
+        // 取状态期间换到了要升级的项目，或开始了前台写命令
+        ready = false;
+        return Promise.resolve();
+      },
+      hasWork: () => true,
+      run: () => {
+        sends += 1;
+        stopped = true;
+        return Promise.resolve({ ok: true, data: nothing(true) });
+      },
+      sleep: () => {
+        stopped = true;
+        return Promise.resolve();
+      },
+    });
+    expect(sends).toBe(0);
+  });
+});
