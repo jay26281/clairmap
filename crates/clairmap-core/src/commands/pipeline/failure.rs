@@ -224,7 +224,7 @@ pub(super) fn failures(
 pub(super) fn retry(
     engine: &Engine,
     params: PipelineRetryParams,
-) -> Result<PipelineRetryResult, CommandError> {
+) -> Result<super::Reply<PipelineRetryResult>, CommandError> {
     let segment = params.segment;
     let reasons = canonical_reasons(params.reason)?;
     if [params.all, !params.doc.is_empty(), !reasons.is_empty()]
@@ -258,10 +258,11 @@ pub(super) fn retry(
         .read(|v| Ok(failure_rows(v, segment)?.iter().any(&matches)))
         .map_err(db_error)?
     {
-        return Ok(PipelineRetryResult {
+        return Ok(super::Reply::ok(PipelineRetryResult {
             segment,
             requeued: 0,
-        });
+            registered_loss: None,
+        }));
     }
     let _index = if segment == PipelineSegment::Index {
         Some(
@@ -276,17 +277,30 @@ pub(super) fn retry(
     if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
         spec = spec.detail(AuditDetail::new().label("mode", "retry_failed"));
     }
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, &runtime).enabled,
+        &runtime.locations,
+        true,
+    );
+    let mut held = None;
     let requeued = session
         .db
         .write(spec, |tx| {
             let mut changed = 0;
+            let candidates = jobs::unsuccessful_parses(&tx.query_view())?
+                .into_iter()
+                .collect();
+            let mut gate =
+                super::super::registered::Gate::new(&tx.query_view(), &candidates, None, ocr)?;
             for row in failure_rows(&tx.query_view(), segment)?
                 .into_iter()
                 .filter(&matches)
             {
                 changed += u64::from(match segment {
                     PipelineSegment::Parse => {
-                        let requeued = jobs::retry_pipeline_task(tx, &row.id)?;
+                        // 重试成功会换掉还在用的旧一代，和重新解析同一道关口。
+                        let requeued =
+                            gate.admit(&row.document) && jobs::retry_pipeline_task(tx, &row.id)?;
                         if requeued {
                             crate::modules::navigation::refresh(tx, &row.document, false)?;
                         }
@@ -300,6 +314,7 @@ pub(super) fn retry(
                     _ => false,
                 });
             }
+            held = gate.hold(&tx.query_view(), super::super::registered::Batch::None)?;
             let mut detail = AuditDetail::new().count("requeued", changed);
             if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
                 detail = detail.label("mode", "retry_failed");
@@ -308,5 +323,18 @@ pub(super) fn retry(
             Ok::<_, SqlError>(changed)
         })
         .map_err(|e| db_error(e.into()))?;
-    Ok(PipelineRetryResult { segment, requeued })
+    let error = held.as_ref().map(super::super::registered::partial);
+    let mut registered_loss = super::super::registered::with_hold(None, held, &session.id);
+    if let Some(loss) = &mut registered_loss {
+        super::super::registered::redact(engine, loss);
+    }
+    let result = PipelineRetryResult {
+        segment,
+        requeued,
+        registered_loss,
+    };
+    Ok(match error {
+        Some(error) => super::Reply::failed(result, error),
+        None => super::Reply::ok(result),
+    })
 }

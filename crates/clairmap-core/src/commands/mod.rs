@@ -28,12 +28,15 @@ mod mention;
 mod navigation;
 mod note;
 mod parse;
+#[cfg(test)]
+pub(crate) use parse::set_test_ocr;
 mod password;
 pub(crate) mod pipeline;
 mod project;
 mod prompts;
 mod qa;
 pub(crate) mod qa_tools;
+mod registered;
 mod relation;
 mod rule;
 mod runtime_log;

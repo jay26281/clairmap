@@ -1,6 +1,7 @@
 import type { CommandName } from "./command-names";
 import type { ConfidenceEvidence } from "./confidence";
 import type { SplitTable } from "./pipeline";
+import type { RegisteredImpact } from "./registered";
 import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export { COMMANDS, type CommandName } from "./command-names";
@@ -70,6 +71,8 @@ export interface ReadAsSummary {
   parsed_as_table: number;
   failed: number;
   conflicts: number;
+  /** 改读法的资料上有人工处理过的实体、留着等确认的。 */
+  registered_entities?: number;
   inapplicable: number;
   existing_other_reading: number;
   replaced?: number;
@@ -149,6 +152,8 @@ export interface DocumentSummary {
   /** 首次来源那几项所取的那条出处的时间；更早的出处已撤下时比 `created_at` 晚。显示来源时配这个时间（#369）。 */
   first_imported_at?: string | null;
   parse_status?: string | null;
+  /** 还没补做文字识别：重新解析会影响几个人工处理过的实体，等用户确认。 */
+  reparse_waiting?: number;
   provenance_count: number;
   /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */
   category?: Classified<string> | null;
@@ -296,6 +301,9 @@ export interface DeleteResult {
   model_dictionary_stopped?: number;
   model_dictionary_unknown?: number;
   model_dictionary_notice?: LlmModelDictionaryUnknownSources;
+  /** 本来只靠这里注销的资料撑着、其余的证据都等着重新解析的实体。 */
+  stranded?: RegisteredImpact[];
+  stranded_omitted?: number;
 }
 
 /** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */

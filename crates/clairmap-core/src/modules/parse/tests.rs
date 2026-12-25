@@ -1092,7 +1092,7 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
 
     let requeue = |session: &ProjectSession, limit: u64, has_kind: fn(MagicFamily) -> bool| {
         write_tx(session, |tx| {
-            super::requeue_unsupported_where(tx, MagicFamily::Zip, limit, has_kind)
+            super::requeue_unsupported_where(tx, MagicFamily::Zip, limit, has_kind, |_| true)
         })
     };
     // 族还没有种类：什么都不做。
@@ -1164,7 +1164,11 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
     // unsupported 行那一代，所以什么都不做。
     assert!(super::unsupported_requeue_possible());
     assert_eq!(
-        write_tx(session, |tx| super::requeue_all_unsupported(tx, u64::MAX)),
+        write_tx(session, |tx| super::requeue_all_unsupported(
+            tx,
+            u64::MAX,
+            |_| true
+        )),
         0
     );
     // 经公开入口（按登记的种类判断）同样什么都不做。
@@ -1172,7 +1176,8 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
         write_tx(session, |tx| super::requeue_unsupported(
             tx,
             MagicFamily::Zip,
-            u64::MAX
+            u64::MAX,
+            |_| true
         )),
         0
     );
@@ -1204,13 +1209,18 @@ fn prs_008_unsupported_pdfs_are_requeued_now_that_the_pdf_kind_exists() {
         write_tx(session, |tx| super::requeue_unsupported(
             tx,
             MagicFamily::Pdf,
-            u64::MAX
+            u64::MAX,
+            |_| true
         )),
         1
     );
     // RTF 仍没有种类：不动；PDF 已经重新排上，不再重复入队。
     assert_eq!(
-        write_tx(session, |tx| super::requeue_all_unsupported(tx, u64::MAX)),
+        write_tx(session, |tx| super::requeue_all_unsupported(
+            tx,
+            u64::MAX,
+            |_| true
+        )),
         0
     );
     let latest = |subject: &str| {

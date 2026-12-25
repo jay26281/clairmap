@@ -22,7 +22,9 @@ use clairmap_rules::engine::support;
 
 use super::decision;
 use super::decision_error;
-use super::intent::{EntityDecisionError as Error, EntityIntent};
+use super::intent::{
+    AlreadyRegistered, EntityDecisionError as Error, EntityIntent, Recovery, RetiredEntity,
+};
 use super::publish::same_payload;
 use super::read::full_id;
 use super::replay::{
@@ -33,6 +35,7 @@ use super::store;
 use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
 use crate::infra::db::{DbError, Query, parse_enum};
 use crate::infra::ids::{HmacIds, is_uuid_v7, uuid_v7_at};
+use crate::infra::jobs::TaskState;
 use crate::modules::extract::{self, GraphMention};
 use crate::modules::{ingest, parse};
 
@@ -53,6 +56,8 @@ pub(in crate::modules) struct Prepared {
     pub(in crate::modules) affected_documents: BTreeSet<String>,
     pub(in crate::modules) evidence_count: Option<usize>,
     pub(in crate::modules) split_notices: Vec<SplitId>,
+    /// 新登记占了一处本来还能找回的旧登记。
+    pub(in crate::modules) superseded: Option<String>,
 }
 
 /// 只向重放器提供确实存在的 S 提及定位。已验签的旧修订仍用其提交代次，不能用现在的载荷冒充。
@@ -814,6 +819,27 @@ impl Scope<'_> {
             .ok_or(Error::Conflict)
     }
 
+    /// 只对还有有效证据的实体作决定。决定日志认得编号不等于它还活着：对失效的实体作决定会记下来却没有效果。
+    fn live(&self, id: &str) -> Result<&DecisionIdentity> {
+        let basis = self.basis(id)?;
+        let root = self.canonical(&basis.id)?;
+        let live = self
+            .view
+            .query_opt(
+                "SELECT 1 FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0 LIMIT 1",
+                &[root.into()],
+                |r| r.get_i64(0),
+            )?
+            .is_some();
+        if live {
+            return Ok(basis);
+        }
+        Err(Error::Retired(RetiredEntity {
+            entity: id.into(),
+            next: recovery(self.view, basis)?,
+        }))
+    }
+
     fn canonical(&self, id: &str) -> Result<&str> {
         self.replay
             .canonical
@@ -860,6 +886,7 @@ impl Prepared {
             affected_documents: BTreeSet::new(),
             evidence_count: None,
             split_notices: Vec::new(),
+            superseded: None,
         }
     }
 
@@ -925,6 +952,113 @@ fn supported(view: &Query<'_>, basis: &str) -> Result<bool> {
         .is_some())
 }
 
+/// 登记在这条提及上的实体现在归哪一类；已经失效的为 `None`。
+fn occupant(
+    view: &Query<'_>,
+    basis: &str,
+    mention: &str,
+    generation: u32,
+) -> Result<Option<String>> {
+    Ok(view.query_opt(
+        "SELECT effective_entity_id FROM ers_entity_mention WHERE basis_entity_id=?1 AND mention_id=?2 \
+         AND evidence_generation=?3 AND deleted=0 AND effective_entity_id IS NOT NULL LIMIT 1",
+        &[basis.into(), mention.into(), i64::from(generation).into()],
+        |r| r.get_text(0),
+    )?)
+}
+
+/// 失效的实体怎么接回来。只看它自己登记过的证据，不猜别处的同名。
+pub(in crate::modules) fn recovery(view: &Query<'_>, basis: &DecisionIdentity) -> Result<Recovery> {
+    if !matches!(
+        basis.identity_kind,
+        EntityIdentityKind::ManualSoft | EntityIdentityKind::ManualPartition
+    ) || basis.entity_type.id_scheme() != IdScheme::Random
+    {
+        return Ok(Recovery::Automatic);
+    }
+    let mut register: Option<(String, String, bool)> = None;
+    let mut find = None;
+    let mut unread = None;
+    let mut unrecognized = None;
+    for support in &basis.supports {
+        let document = &support.evidence.document_id;
+        if !ingest::search_document(view, document)? {
+            continue;
+        }
+        let document = document.clone();
+        let current = parse::current_ir(view, &document)?.map(|head| head.generation);
+        let fact = extract::graph_mention(view, &support.evidence.mention_id)?
+            .filter(|fact| fact.document_id == document);
+        let (Some(generation), Some(fact)) = (current, fact) else {
+            find = Some(document);
+            continue;
+        };
+        if eligible(&fact)
+            && generation == support.evidence.generation
+            && same_payload(&support.evidence, &fact)
+        {
+            return Ok(Recovery::Reextract { document });
+        }
+        let places = extract::same_text_mentions(view, &fact)?;
+        // 这一处还在时就已并存的同名（正文写了一次、图片里又写了一次）不是它挪过去的位置。
+        let coexisted =
+            |m: &GraphMention| m.id != fact.id && fact.retired && m.created_hlc < fact.revision;
+        let usable: Vec<_> = places
+            .current
+            .iter()
+            .filter(|m| eligible(m) && !coexisted(m))
+            .collect();
+        // 同一处可能有词典和模型两条提及，取编号小的，提示不随存放次序变。
+        let found = if usable.iter().any(|m| m.id == fact.id) {
+            Some((fact.id.clone(), false))
+        } else if usable
+            .windows(2)
+            .all(|pair| same_location(pair[0], pair[1]))
+            && places.former == 1
+        {
+            usable.first().map(|m| (m.id.clone(), true))
+        } else {
+            None
+        };
+        match found {
+            Some((mention, moved)) => {
+                let better = register
+                    .as_ref()
+                    .is_none_or(|(_, id, was)| (moved, &mention) < (*was, id));
+                if better {
+                    register = Some((document, mention, moved));
+                }
+            }
+            None if usable.is_empty() && parse::ocr_was_skipped(view, &document, generation)? => {
+                unread = Some(document);
+            }
+            // 代次没变，字就还在原处；提及按原编号回来时，原来的登记自己接上。
+            None if usable.is_empty()
+                && fact.retired
+                && generation == support.evidence.generation =>
+            {
+                unrecognized = Some(document);
+            }
+            None => find = Some(document),
+        }
+    }
+    if register.is_none()
+        && let Some(document) = unrecognized
+    {
+        return Ok(Recovery::Unrecognized { document });
+    }
+    Ok(match (register, unread, find) {
+        (Some((document, mention, moved)), ..) => Recovery::Register {
+            document,
+            mention,
+            moved,
+        },
+        (None, Some(document), _) => Recovery::EnableOcr { document },
+        (None, None, Some(document)) => Recovery::Find { document },
+        (None, None, None) => Recovery::SourceRemoved,
+    })
+}
+
 fn source_peer(a: &GraphMention, b: &GraphMention) -> bool {
     matches!(
         (a.source, b.source),
@@ -951,14 +1085,23 @@ fn current_group(
     replay: &Replay,
     m: &GraphMention,
 ) -> Result<(u32, Vec<GraphMention>)> {
+    let doc = &m.document_id;
+    if m.retired {
+        return Err(Error::MentionGone {
+            document: doc.clone(),
+        });
+    }
     if !eligible(m) {
         return Err(Error::Conflict);
     }
-    let doc = &m.document_id;
     let snapshot = with_manual_selections(view, ids, replay, doc, |locks| {
         extract::arbitrate_document(view, doc, ids, locks)
     })??
-    .ok_or(Error::Conflict)?;
+    // 仲裁没有结果：这份资料的图谱没跟上，或者跟不上。具体等哪一步由写入口补上。
+    .ok_or_else(|| Error::Unsettled {
+        document: doc.clone(),
+        needs: None,
+    })?;
     let mut current = mentions(view, doc)?;
     if !current.iter().any(|row| row.id == m.id) {
         return Err(Error::Conflict);
@@ -1009,6 +1152,17 @@ pub(super) fn moved_witness(
     Err(Error::Integrity)
 }
 
+/// 有新的一代在等着换掉现在的结果时，等的是哪一步；没有在等的为空。
+fn reparse_needs(view: &Query<'_>, document: &str) -> Result<Option<Option<&'static str>>> {
+    Ok(
+        parse::reparse_pending(view, document)?.map(|state| match state {
+            TaskState::Blocked => Some("password"),
+            TaskState::Held => Some("resume"),
+            _ => None,
+        }),
+    )
+}
+
 fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Result<Prepared> {
     if mentions.is_empty() {
         return Err(Error::Usage);
@@ -1020,7 +1174,7 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
         check_id(m, "men_")?;
     }
     let selected: BTreeSet<_> = mentions.iter().map(String::as_str).collect();
-    let root = scope.canonical(&scope.basis(id)?.id)?;
+    let root = scope.canonical(&scope.live(id)?.id)?;
     let mut original = scope.members(root)?;
     // 查同一事务的有效支持，再逐个核对 S 修订、冻结的身份见证和当前胜出的拆分前序。
     let rows = scope.view.query_all(
@@ -1109,6 +1263,31 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
             load_mention(scope.view, mention)?;
         }
         return Err(Error::Conflict);
+    }
+    // 拆成两边以后，哪一边的证据全在等着重新解析的资料上，做完就整个失效；用户看过的名单里没有它。
+    for taken in [true, false] {
+        let side: BTreeSet<_> = locations
+            .iter()
+            .filter(|(m, _)| matched.contains(&m.evidence.mention_id) == taken)
+            .map(|(m, _)| &m.evidence.document_id)
+            .collect();
+        let mut waiting = None;
+        let mut stays = side.is_empty();
+        for document in side {
+            match reparse_needs(scope.view, document)? {
+                Some(needs) => waiting = waiting.or(Some((document, needs))),
+                None => {
+                    stays = true;
+                    break;
+                }
+            }
+        }
+        if let Some((document, needs)) = waiting.filter(|_| !stays) {
+            return Err(Error::Unsettled {
+                document: document.clone(),
+                needs,
+            });
+        }
     }
     // 同一支持身份及角色下的多来源解释不得只拆一半；不移动同一 men_ 上其他类的支持。
     let mut picked: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -1214,7 +1393,7 @@ fn role_code(role: &DecisionSupportRole) -> &str {
 }
 
 fn add_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, mention: &str) -> Result<Prepared> {
-    let owner = scope.basis(id)?;
+    let owner = scope.live(id)?;
     let fact = load_mention(scope.view, mention)?;
     if owner.entity_type.is_secret()
         || fact.entity_type != owner.entity_type
@@ -1318,6 +1497,74 @@ fn remove_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, alias: String) -> Re
     Ok(result)
 }
 
+/// 资料排着重新解析时，用户看过的名单里没有这时才做的决定，做完可能就不管用了，谁也没看过。所以和登记一样，等做完再说。
+/// 看两路，和名单一致：决定写到的资料排着，一律拒绝；人的证据在排着的资料上，合并拒绝，别的决定只看名单上有没有他。
+fn refuse_unlisted(scope: &Scope<'_>, prepared: &Prepared) -> Result<()> {
+    let mut entities: BTreeSet<String> = prepared
+        .basis_entity_ids
+        .iter()
+        .map(|id| scope.canonical(id).unwrap_or(id).to_owned())
+        .collect();
+    let mut merge = false;
+    let mut written = None;
+    match &prepared.payload {
+        DecisionPayload::Merge { .. } => merge = true,
+        // 拆出来的一方还没有编号可查，看原来那一方。
+        DecisionPayload::Split { original, .. } => {
+            entities = original
+                .iter()
+                .map(|basis| scope.canonical(&basis.id).unwrap_or(&basis.id).to_owned())
+                .collect();
+        }
+        DecisionPayload::Confirm { .. }
+        | DecisionPayload::Reject { .. }
+        | DecisionPayload::CannotLink { .. } => {}
+        DecisionPayload::AliasAdd { basis, .. } | DecisionPayload::AliasRemove { basis, .. } => {
+            if let DecisionAliasBasis::Name { evidence, .. } = basis {
+                written = Some(&evidence.document_id);
+            }
+        }
+        DecisionPayload::SelectCandidate { interpretation, .. } => {
+            written = Some(&interpretation.evidence.document_id);
+        }
+        // 登记自己查过；清掉选择是撤回决定。
+        DecisionPayload::CreateSoft { .. } | DecisionPayload::ClearCandidateSelection { .. } => {
+            return Ok(());
+        }
+    }
+    if let Some(document) = written
+        && let Some(needs) = reparse_needs(scope.view, document)?
+    {
+        return Err(Error::Unsettled {
+            document: document.clone(),
+            needs,
+        });
+    }
+    for entity in &entities {
+        let mut waiting = BTreeMap::new();
+        for document in super::registered::evidence_documents(scope.view, entity)? {
+            if let Some(needs) = reparse_needs(scope.view, &document)? {
+                waiting.insert(document, needs);
+            }
+        }
+        if waiting.is_empty() {
+            continue;
+        }
+        let documents: BTreeSet<_> = waiting.keys().cloned().collect();
+        let refused = if merge {
+            documents.first().cloned()
+        } else {
+            super::registered::off_list(scope.view, entity, &documents)?
+        };
+        if let Some((document, needs)) =
+            refused.and_then(|document| waiting.remove_entry(&document))
+        {
+            return Err(Error::Unsettled { document, needs });
+        }
+    }
+    Ok(())
+}
+
 /// 验证单条入口意图，不追加决定、不更新投影、不执行事务。
 pub(in crate::modules) fn prepare(
     view: &Query<'_>,
@@ -1335,6 +1582,7 @@ pub(in crate::modules) fn prepare(
         split_notices: RefCell::new(Vec::new()),
     };
     let mut result = prepare_intent(&scope, intent, wall_ms)?;
+    refuse_unlisted(&scope, &result)?;
     result.split_notices = scope.split_notices.into_inner();
     Ok(result)
 }
@@ -1351,14 +1599,31 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
             {
                 return Err(Error::Usage);
             }
+            // 旧一代在新一代提交之前照常可用，这时登记的人会在提交时马上失效，用户看过的名单里也没有他。
+            if let Some(needs) = reparse_needs(view, &fact.document_id)? {
+                return Err(Error::Unsettled {
+                    document: fact.document_id,
+                    needs,
+                });
+            }
             let (generation, group) = current_group(view, ids, replay, &fact)?;
             let group_ids: BTreeSet<_> = group.iter().map(|m| &m.id).collect();
-            if group.iter().any(|m| {
-                replay
-                    .registrations
-                    .contains_key(&(m.id.clone(), "direct".into()))
-            }) {
-                return Err(Error::Conflict);
+            let mut superseded = None;
+            for m in &group {
+                let Some(found) = replay.registrations.get(&(m.id.clone(), "direct".into())) else {
+                    continue;
+                };
+                // 决定日志里有登记不等于它还有效：重新解析、重抽让它失去证据之后，这一处要能重新登记。
+                if let Some(entity) = occupant(view, &found.entity_id, &m.id, generation)? {
+                    return Err(Error::AlreadyRegistered(AlreadyRegistered {
+                        entity,
+                        anchored: false,
+                    }));
+                }
+                let old = scope.identity(&found.entity_id)?;
+                if matches!(recovery(view, old)?, Recovery::Reextract { .. }) {
+                    superseded = Some(old.id.clone());
+                }
             }
             for basis in replay.identities.values().filter(|basis| {
                 matches!(
@@ -1374,10 +1639,27 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
             }) {
                 // 已退役的记录范围身份让得出这条提及：登记优先于记录角色，角色以后恢复也只发布登记的那一个。
                 // 锚定身份另按标识发布，不看登记，退役后让出会在标识恢复时变成两个。
-                if basis.identity_kind == EntityIdentityKind::AnchoredSoft
-                    || supported(view, &basis.id)?
-                {
-                    return Err(Error::Conflict);
+                let live = supported(view, &basis.id)?;
+                if basis.identity_kind == EntityIdentityKind::AnchoredSoft || live {
+                    return Err(Error::AlreadyRegistered(AlreadyRegistered {
+                        entity: scope.canonical(&basis.id)?.to_owned(),
+                        anchored: !live,
+                    }));
+                }
+            }
+            // 重新解析换了代次，冻结的证据对不上，但同一个身份又认回了这一处：照样算已有归属，
+            // 不然登记会把合并进去的人仅有的证据接走。
+            for basis in replay.identities.values().filter(|basis| {
+                basis.identity_kind == EntityIdentityKind::RecordScoped
+                    && basis.entity_type == fact.entity_type
+            }) {
+                for m in &group {
+                    if let Some(entity) = occupant(view, &basis.id, &m.id, generation)? {
+                        return Err(Error::AlreadyRegistered(AlreadyRegistered {
+                            entity: scope.canonical(&entity)?.to_owned(),
+                            anchored: false,
+                        }));
+                    }
                 }
             }
             if group.len() > MAX_FROZEN {
@@ -1405,11 +1687,12 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
             result.basis_entity_ids.push(id);
             result.mention_id = Some(mention);
             result.evidence_count = Some(n);
+            result.superseded = superseded;
             result.document(&fact.document_id)?;
             Ok(result)
         }
         EntityIntent::Merge { a, b } => {
-            let (a, b) = (scope.basis(&a)?, scope.basis(&b)?);
+            let (a, b) = (scope.live(&a)?, scope.live(&b)?);
             let (left, right) = (scope.canonical(&a.id)?, scope.canonical(&b.id)?);
             if left == right {
                 return Err(Error::AlreadyMerged);
@@ -1433,7 +1716,7 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
         }
         EntityIntent::Split { id, mentions } => split(scope, &id, mentions, wall_ms),
         EntityIntent::CannotLink { a, b } => {
-            let (a, b) = (scope.basis(&a)?, scope.basis(&b)?);
+            let (a, b) = (scope.live(&a)?, scope.live(&b)?);
             if a.entity_type != b.entity_type
                 || scope.canonical(&a.id)? == scope.canonical(&b.id)?
             {
@@ -1448,7 +1731,7 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
             Ok(result)
         }
         EntityIntent::Confirm { ref id } | EntityIntent::Reject { ref id } => {
-            let basis = scope.basis(id)?;
+            let basis = scope.live(id)?;
             let root = scope.canonical(&basis.id)?;
             let members = scope.members(root)?;
             let basis_ids = members.iter().map(|i| i.id.clone()).collect();
@@ -1485,6 +1768,11 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                 )
             } else {
                 let fact = load_mention(view, &mention)?;
+                if fact.retired {
+                    return Err(Error::MentionGone {
+                        document: fact.document_id,
+                    });
+                }
                 let generation = generation(view, &fact.document_id)?;
                 let key = candidate_key(&fact);
                 let interpretation = candidate(view, ids, &fact, generation)?;

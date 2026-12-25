@@ -36,7 +36,7 @@ use clairmap_contracts::ingest::{
     BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams, DocListParams,
     DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList, DocumentNote,
     DocumentProvenance, DocumentSummary, DuplicateInfo, ImportParams, ImportReport,
-    ProvenanceEntry,
+    ProvenanceEntry, ReadAs,
 };
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::location::{DocLocate, DocLocateParams};
@@ -183,7 +183,7 @@ const IMPORT_ARGS: &[ArgSpec] = &[
 pub(super) const READ_AS_ARG: ArgSpec = ArgSpec::option(
     "read_as",
     "读法",
-    "table 把 .txt 与无扩展名的文件按制表符分隔的表格读（导入文件夹时对里面全部这类文件生效，压缩包里的不算），auto 撤回指定；省略时沿用资料已存的选择，从没指定过的按普通文本读。其他扩展名不受影响。已在库里的资料读法变了会重新解析，在它上面人工登记的人员会失效，暂时不能重新登记",
+    "table 把 .txt 与无扩展名的文件按制表符分隔的表格读（导入文件夹时对里面全部这类文件生效，压缩包里的不算），auto 撤回指定；省略时沿用资料已存的选择，从没指定过的按普通文本读。其他扩展名不受影响。已在库里的资料读法变了会重新解析，上面人工处理过的人员可能要重新登记：先列出名单，确认才做，做完可以重新登记",
 )
 .choices(&["auto", "table"]);
 
@@ -1001,6 +1001,7 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
         super::runtime_log::RuntimeLog::new(runtime.locations.data_dir.path.clone(), config.log);
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
+    let read_as = params.read_as;
     // 回执里重新导入的命令要带上同样的接续选项（D201）。
     let mut follow = match (no_parse, params.until) {
         (true, _) => " --no-parse".to_string(),
@@ -1038,6 +1039,7 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
             fill_outcomes(&session, &mut outcome.report, &follow)?;
             // 先放进报告再遮挡：摘要里也有文件名。
             outcome.report.pipeline = pipeline;
+            fill_registered(engine, &runtime, &session, &mut outcome.report, read_as)?;
             Ok(import_reply(outcome, parsed, masked))
         }
         Err(IngestError::Denied {
@@ -1094,6 +1096,7 @@ pub(crate) fn mcp_upload(
         },
     );
     fill_outcomes(&session, &mut report, "")?;
+    fill_registered(engine, &runtime, &session, &mut report, params.read_as)?;
     super::log::checkpoint_global_chain(engine);
     Ok(report)
 }
@@ -1104,7 +1107,19 @@ fn import_reply(
     parse: Option<ParseSummary>,
     masked: bool,
 ) -> Reply<ImportReport> {
-    let partial = outcome.is_partial();
+    let held = outcome
+        .report
+        .registered_loss
+        .as_ref()
+        .and_then(|loss| loss.held.clone());
+    let incomplete = outcome.is_partial();
+    // 按留下几份定：处理完以后名单里可能已经没有人，读法照样没改。
+    let unread = outcome
+        .report
+        .read_as
+        .as_ref()
+        .map_or(0, |read| read.registered_entities);
+    let partial = incomplete || held.is_some() || unread > 0;
     let mut report = outcome.report;
     report.parse = parse;
     if masked {
@@ -1115,6 +1130,13 @@ fn import_reply(
     }
     let failed = report.counts.failed;
     let mut parts = Vec::new();
+    if let Some(held) = held {
+        parts.push(super::registered::unread(&held));
+    } else if unread > 0 {
+        parts.push(format!(
+            "{unread} 份没改读法：当时上面有人工处理过的实体，现在已经不受影响，再做一次就改"
+        ));
+    }
     if failed > 0 {
         parts.push(format!("{failed} 个条目失败"));
     }
@@ -1125,18 +1147,20 @@ fn import_reply(
         ));
     }
     let id = report.batch.batch_id.as_str();
-    let hint = if failed > 0 && is_plain_id(id) {
-        format!(
+    let hint = if !incomplete {
+        Some("名单与逐份确认的命令在结果里".to_string())
+    } else if failed > 0 && is_plain_id(id) {
+        Some(format!(
             "运行 clairmap batch show {id} --status failed 查看失败的条目与原因，修好后重新导入这些路径"
-        )
+        ))
     } else {
-        "提高 --max-files（或配置 import.max_files）后重新导入".to_string()
+        Some("提高 --max-files（或配置 import.max_files）后重新导入".to_string())
     };
     let error = ErrorInfo {
         advice: None,
         code: ErrorCode::Partial,
         message: parts.join("；"),
-        hint: Some(hint),
+        hint,
     };
     Reply::failed(report, error)
 }
@@ -1158,6 +1182,45 @@ fn fill_outcomes(
             ingest::read_as_report::fill(view, report, &context)
         })
         .map_err(|error| ingest_error(error.into()))
+}
+
+/// 改读法的资料上有人工处理过的实体而留着的资料，连同名单（D201、EXT-010）。没有留下的什么都不加。
+fn fill_registered(
+    engine: &Engine,
+    runtime: &Runtime,
+    session: &ProjectSession,
+    report: &mut ImportReport,
+    read_as: Option<ReadAs>,
+) -> Result<(), CommandError> {
+    let Some(read_as) = read_as else {
+        return Ok(());
+    };
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, runtime).enabled,
+        &runtime.locations,
+        true,
+    );
+    let held = session
+        .db
+        .read(|view| {
+            let documents = ingest::waiting_consent(view, &report.batch.batch_id, read_as)?;
+            super::registered::preview(view, &documents, Some(read_as), ocr)
+        })
+        .map_err(|error| ingest_error(error.into()))?;
+    if held.is_none() {
+        return Ok(());
+    }
+    // 接续解析弄没的登记与留下的写在一处，各说各的。
+    let lost = report
+        .pipeline
+        .as_mut()
+        .and_then(|run| run.registered_loss.take());
+    let mut loss = super::registered::with_hold(lost, held, &session.id);
+    if let Some(loss) = &mut loss {
+        super::registered::redact(engine, loss);
+    }
+    report.registered_loss = loss;
+    Ok(())
 }
 
 fn batch_list(engine: &Engine, params: &BatchListParams) -> Result<BatchList, CommandError> {
@@ -1189,7 +1252,17 @@ fn doc_list(engine: &Engine, params: DocListDisplayParams) -> Result<DocumentLis
     let masked = display_mask(engine, &runtime, &session, force_mask)?;
     let mut list = session
         .db
-        .read(|view| Ok(doc_list_snapshot(view, &params)))
+        .read(|view| {
+            let mut list = match doc_list_snapshot(view, &params) {
+                Ok(list) => list,
+                Err(error) => return Ok(Err(error)),
+            };
+            let waiting = super::registered::reparse_waiting(view)?;
+            for document in &mut list.documents {
+                document.reparse_waiting = waiting.get(&document.document_id).copied();
+            }
+            Ok(Ok(list))
+        })
         .map_err(|error| ingest_error(error.into()))?
         .map_err(ingest_error)?;
     if masked {

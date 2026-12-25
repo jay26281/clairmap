@@ -181,6 +181,11 @@ impl Fact {
     fn changed_since(&self, requested: ReadAs) -> bool {
         self.outcome == outcome::UNCHANGED && self.table != (requested == ReadAs::Table)
     }
+
+    /// 因为人工处理过的实体留着，到现在还没改成这次要求的读法。
+    fn waits_consent(&self, requested: ReadAs) -> bool {
+        self.outcome == outcome::REGISTERED_ENTITIES && self.table != (requested == ReadAs::Table)
+    }
 }
 
 impl Facts {
@@ -231,7 +236,10 @@ impl Facts {
             .collect();
         if requested == Some(ReadAs::Table) {
             for (document, fact) in &self.outcomes {
-                if let Some(parsed) = reads_table(fact.reading.as_ref(), fact.table) {
+                if fact.waits_consent(ReadAs::Table) {
+                    // 还没改，但确认之后就会按表格读：放不下要在确认之前说。
+                    asked.insert(document.clone(), false);
+                } else if let Some(parsed) = reads_table(fact.reading.as_ref(), fact.table) {
                     asked.insert(document.clone(), parsed);
                 }
             }
@@ -360,11 +368,16 @@ fn summary(
                 }
             }
             outcome::CONFLICT => out.conflicts += 1,
+            _ if fact.waits_consent(requested) => out.registered_entities += 1,
             _ => {}
         }
     }
     for (document, limit) in &facts.limits {
-        if !facts.outcomes.contains_key(document) || other.contains_key(document) {
+        let done = facts
+            .outcomes
+            .get(document)
+            .is_some_and(|fact| !fact.waits_consent(requested));
+        if !done || other.contains_key(document) {
             continue;
         }
         if limit.certain {
@@ -501,6 +514,13 @@ fn item_receipt(
         outcome::CONFLICT => {
             receipt.reason = Some(reason::PARSING.to_string());
             revise = Some(requested);
+        }
+        outcome::REGISTERED_ENTITIES => {
+            // 后来已经确认改过的不再提。
+            if fact.waits_consent(requested) {
+                receipt.reason = Some(reason::REGISTERED_ENTITIES.to_string());
+                revise = Some(requested);
+            }
         }
         outcome::UNCHANGED => {
             receipt.reason = other.map(str::to_string);

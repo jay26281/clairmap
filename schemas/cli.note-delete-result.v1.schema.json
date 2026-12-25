@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "ImpactKind": {
+      "description": "影响的程度。",
+      "oneOf": [
+        {
+          "const": "retired",
+          "description": "整个失效：确认、合并、别名不会跟到重新登记的实体上。",
+          "type": "string"
+        },
+        {
+          "const": "possible",
+          "description": "只靠自动认出的证据留着：重做以后重新认出来就还在，认不出来就整个失效。只在事前的名单里有。",
+          "type": "string"
+        },
+        {
+          "const": "partial",
+          "description": "还在，但少了这几份资料的证据。",
+          "type": "string"
+        }
+      ]
+    },
     "LlmModelDictionaryUnknownSources": {
       "description": "来源未知的计数与处理办法，供词表列表、自检和注销回执共用。",
       "properties": {
@@ -21,6 +41,36 @@
         "fix"
       ],
       "type": "object"
+    },
+    "LostDecision": {
+      "description": "重新解析以后人还在、却没了的决定。登记的那一处没了写在 `next` 里。",
+      "oneOf": [
+        {
+          "const": "state",
+          "description": "确认或驳回。",
+          "type": "string"
+        },
+        {
+          "const": "merge",
+          "description": "合并：原来合在一起的有一方不在了。",
+          "type": "string"
+        },
+        {
+          "const": "alias_added",
+          "description": "加上的别名。",
+          "type": "string"
+        },
+        {
+          "const": "alias_removed",
+          "description": "撤掉的别名又出现了。",
+          "type": "string"
+        },
+        {
+          "const": "selection",
+          "description": "选定的候选。",
+          "type": "string"
+        }
+      ]
     },
     "NoteOrigin": {
       "description": "一条笔记的某个版本是从哪里、什么时候记下的。只取自这个版本自己的那条出处，不拿同一份资料的别的出处代替；\n那条出处已经撤下（版本被替代、笔记已删）时，引用它的字段整个省略。",
@@ -65,6 +115,179 @@
         "versions"
       ],
       "type": "object"
+    },
+    "RecoveryAction": {
+      "description": "接回失效实体的办法。",
+      "oneOf": [
+        {
+          "const": "reextract",
+          "description": "重抽这份资料就能连同以前的决定一起找回。",
+          "type": "string"
+        },
+        {
+          "const": "register",
+          "description": "对给出的提及重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "find",
+          "description": "对不上现在是哪一处，到资料的提及清单里找。",
+          "type": "string"
+        },
+        {
+          "const": "unrecognized",
+          "description": "那处的字还在，只是现在没有认出来；恢复原来的规则、词典或模型再重抽，自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "enable_ocr",
+          "description": "先打开文字识别并补做，再重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "automatic",
+          "description": "自动认出的实体，再次认出时自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "source_removed",
+          "description": "原来的资料已经不在项目里。",
+          "type": "string"
+        }
+      ]
+    },
+    "RegisteredImpact": {
+      "additionalProperties": false,
+      "description": "一个受影响的人工处理过的实体。",
+      "properties": {
+        "documents": {
+          "description": "失去证据的资料。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dormant": {
+          "description": "现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。",
+          "type": "boolean"
+        },
+        "entity_id": {
+          "description": "实体 ID（合并过的给规范 ID）。",
+          "type": "string"
+        },
+        "impact": {
+          "$ref": "#/$defs/ImpactKind",
+          "description": "会失效、可能失效，还是只少了这几份资料的证据。事前的名单里按只做这一份算。"
+        },
+        "lost": {
+          "description": "做完以后还在，但这些决定没了。",
+          "items": {
+            "$ref": "#/$defs/LostDecision"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "显示名（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "needs_model": {
+          "description": "可能失效的：再认出来要等模型重跑完，那以前先是失效的。",
+          "type": "boolean"
+        },
+        "needs_ocr": {
+          "description": "证据是文字识别读出来的，而识别现在关着或没有模型：重新解析后那处字会不在。",
+          "type": "boolean"
+        },
+        "next": {
+          "description": "怎么接回来，每处登记一条；事前的名单里为空。",
+          "items": {
+            "$ref": "#/$defs/RegisteredNext"
+          },
+          "type": "array"
+        },
+        "returns": {
+          "description": "事前的名单里归第二段：编号按值固定（IP、手机号、写明主机的账号等）、只确认或驳回过的，多半会自动接上；\n看不出还有哪个决定管用的，多半不受影响。只管怎么显示。",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/Status",
+          "description": "人工状态。"
+        },
+        "together": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImpactKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "和名单里其余资料一起做时的影响；与只做这一份相同则省略。"
+        }
+      },
+      "required": [
+        "entity_id",
+        "state",
+        "impact",
+        "documents"
+      ],
+      "type": "object"
+    },
+    "RegisteredNext": {
+      "additionalProperties": false,
+      "description": "接回一处登记的下一步。",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RecoveryAction",
+          "description": "做什么。"
+        },
+        "document_id": {
+          "description": "涉及的资料。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mention_id": {
+          "description": "要登记的提及，现在就有效。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moved": {
+          "description": "提及换了编号：按同一份资料里同类型、同样文字且只有一处对上的，登记前请核对。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "urn:clairmap:schema:cli.note-delete-result:v1",
@@ -144,6 +367,19 @@
       "type": "integer"
     },
     "retained_for_note": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "stranded": {
+      "description": "人工处理过的实体里，本来只靠这里注销的资料撑着、其余的证据都在等着重新解析的资料上的：重新解析做完就整个失效。\n前若干个；没有则省略。",
+      "items": {
+        "$ref": "#/$defs/RegisteredImpact"
+      },
+      "type": "array"
+    },
+    "stranded_omitted": {
+      "description": "上面没有列出的个数。",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
