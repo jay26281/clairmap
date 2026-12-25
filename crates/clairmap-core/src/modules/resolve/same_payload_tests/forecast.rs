@@ -706,12 +706,24 @@ impl World {
         decided.sort();
         decided.dedup();
         for id in decided {
-            let (current, retired) = self.now(&id);
+            let current = self.now(&id).0;
             if self.dormant_on(&current, n) {
                 self.tally.saw("暂时没显示的人");
                 self.require_listed(&current, n, "暂时没显示，内容还在");
-            } else if retired {
-                self.hidden.insert((current, n));
+                continue;
+            }
+            // 在这份上以前有过、现在一处都不在了的各方；合并着的人只看这一方。
+            let graph = self.snapshot();
+            let mut parties = BTreeMap::<&str, bool>::new();
+            for row in &graph.rows {
+                if row.document == doc && self.now(&row.basis).0 == current {
+                    *parties.entry(&row.basis).or_default() |= row.live;
+                }
+            }
+            for (basis, live) in parties {
+                if !live {
+                    self.hidden.insert((basis.to_owned(), n));
+                }
             }
         }
         for logged in self.log() {
@@ -908,6 +920,20 @@ impl World {
                     .entry(entity)
                     .or_default()
                     .insert(row.document.clone());
+            }
+        }
+        // 别名的出处那份换了代，别名没了也写那份资料。
+        for logged in self.log() {
+            if let (true, Some(entity), Some(document)) = (
+                logged.kind.starts_with("alias"),
+                logged.entity,
+                logged.document,
+            ) && redone.contains(document.as_str())
+            {
+                maybe
+                    .entry(self.now(&entity).0)
+                    .or_default()
+                    .insert(document);
             }
         }
         let mut told = BTreeMap::<String, BTreeSet<String>>::new();
@@ -1674,7 +1700,18 @@ impl World {
         {
             return;
         }
-        if ids.iter().any(|id| self.hidden.contains(&(id.clone(), n))) {
+        // 现在靠着这份资料的各方，排上的时候都早已不在。
+        let here: BTreeSet<_> = self
+            .snapshot()
+            .rows
+            .into_iter()
+            .filter(|row| row.live && row.document == self.docs[n].id && ids.contains(&row.entity))
+            .map(|row| row.basis)
+            .collect();
+        let known = |id: &String| self.hidden.contains(&(id.clone(), n));
+        if (here.is_empty() && ids.iter().any(known))
+            || (!here.is_empty() && here.iter().all(known))
+        {
             self.tally.saw("排上时早已失效，后来又回来的（已知限制）");
             return;
         }

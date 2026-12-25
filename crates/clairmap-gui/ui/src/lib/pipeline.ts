@@ -70,6 +70,10 @@ export interface ReextractHint {
   waiting_risk: number;
   /** 模型词表读不出来，现在重抽一定失败。 */
   dictionary_unreadable?: boolean;
+  /** 按旧规则抽过、已经排队或正在重抽的资料数。 */
+  reextracting?: number;
+  /** 有旧版的模型判断、现在又没有可用的模型：有几份可能先别重抽。 */
+  judgements_at_risk?: boolean;
 }
 
 /** 提示里最多列出的名称数，多的只写总数；与命令行一致。 */
@@ -95,6 +99,9 @@ export function reextractText(hint: ReextractHint | undefined): string {
     parts.push(t("reextract.unreadable"));
   } else if (hint.missing_model_terms > 0) {
     parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
+  }
+  if (hint.judgements_at_risk && !hint.dictionary_unreadable) {
+    parts.push(t("reextract.hold"));
   }
   return parts.join("");
 }
@@ -174,6 +181,61 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
     return false;
   }
   return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting ?? []).every((wait) => wait.condition === "rules_changed" && wait.count === 0);
+}
+
+/**
+ * 抽取、图谱、风险这一串还在往下做时还剩多少份，停着时为 null。只算不用用户动手、自己会做完的：
+ * 暂停的、只剩等待条件的（等同意、等口令、沙箱用不了）不算，那时要照常给用户下一步。
+ * 只剩账号、口令这类跨资料的，或正在做收尾时，份数为 0。说在做的，后台循环必须真会去做（`hasWork`）。
+ *
+ * `resting`：后台白跑了一轮，正隔一会儿再试，排着的不算在做；`ownRun` 为真时，“进行中”是本窗口又在试，也不算。
+ */
+export function chainLeft(
+  status: PipelineStatus | null,
+  paused: (segment: PipelineSegment) => boolean,
+  anyPaused: boolean,
+  { resting = false, ownRun = false }: { resting?: boolean; ownRun?: boolean } = {},
+): number | null {
+  let moving = false;
+  let left = 0;
+  for (const segment of status?.segments ?? []) {
+    const risk = isRisk(segment);
+    if (!risk && segment.segment !== "extract" && segment.segment !== "graph") {
+      continue;
+    }
+    if (segment.state === "disabled" || segment.state === "waiting") {
+      continue;
+    }
+    // 别的程序正在做的，本窗口暂停也拦不住它；风险段跟着任何一段的暂停停下。
+    const busy = segment.state === "running" || segment.state === "waiting_lock";
+    if (busy ? resting && ownRun : resting || (risk ? anyPaused : paused(segment.segment))) {
+      continue;
+    }
+    const count = remainingOf(segment);
+    // 图谱的收尾（跨文件核对、规则证明）做完，可能又有资料可以算风险
+    const upkeep = segment.segment === "graph" && segment.summary_pending === true;
+    if (busy || count > 0 || upkeep || (risk && segment.state === "queued")) {
+      moving = true;
+      left += count;
+    }
+  }
+  return moving ? left : null;
+}
+
+/**
+ * 风险结果可能变了没有：发现页与概览据此重读，不用离开再回来。还有没有资料等重抽、整条追平没有、风险段在不在做、
+ * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做、还有没有按旧规则没排进来的，不跟着每一批重读。状态还没取到时为 null。
+ * `runs` 是后台做过几次风险（`pipeline.riskRuns`）：在两次刷新之间就做完、份数又没变的，靠它看出来。
+ */
+export function riskProgress(status: PipelineStatus | null, runs = 0): string | null {
+  if (!status) {
+    return null;
+  }
+  const risk = status.segments.find((segment) => isRisk(segment));
+  const working = risk?.state === "queued" || risk?.state === "running";
+  const settled = risk && !working ? [runs, risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
+  const unplanned = (risk?.waiting ?? []).some((wait) => wait.condition === "rules_changed" && wait.count > 0);
+  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, working, unplanned, ...settled].join("/");
 }
 
 export interface SegmentRun {
@@ -498,18 +560,39 @@ export function leftQueued(run: PipelineRun | null | undefined, paused: (segment
 /** 有活排着却一直推不动，连着只等 5 秒的次数。再推不动就照常翻倍退避，不长期占着机器。 */
 export const QUEUED_RETRY_LIMIT = 6;
 
+export interface RunOutcome {
+  ok: boolean;
+  data?: PipelineRun | null;
+  error?: { message: string };
+}
+
+/** 后台白跑一轮的原因：调用失败、别的程序占着，或没有进展。 */
+export interface Stall {
+  why: "error" | "lock" | "idle";
+  message?: string;
+}
+
+export function stallOf(outcome: RunOutcome): Stall {
+  if (!outcome.ok) {
+    return { why: "error", ...(outcome.error ? { message: outcome.error.message } : {}) };
+  }
+  return { why: outcome.data?.segments.some((segment) => segment.state === "waiting_lock") ? "lock" : "idle" };
+}
+
 /** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
 export interface LoopDeps {
   stopped(): boolean;
   /** 能发调用：有数据来源、有当前项目、没有整体暂停、本窗口没有写命令在跑。 */
   ready(): boolean;
-  /** 取一次 `pipeline.status`。 */
-  refresh(): Promise<void>;
+  /** 取一次状态。`after` 为真表示刚做完一件事：正有一次在取时，取完要再取，不然读到的是做完之前的。 */
+  refresh(after?: boolean): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
   /** 这一段暂停了没有，风险段也会问到；没给时当作都没暂停。 */
   paused?(segment: SegmentRun): boolean;
-  run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
+  run(): Promise<RunOutcome>;
+  /** 一轮跑完，接下来怎么走：白跑了（`backoff`）的，页面要写原因，不再说正在做。 */
+  turned?(next: ReturnType<typeof afterRun>, outcome: RunOutcome): void;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;
 }
@@ -560,13 +643,14 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     if (deps.stopped()) {
       break;
     }
-    await deps.refresh();
+    await deps.refresh(true);
     // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
     if (!(outcome.ok && outcome.data?.yielded)) {
       budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
     }
     // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
+    deps.turned?.(next, outcome);
     if (next === "backoff") {
       // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时先只等 5 秒，连着几次推不动才翻倍。
       const queued = outcome.ok && leftQueued(outcome.data, (segment) => deps.paused?.(segment) ?? false) && deps.hasWork();
@@ -588,6 +672,7 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
 /**
  * 没暂停的段里还有可做的事（等锁的段不算：别的程序在处理，靠退避再试）。
  * 只剩导航摘要待补齐（`summary_pending`，老项目升级后）时待办与进行中都是 0，也要调用 `pipeline.run` 才会补齐。
+ * 核心说在排队的也算：只剩跨资料的风险、索引正在重建时，待办同样是 0。
  */
 export function hasWork(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean): boolean {
   return (status?.segments ?? []).some(
@@ -595,7 +680,7 @@ export function hasWork(status: PipelineStatus | null, paused: (segment: Pipelin
       !paused(segment.segment) &&
       segment.state !== "disabled" &&
       segment.state !== "waiting_lock" &&
-      (remainingOf(segment) > 0 || segment.summary_pending === true),
+      (remainingOf(segment) > 0 || segment.summary_pending === true || segment.state === "queued"),
   );
 }
 

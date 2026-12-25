@@ -238,6 +238,13 @@ pub struct ReextractHint {
     /// 模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dictionary_unreadable: bool,
+    /// 按旧规则抽过、已经排队或正在重抽的资料数。它们做完以前仍算重抽这一步。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reextracting: u64,
+    /// 项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。
+    /// 只看这两样，不逐份核对。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judgements_at_risk: bool,
 }
 
 /// 变过的一份词典、规则包或一条规则。
@@ -259,6 +266,9 @@ impl ReextractHint {
     #[must_use]
     pub fn message(&self) -> String {
         let mut out = String::new();
+        if self.reextracting != 0 {
+            out.push_str(&format!("正在重抽，还差 {} 份资料。", self.reextracting));
+        }
         if self.rules_changed != 0 {
             let sources: Vec<_> = self
                 .changed
@@ -290,6 +300,9 @@ impl ReextractHint {
                 "还有 {} 份没用上模型词表，重抽后可能认出更多。",
                 self.missing_model_terms
             ));
+        }
+        if self.judgements_at_risk {
+            out.push_str("有旧版的模型判断，现在又没有可用的模型：先配好模型并测过再重抽。不配就重抽，靠旧判断列出的提及会没有，补不回来。");
         }
         out
     }
@@ -759,11 +772,21 @@ mod tests {
                 },
             ],
             waiting_risk: 1,
-            dictionary_unreadable: false,
+            ..Default::default()
         };
         assert_eq!(
             hint.message(),
             "模型词表（姓名）、example.systems变过，12 份资料要重抽，1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。"
+        );
+        let hold = ReextractHint {
+            rules_changed: 2,
+            judgements_at_risk: true,
+            ..Default::default()
+        };
+        assert!(
+            hold.message().contains("先配好模型并测过再重抽"),
+            "{}",
+            hold.message()
         );
         let only_missing = ReextractHint {
             missing_model_terms: 3,

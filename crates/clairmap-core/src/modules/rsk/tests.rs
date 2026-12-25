@@ -2021,6 +2021,47 @@ fn plt_019_grf_008_entity_work_waits_for_its_document_publication() {
     assert_eq!(session.db.read(store::pending_entities).unwrap(), 0);
 }
 
+/// 没有资料待办、只剩实体的：份数是 0，但接着算有用，要另外说得出来。
+#[test]
+fn grf_008_shared_work_without_documents_is_reported() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let doc = stage_risk_document(&engine, &session, 10);
+    command(&engine, "finding.run", json!({}));
+    let coverage = || command(&engine, "finding.list", json!({}))["coverage"].clone();
+    assert!(coverage()["shared_pending"].is_null());
+    let entity = session
+        .db
+        .read(|view| {
+            let keys = store::input_keys(view, std::slice::from_ref(&doc))?;
+            Ok(keys
+                .iter()
+                .find_map(|key| key.strip_prefix("e:"))
+                .unwrap()
+                .to_owned())
+        })
+        .unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::enqueue(tx, "entity", &entity, "entity_decision")
+        })
+        .unwrap();
+    let waiting = coverage();
+    assert_eq!(waiting["pending_documents"], 0, "{waiting}");
+    assert_eq!(waiting["risk"], "pending", "{waiting}");
+    assert_eq!(waiting["shared_pending"], true, "{waiting}");
+    let done = command(&engine, "finding.run", json!({}));
+    assert!(done["shared_pending"].is_null(), "{done}");
+    assert!(coverage()["shared_pending"].is_null());
+}
+
 #[test]
 fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
     use serde_json::json;

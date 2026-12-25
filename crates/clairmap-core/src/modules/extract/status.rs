@@ -849,6 +849,24 @@ pub(crate) fn count_pipeline_rules_changed(
     Ok(stale)
 }
 
+/// 按旧规则抽过、已经排队或正在重抽的资料数。`valid` 同 [`count_pipeline_rules_changed`]。
+pub(crate) fn count_reextracting(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    valid: Option<&[String]>,
+) -> Result<u64, SqlError> {
+    let moving = jobs::pipeline_moving_extractions(view)?;
+    if moving.is_empty() {
+        return Ok(0);
+    }
+    let mut counts = HashMap::<String, u64>::new();
+    for (fingerprint, _) in store::fingerprints_of(view, &moving)? {
+        *counts.entry(fingerprint).or_default() += 1;
+    }
+    let counts: Vec<_> = counts.into_iter().collect();
+    count_pipeline_rules_changed(view, global, &counts, valid)
+}
+
 /// 重抽可以改善什么。`valid` 是已证明的有效指纹，用户重抽所用的在最前。没有生效词表的项目只会因规则变过而要重抽。
 pub(crate) fn reextract_hint(
     view: &Query<'_>,
@@ -867,7 +885,8 @@ pub(crate) fn reextract_hint(
     } else {
         0
     };
-    if rules_changed + missing == 0 {
+    let reextracting = count_reextracting(view, global, Some(valid))?;
+    if rules_changed + missing + reextracting == 0 {
         return Ok(None);
     }
     let changed = if rules_changed == 0 {
@@ -885,6 +904,11 @@ pub(crate) fn reextract_hint(
         changed,
         waiting_risk: 0,
         dictionary_unreadable: super::check_model_dictionary(view).is_err(),
+        // 先看有没有模型：有的话重抽后能重判，不必翻判断缓存。
+        reextracting,
+        judgements_at_risk: rules_changed + missing != 0
+            && judging_unavailable(global, false)?.is_some()
+            && super::judgement::has_legacy(view, valid)?,
     }))
 }
 
