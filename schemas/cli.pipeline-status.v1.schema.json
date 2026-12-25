@@ -211,6 +211,10 @@
             "null"
           ]
         },
+        "resumable": {
+          "description": "模型段：因模型服务用不了停过（`waiting` 里的 `llm_stopped`），歇够了，可以再推进。",
+          "type": "boolean"
+        },
         "running": {
           "description": "进行中的。",
           "format": "uint64",

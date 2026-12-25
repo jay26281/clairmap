@@ -940,3 +940,52 @@ fn llm_006_deleted_documents_are_not_counted_as_partly_judged() {
     let _: Value = ok(&engine, "note.delete", gone);
     assert_eq!(llm_segment(&engine).get("partial"), None);
 }
+
+/// 停下以后用户改好、自己跑通了：同一个进程的后台接着做新来的，不再说服务用不了。
+// REQ: LLM-009、PLT-019
+#[test]
+fn llm_009_after_background_stops_with_one_failure_a_manual_run_clears_it() {
+    let down = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&down);
+    let (_server, _env, engine) =
+        background(2, move |_, _| flag.load(Ordering::SeqCst).then(hang_up));
+    run_llm(&engine);
+    down.store(false, Ordering::SeqCst);
+    let _: Value = ok(&engine, "llm.queue-resume", json!({}));
+    let doc = note_with_text(&engine, "后来加的一份");
+    let text = format!("{}负责运维。{}", NAMES[0], "示例".repeat(1500));
+    seed_text(&engine, &doc, &[("paragraph", None, &text, None)]);
+    let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+    assert_eq!(llm_segment(&engine)["pending"], 1);
+    run_llm(&engine);
+    let row = llm_segment(&engine);
+    assert_eq!(
+        (&row["done"], &row["failed"], row.get("waiting")),
+        (&json!(2), &json!(1), None)
+    );
+}
+
+/// 隔夜来看，仍然写着停过、还有几份没做；另外标明可以再推进。
+// REQ: LLM-009、PLT-019
+#[test]
+fn llm_009_background_stops_with_one_failure_and_still_says_so_the_next_day() {
+    let (_server, _env, engine) = background(2, |_, _| Some(hang_up()));
+    run_llm(&engine);
+    let waiting = json!([{"condition": "llm_stopped", "count": 1}]);
+    let row = llm_segment(&engine);
+    assert_eq!((&row["waiting"], row.get("resumable")), (&waiting, None));
+    let runtime = engine.runtime().unwrap();
+    let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id).unwrap();
+    db.write(
+        OpSpec::new(AuditAction::LlmQueueChange, Via::Cli)
+            .target(runtime.default_project_id.clone())
+            .detail(AuditDetail::new().label("op", "test_seed")),
+        |tx| crate::infra::db::meta_set(tx, "llm_stopped_until_ms", "1").map(drop),
+    )
+    .unwrap();
+    let row = llm_segment(&engine);
+    assert_eq!(
+        (&row["waiting"], &row["resumable"]),
+        (&waiting, &json!(true))
+    );
+}

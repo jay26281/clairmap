@@ -199,6 +199,10 @@ describe("后台推进的节奏", () => {
     expect(hasWork(onlyGraphLeft, (segment) => segment === "graph")).toBe(false);
     expect(hasWork({ caught_up: false, segments: [seg({ segment: "index", state: "waiting_lock", pending: 9 })] }, none)).toBe(false);
     expect(hasWork({ caught_up: false, segments: [seg({ segment: "llm", state: "disabled", pending: 9 })] }, none)).toBe(false);
+    // 停在模型服务用不了上：歇着时不推进，歇够了再推进一次。
+    const stopped = { segment: "llm", state: "waiting", waiting: [{ condition: "llm_stopped", count: 3 }] } as const;
+    expect(hasWork({ caught_up: true, segments: [seg({ ...stopped, waiting: [...stopped.waiting] })] }, none)).toBe(false);
+    expect(hasWork({ caught_up: true, segments: [seg({ ...stopped, waiting: [...stopped.waiting], resumable: true })] }, none)).toBe(true);
     expect(hasWork(null, none)).toBe(false);
     // 老项目只剩导航摘要待补齐：待办与进行中都是 0，也要推进；暂停、等锁、不适用照旧不推
     const summary = seg({ segment: "extract", state: "queued", total: 343, done: 343, summary_pending: true });

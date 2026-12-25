@@ -44,6 +44,8 @@ export interface SegmentStatus {
   done: number;
   /** 模型段：`done` 里只判好一部分的资料数。 */
   partial?: number;
+  /** 模型段：因模型服务用不了停过，歇够了，可以再推进（核心会先测连通）。 */
+  resumable?: boolean;
   running: number;
   pending: number;
   failed: number;
@@ -535,7 +537,7 @@ export function hasWork(status: PipelineStatus | null, paused: (segment: Pipelin
       !paused(segment.segment) &&
       segment.state !== "disabled" &&
       segment.state !== "waiting_lock" &&
-      (remainingOf(segment) > 0 || segment.summary_pending === true),
+      (remainingOf(segment) > 0 || segment.summary_pending === true || segment.resumable === true),
   );
 }
 

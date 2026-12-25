@@ -368,6 +368,9 @@ pub struct SegmentStatus {
     /// 模型段：`done` 里最近一次命中判断只判好一部分、还有几处没判成的资料数。没有时省略。
     #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
     pub partial: u64,
+    /// 模型段：因模型服务用不了停过（`waiting` 里的 `llm_stopped`），歇够了，可以再推进。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumable: bool,
     /// 进行中的。
     pub running: u64,
     /// 待办（不含进行中、失败与等待）。

@@ -3825,9 +3825,13 @@ pub(crate) fn pipeline_status(
     Ok((store::paused(view)?, counts))
 }
 
-/// 后台是不是因为模型服务用不了而停着。
-pub(crate) fn pipeline_stopped(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(gaps::halt(view)? == gaps::Halt::Resting)
+/// 后台因为模型服务用不了而停着时，为真表示歇够了、可以再推进；没有停着的为空。
+pub(crate) fn pipeline_stopped(view: &Query<'_>) -> Result<Option<bool>, SqlError> {
+    Ok(match gaps::halt(view)? {
+        gaps::Halt::No => None,
+        gaps::Halt::Resting => Some(false),
+        gaps::Halt::Due => Some(true),
+    })
 }
 
 /// 记下后台处理因为服务用不了而停下，或者又能用了。
@@ -3866,6 +3870,9 @@ pub(crate) fn pipeline_batch(
         }
         models.outage.reset();
         mark_stopped(session, false)?;
+    } else if models.outage.stopped() {
+        // 停过以后用户自己跑通了，或者停的是另一个项目：不拿旧账拦新任务。
+        models.outage.reset();
     }
     models.configs = vec![config.0];
     models.automatic = true;

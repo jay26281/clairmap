@@ -251,6 +251,13 @@ pub(super) struct Tally<'a> {
     pub(super) rounds: &'a [u32],
 }
 
+/// 用户该做什么，相同的只写一次。
+fn advise(counts: &[(Fault, usize)]) -> String {
+    let mut advice: Vec<_> = counts.iter().map(|(kind, _)| kind.advice()).collect();
+    advice.dedup();
+    advice.join("；")
+}
+
 /// 同一处答得不合规试过这么多轮，就不再劝人重跑。
 const TRIED_ENOUGH: u32 = 2;
 
@@ -261,7 +268,7 @@ impl Tally<'_> {
         let mut kinds = self.faults.to_vec();
         kinds.sort_unstable();
         kinds.dedup();
-        let counts: Vec<_> = kinds
+        let mut counts: Vec<_> = kinds
             .into_iter()
             .map(|kind| (kind, self.faults.iter().filter(|f| **f == kind).count()))
             .collect();
@@ -288,6 +295,13 @@ impl Tally<'_> {
                 self.faults.len()
             ),
         };
+        let reasons = counts
+            .iter()
+            .map(|(kind, count)| LlmGapReason {
+                reason: kind.code().into(),
+                count: number(*count),
+            })
+            .collect();
         let tries = self.rounds.iter().copied().max().unwrap_or_default();
         // 有超时、没问到的，再跑还有用，不劝人放弃。
         let exhausted = self.hits.is_some()
@@ -295,27 +309,23 @@ impl Tally<'_> {
             && self.rounds.len() == self.faults.len()
             && self.rounds.iter().all(|rounds| *rounds >= TRIED_ENOUGH);
         let next = match self.hits {
-            None => {
-                let mut advice: Vec<_> = counts.iter().map(|(kind, _)| kind.advice()).collect();
-                advice.dedup();
-                format!("{}。", advice.join("；"))
-            }
+            None => format!("{}。", advise(&counts)),
             _ if exhausted => format!(
                 "答得不合规的已试过 {tries} 轮，再跑多半还是这样：换更强的模型，或就这样用。"
             ),
-            _ => "再跑一次只补没判成的。".into(),
+            _ => {
+                // 只是答得不合规的，再跑一轮就行；别的先照着改。
+                counts.retain(|(kind, _)| *kind != Fault::Invalid);
+                let first = advise(&counts);
+                let gap = if first.is_empty() { "" } else { "；" };
+                format!("{first}{gap}再跑一次只补没判成的。")
+            }
         };
         LlmJobGaps {
             answered: number(self.answered),
             unanswered: number(self.faults.len()),
             unasked: number(unasked),
-            reasons: counts
-                .iter()
-                .map(|(kind, count)| LlmGapReason {
-                    reason: kind.code().into(),
-                    count: number(*count),
-                })
-                .collect(),
+            reasons,
             judged: self.hits.map(|(judged, _)| number(judged)),
             unjudged: self.hits.map(|(_, missed)| number(missed)),
             tries: (tries > 0).then_some(tries),
@@ -530,5 +540,27 @@ mod tests {
         for _ in 0..5 {
             assert!(!tall.note(TASK, "a", Some(Fault::TooLong)));
         }
+    }
+
+    // REQ: LLM-006、LLM-009
+    #[test]
+    fn llm_009_judgements_also_say_what_to_fix() {
+        let message = |faults: &[Fault]| {
+            let tally = Tally {
+                task: LlmTask::HitJudge,
+                total: 3,
+                answered: 1,
+                faults,
+                hits: Some((1, 2)),
+                rounds: &[],
+            };
+            let gaps = tally.gaps();
+            assert_eq!(gaps.reasons.len(), 1);
+            gaps.message
+        };
+        assert!(message(&[Fault::Auth]).ends_with("检查 API Key 和权限；再跑一次只补没判成的。"));
+        assert!(message(&[Fault::NotFound]).contains("检查模型名和地址；再跑"));
+        let invalid = message(&[Fault::Invalid]);
+        assert!(invalid.ends_with("。再跑一次只补没判成的。"), "{invalid}");
     }
 }
