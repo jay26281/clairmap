@@ -249,6 +249,17 @@ structure!(FindingEvidence {
     pub retired: bool,
     #[serde(default)]
     pub unavailable: bool,
+    /// 这份资料里几处同值，其中有处置后新增的，但分不清是哪一处。此时不给首次出现时间。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
+});
+
+structure!(UnplacedEvidence {
+    pub document_id: String,
+    /// 处置后新增的处数。
+    pub new_count: u64,
+    /// 可能是新增的处数，都标了 `unplaced`。
+    pub candidate_count: u64,
 });
 
 codes!(EvidenceCategory {
@@ -368,6 +379,9 @@ structure!(FindingCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
+    /// 换版后头一次计算在后台完成、或手动重算中途出错时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub count_only: Vec<String>,
     /// 分析失败、等用户重试的待办数；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<u64>,
@@ -509,6 +523,9 @@ structure!(FindingShow {
     pub non_client_impact: Vec<ImpactItem>,
     pub evidence: Vec<FindingEvidence>,
     pub evidence_counts: Vec<EvidenceCount>,
+    /// 处置后有新增、但指不准是哪一处的资料。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced_evidence: Vec<UnplacedEvidence>,
     pub decisions: Vec<FindingDecisionHistory>,
     pub related: Vec<FindingItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -719,6 +736,9 @@ structure!(FindingRun {
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
+    /// 换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub count_only: Vec<String>,
     /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_changed: Option<RiskRulesChanged>,

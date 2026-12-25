@@ -122,3 +122,51 @@ pub(crate) fn seed_document(
     )?;
     Ok(())
 }
+
+/// 让 `parent` 展开出一个压缩包成员，走正式的登记入口；返回成员的资料编号。
+pub(crate) fn expand_member(
+    session: &ProjectSession,
+    parent: &str,
+    name: &str,
+    content: &[u8],
+) -> String {
+    use super::super::children::{ChildInput, ChildSpec, ExpandBatch, record_children};
+    use crate::infra::{
+        jobs::{self, JobKind},
+        vault::Expect,
+    };
+    use sha2::{Digest, Sha256};
+    let sha256: [u8; 32] = Sha256::digest(content).into();
+    let size = content.len() as u64;
+    let (vault, ids) = (vault_of(session), ids_of(session));
+    let staged = vault
+        .stage_stream(
+            &ids.object_id(&sha256),
+            content,
+            Expect { sha256, len: size },
+        )
+        .expect("暂存");
+    let input = ChildInput {
+        staged,
+        sha256,
+        size,
+        spec: ChildSpec {
+            name,
+            name_raw: None,
+            relation: clairmap_contracts::ir::ChildRelation::ArchiveMember,
+            modified: None,
+        },
+    };
+    let recorded = write_tx(session, |tx| {
+        jobs::enqueue_next(tx, JobKind::Parse, parent)?;
+        let claimed = loop {
+            let next = jobs::claim_next(tx, "op_expand", &std::collections::BTreeSet::new())?;
+            let next = next.expect("刚入队的任务");
+            if next.subject_id == parent {
+                break next;
+            }
+        };
+        record_children(tx, &ids, &claimed, &mut ExpandBatch::new(), vec![input])
+    });
+    recorded[0].document_id.clone()
+}

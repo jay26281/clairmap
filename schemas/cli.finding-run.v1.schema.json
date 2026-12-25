@@ -184,6 +184,13 @@
     "caught_up": {
       "type": "boolean"
     },
+    "count_only": {
+      "description": "换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "documents": {
       "format": "uint64",
       "minimum": 0,

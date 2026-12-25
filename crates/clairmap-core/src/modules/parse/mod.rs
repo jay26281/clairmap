@@ -1257,6 +1257,32 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
     )
 }
 
+/// 生效结果是不是在识别关着或不可用时解析的，图片还等着补做。
+pub(crate) fn ocr_skipped(view: &Query<'_>, document_id: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id = ?1 AND state = 'current' \
+         AND quality LIKE '%\"ocr_skipped\"%')",
+        &[crate::infra::db::Param::from(document_id)],
+    )? != 0)
+}
+
+/// 某一时刻生效的那一代是不是在识别关着或不可用时解析的。换代后摘要行仍留着，所以以前的也查得到。
+pub(crate) fn ocr_skipped_at(
+    view: &Query<'_>,
+    document_id: &str,
+    at: i64,
+) -> Result<bool, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT coalesce(quality,'') LIKE '%\"ocr_skipped\"%' FROM prs_result
+             WHERE document_id = ?1 AND state IN ('current','superseded') AND created_hlc <= ?2
+             ORDER BY generation DESC LIMIT 1",
+            &[document_id.into(), at.into()],
+            |row| row.get_i64(0),
+        )?
+        .is_some_and(|skipped| skipped != 0))
+}
+
 /// 这份资料有比当前更新的一代在等着解析（排队、解析中、等口令、暂缓）。旧一代在它提交之前照常可用，提交时才换掉。
 pub(crate) fn reparse_pending(
     view: &Query<'_>,

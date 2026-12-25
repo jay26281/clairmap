@@ -163,3 +163,130 @@ pub(crate) fn rejected_mentions(
         .into_iter()
         .collect())
 }
+
+/// 一处提及的位置，用来查它是不是被用户撤下的。
+pub(crate) struct MentionPlace<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) document: &'a str,
+    pub(crate) block: &'a str,
+    pub(crate) span: clairmap_contracts::common::Span,
+    /// 只看这一时刻之后的决定。
+    pub(crate) since: i64,
+}
+
+/// 这一时刻之后“拆出证据”动过的提及，以及“选定解释”动过的（资料，块）。是否真撤下由
+/// [`withdrawn_mentions`] 判断。
+#[allow(clippy::type_complexity)]
+pub(crate) fn touched_mentions(
+    view: &crate::infra::db::Query<'_>,
+    since: i64,
+) -> Result<
+    (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<(String, String)>,
+    ),
+    crate::infra::db::SqlError,
+> {
+    use crate::infra::db::SqlError;
+    use clairmap_contracts::entity::{DecisionEnvelope, DecisionPayload};
+
+    let mut mentions = std::collections::BTreeSet::new();
+    let mut blocks = std::collections::BTreeSet::new();
+    if !crate::infra::db::has_migration(view, "ers", 1)? {
+        return Ok((mentions, blocks));
+    }
+    for body in view.query_all(
+        "SELECT envelope_jcs FROM ers_decision WHERE hlc>?1 AND kind IN ('split','select_candidate')",
+        &[since.into()],
+        |row| row.get_blob(0),
+    )? {
+        let envelope: DecisionEnvelope =
+            serde_json::from_slice(&body).map_err(|_| SqlError::row_shape(0))?;
+        match envelope.payload {
+            DecisionPayload::Split { moves, .. } => {
+                mentions.extend(moves.into_iter().map(|item| item.evidence.mention_id));
+            }
+            DecisionPayload::SelectCandidate { key, .. } => {
+                blocks.insert((key.document_id, key.block_id));
+            }
+            _ => {}
+        }
+    }
+    Ok((mentions, blocks))
+}
+
+/// 用户用“拆出证据”或“选定同处的另一种解释”撤下的提及。同一处后来又清除选择的不算撤下。
+/// 整个实体被驳回时发现本身不再成立，不在这里判断。
+/// 决定的签名与连续性由图谱重放核对；这里只缩小能沿用时间的范围。
+pub(crate) fn withdrawn_mentions(
+    view: &crate::infra::db::Query<'_>,
+    places: &[MentionPlace<'_>],
+) -> Result<std::collections::BTreeSet<String>, crate::infra::db::SqlError> {
+    use crate::infra::db::SqlError;
+    use clairmap_contracts::entity::{DecisionEnvelope, DecisionPayload};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let Some(since) = places.iter().map(|place| place.since).min() else {
+        return Ok(BTreeSet::new());
+    };
+    if !crate::infra::db::has_migration(view, "ers", 1)? {
+        return Ok(BTreeSet::new());
+    }
+    let decisions = view.query_all(
+        "SELECT hlc,envelope_jcs FROM ers_decision WHERE hlc>?1
+         AND kind IN ('split','select_candidate','clear_candidate_selection')
+         ORDER BY hlc,client_id,id",
+        &[since.into()],
+        |row| Ok((row.get_i64(0)?, row.get_blob(1)?)),
+    )?;
+    let by_id: BTreeMap<_, _> = places.iter().map(|place| (place.id, place)).collect();
+    let mut by_block: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for place in places {
+        by_block
+            .entry((place.document, place.block))
+            .or_default()
+            .push(place);
+    }
+    let mut output = BTreeSet::new();
+    let mut selected = BTreeMap::new();
+    for (hlc, body) in decisions {
+        let envelope: DecisionEnvelope =
+            serde_json::from_slice(&body).map_err(|_| SqlError::row_shape(1))?;
+        match envelope.payload {
+            DecisionPayload::Split { moves, .. } => {
+                output.extend(
+                    moves
+                        .iter()
+                        .filter_map(|item| by_id.get(item.evidence.mention_id.as_str()))
+                        .filter(|place| hlc > place.since)
+                        .map(|place| place.id.to_owned()),
+                );
+            }
+            DecisionPayload::SelectCandidate {
+                key,
+                interpretation,
+            } => {
+                let nearby = by_block.get(&(key.document_id.as_str(), key.block_id.as_str()));
+                for place in nearby.into_iter().flatten().filter(|place| {
+                    hlc > place.since
+                        && place.span.start < key.span.end
+                        && key.span.start < place.span.end
+                }) {
+                    let kept = interpretation.evidence.mention_id == place.id;
+                    selected.insert(place.id, (!kept).then(|| key.clone()));
+                }
+            }
+            DecisionPayload::ClearCandidateSelection { key, .. } => {
+                selected.retain(|_, selection| selection.as_ref() != Some(&key));
+            }
+            _ => {}
+        }
+    }
+    output.extend(
+        selected
+            .into_iter()
+            .filter(|(_, selection)| selection.is_some())
+            .map(|(id, _)| id.to_owned()),
+    );
+    Ok(output)
+}

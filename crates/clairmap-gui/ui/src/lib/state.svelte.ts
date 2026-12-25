@@ -1296,6 +1296,12 @@ export function findingRunning(): boolean {
  * 否则写明要点“继续风险分析”。
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  const ids = data.count_only ?? [];
+  const text = findingRunProgress(data, backgroundRisk);
+  return ids.length === 0 ? text : `${text}${t("findings.run.count_only", { count: ids.length, ids: ids.join("、") })}`;
+}
+
+function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): string {
   // 资料要先重抽：接着算也是 0 份，只说重抽。
   const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
   if (data.reextracting) {

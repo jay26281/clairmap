@@ -2363,6 +2363,13 @@
           ],
           "description": "剩下的待办再跑一次也做不了的原因；`state` 照旧报排队，与 `pipeline status` 一致。"
         },
+        "count_only": {
+          "description": "风险段：换版后头一次计算只核了处数、没逐个核的已处置发现，含义同 `finding run`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "failed": {
           "description": "本次新出现的失败项数。",
           "format": "uint64",

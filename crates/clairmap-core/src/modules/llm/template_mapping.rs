@@ -15,7 +15,9 @@ use super::config::LlmError;
 use super::ground::{self, Grounded};
 use super::store::project as store;
 use super::template;
-use crate::infra::db::{AuditDetail, OpSpec, Query, SqlError, Tx, hex_lower, meta_get, meta_set};
+use crate::infra::db::{
+    AuditDetail, OpSpec, Query, SqlError, Tx, hex_lower, meta_get, meta_scan, meta_set,
+};
 use crate::infra::ids::is_uuid_v7;
 use crate::modules::extract;
 use crate::modules::parse::{self, TextBlock};
@@ -331,6 +333,27 @@ pub(crate) fn record_column_revocation(
         )?;
     }
     Ok(())
+}
+
+/// 一份资料里用户撤销过、之后没有重新应用的列：表头块到最近一次撤销的时刻，各解析代合在一起。
+pub(crate) fn column_revocations(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<BTreeMap<String, i64>, SqlError> {
+    let mut output = BTreeMap::new();
+    let prefix = format!("llm:header_revocation_v1:{document}:");
+    let revoked = meta_scan(view, &prefix, |value| {
+        Ok(column_marker(value)
+            .filter(|(state, _)| *state == REVOKED)
+            .map(|(_, revision)| revision))
+    })?;
+    for (key, revision) in revoked {
+        if let Some((_, header)) = key.rsplit_once(':') {
+            let last = output.entry(header.to_owned()).or_insert(revision);
+            *last = revision.max(*last);
+        }
+    }
+    Ok(output)
 }
 
 /// 与表头映射重新应用同事务，只清掉这次成功应用的列的记号。

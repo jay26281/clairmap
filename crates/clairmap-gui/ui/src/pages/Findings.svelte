@@ -279,6 +279,11 @@
 
   // —— 详情 ——
   let detail = $state<FindingShow | null>(null);
+  function unplacedTitle(item: FindingEvidence): string {
+    const doc = "document_id" in item.reference ? item.reference.document_id : undefined;
+    const count = detail?.unplaced_evidence?.find((entry) => entry.document_id === doc)?.new_count ?? 1;
+    return t("findings.detail.evidence.unplaced.title", { count });
+  }
   let detailError = $state<Failure>(null);
   let detailSeq = 0;
   /** 有一次整份的详情读取没回来：用户点出来的，还是切回窗口的重读。 */
@@ -998,6 +1003,11 @@
   {/if}
   {#if coverage}
     {@const rulesMode = rulesChangedMode(coverage)}
+    {#if coverage.count_only?.length}
+      <div class="box notice" role="status">
+        {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
+      </div>
+    {/if}
     {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
     {@const extracting = follow.extracting}
     {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null)}
@@ -1150,7 +1160,7 @@
       <span class="evid-excerpt muted">{t("findings.detail.evidence.document")}</span>
     {/if}
     <span class="evid-meta">
-      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}
+      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}{#if item.unplaced} · <span title={unplacedTitle(item)}>{t("findings.detail.evidence.unplaced")}</span>{/if}
     </span>
   </button>
 {/snippet}

@@ -469,3 +469,57 @@ pub(super) fn bulk_credential<Error>(
     }
     Ok(())
 }
+
+/// 一份资料里实际计入汇总的一个值。合并在一起的实体算一处。
+pub struct CountedValue {
+    pub category: C,
+    /// 合并后的代表编号，旧版的成员表存的是它。
+    pub canonical: String,
+    /// 各自的基础实体编号；没有实体的秘密用提及编号。
+    pub ids: BTreeSet<String>,
+    /// 每个编号取一处提及，换版后头一次要拿它和旧样例对原值。
+    pub mentions: Vec<String>,
+    /// 列为样例时用的那一处提及。
+    pub sample: String,
+}
+
+pub fn counted_values(facts: super::Facts<'_>) -> BTreeMap<String, Vec<CountedValue>> {
+    let index = Index::new(facts);
+    index
+        .by_document
+        .iter()
+        .filter_map(|(&doc, mentions)| {
+            let mut values: BTreeMap<ValueKey<'_>, BTreeMap<&str, &str>> = BTreeMap::new();
+            let mut samples = Values::new();
+            for m in mentions
+                .iter()
+                .copied()
+                .filter(|m| index.qualified(m) && m.confidence >= 0.50)
+            {
+                let category = m
+                    .basis_entity
+                    .and_then(|_| pii(&index, m))
+                    .or_else(|| credential(&index, m));
+                if let Some(category) = category {
+                    let id = entity_key(m);
+                    let key = (category, index.canonical(id));
+                    keep_strongest(&mut samples, key, m);
+                    values.entry(key).or_default().entry(id).or_insert(m.id);
+                }
+            }
+            (!values.is_empty()).then(|| {
+                let values = values
+                    .into_iter()
+                    .map(|((category, canonical), members)| CountedValue {
+                        category,
+                        canonical: canonical.to_owned(),
+                        sample: samples[&(category, canonical)].id.to_owned(),
+                        ids: members.keys().map(|id| (*id).to_owned()).collect(),
+                        mentions: members.values().map(|id| (*id).to_owned()).collect(),
+                    })
+                    .collect();
+                (doc.to_owned(), values)
+            })
+        })
+        .collect()
+}

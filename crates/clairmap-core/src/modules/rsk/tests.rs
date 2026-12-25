@@ -1,4 +1,6 @@
 mod bench;
+mod counted;
+mod reparse;
 mod rules_changed;
 
 use clairmap_contracts::{
@@ -78,6 +80,7 @@ fn evidence(document: &str) -> FindingEvidence {
         first_seen: None,
         retired: false,
         unavailable: false,
+        unplaced: false,
     }
 }
 
