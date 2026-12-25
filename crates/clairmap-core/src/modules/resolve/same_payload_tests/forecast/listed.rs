@@ -835,29 +835,69 @@ fn ext_010_nte_003_a_split_party_already_told_gone_may_still_come_back() {
         assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
         dictionary(&world, false);
         let loss = done(&mut world, 0);
-        println!("{read_as:?} 第一次的回执 {loss}");
         let told = has(
             &loss["entities"].as_array().cloned().unwrap_or_default(),
             &party,
         );
-        println!("失效了={}", world.now(&party).1);
         let mut args = json!({});
         if let Some(read_as) = read_as {
             args["read_as"] = read_as.into();
         }
-        println!("第二次的名单 {}", held(&world, args.clone()));
         args["document"] = world.docs[0].id.clone().into();
         args["invalidate_registered"] = true.into();
         args["until"] = "none".into();
         ok(&world.engine, "doc.reparse", args);
         world.docs[0].table = read_as.is_some();
-        println!("第二次的回执 {}", done(&mut world, 0));
         dictionary(&world, true);
         let (now, gone) = world.now(&party);
-        println!("放回词条以后 {now} 失效={gone} 第一次点过名={told}");
-        let state = ok(&world.engine, "entity.show", json!({"id":party}));
-        println!("状态 {}", state["entity"]);
         assert!(told, "第一次失效时点过名");
         assert_eq!(gone, read_as.is_some(), "读法没变就回来，变了回不来");
     }
+}
+
+/// 同一个人这一次少了两处登记：甲因为换了一代，丁因为同时重抽。人还在，两处都要点到。
+#[test]
+fn ext_010_nte_003_both_registrations_lost_at_once_are_told() {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    for n in 0..2 {
+        world.import(n, vec![line(NAMES[0], "", false)], false);
+    }
+    // 靠表头也认得，撤掉词条不影响。
+    world.import(2, vec![line(NAMES[0], "13800138003", false)], true);
+    world.publish();
+    let mut whole = owner(&world, NAMES[0]);
+    let mut sides = Vec::new();
+    for n in 0..2 {
+        let mention = world.mentions(n)[0].id.clone();
+        let one = canonical(&ok(
+            &world.engine,
+            "entity.create",
+            json!({"mention":mention}),
+        ));
+        whole = canonical(&ok(
+            &world.engine,
+            "entity.merge",
+            json!({"a":whole,"b":one}),
+        ));
+        sides.push(world.docs[n].id.clone());
+    }
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    let path = world.project.env.root().join("names.dict.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(NAMES[0], "欧阳若水")).unwrap();
+    graph_behind(|| {
+        ok(
+            &world.engine,
+            "dict.import",
+            json!({"path":path,"to_project":true}),
+        )
+    });
+    let loss = ok(&world.engine, "extract.run", json!({"stale":true}))["registered_loss"].clone();
+    assert!(!world.now(&whole).1, "丙上的还在");
+    let told = &loss["entities"][0];
+    sides.sort();
+    assert_eq!(told["documents"], json!(sides), "{loss}");
+    assert_eq!(told["next"].as_array().map(Vec::len), Some(2), "{loss}");
 }
