@@ -245,7 +245,17 @@ impl Facts {
             }
         }
         let ids: Vec<String> = asked.keys().cloned().collect();
-        for (document, bytes) in columns::large_sizes(view, &ids)? {
+        let large = columns::large_sizes(view, &ids)?;
+        let parsed: Vec<String> = large
+            .keys()
+            .filter(|document| asked[*document])
+            .cloned()
+            .collect();
+        let settled = graph::settled_among(view, &parsed)?;
+        for (document, bytes) in large {
+            if settled.contains(&document) {
+                continue;
+            }
             if let Some(found) = graph::over_limit(view, &document, asked[&document], bytes)? {
                 self.limits.insert(document, found);
             }

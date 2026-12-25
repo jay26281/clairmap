@@ -102,9 +102,12 @@ pub(crate) use self::graph_read::{
     near_hosts, risk_account_mentions, same_text_mentions,
 };
 
+#[cfg(test)]
+pub(crate) use self::arbitration::set_recorded_mentions_for_tests;
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
 pub(crate) use self::arbitration::{
-    ArbitrationSnapshot, MAX_BLOCKS, MAX_MENTIONS, arbitrate_document, mention_count,
+    ArbitrationSnapshot, MAX_BLOCKS, MAX_MENTIONS, arbitrate_document, mention_blocks,
+    mention_count, recorded_mentions,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
@@ -119,7 +122,7 @@ pub(crate) use self::ruleset::assembly_count;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
 pub(crate) use self::ruleset::{
     ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
-    active_ruleset_with_options, dictionary_input, has_user_dictionaries,
+    active_ruleset_with_options, dictionary_input, has_user_dictionaries, required_words,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
@@ -131,8 +134,8 @@ pub(in crate::modules) use self::status::MentionDetailPage;
 pub(crate) use self::status::{
     MENTION_MASK, completed_extractions, count_pipeline_rules_changed, document_extraction,
     fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
-    mention_page_with_coverage, mention_show_output, reextract_hint, stale_reasons, status,
-    status_configured,
+    mention_page_with_coverage, mention_show_output, outdated_judgement_list, reextract_hint,
+    stale_reasons, status, status_configured,
 };
 
 pub(crate) use self::column::{
@@ -140,10 +143,17 @@ pub(crate) use self::column::{
     column_value_fits,
 };
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use self::judgement::age_for_test as age_judgements_for_test;
 pub(crate) use self::judgement::{
     apply_strict as apply_strict_judgements, cached_strict_ids as cached_strict_judgements,
     model_revision as judgement_model_revision, request_refresh as request_judgement_refresh,
     rule_task as judgement_rule_task, verified_rule_task as verified_judgement_rule_task,
+};
+#[cfg(test)]
+pub(crate) use self::judgement::{
+    corrupt_for_test as corrupt_judgements_for_test,
+    settle_unfinished_for_test as settle_unfinished_judgements_for_test, truncate_for_test,
 };
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,

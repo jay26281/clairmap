@@ -149,6 +149,9 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         | "entity.mention_gone"
         | "entity.document_unsettled"
         | "entity.already_registered" => decision_step(advice, &message, &project),
+        "graph.totals_pending" => {
+            format!("{message} 运行 clairmap pipeline run{project} 可以算完。")
+        }
         "extract.continue" => format!("clairmap extract run  # {message}"),
         "extract.diagnose" | "extract.upgrade" => format!("clairmap doctor  # {message}"),
         "extract.model_dictionary_broken" => {
@@ -178,5 +181,21 @@ mod tests {
             "还有 2 份没用上模型词表。 运行 clairmap extract run --stale \
              --project 01a2a206-3c61-7788-b2a2-97acc78883cd。"
         );
+    }
+
+    // REQ: GRF-005
+    #[test]
+    fn grf_005_totals_advice_only_suggests_a_command_that_helps() {
+        let shown = |code| {
+            text(
+                &CommandAdvice::new(code, "说明。")
+                    .with_param("project", "01a2a206-3c61-7788-b2a2-97acc78883cd"),
+            )
+        };
+        assert_eq!(
+            shown("graph.totals_pending"),
+            "说明。 运行 clairmap pipeline run --project 01a2a206-3c61-7788-b2a2-97acc78883cd 可以算完。"
+        );
+        assert_eq!(shown("graph.totals_unavailable"), "说明。");
     }
 }

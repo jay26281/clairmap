@@ -645,6 +645,8 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     for row in 0..2_100 {
         table.push_str(&format!("{row}\t1\t2\t3\t4\t5\t6\t7\t8\t9\n"));
     }
+    // 个别特别宽的行不当作这份表的列数。
+    table.push_str(&format!("{}wide\n", "\t".repeat(59)));
     let big = write_file(&sandbox.src(), "big.txt", table.as_bytes());
     let peers = [1, 2, 3].map(|n| write_file(&sandbox.src(), &format!("p{n}.ini"), &ini(n)));
     import(&sandbox, &id, &[&big, &peers[0]], &[], 2, 0);
@@ -686,7 +688,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     let receipt = run(&["doc", "reparse", &document, "--read-as", "table"]);
     assert_eq!(
         receipt["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": true, "split": {"cells": 20_000, "columns": 10, "rows": 1_900}})
+        json!({"certain": true, "holds_others": true, "split": {"cells": 19_999, "columns": 10, "rows": 1_900}})
     );
     let revert = format!("clairmap doc reparse {document} --read-as auto --project {id}");
 
@@ -702,6 +704,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
         assert_eq!(hint["waiting_risk"], waiting, "{value}");
         assert_eq!(hint["documents"][0]["file_name"], "big.txt");
         assert_eq!(hint["documents"][0]["command"], revert.as_str());
+        assert!(hint["documents"][0].get("split").is_none(), "状态不算行数");
     };
     let status = run(&["pipeline", "status"]);
     assert_eq!(status["caught_up"], false);
@@ -717,19 +720,30 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     let analyzed = run(&["finding", "run", "--all"]);
     assert_eq!(analyzed["caught_up"], false);
     held(&analyzed, 2);
+    let show = format!("能不能拆、按多少行拆，见 clairmap doc show {document} --project {id}");
+    let shown = sandbox
+        .run(&["doc", "show", &document, "--project", &id])
+        .success()
+        .combined();
+    assert!(shown.contains("每份大约 1900 行以内"), "{shown}");
     for args in [&["pipeline", "status"][..], &["finding", "list"]] {
         let args: Vec<&str> = args.iter().copied().chain(scope).collect();
         let text = sandbox.run(&args).success().combined();
-        for part in [
-            "big.txt",
-            "另外 2 份资料",
-            "有 10 列，可以拆成每份大约 1900 行以内",
-            revert.as_str(),
-        ] {
+        for part in ["big.txt", "另外 2 份资料", show.as_str(), revert.as_str()] {
             assert!(text.contains(part), "{part}\n{text}");
         }
+        assert!(!text.contains("每份大约"), "{text}");
         assert!(!text.contains("图谱 · 已追平") && !text.contains("风险 · 已追平"));
     }
+
+    // 遮挡显示时，导入回执里的这份说明不带文件名，用文档 ID 称呼。
+    run(&["project", "config-set", "display.mask_secrets", "true"]);
+    let again = peers[0].to_str().expect("路径");
+    let receipt = run(&["import", again]);
+    let item = &receipt["pipeline"]["unpublished"]["documents"][0];
+    assert_eq!(item["document_id"], document.as_str(), "{receipt}");
+    assert!(item.get("file_name").is_none(), "{item}");
+    run(&["project", "config-set", "display.mask_secrets", "false"]);
 
     // 照命令改回来、再跑一轮流水线：编号与处置不变，卡住期间来的也补上，之后来的照常。
     let args = command_args(&revert);
@@ -750,7 +764,15 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     assert_eq!(findings()[&finding].1, 4);
 
     // 第一次就按表格读的：自己的风险出不来，但不连累别的资料。
-    table.push_str("only here\n");
+    // 备注列四成的行有内容：按“最多的行有几列”去除会多给行数，照拆仍放不下。
+    let header = "a\tb\tc\td\te\tf\tg\th\ti\tj\n";
+    let rows: Vec<String> = (0..2_200)
+        .map(|row| {
+            let note = if row % 5 < 2 { "note" } else { "" };
+            format!("{row}\t1\t2\t3\t4\t5\t6\t7\t8\t{note}\n")
+        })
+        .collect();
+    let table = format!("{header}{}", rows.concat());
     let first = write_file(&sandbox.src(), "first.txt", table.as_bytes());
     let batch = sandbox.import_ok(
         &[&first],
@@ -760,17 +782,18 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     assert!(batch["read_as"].get("over_limit_holding").is_none());
     assert_eq!(
         batch["items"][0]["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": false, "split": {"cells": 20_000, "columns": 10, "rows": 1_900}})
+        json!({"certain": true, "holds_others": false, "split": {"cells": 19_999, "columns": 9, "rows": 2_100}})
     );
-    // 照说的行数拆开就放得下。
-    let half = "a\tb\tc\td\te\tf\tg\th\ti\tj\n".to_string()
-        + &"1\t1\t1\t1\t1\t1\t1\t1\t1\t1\n".repeat(1_900);
-    let half = write_file(&sandbox.src(), "half.txt", half.as_bytes());
-    let batch = sandbox.import_ok(
-        &[&half],
-        &["--project", &id, "--no-ocr", "--read-as", "table"],
-    );
-    assert!(batch["read_as"].get("over_limit").is_none(), "{batch}");
+    // 照说的行数真的拆开，每一份都放得下。
+    for (n, part) in rows.chunks(2_100).enumerate() {
+        let part = format!("{header}{}", part.concat());
+        let part = write_file(&sandbox.src(), &format!("part{n}.txt"), part.as_bytes());
+        let batch = sandbox.import_ok(
+            &[&part],
+            &["--project", &id, "--no-ocr", "--read-as", "table"],
+        );
+        assert!(batch["read_as"].get("over_limit").is_none(), "{batch}");
+    }
     let status = run(&["pipeline", "status"]);
     assert_eq!(status["unpublished"]["total"], 1);
     assert_eq!(status["unpublished"]["waiting_risk"], 0);

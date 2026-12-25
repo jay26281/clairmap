@@ -27,6 +27,11 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay,
 };
 pub(crate) use read::entity_stats_page;
+pub(super) use read::{
+    CheckedDocuments, DocumentPass, MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument,
+    Support, collect_page, endpoint, full_id, inspect_supports, live_relation_endpoint,
+    prime_live_relation_endpoints, sources, unique_normalized, valid_role,
+};
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
     PageBudget, Position, ReadError, ReadResult, RiskAccountSupport, Snapshot, canonical_id,
@@ -35,11 +40,6 @@ pub(crate) use read::{
     risk_members,
 };
 pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
-pub(super) use read::{
-    MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support, collect_page, endpoint,
-    full_id, inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources,
-    unique_normalized, valid_role,
-};
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]

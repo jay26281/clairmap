@@ -29,21 +29,39 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
   if (!coverage) {
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
+  // 图谱放不下的资料也在时，两个原因都写；正在重新处理的、别的失败不说成放不下。
+  const rules: OverviewFindingsText = coverage.unpublished?.tables === 0
+    ? { counts, key: counts ? "overview.findings.partial.rules_stopped" : "overview.findings.rules_stopped", vars: {} }
+    : coverage.unpublished
+    ? { counts, key: counts ? "overview.findings.partial.rules_held" : "overview.findings.rules_held", vars: {} }
+    : { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+  // 规则变了而没开始重算时先说规则：这时的待办数可能是 0（只剩失败的），做完它们也不算完。
+  if (coverage.risk === "pending" && coverage.rules_changed && !coverage.rules_changed.recalculating) {
+    return rules;
+  }
   switch (coverage.risk) {
     case "backfill_required":
       return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
     case "pending":
       if (coverage.unpublished && coverage.pending_documents === 0) {
-        return { counts, key: counts ? "overview.findings.partial.held" : "overview.findings.held", vars: {} };
+        // 说法与流水线面板的提示一致：先说放不下的，再说正在重新处理的，剩下的是别的失败。
+        const { tables, reprocessing = 0 } = coverage.unpublished;
+        if (tables > 0) {
+          return { counts, key: counts ? "overview.findings.partial.held" : "overview.findings.held", vars: {} };
+        }
+        if (reprocessing > 0) {
+          return { counts, key: counts ? "overview.findings.partial.reprocessing" : "overview.findings.reprocessing", vars: {} };
+        }
+        return { counts, key: counts ? "overview.findings.partial.failed" : "overview.findings.failed", vars: {} };
       }
       return { counts, key: counts ? "overview.findings.partial.pending" : "overview.findings.pending", vars: pending };
     case "rules_changed":
-      return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+      return rules;
     default:
       break;
   }
-  if (coverage.stale_findings > 0) {
-    return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+  if (coverage.rules_changed) {
+    return rules;
   }
   if (coverage.projection !== "current") {
     return { counts, key: counts ? "overview.findings.partial.graph" : "overview.findings.graph", vars: {} };

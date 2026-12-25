@@ -52,6 +52,15 @@ describe("流式预览", () => {
     expect(after).toBe(live);
   });
 
+  // REQ: LLM-007
+  it("模型读资料的进度随阶段事件更新，开始回话后清掉", () => {
+    let live = applyEvent(liveTurn("p1", "c1", "问题"), ev(1, { type: "started" }));
+    live = applyEvent(live, ev(2, { type: "phase", phase: "waiting", counts: COUNTS, reading: { percent: 40 } }));
+    expect(live.reading).toEqual({ percent: 40 });
+    live = applyEvent(live, ev(3, { type: "phase", phase: "waiting", counts: COUNTS }));
+    expect(live.reading).toBeNull();
+  });
+
   it("丢弃重复与乱序的事件、别的项目（切换项目后旧流的残余）、别的对话与别的轮", () => {
     let live = applyEvent(liveTurn("p1", "c1", "问题"), ev(1, { type: "started" }));
     live = applyEvent(live, ev(2, { type: "segment", segment: { text: "一", citation_ids: ["a"] } }));

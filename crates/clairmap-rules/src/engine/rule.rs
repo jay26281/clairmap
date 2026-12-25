@@ -6,7 +6,7 @@
 use aho_corasick::AhoCorasick;
 use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_contracts::rule_cmd::PackIssueCode;
-use clairmap_contracts::rulepack::{Examples, SiblingBinding, Validator};
+use clairmap_contracts::rulepack::{ContextBoost, Examples, SiblingBinding, Validator};
 use regex_automata::meta;
 use regex_automata::util::captures::Captures;
 use regex_automata::util::primitives::PatternID;
@@ -174,6 +174,7 @@ pub(crate) struct CompiledNested {
 
 /// 上下文：必需词与加权词共用的自动机。模式 `0..required` 是必需词，`required..` 是加权词；
 /// 自动机按 ASCII 大小写不敏感匹配，所以上下文词不分大小写。
+#[derive(Clone)]
 pub(crate) struct CompiledContext {
     pub ac: AhoCorasick,
     pub required: usize,
@@ -182,6 +183,39 @@ pub(crate) struct CompiledContext {
 }
 
 impl CompiledContext {
+    /// 编译规则包里的上下文。一并返回自动机的模式：必需词在前，加权词在后，都已转小写。
+    pub fn new(context: &ContextBoost) -> (Self, Vec<String>) {
+        let clean = |words: &[String]| -> Vec<String> {
+            words
+                .iter()
+                .map(|word| word.trim().to_lowercase())
+                .filter(|word| !word.is_empty())
+                .collect()
+        };
+        let mut patterns = clean(&context.required);
+        let required = patterns.len();
+        patterns.extend(clean(&context.keywords));
+        let ac = AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+            .ascii_case_insensitive(true)
+            .build(&patterns)
+            .unwrap_or_else(|error| panic!("上下文词建自动机失败：{error}"));
+        let compiled = Self {
+            ac,
+            required,
+            window: context.window as usize,
+            weight: context.weight as f32,
+        };
+        (compiled, patterns)
+    }
+
+    /// 文本里有没有必需词。
+    pub fn has_required(&self, text: &str) -> bool {
+        self.ac
+            .find_iter(text)
+            .any(|hit| hit.pattern().as_usize() < self.required)
+    }
+
     /// 命中（`start..end`，在 `text` 里的偏移）前后 `window` 字节内必需词是否满足、有没有加权词。
     /// 规则没有写必需词时第一项恒为真（只有加权词的上下文不拦命中）。
     /// 命中自身不算窗口，窗口不越过 `limit`（本块自己的文本末尾）。

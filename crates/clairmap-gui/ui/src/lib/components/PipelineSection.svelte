@@ -179,7 +179,7 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
-<UnpublishedBox />
+<UnpublishedBox hint={status?.unpublished} />
 <ReextractBox />
 
 {#if status}

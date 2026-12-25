@@ -34,6 +34,7 @@ mod normalize;
 mod prefilter;
 mod prose;
 pub(crate) mod qr;
+mod required;
 pub(crate) mod rule;
 pub(crate) mod session;
 mod structure;
@@ -56,6 +57,7 @@ use crate::pack::{LoadLimits, LoadReport, PackOrigin};
 
 use examples::ExampleRanges;
 use gate::Gate;
+pub use required::RequiredWords;
 use rule::CompiledRule;
 pub use session::ExtractSession;
 

@@ -119,6 +119,30 @@ pub(super) fn graph_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
     u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
 }
 
+pub(super) fn changed_within(
+    view: &Query<'_>,
+    seq: u64,
+    time: std::time::Duration,
+) -> Result<bool, SqlError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let text = |at: std::time::Duration| {
+        crate::infra::db::rfc3339_utc_ms(u64::try_from(at.as_millis()).unwrap_or(u64::MAX))
+    };
+    // 事件时刻的文本按字典序就是先后。
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM aud_event WHERE seq = ?1 AND time > ?2 AND time <= ?3)",
+        &[
+            i64::try_from(seq)
+                .map_err(|_| SqlError::row_shape(0))?
+                .into(),
+            text(now.saturating_sub(time)).as_str().into(),
+            text(now).as_str().into(),
+        ],
+    )? == 1)
+}
+
 /// 符合条件的事件数。
 pub(super) fn count_events(view: &Query<'_>, filter: &EventFilter<'_>) -> Result<u64, SqlError> {
     let (clause, params) = filter_clause(filter);

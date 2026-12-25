@@ -877,3 +877,96 @@ fn ing_009_log_003_doc_delete_preserves_shared_children_and_suppresses_explicit_
         })
         .unwrap();
 }
+
+// REQ: ING-004、ING-009（容器连同成员注销后再展开：成员也是重新登记，不是普通的重复）
+#[test]
+fn ing_009_members_of_a_deleted_container_are_counted_as_registered_again() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let outer = import_file(session, "容器.zip", b"synthetic container");
+    let parent = claim(session, &outer.document_id);
+    let members = [
+        Member::new("甲.txt", b"member one"),
+        Member::new("乙.txt", b"member two"),
+        Member::new("丙.txt", b"member two"),
+    ];
+    let counts = |batch: &ExpandBatch| {
+        write_tx(session, |tx| finish_expand_batch(tx, batch));
+        let id = session
+            .db
+            .read(|view| store::batch_ids(view, Some(codes::kind::EXPAND)))
+            .expect("读")
+            .pop()
+            .expect("批次");
+        let run = session
+            .db
+            .read(|view| store::find_batch(view, &id))
+            .expect("读")
+            .and_then(|row| row.run)
+            .expect("运行记录");
+        assert!(!run.counts.restored_unknown);
+        (
+            run.counts.imported,
+            run.counts.duplicate,
+            run.counts.restored,
+        )
+    };
+    let (_, batch) = record(session, &parent, &members);
+    assert_eq!(counts(&batch), (2, 1, 0));
+
+    let deleted = project
+        .env
+        .engine()
+        .run_command(
+            "doc.delete",
+            serde_json::json!({"document": outer.document_id, "yes": true}),
+        )
+        .expect("注销")
+        .data;
+    assert_eq!(deleted["deleted"], 3);
+    let (_, batch) = record(session, &parent, &members);
+    assert_eq!(counts(&batch), (0, 3, 2));
+}
+
+// REQ: ING-017、ING-009（同一批两个容器里有同一份，另一个很晚才展开：用户中途改的类别不算没改）
+#[test]
+fn ing_017_a_choice_made_between_two_expansions_is_not_reported_as_kept() {
+    use clairmap_contracts::classify::{DocClassifyParams, KeptSource};
+
+    let project = TestProject::new();
+    let session = &project.session;
+    write_tx(session, |tx| {
+        crate::modules::classify::save_batch(tx, BATCH, Some("business_data"), &[])
+    });
+    let early = import_file(session, "先展开.zip", b"first container");
+    let early = claim(session, &early.document_id);
+    let late = import_file(session, "后展开.zip", b"second container");
+    let member = [Member::new("甲.txt", b"shared member")];
+    let (recorded, _) = record(session, &early, &member);
+    let document = &recorded[0].document_id;
+    let current = || {
+        session
+            .db
+            .read(|view| crate::modules::classify::human_category(view, document))
+            .expect("读")
+            .map(|kept| kept.category)
+    };
+    assert_eq!(current().as_deref(), Some("business_data"));
+    write_tx(session, |tx| {
+        let params = DocClassifyParams {
+            category: Some("credentials".into()),
+            ..DocClassifyParams::default()
+        };
+        crate::modules::classify::apply(tx, document, &params, "cli").map(|_| ())
+    });
+    let late = claim(session, &late.document_id);
+    record(session, &late, &member);
+    assert_eq!(current().as_deref(), Some("credentials"), "后展开的不盖掉");
+    for source in [KeptSource::Manual, KeptSource::Import] {
+        let kept = session
+            .db
+            .read(|view| crate::modules::ingest::kept_category::kept(view, BATCH, source))
+            .expect("读");
+        assert!(kept.is_empty(), "{source:?}");
+    }
+}

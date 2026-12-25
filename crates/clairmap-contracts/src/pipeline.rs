@@ -214,6 +214,14 @@ pub struct PipelineStatus {
     pub unpublished: Option<UnpublishedHint>,
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 只传引用"
+)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// 哪些资料值得重抽、为什么（由用户启动 `extract run --stale`，做完即消失）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -293,8 +301,11 @@ impl ReextractHint {
 pub struct UnpublishedHint {
     /// 这样的资料数。
     pub total: u64,
-    /// 其中用户指定按表格读的，改回原来的读法就能恢复。
+    /// 其中用户指定按表格读、图谱放不下的，改回原来的读法就能恢复。
     pub tables: u64,
+    /// 其中正在重新处理的（解析或抽取任务还没做完），处理完才知道结果；没有时省略。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reprocessing: u64,
     /// 写着同一口令等内容、风险也跟着停住的别的资料数。
     pub waiting_risk: u64,
     /// 是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。
@@ -313,10 +324,13 @@ pub struct UnpublishedDocument {
     pub file_name: Option<String>,
     /// 原因代码，与 `pipeline failures --segment graph` 的相同。
     pub reason: String,
-    /// 改回来的完整命令；不是因为指定了读法的没有。
+    /// 正在重新处理，上面的原因是上一次的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reprocessing: bool,
+    /// 改回来的完整命令；不是因为指定了读法放不下的没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// 按表格读的太大时怎么拆；拆了没用的省略。
+    /// 不再给出：算行数要读内容，而状态会被反复查。拆法见 `doc show` 与导入回执的 `over_limit.split`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<crate::read_as::SplitTable>,
 }
@@ -324,6 +338,12 @@ pub struct UnpublishedDocument {
 impl UnpublishedHint {
     /// 最多列出的资料数。
     pub const LISTED: usize = 20;
+
+    /// 有指定按表格读而放不下的，或正在重新处理的：不算追平。
+    #[must_use]
+    pub fn unsettled(&self) -> bool {
+        self.tables != 0 || self.reprocessing != 0
+    }
 
     /// 与入口无关的中文说明，不含文件名与命令。
     #[must_use]
@@ -335,7 +355,16 @@ impl UnpublishedHint {
                 self.tables
             ));
         }
-        let rest = self.total - self.tables.min(self.total);
+        if self.reprocessing != 0 {
+            if !out.is_empty() {
+                out.push('；');
+            }
+            out.push_str(&format!("{} 份资料正在重新处理", self.reprocessing));
+        }
+        let rest = self
+            .total
+            .saturating_sub(self.tables)
+            .saturating_sub(self.reprocessing);
         if rest != 0 {
             if !out.is_empty() {
                 out.push('；');

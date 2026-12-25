@@ -72,7 +72,7 @@ pub(super) fn describe(
         rsk::unpublished(view, project)?
     };
     // 用户指定的读法让图谱放不下：没改回来以前不算追平。
-    let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
+    let oversized = unpublished.as_ref().is_some_and(UnpublishedHint::unsettled);
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
@@ -216,7 +216,7 @@ pub(super) fn describe(
                     if risk.backfill != 0 {
                         wait(&mut row, WaitCondition::BackfillRequired, risk.backfill);
                     }
-                    if risk.stale != 0 {
+                    if risk.stale != 0 || risk.rules_changed.is_some() {
                         wait(&mut row, WaitCondition::RulesChanged, risk.stale);
                     }
                 } else if table(view, "grf_projection_state")? {

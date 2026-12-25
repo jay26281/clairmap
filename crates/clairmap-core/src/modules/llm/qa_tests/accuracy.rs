@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clairmap_contracts::ir::{BlockKind, Locator, ParserInfo, TextOrigin};
+use clairmap_contracts::ir::{BlockKind, ChildRelation, Locator, ParserInfo, TextOrigin};
 use clairmap_contracts::worker::{AttemptResult, DoneStats};
 use sha2::{Digest, Sha256};
 
@@ -10,7 +10,10 @@ use crate::infra::db::hex_lower;
 use crate::infra::jobs::{self, JobKind, TreeBudget};
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedHead, block_id, locator_jcs};
 use crate::infra::sandbox::{AttemptOutcome, StagedBlocks, StagedIr};
-use crate::modules::{ingest::test_support::write_tx, parse, project::ProjectSession};
+use crate::infra::vault::Expect;
+use crate::modules::ingest::test_support::{ids_of, vault_of, write_tx};
+use crate::modules::ingest::{ChildInput, ChildSpec, ExpandBatch, record_children};
+use crate::modules::{parse, project::ProjectSession};
 use crate::test_support::ReadDeadline;
 
 use super::*;
@@ -52,7 +55,19 @@ pub(super) fn import(
     );
     let doc = report["items"][0]["document_id"].as_str().unwrap();
     let bytes = std::fs::read(path).expect("读验收夹具");
-    let sha = hex_lower(&Sha256::digest(&bytes));
+    publish(session, doc, &bytes, blocks, &[]);
+    doc.into()
+}
+
+/// 给已登记的资料发布正文块。`members`（名字、内容）同时登记成它的压缩包成员，返回成员的资料 ID。
+pub(super) fn publish(
+    session: &ProjectSession,
+    doc: &str,
+    bytes: &[u8],
+    blocks: impl IntoIterator<Item = (BlockKind, String)>,
+    members: &[(&str, &str)],
+) -> Vec<String> {
+    let sha = hex_lower(&Sha256::digest(bytes));
     let accepted: Vec<_> = blocks
         .into_iter()
         .enumerate()
@@ -97,15 +112,43 @@ pub(super) fn import(
         children: Vec::new(),
         external_refs: Vec::new(),
     };
+    let vault = vault_of(session);
+    let ids = ids_of(session);
+    let inputs: Vec<_> = members
+        .iter()
+        .map(|(name, content)| {
+            let sha256: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+            let expect = Expect {
+                sha256,
+                len: content.len() as u64,
+            };
+            ChildInput {
+                staged: vault
+                    .stage_stream(&ids.object_id(&sha256), content.as_bytes(), expect)
+                    .expect("暂存成员"),
+                sha256,
+                size: content.len() as u64,
+                spec: ChildSpec {
+                    name,
+                    name_raw: None,
+                    relation: ChildRelation::ArchiveMember,
+                    modified: None,
+                },
+            }
+        })
+        .collect();
     write_tx(session, |tx| {
         jobs::enqueue_once(tx, JobKind::Parse, doc, 0)?;
         let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, doc)?.unwrap();
         let claimed = jobs::claim(tx, &task.task_id, "qa-fixture")?.unwrap();
         let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
         jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
-        parse::commit_staged(tx, &claimed, &outcome, &mut ir)
-    });
-    doc.into()
+        parse::commit_staged(tx, &claimed, &outcome, &mut ir)?;
+        record_children(tx, &ids, &claimed, &mut ExpandBatch::new(), inputs)
+    })
+    .into_iter()
+    .map(|child| child.document_id)
+    .collect()
 }
 
 fn import_paragraphs(engine: &Engine, session: &ProjectSession, path: &Path) -> String {
@@ -216,10 +259,7 @@ fn fixed_protocol(bank: String) -> FakeServer {
     FakeServer::start(move |request, index| {
         let body = &request.body;
         assert!(!body.to_string().contains(&bank), "出现另一项目的资料 ID");
-        assert_eq!(body["stream"], matches!(index, 2 | 5 | 8 | 11));
-        if body["stream"] == true {
-            assert!(body.get("tools").is_none());
-        }
+        assert_eq!(body.get("tools").is_none(), matches!(index, 2 | 5 | 8 | 11));
         match index {
             0 => calls(&[
                 search("migration", "老机房 虚拟化平台"),
@@ -395,7 +435,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                 json!({"conversation_id":conversation,"question":question}),
             );
             assert_eq!(turn["status"], "completed");
-            assert_eq!(turn["model"]["template_version"], "qa-7");
+            assert_eq!(turn["model"]["template_version"], "qa-8");
             assert_eq!(turn["model"]["retrieval"]["synonym_version"], "synonyms-v1");
             assert_eq!(
                 turn["answer"]["kind"],
@@ -499,7 +539,7 @@ fn llm_007_llm_010_qa_retries_a_stopped_turn_without_using_discarded_sources() {
     let server = FakeServer::start(|request, index| match index {
         0 => tool_call(false),
         1 => Answer::Silent(Duration::from_secs(2)),
-        _ if request.body["stream"] == true => answer(false, None),
+        _ if request.body.get("tools").is_none() => answer(false, None),
         _ => no_calls(false),
     });
     let (engine, conversation, note) = fixture(&project, &server, false);
@@ -592,13 +632,13 @@ fn llm_007_qa_document_about_can_read_and_cite_body() {
 #[test]
 fn llm_007_qa_first_question_reports_planning_budget_without_history_gap() {
     use crate::commands::qa_tools::Tools;
-    use crate::modules::llm::qa::Model;
+    use crate::modules::llm::qa::{Model, PlanShape};
 
     let project = TestProject::new();
     let server = FakeServer::start(|request, index| match index {
         0 => tool_call(false),
         1 => {
-            assert_eq!(request.body["stream"], true);
+            assert!(request.body.get("tools").is_none());
             answer(false, citation(&request.body, false).as_deref())
         }
         _ => panic!("第二次规划应受上下文预算约束"),
@@ -612,7 +652,11 @@ fn llm_007_qa_first_question_reports_planning_budget_without_history_gap() {
     let tools = Tools::new(&engine, &project.project_id).unwrap();
     let schemas: Vec<_> = tools.advertised().map(|tool| json!(tool)).collect();
     let model_size = model
-        .request(&[json!({"role":"user","content":""})], &schemas, false)
+        .planning_request(
+            &[json!({"role":"user","content":""})],
+            &schemas,
+            PlanShape::Progress,
+        )
         .to_string()
         .len();
     let params = model.snapshot().parameters;

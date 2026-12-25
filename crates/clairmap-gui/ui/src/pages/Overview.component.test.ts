@@ -1,0 +1,131 @@
+// 概览：哪一块没读到就在那一块写出来，不整块不见。
+// REQ: PRJ-004
+import { mount, tick, unmount } from "svelte";
+import { beforeEach, expect, test, vi } from "vitest";
+import Overview from "./Overview.svelte";
+
+const { app, call, entityTotals, refreshStats } = vi.hoisted(() => ({
+  app: { currentId: "project", stats: null as unknown, job: null, projects: [] },
+  call: vi.fn(),
+  entityTotals: vi.fn(),
+  refreshStats: vi.fn(),
+}));
+vi.mock("../lib/state.svelte", () => ({
+  app,
+  available: () => true,
+  availableAll: () => true,
+  call,
+  currentRules: () => ({ names: [], content: [] }),
+  entityTotals,
+  entityType: (id: string) => ({ id, name: id, category: "", secret: false }),
+  hasArg: () => true,
+  navigate: vi.fn(),
+  openNote: vi.fn(),
+  projectArchived: () => false,
+  refreshStats,
+  stage: vi.fn(),
+  startExtract: vi.fn(),
+  withProject: (params: object) => ({ ...params, project: "project" }),
+}));
+vi.mock("../lib/ipc", () => ({ pickPaths: vi.fn() }));
+vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePending: () => [{ id: "failed", title: "nav.pending", icon: "inbox", count: () => 1 }] }));
+
+const stats = { project_id: "project", documents: 2, files: 2, notes: 0, total_size: 10, batches: 1, parse: [], attention: {} };
+const failure = { ok: false, error: { code: "CONFLICT", message: "项目库版本不匹配" } };
+const findings = { by_severity: [{ code: "high", count: 3 }], by_state: [], by_type: [], by_band: [] };
+
+function elements(root: Node): HTMLElement[] {
+  return Array.from(root.childNodes).flatMap((child) => [...(child instanceof Element ? [child as HTMLElement] : []), ...elements(child)]);
+}
+
+/** 标题是 `title` 的那一块。 */
+function block(root: HTMLElement, title: string): HTMLElement | undefined {
+  return elements(root).find((node) => (node.getAttribute("class") ?? "").split(" ").includes("card") && (node.textContent ?? "").trim().startsWith(title));
+}
+
+async function show(check: (root: HTMLElement) => Promise<void>): Promise<void> {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const view = mount(Overview, { target: root });
+  const settle = async (): Promise<void> => {
+    for (let turn = 0; turn < 30; turn += 1) {
+      await Promise.resolve();
+    }
+    await tick();
+  };
+  await settle();
+  try {
+    await check(root);
+  } finally {
+    await unmount(view);
+    root.remove();
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  app.stats = stats;
+});
+
+test("prj_004 各块读失败时仍在原处，写没读到", async () => {
+  call.mockResolvedValue(failure);
+  entityTotals.mockResolvedValue(null);
+  await show(async (root) => {
+    for (const title of ["实体", "风险发现", "抽取", "最近导入", "模型"]) {
+      expect(block(root, title)?.textContent, title).toContain("没读到");
+    }
+  });
+});
+
+test("prj_004 统计没读到时，数量与解析写没读到，读到的别的块照常显示", async () => {
+  app.stats = null;
+  call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: findings } : failure));
+  entityTotals.mockResolvedValue({ total: 7, byType: new Map(), complete: true });
+  await show(async (root) => {
+    expect(block(root, "文件")?.textContent).toContain("没读到");
+    expect(block(root, "解析情况")?.textContent).toContain("没读到");
+    expect(block(root, "实体")?.textContent).toContain("7");
+    expect(block(root, "风险发现")?.textContent).toContain("3");
+  });
+});
+
+test("prj_004 没读到的块点重试后补上", async () => {
+  call.mockResolvedValue(failure);
+  entityTotals.mockResolvedValue(null);
+  await show(async (root) => {
+    call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: findings } : failure));
+    const retry = elements(block(root, "风险发现")!).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === "重试");
+    expect(retry).toBeDefined();
+    retry?.click();
+    for (let turn = 0; turn < 30; turn += 1) {
+      await Promise.resolve();
+    }
+    await tick();
+    expect(block(root, "风险发现")?.textContent).toContain("3");
+    expect(block(root, "风险发现")?.textContent).not.toContain("没读到");
+  });
+});
+
+test("prj_004 统计没读到时，待处理也写没读到，不当成没有", async () => {
+  app.stats = null;
+  call.mockResolvedValue(failure);
+  entityTotals.mockResolvedValue(null);
+  await show(async (root) => {
+    expect(root.textContent).toContain("待处理");
+    expect(block(root, "待处理")?.textContent).toContain("没读到");
+  });
+});
+
+test("prj_004 刚切过来、统计还没回来：各块先放框，写统计中", async () => {
+  app.stats = null;
+  call.mockReturnValue(new Promise(() => {}));
+  entityTotals.mockReturnValue(new Promise(() => {}));
+  refreshStats.mockReturnValue(new Promise(() => {}));
+  await show(async (root) => {
+    for (const title of ["文件", "实体", "风险发现", "解析情况", "最近导入", "模型", "抽取"]) {
+      expect(block(root, title)?.textContent, title).toContain("统计");
+    }
+    expect(root.textContent).not.toContain("没读到");
+  });
+  refreshStats.mockReset();
+});

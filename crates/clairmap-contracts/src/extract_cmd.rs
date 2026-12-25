@@ -111,6 +111,12 @@ pub struct ExtractSummary {
     pub mentions_retired: u64,
     /// 被降噪压掉、不落库的候选数。
     pub suppressed: u64,
+    /// 只有旧版判断、重抽后按未判断处理的命中数；没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub judgements_unjudged: u64,
+    /// 其中原先判真、因此暂不发布的放宽命中数；没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub judgements_unpublished: u64,
     /// 新增的文档标签数。
     pub tags_new: u64,
     /// 退役的文档标签数。
@@ -147,6 +153,9 @@ pub struct ExtractStatusParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
+    /// 逐份核对旧版提示做的模型判断，列出要重跑的资料与命令。要读正文块，比缺省的查询慢。
+    #[serde(default)]
+    pub outdated_judgements: bool,
 }
 
 /// `extract status` 的输出（只读）。
@@ -184,6 +193,176 @@ pub struct ExtractStatus {
     pub db_ontology_revision: Option<u32>,
     /// 当前启用的 YARA 规则数。
     pub yara_rules: u32,
+    /// 旧版提示做的模型判断，要重跑；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated_judgements: Option<OutdatedJudgements>,
+    /// 逐份核对的结果。只在要求时给；没有要处理的资料时各项都是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated_judgement_list: Option<OutdatedJudgementList>,
+}
+
+/// 旧版提示做的规则命中判断（`hit_judge`）的提醒。已有结果不变，重抽之后不再沿用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgements {
+    /// 至多有几份资料要重跑。没有逐处核对，命中已经不在的资料也算在内；`blocked` 里的不算。
+    pub documents: u64,
+    /// 现在没法重判的资料，按原因计数。照命令做完以后，这些仍会留着。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<OutdatedJudgementBlockCount>,
+    /// 列出逐份要跑的命令。
+    pub command: String,
+}
+
+/// 一种原因下现在没法重判的资料数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementBlockCount {
+    pub reason: OutdatedJudgementBlock,
+    pub count: u64,
+}
+
+impl OutdatedJudgements {
+    pub fn new(
+        documents: u64,
+        blocked: Vec<OutdatedJudgementBlockCount>,
+        project: Option<&str>,
+    ) -> Self {
+        let project = project_option(project);
+        Self {
+            documents,
+            blocked,
+            command: format!("clairmap extract status{project} --outdated-judgements"),
+        }
+    }
+}
+
+/// 逐份核对旧版判断的结果，按资料 ID 排。`hits`、`unjudged`、`unpublished` 只合计 `items` 里的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementList {
+    /// 全部查完了。为假时凑满一批就停了，后面的还没核对。
+    pub complete: bool,
+    /// 要重跑的资料数。查完时准确；没查完时是上限，含还没核对的。
+    pub documents: u64,
+    /// 列出的资料里只有旧判断的命中数。
+    pub hits: u64,
+    /// 其中重抽后已经退回未判断的条数。
+    pub unjudged: u64,
+    /// 退回的里面，原先判真、因此暂不发布的放宽命中数。
+    pub unpublished: u64,
+    /// 要重跑的资料，至多 20 份。
+    pub items: Vec<OutdatedJudgementDocument>,
+    /// 核对过的资料里，旧记录对应的命中都已不在、重抽一次就不再提示的份数。
+    pub leftover_documents: u64,
+    /// 其中前 20 份与各自要跑的命令。
+    pub leftovers: Vec<OutdatedJudgementLeftover>,
+    /// 现在没法重判的份数，不算进 `documents`。旧记录保留，以后抽得完整时再提示重判。
+    pub blocked_documents: u64,
+    /// 其中前 20 份与各自的原因。
+    pub blocked: Vec<OutdatedJudgementBlocked>,
+    /// 不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份、也没有现在没法重判的资料时才给：
+    /// 整批重抽会收回后者靠旧判断发布的提及，再判断补不回来。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_commands: Vec<String>,
+}
+
+impl OutdatedJudgementList {
+    /// 一批至多列出的资料数。
+    pub const LISTED: usize = 20;
+
+    /// 没有要处理的资料。
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.leftovers.is_empty() && self.blocked.is_empty()
+    }
+
+    /// 整个项目一起做：先全部重抽，再全部判断。已有新判断的命中不会再送。
+    pub fn batch(project: Option<&str>) -> Vec<String> {
+        let project = project_option(project);
+        vec![
+            format!("clairmap extract run{project} --all"),
+            format!("clairmap llm run{project} --all --task hit_judge"),
+        ]
+    }
+}
+
+/// 一份要重跑判断的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 要先重抽。
+    pub needs_extract: bool,
+    /// 只有旧判断的命中数。
+    pub hits: u64,
+    /// 其中重抽后已经退回未判断的条数。
+    pub unjudged: u64,
+    /// 退回的里面，原先判真、因此暂不发布的放宽命中数。
+    pub unpublished: u64,
+    /// 按顺序运行的命令。
+    pub commands: Vec<String>,
+}
+
+/// 一份只剩用不上的旧记录的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementLeftover {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 重抽一次就不再提示。
+    pub command: String,
+}
+
+/// 一份现在重判不了的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementBlocked {
+    /// 文档 ID。
+    pub document_id: String,
+    pub reason: OutdatedJudgementBlock,
+}
+
+/// 旧判断现在重判不了的原因。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OutdatedJudgementBlock {
+    /// 项目已归档，不能重抽，也不能判断。
+    ProjectArchived,
+    /// 没有能做判断的模型：没配、只有在线服务，或档位没测、不够。
+    NoModel,
+    /// 没有解析结果，或者最近一次解析的结论是不支持。
+    NotParsed,
+    /// 最近一次抽取失败，例如超时。
+    ExtractFailed,
+    /// 按当前规则抽取，结果被截断或有丢弃。
+    ExtractIncomplete,
+    /// 按当前规则抽取，放宽扫描没做完。
+    RelaxedIncomplete,
+    /// 命中太多，或有命中在正文里找不到，旧判断对不上号。
+    HitsUnchecked,
+    /// 判断记录损坏，读不出来。
+    CacheUnreadable,
+}
+
+fn project_option(project: Option<&str>) -> String {
+    project.map_or_else(String::new, |id| format!(" --project {id}"))
+}
+
+impl OutdatedJudgementDocument {
+    pub fn extract_command(document_id: &str, project: Option<&str>) -> String {
+        let project = project_option(project);
+        format!("clairmap extract run{project} --doc {document_id}")
+    }
+
+    /// 已经判真发布的放宽命中不会直接重判，要先重抽退回候选，再重跑判断。
+    pub fn commands(document_id: &str, project: Option<&str>, needs_extract: bool) -> Vec<String> {
+        let judge = format!(
+            "clairmap llm run{} --document {document_id} --task hit_judge",
+            project_option(project)
+        );
+        needs_extract
+            .then(|| Self::extract_command(document_id, project))
+            .into_iter()
+            .chain([judge])
+            .collect()
+    }
 }
 
 /// 某个实体类型的提及数。
@@ -577,6 +756,8 @@ mod tests {
             mentions_updated: 3,
             mentions_retired: 2,
             suppressed: 7,
+            judgements_unjudged: 0,
+            judgements_unpublished: 0,
             tags_new: 1,
             tags_retired: 0,
             classify: None,
@@ -599,6 +780,7 @@ mod tests {
         assert!(value.get("classify").is_none());
         assert!(value.get("interrupted").is_none());
         assert!(value.get("unavailable").is_none());
+        assert!(value.get("judgements_unjudged").is_none());
         assert!(value.get("stale_reasons").is_none());
         assert_eq!(value["remaining"], 0);
         assert_eq!(value["trigger"], "manual");
@@ -623,6 +805,8 @@ mod tests {
             missing_model_terms: 2,
         });
         full.unavailable = Some(ExtractUnavailable::MetaNewer);
+        full.judgements_unjudged = 3;
+        full.judgements_unpublished = 1;
         let value = serde_json::to_value(&full).expect("序列化");
         assert_eq!(value["trigger"], "auto");
         assert_eq!(value["classify"]["skipped_size"], 1);
@@ -701,8 +885,12 @@ mod tests {
             db_canon_v: Some(1),
             db_ontology_revision: None,
             yara_rules: 0,
+            outdated_judgements: None,
+            outdated_judgement_list: None,
         };
         let value = serde_json::to_value(&status).expect("序列化");
+        assert!(value.get("outdated_judgements").is_none());
+        assert!(value.get("outdated_judgement_list").is_none());
         assert_eq!(value["mentions"][0]["type"], "ip");
         assert_eq!(
             value["flags"],
