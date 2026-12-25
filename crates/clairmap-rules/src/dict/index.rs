@@ -94,8 +94,8 @@ pub(crate) struct BuildIssues {
 /// 多值表：按词条排序；大小写敏感的词典与忽略大小写的词典（键已小写）各一张。
 #[derive(Clone, Default)]
 struct Multimap {
-    exact: Vec<(String, Vec<DictHit>)>,
-    folded: Vec<(String, Vec<DictHit>)>,
+    exact: BTreeMap<String, Vec<DictHit>>,
+    folded: BTreeMap<String, Vec<DictHit>>,
 }
 
 impl Multimap {
@@ -105,24 +105,18 @@ impl Multimap {
         } else {
             &mut self.exact
         };
-        match map.binary_search_by(|(known, _)| known.cmp(&key)) {
-            Ok(at) => map[at].1.push(hit),
-            Err(at) => map.insert(at, (key, vec![hit])),
-        }
+        map.entry(key).or_default().push(hit);
     }
 
     /// 大小写敏感的表按原文查，忽略大小写的表按小写查；两边都命中时都返回。
     fn get(&self, key: &str) -> Vec<&DictHit> {
         let mut out: Vec<&DictHit> = self
             .exact
-            .binary_search_by(|(known, _)| known.as_str().cmp(key))
-            .map(|at| self.exact[at].1.iter().collect())
+            .get(key)
+            .map(|hits| hits.iter().collect())
             .unwrap_or_default();
-        if let Ok(at) = self
-            .folded
-            .binary_search_by(|(known, _)| known.cmp(&key.to_lowercase()))
-        {
-            out.extend(self.folded[at].1.iter());
+        if let Some(hits) = self.folded.get(&key.to_lowercase()) {
+            out.extend(hits);
         }
         out
     }
@@ -623,6 +617,85 @@ mod tests {
     use super::*;
     use crate::dict::test_support::{dictionaries, dictionary, registry};
     use crate::engine::test_support::vocabulary;
+
+    /// 换成有序映射以前的建法：逐条插进有序数组。只用来对照查出来的结果。
+    #[derive(Default)]
+    struct SortedArrays {
+        exact: Vec<(String, Vec<DictHit>)>,
+        folded: Vec<(String, Vec<DictHit>)>,
+    }
+
+    impl SortedArrays {
+        fn insert(&mut self, key: String, fold: bool, hit: DictHit) {
+            let map = if fold {
+                &mut self.folded
+            } else {
+                &mut self.exact
+            };
+            match map.binary_search_by(|(known, _)| known.cmp(&key)) {
+                Ok(at) => map[at].1.push(hit),
+                Err(at) => map.insert(at, (key, vec![hit])),
+            }
+        }
+
+        fn get(&self, key: &str) -> Vec<&DictHit> {
+            let find = |map: &'_ [(String, Vec<DictHit>)], key: &str| {
+                map.binary_search_by(|(known, _)| known.as_str().cmp(key))
+                    .ok()
+            };
+            let mut out: Vec<_> = find(&self.exact, key)
+                .map(|at| self.exact[at].1.iter().collect())
+                .unwrap_or_default();
+            if let Some(at) = find(&self.folded, &key.to_lowercase()) {
+                out.extend(self.folded[at].1.iter());
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn ext_013_ordered_maps_find_the_same_entries_as_sorted_arrays() {
+        let mut maps = Multimap::default();
+        let mut arrays = SortedArrays::default();
+        let mut words = Vec::new();
+        // 次序打乱，带重复的词、只差大小写的词与中文；大小写敏感与不敏感的词典混着来。
+        for n in 0..6_000_u32 {
+            let seed = n.wrapping_mul(2_654_435_761) % 4_001;
+            let word = match seed % 3 {
+                0 => format!("Word{seed:x}"),
+                1 => format!("WORD{:x}", seed / 2),
+                _ => format!("词{seed}É"),
+            };
+            let fold = n % 5 < 2;
+            let key = if fold {
+                word.to_lowercase()
+            } else {
+                word.clone()
+            };
+            let hit = DictHit {
+                value: Some(n.to_string()),
+                attributes: Vec::new(),
+            };
+            maps.insert(key.clone(), fold, hit.clone());
+            arrays.insert(key, fold, hit);
+            words.push(word);
+        }
+        assert_eq!(maps.len(), arrays.exact.len() + arrays.folded.len());
+        let mut found = 0;
+        for word in &words {
+            for asked in [
+                word.clone(),
+                word.to_lowercase(),
+                word.to_uppercase(),
+                format!("{word}x"),
+            ] {
+                let hits = maps.get(&asked);
+                assert!(hits == arrays.get(&asked), "{asked}");
+                found += hits.len();
+            }
+        }
+        assert!(found > words.len());
+    }
 
     /// 一份带公共后缀、内部后缀、产品别名与平台自有域名的小词典集。
     fn sample_dicts() -> Dictionaries {

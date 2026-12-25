@@ -1277,7 +1277,9 @@ pub(crate) fn maintain(
     #[cfg(any(test, feature = "test-support"))]
     let time = TEST_RUN_BUDGET.get().unwrap_or(time);
     let started = Instant::now();
-    let stopped = || cancelled() || started.elapsed() >= time;
+    // 流水线每片至少做一步再看时间。读待办就用完一片的慢机器，也得一步步往前走。
+    let attempted = std::cell::Cell::new(!matches!(mode, MaintenanceMode::Pipeline { .. }));
+    let stopped = || cancelled() || (attempted.get() && started.elapsed() >= time);
     let mut rules = None;
     let error = match consume(
         project,
@@ -1287,6 +1289,7 @@ pub(crate) fn maintain(
         mode,
         relax,
         &stopped,
+        &attempted,
         &mut publish,
         &mut result,
         &mut rules,
@@ -1333,6 +1336,7 @@ fn consume(
     mode: MaintenanceMode,
     relax: Option<clairmap_contracts::rulepack::RelaxLevel>,
     stopped: &impl Fn() -> bool,
+    attempted: &std::cell::Cell<bool>,
     publish: &mut impl FnMut(
         &mut Tx<'_>,
         &str,
@@ -1350,6 +1354,7 @@ fn consume(
             break;
         }
         result.certified = true;
+        attempted.set(true);
         if stopped() {
             break;
         }
@@ -1400,6 +1405,7 @@ fn consume(
             }
             Ok::<_, SqlError>(())
         })?;
+        attempted.set(true);
         cp = project.read(checkpoint)?;
         result.advanced = true;
     }
@@ -1410,6 +1416,7 @@ fn consume(
     let stop_write = || !pipeline && stopped();
     while !stopped() {
         let (cp, work) = project.read(|view| plan(view, &after, rules, pipeline))?;
+        attempted.set(true);
         let Some(last) = work.last().map(|item| item.doc.clone()) else {
             break;
         };

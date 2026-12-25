@@ -115,7 +115,8 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
     FingerprintUse, RuleProof, cached_fingerprint, extraction_proof, global_rule_revision,
-    read as stored_rule_proof, verified as verified_rule_proof, verified_extraction,
+    read as stored_rule_proof, rule_input_digest, verified as verified_rule_proof,
+    verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;

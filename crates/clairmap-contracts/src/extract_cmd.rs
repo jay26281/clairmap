@@ -75,6 +75,9 @@ pub struct ClassifySummary {
     pub skipped_size: u64,
     /// 分类引擎是否可用（不可用时没有文档被扫描）。
     pub engine_available: bool,
+    /// 不可用是因为启用的规则合起来太大：调整规则以前，再跑也做不了。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rules_too_large: bool,
 }
 
 /// 要重抽的资料按原因分开计数。
@@ -805,6 +808,7 @@ mod tests {
             failed: 0,
             skipped_size: 1,
             engine_available: true,
+            rules_too_large: false,
         });
         full.interrupted = true;
         full.remaining = 5;

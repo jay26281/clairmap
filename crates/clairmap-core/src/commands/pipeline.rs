@@ -9,7 +9,7 @@ use crate::modules::project::ProjectState;
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::config::SandboxConfig;
 use clairmap_contracts::entity::ProjectionReason;
-use clairmap_contracts::extract_cmd::{ExtractSummary, ExtractTrigger};
+use clairmap_contracts::extract_cmd::{ClassifySummary, ExtractSummary, ExtractTrigger};
 use clairmap_contracts::parse_cmd::ParseSummary;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::{IndexMode, IndexState};
@@ -26,6 +26,7 @@ use crate::infra::jobs::{self, JobKind};
 use crate::modules::{
     extract as ext, graph, llm, navigation, parse as prs, project, rsk, search as sch,
 };
+use crate::risk_read::{LoadedRiskRules, RiskRules};
 use crate::runtime::Runtime;
 
 mod failure;
@@ -344,6 +345,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
                 state: s.state,
                 waiting: s.waiting,
                 op_id: None,
+                blocked: None,
             })
             .collect(),
         caught_up: status.caught_up,
@@ -545,7 +547,9 @@ struct DriveContext<'a> {
     session: &'a project::ProjectSession,
     sandbox: OnceCell<(SandboxConfig, MinLevelSource)>,
     cooperative: bool,
-    risk_batch_size: u32,
+    /// 带预算或会让行的调用，例如桌面后台。
+    bounded: bool,
+    risk_rules: LoadedRiskRules,
     wait_for_risk_batch: bool,
     /// 别的段都没有活了才数全项目总数，新资料的风险不被它拖慢。
     count_totals: bool,
@@ -813,6 +817,16 @@ fn batch(
             if pending == 0 || (context.wait_for_risk_batch && pending < RISK_CATCHUP_MIN_PENDING) {
                 return Ok(Batch::Empty);
             }
+            // 先装好规则再取全局锁。大词典要装几秒，拿着锁装，点确认和改设置都得等。
+            runtime
+                .global
+                .read(|global| {
+                    Ok(session.db.read(|view| {
+                        RiskRules::load_again(global, view, &context.risk_rules).map(drop)
+                    }))
+                })
+                .map_err(db_error)?
+                .map_err(db_error)?;
             let Some(lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
@@ -820,11 +834,13 @@ fn batch(
                 return Ok(Batch::Waiting);
             }
             let interrupt = engine.interrupt();
-            // 以最近速率给风险写批留出一部分时间片用于收尾。
-            let batch_size = engine
-                .pipeline_rate(&session.id, segment)
-                .map_or(8, |per_minute| (per_minute * 0.75 / 60.0) as u32)
-                .clamp(1, context.risk_batch_size);
+            let batch_size = if context.bounded {
+                BOUNDED_RISK_BATCH
+            } else {
+                RISK_BATCH
+            };
+            #[cfg(test)]
+            let batch_size = TEST_RISK_BATCH.get().unwrap_or(batch_size);
             let result = rsk::run(
                 session,
                 &runtime.global,
@@ -835,6 +851,7 @@ fn batch(
                     interrupt: interrupt.as_deref(),
                     yield_now: &|| engine.pipeline_should_yield(),
                     pipeline_batch_size: Some(batch_size),
+                    loaded: Some(&context.risk_rules),
                 },
                 lock,
             );
@@ -935,10 +952,75 @@ fn batch(
 
 /// 一次运行里至多补几份图谱的规则证明。有模型词表的项目一次要两份。
 const MAX_RULE_CERTIFICATIONS: u32 = 8;
-/// 一次运行里图谱至多白跑几片。
+/// 图谱至多连着白跑几片。每片至少做一步，还白跑只能是一直和别的写入撞上。
 const MAX_STALLED_SLICES: u32 = 3;
 const PIPELINE_SLICE: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_BUDGET_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// 每片只试一批、每批只算几份，好在两批之间插进别的操作。
+#[cfg(test)]
+pub(crate) fn with_risk_batch<T>(size: u32, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u32>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_RISK_BATCH.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_RISK_BATCH.replace(Some(size)));
+    with_expired_slices(f)
+}
+
+/// 运行期间调 [`end_test_budget`] 就算这次的总预算到点，不靠时钟。
+#[cfg(test)]
+pub(crate) fn with_test_budget<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BUDGET_OVER.set(false);
+        }
+    }
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+pub(crate) fn end_test_budget() {
+    TEST_BUDGET_OVER.set(true);
+}
+
+/// 每片都从一开始就到点，等于一台慢到什么都来不及做的机器。
+#[cfg(test)]
+pub(crate) fn with_expired_slices<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Duration>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SLICE.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_SLICE.replace(Some(Duration::ZERO)));
+    f()
+}
+
+fn slice_time() -> Duration {
+    #[cfg(test)]
+    if let Some(time) = TEST_SLICE.get() {
+        return time;
+    }
+    PIPELINE_SLICE
+}
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
+/// 前台不限时的运行一批算几份风险。再多，写入一批占着写锁会超过 1 秒。
+const RISK_BATCH: u32 = 64;
+/// 带预算或会让行的调用（桌面后台）一批算几份风险。叫停时这一批白算，所以比前台小。
+/// 两种份数都不随快慢变。同一个值牵连的资料每批都要重读一遍，和这批几份几乎无关：
+/// 越慢越少取，每份都付一次重读，只会更慢。
+const BOUNDED_RISK_BATCH: u32 = 8;
 
 /// 用整批耗时估算一秒能接续多少份资料。遇到慢批立即缩小，恢复时最多翻倍。
 /// 时间到点和逐份让行仍由解析段检查，条数只用来限制需要收尾的任务。
@@ -948,6 +1030,23 @@ fn parse_batch_size(previous: u64, maximum: u64, taken: u64, elapsed: Duration) 
     }
     let estimated = u128::from(taken) * PIPELINE_SLICE.as_micros() / elapsed.as_micros().max(1);
     estimated.clamp(1, u128::from(maximum.min(previous.saturating_mul(2)))) as u64
+}
+
+/// 图谱连着白跑了几片。
+#[derive(Default)]
+struct Stalled(u32);
+
+impl Stalled {
+    /// 还有待办而到了点，要不要接着跑下一片。什么也没写下，是和别的写入撞上了，再试几片；
+    /// 一直这样就停。中间写下过东西就重新数。
+    fn go_on(&mut self, advanced: bool, expired: bool) -> bool {
+        if advanced {
+            self.0 = 0;
+        } else if expired {
+            self.0 += 1;
+        }
+        expired && self.0 <= MAX_STALLED_SLICES
+    }
 }
 
 fn drive(
@@ -968,7 +1067,8 @@ fn drive(
         session,
         sandbox: OnceCell::new(),
         cooperative: stoppable,
-        risk_batch_size: if bounded { 8 } else { 32 },
+        bounded,
+        risk_rules: LoadedRiskRules::default(),
         wait_for_risk_batch: false,
         count_totals: false,
     };
@@ -985,12 +1085,14 @@ fn drive(
         state: SegmentState::Idle,
         op_id: None,
         waiting: Vec::new(),
+        blocked: None,
     });
     let mut parsed = None;
     let mut extracted = None;
     let mut parse_error = None;
     let mut taken = 0;
     let mut blocked = 0;
+    let mut unworkable = None;
     let mut skipped = BTreeSet::new();
     let mut warned = false;
     let max_parse_batch = if bounded { 4 } else { 64 };
@@ -1001,7 +1103,13 @@ fn drive(
             .interrupt()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
-    let budget_now = || deadline.is_some_and(|t| Instant::now() >= t);
+    let budget_now = || {
+        #[cfg(test)]
+        if TEST_BUDGET_OVER.get() {
+            return true;
+        }
+        deadline.is_some_and(|t| Instant::now() >= t)
+    };
     let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
     let mut order = [0, 1, 2, 3, 4, 5];
     let rotate = bounded && selected.len() > 1;
@@ -1013,7 +1121,7 @@ fn drive(
         0
     };
     let mut certified = 0;
-    let mut stalled = 0;
+    let mut stalled = Stalled::default();
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
@@ -1036,12 +1144,11 @@ fn drive(
                 continue;
             }
             let start = Instant::now();
-            let slice_end =
-                deadline.map_or(start + PIPELINE_SLICE, |d| d.min(start + PIPELINE_SLICE));
+            let slice_end = deadline.map_or(start + slice_time(), |d| d.min(start + slice_time()));
             // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
             let parse_slice = sliced_parse.then_some(prs::ParseSlice {
-                time: PIPELINE_SLICE,
+                time: slice_time(),
                 stop: stoppable.then_some(&stop as &(dyn Fn() -> bool + Sync)),
             });
             if rotate {
@@ -1122,6 +1229,16 @@ fn drive(
                     if summary.unavailable.is_some() {
                         skipped.insert(segment);
                     }
+                    unworkable = if summary.unavailable.is_some() {
+                        Some(RunBlock::ProjectNewer)
+                    } else {
+                        let large = |classify: &ClassifySummary| classify.rules_too_large;
+                        summary
+                            .classify
+                            .as_ref()
+                            .is_some_and(large)
+                            .then_some(RunBlock::ClassifyRulesTooLarge)
+                    };
                     let failed = summary.failed + summary.classify.as_ref().map_or(0, |c| c.failed);
                     let done = (summary.done + summary.failed).max(consumed);
                     extracted = parse::merge_extract(extracted.take(), Some(summary));
@@ -1157,13 +1274,10 @@ fn drive(
                     context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.xref_worked;
-                    // 时限用完而什么也没写下，多半是机器忙，再试几片；一直这样就不算进展。
-                    if result.projection.reason == Some(ProjectionReason::BudgetExceeded)
-                        && row.remaining != 0
-                    {
-                        stalled += u32::from(!result.advanced);
-                        progress |= result.advanced || stalled <= MAX_STALLED_SLICES;
-                    }
+                    let expired = result.projection.reason
+                        == Some(ProjectionReason::BudgetExceeded)
+                        && row.remaining != 0;
+                    progress |= stalled.go_on(result.advanced, expired);
                     (result.published + result.failed, result.failed)
                 }
 
@@ -1266,6 +1380,15 @@ fn drive(
         }
         row.remaining = status.pending;
         row.waiting = status.waiting;
+        // 停在这里是因为做不了，不是没来得及：写明原因，免得叫人白跑。
+        // 等锁而停的，普通抽取可能还没做完，不能这么说。
+        if row.segment == PipelineSegment::Extract
+            && row.remaining != 0
+            && row.state != SegmentState::WaitingLock
+            && !stop()
+        {
+            row.blocked = unworkable;
+        }
     }
     let mut registered_loss = before.loss(runtime, session).map_err(db_error)?;
     if let Some(loss) = &mut registered_loss {

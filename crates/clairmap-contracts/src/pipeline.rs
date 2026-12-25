@@ -531,6 +531,20 @@ pub struct SegmentRun {
     /// 结束时按条件计数的等待项。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<WaitCount>,
+    /// 剩下的待办再跑一次也做不了的原因；`state` 照旧报排队，与 `pipeline status` 一致。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<RunBlock>,
+}
+
+/// 剩下的待办再跑一次也做不了的原因，处理好以前不必重跑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunBlock {
+    /// 启用的文件分类规则合起来太大，一次装不下。
+    ClassifyRulesTooLarge,
+    /// 项目由更新版本的程序写过，要先升级程序。
+    ProjectNewer,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -831,6 +845,7 @@ mod tests {
                 state: SegmentState::Idle,
                 op_id: None,
                 waiting: Vec::new(),
+                blocked: None,
             }],
             caught_up: true,
             reextract: None,

@@ -997,16 +997,21 @@ fn publish_bucket(tx: &mut Tx<'_>, bucket: &str, edges: &[DerivedEdge]) -> Resul
     Ok(changed)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn maintain(
     db: &Db,
     via: Via,
     project: &str,
     rules: &super::rule_version::ValidRules,
     explicit: bool,
-    stopped: &dyn Fn() -> bool,
+    cancelled: &dyn Fn() -> bool,
+    expired: &dyn Fn() -> bool,
     backfill: impl Fn(&mut Tx<'_>, &str, u32) -> Result<(), SqlError>,
 ) -> Result<bool, DbError> {
     let mut worked = false;
+    // 至少做一步再看时间，由调用方决定进不进来。
+    let attempted = std::cell::Cell::new(false);
+    let stopped = || cancelled() || (attempted.get() && expired());
     let spec = || OpSpec::new(AuditAction::GraphProject, via).target(project);
     if stopped() || !db.read(|view| crate::infra::db::has_migration(view, "grf", 3))? {
         return Ok(false);
@@ -1045,6 +1050,7 @@ pub(super) fn maintain(
             Ok::<_, SqlError>(())
         })?;
         worked = true;
+        attempted.set(true);
     }
     while !stopped() {
         // 匹配在读快照中完成，发布时核对桶输入版本。写锁只覆盖发布和审计。
@@ -1088,6 +1094,7 @@ pub(super) fn maintain(
             Ok(true)
         })?;
         worked |= published;
+        attempted.set(true);
     }
     Ok(worked)
 }

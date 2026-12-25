@@ -252,6 +252,8 @@ export interface SegmentRun {
   state: SegmentState;
   op_id?: string;
   waiting?: WaitCount[];
+  /** 剩下的待办再跑一次也做不了的原因。 */
+  blocked?: string;
 }
 
 export interface PipelineRun {
@@ -329,7 +331,7 @@ export interface Overall {
 }
 
 /** 风险段（核心 PR 144 起报的 `risk`）。 */
-function isRisk(segment: SegmentStatus): boolean {
+export function isRisk(segment: { segment: PipelineSegment }): boolean {
   return (segment.segment as string) === "risk";
 }
 
@@ -556,6 +558,20 @@ export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
 }
 
+/**
+ * 调用成功、什么也没推进，却还有活排着（不是等锁、不是等用户、不是再跑也做不了，也没被暂停）：隔 5 秒就再试，不越等越久。
+ * 只看这次调用自己的返回；状态说法由 runLoop 另外核对，两边都说有才算，免得过时的状态引起空转。
+ */
+export function leftQueued(run: PipelineRun | null | undefined, paused: (segment: SegmentRun) => boolean = () => false): boolean {
+  return (run?.segments ?? []).some(
+    (segment) =>
+      !paused(segment) && segment.blocked === undefined && segment.remaining > 0 && (segment.state === "queued" || segment.state === "running"),
+  );
+}
+
+/** 有活排着却一直推不动，连着只等 5 秒的次数。再推不动就照常翻倍退避，不长期占着机器。 */
+export const QUEUED_RETRY_LIMIT = 6;
+
 export interface RunOutcome {
   ok: boolean;
   data?: PipelineRun | null;
@@ -580,11 +596,12 @@ export interface LoopDeps {
   stopped(): boolean;
   /** 能发调用：有数据来源、有当前项目、没有整体暂停、本窗口没有写命令在跑。 */
   ready(): boolean;
-  /** 取一次 `pipeline.status`。 */
   /** 取一次状态。`after` 为真表示刚做完一件事：正有一次在取时，取完要再取，不然读到的是做完之前的。 */
   refresh(after?: boolean): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
+  /** 这一段暂停了没有，风险段也会问到；没给时当作都没暂停。 */
+  paused?(segment: SegmentRun): boolean;
   run(): Promise<RunOutcome>;
   /** 一轮跑完，接下来怎么走：白跑了（`backoff`）的，页面要写原因，不再说正在做。 */
   turned?(next: ReturnType<typeof afterRun>, outcome: RunOutcome): void;
@@ -617,6 +634,7 @@ export function budgetOnly(run: PipelineRun | null | undefined): boolean {
 export async function runLoop(deps: LoopDeps): Promise<void> {
   let backoff = 0;
   let budgetStreak = 0;
+  let queuedStreak = 0;
   while (!deps.stopped()) {
     if (!deps.ready()) {
       // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
@@ -646,12 +664,15 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
     deps.turned?.(next, outcome);
     if (next === "backoff") {
-      // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
-      backoff = nextBackoff(backoff);
+      // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时先只等 5 秒，连着几次推不动才翻倍。
+      const queued = outcome.ok && leftQueued(outcome.data, (segment) => deps.paused?.(segment) ?? false) && deps.hasWork();
+      queuedStreak = queued ? queuedStreak + 1 : 0;
+      backoff = nextBackoff(queued && queuedStreak <= QUEUED_RETRY_LIMIT ? 0 : backoff);
       await deps.sleep(backoff);
       continue;
     }
     backoff = 0;
+    queuedStreak = 0;
     if (next === "wait_foreground" || next === "idle") {
       // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
       await deps.sleep(IDLE_MS);
