@@ -893,14 +893,15 @@ fn grf_005_totals_do_not_audit_every_slice() {
             .is_some_and(|text| totals_done(&serde_json::from_str(&text).unwrap()))
     };
     let before = events();
-    let mut slices = 0;
+    let mut slices = 0_u32;
     while !published() {
-        // 时限很短，但没有人叫停。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        // 没有人叫停，只是时限短。从 1 毫秒起逐片翻倍：机器再快也分成好几片，再慢也数得完。
+        let time = std::time::Duration::from_millis(1 << slices);
+        let deadline = std::time::Instant::now() + time;
         crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &|| false)
             .unwrap();
         slices += 1;
-        assert!(slices < 5_000);
+        assert!(slices < 20);
     }
     assert!(slices > 1, "{slices} 片");
     assert_eq!(events(), before + 1, "{slices} 片只记发布那一条");
