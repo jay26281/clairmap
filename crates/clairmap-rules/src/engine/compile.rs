@@ -461,42 +461,16 @@ fn compile_context(
     ctx: &mut PackContext<'_>,
     rule_index: usize,
 ) -> (CompiledContext, bool) {
-    let mut patterns: Vec<String> = context
-        .required
-        .iter()
-        .map(|word| word.trim().to_lowercase())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let required = patterns.len();
-    patterns.extend(
-        context
-            .keywords
-            .iter()
-            .map(|word| word.trim().to_lowercase())
-            .filter(|word| !word.is_empty()),
-    );
-    let ac = aho_corasick::AhoCorasick::builder()
-        .match_kind(aho_corasick::MatchKind::LeftmostFirst)
-        .ascii_case_insensitive(true)
-        .build(&patterns)
-        .unwrap_or_else(|error| panic!("上下文词建自动机失败：{error}"));
+    let (compiled, patterns) = CompiledContext::new(context);
     let mut registered = true;
-    if required > 0 {
-        let words: Vec<Vec<u8>> = patterns[..required]
+    if compiled.required > 0 {
+        let words: Vec<Vec<u8>> = patterns[..compiled.required]
             .iter()
             .map(|word| word.as_bytes().to_vec())
             .collect();
         registered = ctx.gate.add(rule_index, &words, true);
     }
-    (
-        CompiledContext {
-            ac,
-            required,
-            window: context.window as usize,
-            weight: context.weight as f32,
-        },
-        registered,
-    )
+    (compiled, registered)
 }
 
 /// 编译一条规则。有任何错误时返回 `None`（问题已记进 `issues`）。

@@ -877,3 +877,53 @@ fn ing_009_log_003_doc_delete_preserves_shared_children_and_suppresses_explicit_
         })
         .unwrap();
 }
+
+// REQ: ING-004、ING-009（容器连同成员注销后再展开：成员也是重新登记，不是普通的重复）
+#[test]
+fn ing_009_members_of_a_deleted_container_are_counted_as_registered_again() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let outer = import_file(session, "容器.zip", b"synthetic container");
+    let parent = claim(session, &outer.document_id);
+    let members = [
+        Member::new("甲.txt", b"member one"),
+        Member::new("乙.txt", b"member two"),
+        Member::new("丙.txt", b"member two"),
+    ];
+    let counts = |batch: &ExpandBatch| {
+        write_tx(session, |tx| finish_expand_batch(tx, batch));
+        let id = session
+            .db
+            .read(|view| store::batch_ids(view, Some(codes::kind::EXPAND)))
+            .expect("读")
+            .pop()
+            .expect("批次");
+        let run = session
+            .db
+            .read(|view| store::find_batch(view, &id))
+            .expect("读")
+            .and_then(|row| row.run)
+            .expect("运行记录");
+        assert!(!run.counts.restored_unknown);
+        (
+            run.counts.imported,
+            run.counts.duplicate,
+            run.counts.restored,
+        )
+    };
+    let (_, batch) = record(session, &parent, &members);
+    assert_eq!(counts(&batch), (2, 1, 0));
+
+    let deleted = project
+        .env
+        .engine()
+        .run_command(
+            "doc.delete",
+            serde_json::json!({"document": outer.document_id, "yes": true}),
+        )
+        .expect("注销")
+        .data;
+    assert_eq!(deleted["deleted"], 3);
+    let (_, batch) = record(session, &parent, &members);
+    assert_eq!(counts(&batch), (0, 3, 2));
+}

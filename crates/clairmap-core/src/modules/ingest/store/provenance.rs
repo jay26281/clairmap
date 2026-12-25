@@ -156,15 +156,16 @@ fn from_row(row: &Row<'_>) -> Result<ProvenanceRow, SqlError> {
     })
 }
 
-/// 写一条出处。`provenance_id` 已存在（续导重做同一个条目）则什么也不做，返回是否新写。
+/// 写一条出处。`provenance_id` 已存在（续导重做同一个条目）则什么也不做。
+/// 返回是否新写，以及是否让注销过或只剩历史版本的资料重新登记了。
 pub(crate) fn insert_provenance(
     tx: &mut Tx<'_>,
     new: &NewProvenance<'_>,
-) -> Result<bool, SqlError> {
-    insert(tx, new, None).map(|(inserted, _)| inserted)
+) -> Result<(bool, bool), SqlError> {
+    insert(tx, new, None)
 }
 
-/// 文件导入在组结束时更新摘要。返回出处是否写入，以及是否恢复了历史资料。
+/// 同 [`insert_provenance`]；文件导入在组结束时更新摘要。
 pub(in crate::modules::ingest) fn insert_import_provenance(
     tx: &mut Tx<'_>,
     new: &NewProvenance<'_>,

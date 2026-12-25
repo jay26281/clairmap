@@ -85,3 +85,95 @@ fn grf_002_arc_007_finding_list_reports_empty_coverage_and_validates_filters() {
         assert!(!output.stdout.contains("invalid-test-cursor"));
     }
 }
+
+fn run_with_unpublished() -> String {
+    render::text(
+        "finding.run",
+        &serde_json::json!({
+            "documents": 0, "findings_new": 0, "findings_changed": 0, "findings_gone": 0,
+            "pending": 0, "failed": 0, "caught_up": false, "interrupted": false,
+            "budget_reached": false, "yielded": false,
+            "rules_changed": {"recalculating": false, "documents": 3},
+            "unpublished": {"total": 1, "tables": 1, "waiting_risk": 0, "documents": [{
+                "document_id": "doc_a", "reason": "budget_exceeded",
+                "command": "clairmap doc reparse doc_a --read-as auto"
+            }]}
+        }),
+    )
+}
+
+#[test]
+fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
+    let run = |change: serde_json::Value| {
+        let mut data = serde_json::json!({
+            "documents": 0, "findings_new": 0, "findings_changed": 0, "findings_gone": 0,
+            "pending": 0, "failed": 0, "caught_up": false, "interrupted": false,
+            "budget_reached": false, "yielded": false
+        });
+        if !change.is_null() {
+            data["rules_changed"] = change;
+        }
+        render::text("finding.run", &data)
+    };
+    assert!(
+        !run(serde_json::Value::Null).contains("规则已变"),
+        "旧回执照常读取"
+    );
+    let prompt = run(serde_json::json!({"recalculating": false, "documents": 3}));
+    assert!(prompt.contains("还差 3 份资料 · clairmap finding run --all"));
+    assert!(!prompt.contains("--stale"));
+    // 只差项目级的那一步时写明是哪一步，不写“还差 0 份”。
+    let resume = run(serde_json::json!({"recalculating": true, "documents": 0}));
+    assert!(resume.contains("还差汇总整个项目的大量个人信息 · clairmap finding run\n"));
+    assert!(!resume.contains("还差 0"));
+
+    let list = render::text(
+        "finding.list",
+        &serde_json::json!({"items": [], "coverage": {
+            "projection": "current", "risk": "rules_changed", "pending_documents": 0,
+            "stale_findings": 0, "failed": 2, "rules_changed": {"recalculating": false, "documents": 3}
+        }}),
+    );
+    assert!(list.contains("clairmap finding run --all"));
+    // 失败的与规则变化分开写，各给各的命令。
+    assert!(list.contains("有 2 项风险分析失败"));
+    assert!(list.contains("clairmap finding run --retry-failed"));
+
+    // 图谱放不下的资料另有原因，两样同时在时都写。
+    let both = run_with_unpublished();
+    assert!(both.contains("还差 3 份资料 · clairmap finding run --all"));
+    assert!(both.contains("clairmap doc reparse doc_a --read-as auto"));
+
+    let status = |count: u64, failed: u64| {
+        render::text(
+            "pipeline.status",
+            &serde_json::json!({"caught_up": true, "segments": [{
+                "segment": "risk", "unit": "document", "state": "waiting", "total": count + failed,
+                "done": 0, "running": 0, "pending": 0, "failed": failed,
+                "waiting": if failed == 0 {
+                    serde_json::json!([{"condition": "rules_changed", "count": count}])
+                } else {
+                    serde_json::json!([])
+                }
+            }]}),
+        )
+    };
+    let waiting = status(5, 0);
+    assert!(waiting.contains("5 份资料") && waiting.contains("clairmap finding run --all"));
+    assert!(!waiting.contains("已追平"));
+    let failed = status(0, 1);
+    assert!(failed.contains("clairmap finding run --retry-failed"));
+    assert!(!failed.contains("--all"), "再跑全部重算不会重试失败的");
+
+    let pipeline = |remaining: u64| {
+        render::text(
+            "pipeline.run",
+            &serde_json::json!({"caught_up": true, "segments": [{
+                "segment": "risk", "processed": 0, "failed": 0, "remaining": remaining,
+                "state": "waiting", "waiting": [{"condition": "rules_changed", "count": 0}]
+            }]}),
+        )
+    };
+    assert!(pipeline(3).contains("重算还没做完，接着做 · clairmap finding run --all"));
+    assert!(pipeline(0).contains("还差汇总整个项目的大量个人信息 · clairmap finding run\n"));
+}

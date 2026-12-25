@@ -121,6 +121,7 @@ class TestElement extends TestNode {
   setAttribute(key: string, value: string) { this.attrs.set(key, String(value)); }
   hasAttribute(key: string) { return this.attrs.has(key); }
   removeAttribute(key: string) { this.attrs.delete(key); }
+  focus() {}
   click() {
     if (!this.disabled) this.dispatchEvent(new Event("click", { bubbles: true }));
   }

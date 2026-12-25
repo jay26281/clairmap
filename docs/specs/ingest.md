@@ -306,7 +306,7 @@ D201 在现有键序末尾追加可选的 `read_as`。仅明写 `table` 或 `aut
 - N 个工作线程只做 I/O、哈希与加密（只借用 `&Vault` 与 `&HmacIds`，不写库）；遍历线程给每个条目算出 `provenance_id` 与 `item_key`；**提交线程严格按遍历序号升序提交**（重排缓冲窗口：已派发而未提交的条目数上限 `WINDOW = 16384`，**并且**估算字节数上限 `WINDOW_BYTES = 32 MiB`，先到者为准；排在前面的超大文件堵住提交时，其余线程仍能在窗口内继续干活）。
 - 连续的结果凑成一组（≤ 256 项或 ≤ 300 ms），先 `stat` `project.key` 与 `objects/`（缺失即 `ProjectGone`），再在**一个** `OpHandle::write` 里写完这一组：
   - `imported`：`INSERT INTO ing_document … ON CONFLICT DO NOTHING`，返回 1 是新文档：同事务 `INSERT OR IGNORE ing_object` 并 `jobs::enqueue_once(Parse, document_id, 0)`；返回 0 说明库里已存在（另一个进程同时导入了同内容），转为 `duplicate`（并更新被 `Replace` 过的 `ing_object`）；
-  - 出处：`append` 对 `imported` 与 `duplicate` 都写（带 `ordinal`）；`remind` 只对 `imported` 写；
+  - 出处：`append` 对 `imported` 与 `duplicate` 都写（带 `ordinal`）；`remind` 只对 `imported` 与重新登记的（第 8.3 节）写；
   - 条目：`ing_item` UPSERT（续导时重试的失败项覆盖旧行，带 `finished_ms`）；
   - `ing_batch_run` 增量更新计数（运行中给 `batch list` 看实时进度，收尾以重算为准）。
   - **以数据库的 `ON CONFLICT` 为最终裁决**，所以同一项目里多个导入进程同时运行也安全。
@@ -318,6 +318,12 @@ D201 在现有键序末尾追加可选的 `read_as`。仅明写 `table` 或 `aut
 - 判重 = `document_id` 已在 `ing_document`（含本批先前提交的）。
 - `append`（默认）：不重复存储，追加一条出处，条目 `duplicate`。读法未显式指定时不重复入队。
 - `remind`：不追加出处，在报告里列出。两种重复策略都受理适用的显式读法，按第 8.5 节登记。
+- **重新登记**：内容在库里、但资料以前注销过或只剩历史版本时，两种策略都写出处，资料重新可见，风险也会重新列出。报告要与真的只是重复分开：
+  - 条目状态仍是 `duplicate`，另带 `restored = true`；`counts.restored` 是这样的份数，它**是 `counts.duplicate` 的一部分**，加总时不要再加一次。为 0 时两处都不输出。
+  - 命令行与桌面显示的“重复” = `duplicate − restored`，“重新登记”单独写，显示的几项加起来仍等于扫描到的文件数。
+  - 同一批里同一份注销过的内容出现两次：第一条是重新登记，其余是重复。续导沿用中断前的标记。容器里的成员计入 `expand` 批次的 `restored`。
+  - 判断“这次是不是重新登记”只有写出处时的一处，不由报告推断。
+  - 旧版没有记这一项。升级时 `remind` 的批次能补：当时带出处的重复项就是重新登记的。`append` 对两种都写出处，分不出来：有重复项的批次带 `counts.restored_unknown = true`，显示“旧版没有记录”，不写 0。
 - 重复项带 `duplicate_of`：这份内容**首次出现**的出处（`(created_hlc, created_by, ordinal, provenance_id)` 最小者，排除这个条目自己的出处）——首次导入时间、原文件名、批次、来源、方式。来源（`first_source`）取用户填写的值；用户没填而首次出处有下载地址（Zone.Identifier 的 `HostUrl`，第 9 节）时取下载地址，并把可选字段 `first_source_auto` 置为 `true`（`false` 时不输出），与出处条目、文档摘要同一规则（共用 `effective_source`）。`ordinal` 保证同一组事务内 HLC 并列时“首次”仍然确定。
 - 重复不打断导入，提示在批次结束后随报告给出（ING-004）。
 
@@ -329,7 +335,7 @@ D201 在现有键序末尾追加可选的 `read_as`。仅明写 `table` 或 `aut
 
 - **适用范围**。导入检查这次的文件名，扩展名为 `.txt`（大小写不敏感）或确实无扩展名才受理。目录内符合条件的普通文件都适用。重解析检索该文档的全部有效文件出处，至少一条符合才受理，允许使用压缩包成员出处。扩展名规范化失败不等同于无扩展名。最早出处已经是 `.csv` 或 `.tsv` 的，沿用原读法。最早出处为 `.log`、`.conf` 等的，后来以 `.txt` 受理的选择优先。撤回后重新按最早出处读。随手记和备用数据流本身不支持指定，直接对其指定时返回 `USAGE`。导入时顺带登记的备用数据流与展开的子文件不会收到这个参数。
 - **判重**。仍按内容登记一份资料，仍按原规则选最早出处。先交未指定的 `.txt` 再交同内容 `.tsv`，沿用已有读法。仍按文本读时，回执指出内容已在库，给出 `clairmap doc reparse <文档> --read-as table`。同批的同内容文件只为适用的显式参数登记一次处置和任务，计数按文档去重，逐条仍保留各自的导入状态。
-- **有效读法与任务**。在第 8.2 节的写事务内，基于同一份已确认出处，比较应用参数前后的有效读法，即现有的扩展名派发规则和用户指定得出的格式提示。用已存选择做比较。若上一代失败且生效结果仍是更早代次，仍以已存选择为准。读法相同归入 `unchanged`（“没有变化”），不为已有资料新增解析任务。上次失败的状态照报，需要重试时运行 `clairmap doc reparse <文档ID> --project <项目ID>`。新建或从注销恢复的文档使用同事务登记的初次或恢复任务。同一批里登记过、中断期间又注销的，续导时由后面任一同内容条目恢复即作废先前的处置，适用条目按本批的指定重新登记。
+- **有效读法与任务**。在第 8.2 节的写事务内，基于同一份已确认出处，比较应用参数前后的有效读法，即现有的扩展名派发规则和用户指定得出的格式提示。用已存选择做比较。若上一代失败且生效结果仍是更早代次，仍以已存选择为准。读法相同归入 `unchanged`（“没有变化”），不为已有资料新增解析任务。上次失败的状态照报，需要重试时运行 `clairmap doc reparse <文档ID> --project <项目ID>`。新建或从注销恢复的文档使用同事务登记的初次或恢复任务。同一批里登记过、中断期间又注销的，续导时由后面任一同内容条目恢复即作废先前的处置，并当场按本批的指定重新登记、写回先前登记过的条目；恢复它的条目适不适用都一样，选择不丢。
 - **改读法与任务认领**。读法变化时，把选择、任务引用和条目回执在同一写事务提交。项目库写锁同时序列化认领和改读法。消费端先在写事务里把 `queued` 改成 `running`，提交后取输入规格。改读法先提交的，任务认领后用新选择，沿用该代。认领先提交的，即使尚未派给 worker，也按运行中报冲突，保留原选择并继续其他条目。检查本资料已认领的解析任务，避免较早的运行代次被漏掉。事务失败时选择、任务和回执一起回滚。
 - **暂缓与等口令**。导入改读法时，`held` 沿用该代并保留暂缓状态，`clairmap parse run --resume-held <文档ID> --project <项目ID>` 恢复后才取新选择。`blocked` 已完成一次尝试，改读法排新一代，旧代按现有规则留作历史，新一代仍可能等口令。补口令只重排最新仍为 `blocked` 的任务。最新任务已经成功、失败或不支持时，改读法排新一代。冲突回执必须给出等当前任务结束后可执行的命令（command-api.md 第 12.2、12.7 节）。
 - **派发与换代**。解析模块经导入模块读取选择。有 `table` 才把现有 `format_hint` 设为 `tsv`，继续由原 worker 路径识别与解析。核心另外保留真实的声明扩展名，原有魔数和编码分流照常。省略且无已存选择，或明写撤回后，按最早出处派发。新代次实际跑 worker，文本和 TSV 不复用 OCR 缓存，也不按内容 ID 复用前一代 IR。成功的新代取代旧代并排重抽。失败时保留旧结果，回执与详情分别给出已存选择和生效结果。
@@ -478,8 +484,9 @@ Windows 在 `clairmap-platform` 读 `CF_UNICODETEXT`（按 `GlobalSize` 限界�
 ### 12.5 重复提醒与来源
 
 - 同内容已存在时结果带 `duplicate`（首次笔记或文件出处的导入时间、来源、批次与方式）；首次出处没有用户填的来源而有下载地址时，来源取下载地址并置 `first_source_auto`（第 8.3 节），文本输出的提醒里同样标注“（自动）”。
+- 内容对应的资料以前注销过或只剩历史版本时，两种策略都新建笔记、批次与出处，结果带 `restored = true`（第 8.3 节），文本写明已重新登记。
 - `append`：总是新建笔记、批次与出处。内容已存在时 `created_document = false`。
-- `remind` 且内容已存在：**不建**笔记、批次、出处，`created_note = false`，`batch_id` 与 `provenance_id` 为空，`note_id` 是已有笔记中最早的一条（内容只作为文件导入过则为空）。`remind` 且内容是新的与 `append` 相同。
+- `remind` 且内容已存在（不是上一条的情形）：**不建**笔记、批次、出处，`created_note = false`，`batch_id` 与 `provenance_id` 为空，`note_id` 是已有笔记中最早的一条（内容只作为文件导入过则为空）。`remind` 且内容是新的与 `append` 相同。
 - 来源说明规则同第 5.4 节：最长 200 个字符、不含控制字符与不可见的格式字符、纯空白当作没填（存 `NULL`）。校验顺序是超限、没有可见字符、来源说明；输入不合规时不写对象也不记审计事件。
 - 没有任何可见字符的文本（只有空白、控制字符与零宽、双向控制、BOM 等格式字符）按空处理：`USAGE`，不写对象、不记事件；有可见字符时原样保存，两端的零宽字符不去掉。判据按 Unicode 16 的格式字符（Cf）清单手写（`clairmap_core::text::is_format_char`），标准库没有一般类别的查询，新版本追加的字符到时再补。
 
@@ -506,9 +513,9 @@ Windows 在 `clairmap-platform` 读 `CF_UNICODETEXT`（按 `GlobalSize` 限界�
 
 | 动作 | 链 | 事件 |
 |---|---|---|
-| `import` | 项目链 | `begin_op` 的 `phase = begin`（`target` = 批次 ID，`detail`：`resumed`、`roots`（个数）、`recursive`、`on_duplicate`）；`finish` 的 `phase = done`（`files_seen`、`imported`、`duplicate`、`skipped`、`failed`、`dirs_skipped`、`bytes_new`、`bytes_dup`、`repaired`）；失败 / 崩溃 `phase = failed` 带 `error_class` |
+| `import` | 项目链 | `begin_op` 的 `phase = begin`（`target` = 批次 ID，`detail`：`resumed`、`roots`（个数）、`recursive`、`on_duplicate`）；`finish` 的 `phase = done`（`files_seen`、`imported`、`duplicate`、`skipped`、`failed`、`dirs_skipped`、`bytes_new`、`bytes_dup`、`repaired`，有重新登记的另有 `restored`）；失败 / 崩溃 `phase = failed` 带 `error_class` |
 | `import` | 全局链 | 被拒：`outcome = denied`，`error_class` ∈ `project_archived`、`own_data`，`target` = 项目 ID |
-| `note_add` | 项目链 | 单事务事件，`target` = 笔记 ID，`detail`：`created_document`、`duplicate`、`bytes` |
+| `note_add` | 项目链 | 单事务事件，`target` = 笔记 ID，`detail`：`created_document`、`duplicate`、`bytes`，重新登记的另有 `restored` |
 
 SEC-006：明文只在内存；暂存文件是密文；缓冲 `Zeroizing`；导入后扫描数据目录（含 `-wal`、`staging/`）与专设临时目录找不到已知明文标记。
 
