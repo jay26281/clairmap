@@ -79,3 +79,62 @@ slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema = 2
 [measured_tests."crates/clairmap-core/src/commands/mod.rs"]
 "tests::slow_ci_log_001_every_write_command_adds_audit_events" = 1340.6
 "tests::slow_ci_plt_005_only_commands_declaring_needs_state_create_state" = 1387.7
+
+[measured_tests."crates/clairmap-core/src/modules/graph/limit.rs"]
+"tests::ing_001_grf_001_the_mention_limit_told_is_the_limit_enforced" = 336.7
+"tests::ing_001_a_table_cut_by_the_told_rows_fits_in_every_part" = 794.9
+
+[measured_tests."crates/clairmap-core/src/modules/llm/tests/judge_context.rs"]
+llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared = 525.7
+llm_006_a_full_batch_is_listed_and_the_next_one_follows = 580.8
+
+[measured_tests."crates/clairmap-core/src/modules/rsk/tests.rs"]
+plt_019_grf_008_half_published_queue_reports_shared_upstream_waits = 251.5
+plt_019_grf_008_parallel_relation_limit_does_not_stall_risk_queue = 505.7
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/same_payload_tests.rs"]
+ers_005_account_split_from_the_header_mention_keeps_its_slot = 414.5
+ers_005_account_split_from_the_dictionary_mention_keeps_its_slot = 442.7
+
+[measured_tests."crates/clairmap-cli/tests/finding_e2e.rs"]
+slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset = 348.6
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/multiprocess.rs"]
+slow_ci_nfr_005_four_processes_importing_into_one_project_all_succeed = 346.1
+
+[measured_tests."crates/clairmap-core/src/modules/extract/keep_terms_tests.rs"]
+llm_006_reextract_keeps_dictionary_people_without_a_usable_model = 329.1
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/split_successor_tests/new_id.rs"]
+ers_005_split_new_id_stays_when_the_other_side_is_split_out = 220.5
+ers_005_split_new_id_needs_confirmation_after_part_of_it_is_split_again = 225.1
+ers_005_split_new_id_is_usable_without_confirmation = 309.3
+ers_005_split_new_id_is_replaced_when_its_support_is_split_out_again = 313.2
+
+[measured_tests."crates/clairmap-core/src/modules/graph/tests/xref.rs"]
+grf_009_cross_document_still_drops_deleted_documents_after_rule_changes = 233.2
+grf_009_cross_document_survives_rule_changes_until_reextraction = 310.4
+
+[measured_tests."crates/clairmap-core/src/modules/graph/tests/stale_dict.rs"]
+plt_019_llm_006_results_of_a_replaced_dictionary_are_no_longer_valid = 273.6
+plt_019_pipeline_ends_while_rules_keep_changing = 305.6
+plt_019_interrupted_backfill_restarts_when_rules_change = 306.0
+plt_019_llm_006_pipeline_alone_finishes_an_unfinished_dictionary_project = 308.9
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/fault.rs"]
+ing_012_in_process_fault_at_each_step_then_resume_equals_clean_run = 232.5
+
+[measured_tests."crates/clairmap-cli/tests/read_as_table_e2e.rs"]
+ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts = 223.5
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/split_successor_tests.rs"]
+ers_005_retired_id_error_precedes_the_class_document_budget = 212.7
+
+[measured_tests."crates/clairmap-core/src/commands/log_tests.rs"]
+slow_ci_log_007_ordering_and_pagination_within_one_chain_and_across_chains = 210.7
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/pipeline.rs"]
+slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds = 210.4
+
+[measured_tests."crates/clairmap-core/src/modules/llm/tests.rs"]
+plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locally = 203.7
