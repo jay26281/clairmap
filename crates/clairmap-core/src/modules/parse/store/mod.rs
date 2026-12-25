@@ -855,6 +855,20 @@ pub(crate) fn latest_result(
     )
 }
 
+/// 最近一次解析的结论是不支持的文档，口径同 [`latest_result`]：更早的 `current` 还留着也算。
+pub(crate) fn unsupported_documents(
+    view: &Query<'_>,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    let rows = view.query_all(
+        "SELECT r.document_id FROM prs_result r WHERE r.state = 'unsupported' \
+         AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
+             AND n.state = 'current' AND n.generation > r.generation)",
+        &[],
+        |row| row.get_text(0),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
 /// 有 `current` 结果的文档 ID（每个文档一次），至多 `limit` 个，按文档 ID。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
     view.query_all(
@@ -961,37 +975,87 @@ pub(crate) fn ocr_skipped_current(
     )
 }
 
-/// 最新一代生效结果带质量标记 `flag` 的文档：总数与按文档 ID 排序的前 `limit` 份。等口令的资料会有两代都生效，只看新的那一代。
-/// `complete` 为真时不算有截断或省略的，那些进不了图谱，另有说明。
-pub(crate) fn flagged_documents(
+/// 这些资料里，哪些有比给定代次更早、仍生效的结果。
+pub(crate) fn with_earlier_result(
     view: &Query<'_>,
-    flag: &str,
-    complete: bool,
-    limit: u64,
-) -> Result<(u64, Vec<String>), SqlError> {
-    let complete = if complete {
-        "AND r.omitted_blocks = 0 AND r.omitted_bytes = 0 AND r.quality NOT LIKE '%\"truncated\"%'"
-    } else {
-        ""
-    };
-    let rows = format!(
-        "FROM prs_result r WHERE r.state = 'current' AND r.quality LIKE '%\"{flag}\"%' {complete} \
+    documents: &[(String, u32)],
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    let pairs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view
+        .query_all(
+            "SELECT DISTINCT r.document_id FROM json_each(?1) j CROSS JOIN prs_result r \
+             ON r.document_id = j.value ->> 0 AND r.generation < j.value ->> 1 \
+             WHERE r.state = 'current'",
+            &[pairs.as_str().into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
+/// 没有读全的几种，各按文档 ID 排序。
+#[derive(Default)]
+pub(crate) struct Flagged {
+    /// 图片没有识别文字。
+    pub(crate) ocr_skipped: Vec<String>,
+    /// 有的部分没读出来；有截断或省略的不算，那些进不了图谱，另有说明。
+    pub(crate) partly_read: Vec<String>,
+    /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
+    pub(crate) unreadable: Vec<String>,
+}
+
+/// 整份加密时只交出元数据的种类。加密的私钥、密钥库也带 `encrypted`，但读出过内容，不在里面。
+const ENCRYPTED_WHOLE: &[&str] = &["encrypted_office", "doc", "ppt", "pdf", "kdbx", "pgp"];
+
+/// 按质量标记挑出最新一代生效结果里没有读全的，一次扫完。等口令的资料会有两代都生效，只看新的那一代。
+pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
+    let rows = view.query_all(
+        "SELECT r.document_id, r.quality, r.omitted_blocks = 0 AND r.omitted_bytes = 0, r.detected, \
+                r.generation \
+         FROM prs_result r WHERE r.state = 'current' AND r.quality IS NOT NULL \
+         AND (r.quality LIKE '%\"ocr_skipped\"%' OR r.quality LIKE '%\"partial_failure\"%' \
+              OR r.quality LIKE '%\"encrypted\"%' OR r.quality LIKE '%\"multi_volume\"%') \
          AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
-             AND n.generation > r.generation AND n.state = 'current')"
-    );
-    let total = view.query_i64(&format!("SELECT count(*) {rows}"), &[])?;
-    if total == 0 {
-        return Ok((0, Vec::new()));
-    }
-    let documents = view.query_all(
-        &format!("SELECT r.document_id {rows} ORDER BY r.document_id LIMIT ?1"),
-        &[Param::from(to_i64(limit))],
-        |row| row.get_text(0),
+             AND n.generation > r.generation AND n.state = 'current') \
+         ORDER BY r.document_id",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                row.get_text(1)?,
+                row.get_i64(2)? != 0,
+                row.get_opt_text(3)?,
+                row.get_i64(4)?,
+            ))
+        },
     )?;
-    Ok((
-        u64::try_from(total).map_err(|_| SqlError::row_shape(0))?,
-        documents,
-    ))
+    let mut out = Flagged::default();
+    for (document, quality, complete, detected, generation) in rows {
+        let has = |flag: &str| quality.contains(&format!("\"{flag}\""));
+        let encrypted = has("encrypted")
+            && detected
+                .as_deref()
+                .is_some_and(|detected| ENCRYPTED_WHOLE.contains(&detected));
+        if has("multi_volume") || encrypted && only_metadata(view, &document, generation)? {
+            out.unreadable.push(document);
+            continue;
+        }
+        if has("ocr_skipped") {
+            out.ocr_skipped.push(document.clone());
+        }
+        if has("partial_failure") && complete && !has("truncated") {
+            out.partly_read.push(document);
+        }
+    }
+    Ok(out)
+}
+
+fn only_metadata(view: &Query<'_>, document: &str, generation: i64) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_block \
+         WHERE document_id = ?1 AND generation = ?2 AND kind <> 'metadata')",
+        &[Param::from(document), Param::from(generation)],
+    )? == 0)
 }
 
 /// 多个文档各自的最新一代结果：按文档 ID 排序；每行是（文档 ID，state，task_id）。测试读回核对代次用；`doc list` 的状态列
@@ -1314,6 +1378,18 @@ pub(crate) fn list_external_refs(
 pub(crate) fn quality_from_json(text: Option<&str>) -> Vec<QualityFlag> {
     text.and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or_default()
+}
+
+/// 测试：再写一代“不支持”的结论，更早的解析结果留着（真实的提交也不动它们）。
+#[cfg(test)]
+pub(crate) fn seed_unsupported(tx: &mut Tx<'_>, document_id: &str) -> Result<(), SqlError> {
+    let (hlc, client) = (tx.hlc_packed(), tx.client_id().to_string());
+    tx.execute(
+        "INSERT INTO prs_result (document_id, generation, state, task_id, blocks, created_hlc, created_by) \
+         SELECT ?1, MAX(generation) + 1, 'unsupported', 'test-task', 0, ?2, ?3 FROM prs_result WHERE document_id = ?1",
+        &[Param::from(document_id), Param::from(hlc), Param::from(client.as_str())],
+    )?;
+    Ok(())
 }
 
 /// 测试：给一个文档直接写一代 `current` 的解析结果（不经 worker），供下游模块的测试准备“已解析的文档”。`blocks` 是

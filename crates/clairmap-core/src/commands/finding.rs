@@ -549,7 +549,7 @@ fn export(
     let mut created = false;
     let mut split_notice = None;
     let mut confirmed = false;
-    let mut unread = (None, None, None);
+    let mut unread = rsk::Unread::default();
     let rows = match &prepared {
         Err(error) => Ok(Err(error.clone())),
         Ok((proof, path)) => runtime
@@ -624,11 +624,11 @@ fn export(
                         created = true;
                         let mut writer = BufWriter::new(file);
                         let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
-                        unread = (
-                            rsk::unpublished(v, ctx.project)?,
-                            rsk::ocr_skipped(v, ctx.project)?,
-                            rsk::partly_read(v)?,
-                        );
+                        unread = rsk::Unread::read(
+                            v,
+                            ctx.project,
+                            project::archived_in(g, ctx.project)?,
+                        )?;
                         writer
                             .flush()
                             .and_then(|()| writer.get_ref().sync_all())
@@ -741,9 +741,10 @@ fn export(
         format: p.format,
         rows: p.rows,
         with_values: !p.without_values,
-        unpublished: unread.0,
-        ocr_skipped: unread.1,
-        partly_read: unread.2,
+        unpublished: unread.unpublished,
+        ocr_skipped: unread.ocr_skipped,
+        partly_read: unread.partly_read,
+        not_read: unread.not_read,
     }))
 }
 

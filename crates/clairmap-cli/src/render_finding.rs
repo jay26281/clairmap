@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use clairmap_contracts::finding::*;
+use clairmap_contracts::{finding::*, pipeline::NotReadHint};
 use clairmap_core::text::safe_display;
 use serde_json::Value;
 
@@ -59,6 +59,29 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
     }
 }
 
+/// 风险规则变了、旧结果还没重算完时的说明与命令。`documents` 为 0 时不写份数，`pending` 是待办里可推进的份数。
+pub(super) fn rules_changed(out: &mut String, documents: u64, recalculating: bool, pending: u64) {
+    if !recalculating {
+        out.push_str("  风险规则已变，旧结果还要全部重算一次，结果可能不全");
+        if documents != 0 {
+            let _ = write!(out, "，还差 {documents} 份资料");
+        }
+        out.push_str(" · clairmap finding run --all\n");
+    } else if pending == 0 {
+        out.push_str("  风险规则已变，各份资料都已重算，还差汇总整个项目的大量个人信息 · clairmap finding run\n");
+    } else {
+        out.push_str("  风险规则已变，重算还没做完，接着做 · clairmap finding run --all\n");
+    }
+}
+
+/// 风险分析失败的资料与规则变化分开写：规则没再变时，再跑全部重算不会重试它们；又变了就随全部重算一起算。
+pub(super) fn failures(out: &mut String, count: u64) {
+    let _ = write!(
+        out,
+        "  有 {count} 项风险分析失败，查看原因 · clairmap pipeline failures --segment risk\n  处理后重试 · clairmap finding run --retry-failed\n",
+    );
+}
+
 fn coverage(out: &mut String, item: &FindingCoverage) {
     let _ = write!(
         out,
@@ -69,11 +92,23 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         let _ = write!(out, "，等上游发布 {count} 份");
     }
     out.push('\n');
+    if let Some(change) = &item.rules_changed {
+        rules_changed(
+            out,
+            change.documents,
+            change.recalculating,
+            item.pending_documents,
+        );
+    }
+    if let Some(count) = item.failed {
+        failures(out, count);
+    }
     super::pipeline::unread(
         out,
         item.unpublished.as_ref(),
         item.ocr_skipped.as_ref(),
         item.partly_read.as_ref(),
+        item.not_read.as_ref(),
     );
 }
 
@@ -85,9 +120,14 @@ fn list(value: &Value) -> Option<String> {
     }
     if value.items.is_empty() {
         let unread = value.coverage.as_ref().is_some_and(|item| {
-            item.unpublished.is_some() || item.ocr_skipped.is_some() || item.partly_read.is_some()
+            item.unpublished.is_some()
+                || item.ocr_skipped.is_some()
+                || item.partly_read.is_some()
+                || item.not_read.as_ref().is_some_and(NotReadHint::incomplete)
         });
-        out.push_str(if unread {
+        out.push_str(if value.document_not_read {
+            "这份资料没有读到内容，说不上有没有发现\n"
+        } else if unread {
             "读到的资料里没有匹配的风险发现\n"
         } else {
             "没有匹配的风险发现\n"
@@ -286,6 +326,7 @@ fn export(value: &Value) -> Option<String> {
         value.unpublished.as_ref(),
         value.ocr_skipped.as_ref(),
         value.partly_read.as_ref(),
+        value.not_read.as_ref(),
     );
     Some(out)
 }
@@ -313,11 +354,23 @@ fn run(value: &Value) -> Option<String> {
     if let Some(count) = value.waiting_upstream {
         let _ = writeln!(out, "等上游发布 {count} 份资料");
     }
+    if value.failed != 0 {
+        failures(&mut out, value.failed);
+    }
+    if let Some(change) = &value.rules_changed {
+        rules_changed(
+            &mut out,
+            change.documents,
+            change.recalculating,
+            value.pending,
+        );
+    }
     super::pipeline::unread(
         &mut out,
         value.unpublished.as_ref(),
         value.ocr_skipped.as_ref(),
         value.partly_read.as_ref(),
+        value.not_read.as_ref(),
     );
     Some(out)
 }

@@ -3,9 +3,9 @@
 use std::fmt::Write;
 
 use clairmap_contracts::pipeline::{
-    OcrSkippedHint, PartlyReadHint, PipelineFailures, PipelineRetryResult, PipelineRun,
-    PipelineSegment, PipelineStatus, ReextractHint, SegmentState, UnpublishedHint, WaitCondition,
-    WaitCount,
+    NotReadHint, OcrSkippedHint, PartlyReadHint, PipelineFailures, PipelineRetryResult,
+    PipelineRun, PipelineSegment, PipelineStatus, ReextractHint, SegmentState, UnpublishedHint,
+    WaitCondition, WaitCount,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -47,13 +47,17 @@ fn segment_state(
     value: SegmentState,
     unpublished: Option<&UnpublishedHint>,
     ocr: Option<&OcrSkippedHint>,
+    not_read: Option<&NotReadHint>,
 ) -> String {
     let mut out = state(value).to_owned();
     if segment != PipelineSegment::Risk || value != SegmentState::Idle {
         return out;
     }
     if let Some(hint) = unpublished {
-        let kept = hint.total.saturating_sub(hint.not_analyzed);
+        let kept = hint
+            .total
+            .saturating_sub(hint.not_analyzed)
+            .saturating_sub(hint.reprocessing);
         if hint.not_analyzed != 0 {
             let _ = write!(out, "，另有 {} 份没有算风险", hint.not_analyzed);
         }
@@ -63,6 +67,9 @@ fn segment_state(
     }
     if let Some(hint) = ocr {
         let _ = write!(out, "，另有 {} 份的图片没有识别", hint.total);
+    }
+    if let Some(hint) = not_read.filter(|hint| hint.total != 0) {
+        let _ = write!(out, "，另有 {} 份没读成", hint.total);
     }
     out
 }
@@ -89,17 +96,40 @@ pub(super) fn unread(
     hint: Option<&UnpublishedHint>,
     ocr: Option<&OcrSkippedHint>,
     partly: Option<&PartlyReadHint>,
+    not_read: Option<&NotReadHint>,
 ) {
+    if let Some(message) = not_read.and_then(NotReadHint::message) {
+        let _ = writeln!(out, "注意：{message}");
+        let _ = writeln!(
+            out,
+            "  是哪几份：{}",
+            safe_display(
+                &not_read
+                    .map(|hint| hint.command.clone())
+                    .unwrap_or_default()
+            )
+        );
+    }
     unpublished(out, hint);
     if let Some(ocr) = ocr {
         let documents = ocr.documents.iter().map(|d| (&d.file_name, &d.document_id));
         let _ = writeln!(out, "注意：{}", ocr.message());
         let _ = writeln!(out, "  {} 份{}", ocr.total, names(documents, ocr.total));
-        let _ = writeln!(
-            out,
-            "  补做：{}（识别关着时先运行 clairmap config set ocr.enabled true；模型缺不缺看 clairmap doctor）",
-            safe_display(&ocr.command)
-        );
+        if let Some(command) = &ocr.retry_command {
+            let _ = writeln!(
+                out,
+                "  其中 {} 份上次补做没有成功，先重试：{}",
+                ocr.failed,
+                safe_display(command)
+            );
+        }
+        if let Some(command) = &ocr.command {
+            let _ = writeln!(
+                out,
+                "  补做：{}（识别关着时先运行 clairmap config set ocr.enabled true；模型缺不缺看 clairmap doctor）",
+                safe_display(command)
+            );
+        }
     }
     if let Some(partly) = partly {
         let documents = partly
@@ -113,6 +143,10 @@ pub(super) fn unread(
             partly.total,
             names(documents, partly.total)
         );
+    }
+    // 不是出错，放在最后、不写“注意”。
+    if let Some(message) = not_read.and_then(NotReadHint::unsupported_message) {
+        let _ = writeln!(out, "{message}");
     }
 }
 
@@ -143,29 +177,45 @@ fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
         );
     }
     for item in &hint.documents {
-        // 没有算风险的已按原因列过，这里只补怎么改回来、怎么拆。
-        if item.not_analyzed.is_some() && item.command.is_none() && item.split.is_none() {
+        // 没有算风险的已按原因列过，这里只补怎么改回来。
+        if item.not_analyzed.is_some() && item.command.is_none() {
             continue;
         }
         let name = safe_display(item.file_name.as_deref().unwrap_or(&item.document_id));
+        if item.reprocessing {
+            let _ = writeln!(out, "  {name}：正在重新处理，处理完才知道结果");
+            continue;
+        }
         let _ = match &item.command {
             Some(command) => writeln!(
                 out,
                 "  {name}：改回原来的读法 {}，再运行 clairmap pipeline run",
                 safe_display(command)
             ),
-            None if item.not_analyzed.is_some() => writeln!(out, "  {name}："),
             None if item.reason == "budget_exceeded" => writeln!(
                 out,
                 "  {name}：图谱放不下；不是指定读法造成的，可能是新加的词典或规则让提及变多"
+            ),
+            None if item.reason == "extract_failed" => writeln!(
+                out,
+                "  {name}：抽取失败，原因见 clairmap pipeline failures --segment extract"
             ),
             None => writeln!(
                 out,
                 "  {name}：原因见 clairmap pipeline failures --segment graph"
             ),
         };
-        if let Some(split) = item.split {
-            let _ = writeln!(out, "    {}", split.message());
+        if let Some((_, project)) = item
+            .command
+            .as_deref()
+            .and_then(|command| command.rsplit_once(" --project "))
+        {
+            let _ = writeln!(
+                out,
+                "    能不能拆、按多少行拆，见 clairmap doc show {} --project {}",
+                safe_display(&item.document_id),
+                safe_display(project)
+            );
         }
     }
     let more = hint.total.saturating_sub(hint.documents.len() as u64);
@@ -178,19 +228,22 @@ fn waiting(
     out: &mut String,
     segment: PipelineSegment,
     items: &[WaitCount],
+    pending: u64,
     reextract: Option<&ReextractHint>,
 ) {
     let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
     for item in items {
+        if segment == PipelineSegment::Risk && item.condition == WaitCondition::RulesChanged {
+            // 计数为 0：要重算的都在待办里，或只差项目级的。
+            super::finding::rules_changed(out, item.count, item.count == 0, pending);
+            continue;
+        }
         let (description, advice) = match item.condition {
             WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
             WaitCondition::Held => ("长树已暂缓", "clairmap parse run --resume-held"),
             WaitCondition::SandboxUnavailable => ("沙箱不可用", "clairmap doctor"),
             WaitCondition::BackfillRequired if segment == PipelineSegment::Risk => {
                 ("等待开始风险分析", "clairmap finding run --all")
-            }
-            WaitCondition::RulesChanged if segment == PipelineSegment::Risk => {
-                ("风险规则已变，等待确认重算", "clairmap finding run --stale")
             }
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
             WaitCondition::RulesChanged if unreadable => {
@@ -242,7 +295,8 @@ fn render_status(data: &Value) -> Option<String> {
                 row.segment,
                 row.state,
                 result.unpublished.as_ref(),
-                result.ocr_skipped.as_ref()
+                result.ocr_skipped.as_ref(),
+                result.not_read.as_ref(),
             ),
             row.total,
             row.done,
@@ -260,10 +314,14 @@ fn render_status(data: &Value) -> Option<String> {
             }
             out.push('\n');
         }
+        if row.segment == PipelineSegment::Risk && row.failed != 0 {
+            super::finding::failures(&mut out, row.failed);
+        }
         waiting(
             &mut out,
             row.segment,
             &row.waiting,
+            row.pending + row.running,
             result.reextract.as_ref(),
         );
     }
@@ -272,6 +330,7 @@ fn render_status(data: &Value) -> Option<String> {
         result.unpublished.as_ref(),
         result.ocr_skipped.as_ref(),
         result.partly_read.as_ref(),
+        result.not_read.as_ref(),
     );
     Some(out)
 }
@@ -292,7 +351,8 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment,
                 row.state,
                 run.unpublished.as_ref(),
-                run.ocr_skipped.as_ref()
+                run.ocr_skipped.as_ref(),
+                run.not_read.as_ref(),
             ),
             row.processed,
             row.failed,
@@ -305,13 +365,20 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment.as_str()
             );
         }
-        waiting(&mut out, row.segment, &row.waiting, run.reextract.as_ref());
+        waiting(
+            &mut out,
+            row.segment,
+            &row.waiting,
+            row.remaining,
+            run.reextract.as_ref(),
+        );
     }
     unread(
         &mut out,
         run.unpublished.as_ref(),
         run.ocr_skipped.as_ref(),
         run.partly_read.as_ref(),
+        run.not_read.as_ref(),
     );
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),
@@ -388,7 +455,7 @@ mod tests {
                 condition: WaitCondition::UpstreamPublication,
                 count: 1,
             };
-            waiting(&mut out, segment, &[wait], Some(&hint));
+            waiting(&mut out, segment, &[wait], 0, Some(&hint));
             out
         };
         let render = |segment, waiting_risk| render_with(segment, waiting_risk, false);

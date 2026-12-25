@@ -17,8 +17,7 @@
     type PipelineSource,
     type SegmentStatus,
     type WaitAction,
-    type WaitCount,
-  } from "../pipeline";
+    type WaitCount, notReadText, unsupportedText } from "../pipeline";
   import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
@@ -175,10 +174,12 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
-<UnpublishedBox />
+{#if notReadText(status?.not_read) !== ""}<div class="box warn" role="status">{notReadText(status?.not_read)}<div class="muted small">{t("not_read.how")}</div></div>{/if}
+<UnpublishedBox hint={status?.unpublished} />
 <ReextractBox />
 <OcrSkippedBox hint={status?.ocr_skipped} />
 <PartlyReadBox hint={status?.partly_read} />
+{#if unsupportedText(status?.not_read) !== ""}<div class="muted small">{unsupportedText(status?.not_read)}</div>{/if}
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}

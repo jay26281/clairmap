@@ -61,6 +61,48 @@ export interface PipelineStatus {
   ocr_skipped?: OcrSkippedHint;
   /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
   partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
+}
+
+export interface NotReadHint {
+  /** 本来该读、没读成的，是下面四种之和。 */
+  total: number;
+  parse_failed?: number;
+  awaiting_password?: number;
+  held?: number;
+  /** 加密或分卷，读不了的。 */
+  unreadable?: number;
+  unsupported?: number;
+  /** 项目里一份都没读成。 */
+  nothing_read?: boolean;
+  command: string;
+}
+
+/** 本来该读、没读成的一句话；没有时为空。 */
+export function notReadText(hint: NotReadHint | undefined): string {
+  if (!hint || hint.total === 0) {
+    return "";
+  }
+  const kinds = [
+    ["not_read.parse_failed", hint.parse_failed],
+    ["not_read.awaiting_password", hint.awaiting_password],
+    ["not_read.held", hint.held],
+    ["not_read.unreadable", hint.unreadable],
+  ] as const;
+  const parts = kinds.filter(([, count]) => (count ?? 0) > 0).map(([key, count]) => t(key, { count: (count ?? 0).toLocaleString() }));
+  const text = t("not_read.text", { count: hint.total.toLocaleString(), kinds: parts.join("、") });
+  return (hint.unreadable ?? 0) > 0 ? `${text}${t("not_read.unreadable.how")}` : text;
+}
+
+/** 还不支持的格式，写得淡一点，不进提示框；没有时为空。 */
+export function unsupportedText(hint: NotReadHint | undefined): string {
+  return (hint?.unsupported ?? 0) > 0 ? t("not_read.unsupported", { count: (hint?.unsupported ?? 0).toLocaleString() }) : "";
+}
+
+/** 有资料没读全或没算风险：没有发现时不能就写“没有发现”。 */
+export function resultsIncomplete(hints: { unpublished?: UnpublishedHint; ocr_skipped?: OcrSkippedHint; partly_read?: PartlyReadHint; not_read?: NotReadHint } | null | undefined): boolean {
+  return !!hints && !!(hints.unpublished || hints.ocr_skipped || hints.partly_read || (hints.not_read && (hints.not_read.total > 0 || hints.not_read.nothing_read)));
 }
 
 /** 有的部分没读出来的资料。文件名只经 SafeText 显示。 */
@@ -73,8 +115,11 @@ export interface PartlyReadHint {
 export interface OcrSkippedHint {
   total: number;
   documents: { document_id: string; file_name?: string }[];
-  /** 补做识别的完整命令。 */
-  command: string;
+  /** 其中上次补做没有成功、要先重试的。没有时不带。 */
+  failed?: number;
+  /** 补做识别的完整命令；归档的项目不给。 */
+  command?: string;
+  retry_command?: string;
 }
 
 export interface ReextractHint {
@@ -119,6 +164,8 @@ export interface SplitTable {
   cells: number;
   columns?: number;
   rows?: number;
+  /** 还没抽取完，到时可能要再少一些；算准了的不带。 */
+  estimated?: boolean;
 }
 
 /** 拆表的一句话；没有办法的为空。 */
@@ -126,23 +173,26 @@ export function splitText(split: SplitTable | null | undefined): string {
   if (!split) {
     return "";
   }
-  return split.columns !== undefined && split.rows !== undefined
+  const text = split.columns !== undefined && split.rows !== undefined
     ? t("split.rows", { columns: split.columns.toLocaleString(), rows: split.rows.toLocaleString() })
     : t("split.cells", { cells: split.cells.toLocaleString() });
+  return split.estimated ? `${text}${t("split.estimated")}` : text;
 }
 
 export interface UnpublishedHint {
   total: number;
-  /** 其中用户指定按表格读的，改回文本就能恢复。 */
+  /** 其中用户指定按表格读、图谱放不下的，改回文本就能恢复。 */
   tables: number;
   /** 其中从没发布过、没有算风险的；其余的风险停在上一次。没有时不带。 */
   not_analyzed?: number;
   /** 上面的份数按原因分，加起来相等。 */
   not_analyzed_by_cause?: { cause: string; count: number }[];
+  /** 其中正在重新处理的；没有时不带。 */
+  reprocessing?: number;
   /** 风险也跟着停住的别的资料数。 */
   waiting_risk: number;
   /** 文件名是资料里的文字，只经 SafeText 显示。 */
-  documents: { document_id: string; file_name?: string; reason: string; not_analyzed?: string; command?: string; split?: SplitTable }[];
+  documents: { document_id: string; file_name?: string; reason: string; not_analyzed?: string; reprocessing?: boolean; command?: string }[];
 }
 
 /** 上面这种资料的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
@@ -152,16 +202,21 @@ export function unpublishedText(hint: UnpublishedHint | undefined): string {
   }
   const count = (value: number): string => value.toLocaleString();
   const never = hint.not_analyzed ?? 0;
+  const reprocessing = hint.reprocessing ?? 0;
+  const kept = hint.total - never - reprocessing;
   const parts: string[] = [];
   if (never > 0) {
     const causes = (hint.not_analyzed_by_cause ?? []).map((item) => t("unpublished.cause.count", { count: count(item.count), cause: notAnalyzedCause(item.cause) }));
     parts.push(causes.length > 0 ? t("unpublished.never.causes", { count: count(never), causes: causes.join("；") }) : t("unpublished.never", { count: count(never) }));
   }
-  if (hint.total > never) {
-    parts.push(t("unpublished.rest", { count: count(hint.total - never) }));
+  if (kept > 0) {
+    parts.push(t("unpublished.rest", { count: count(kept) }));
   }
   if (hint.tables > 0) {
     parts.push(t("unpublished.tables", { count: count(hint.tables) }));
+  }
+  if (reprocessing > 0) {
+    parts.push(t("unpublished.reprocessing", { count: count(reprocessing) }));
   }
   if (hint.waiting_risk > 0) {
     parts.push(t("unpublished.waiting", { count: count(hint.waiting_risk) }));
@@ -188,8 +243,8 @@ export function notAnalyzedCause(cause: string): string {
 }
 
 /** 没读全、没算风险的一句话说明，几种分开；都没有时为空。 */
-export function unreadText(hints: { unpublished?: UnpublishedHint; ocr_skipped?: OcrSkippedHint; partly_read?: PartlyReadHint }): string {
-  return `${unpublishedText(hints.unpublished)}${ocrSkippedText(hints.ocr_skipped)}${partlyReadText(hints.partly_read)}`;
+export function unreadText(hints: { unpublished?: UnpublishedHint; ocr_skipped?: OcrSkippedHint; partly_read?: PartlyReadHint; not_read?: NotReadHint }): string {
+  return `${notReadText(hints.not_read)}${unpublishedText(hints.unpublished)}${ocrSkippedText(hints.ocr_skipped)}${partlyReadText(hints.partly_read)}`;
 }
 
 /** 有的部分没读出来的一句话；没有时为空。 */
@@ -206,6 +261,7 @@ export function ocrSkippedText(hint: OcrSkippedHint | undefined): string {
  * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
  * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
  * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ * 例外：`rules_changed` 的计数为 0 时没有要用户点的，剩下的都在待办里，后台会做完。
  *
  * `anyPaused`：用户暂停了任意一段时，后台调用的 `segment` 列表来自 `SEGMENTS`，里面没有风险段，等于风险段也跟着停了，
  * 这时算不会（R1-1 验收第 3 条）。不把风险段带进 `segment` 列表：PR 144 合并之前核心不认这个值。
@@ -219,7 +275,7 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
   if (!segment) {
     return false;
   }
-  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting?.length ?? 0) === 0;
+  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting ?? []).every((wait) => wait.condition === "rules_changed" && wait.count === 0);
 }
 
 export interface SegmentRun {
@@ -293,6 +349,8 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /** 风险规则变了、旧结果还没重算：面板不画风险段，只用来不写“已全部处理完”。没有这种情况时不给。 */
+  riskRules?: true;
   /**
    * 计数都已追平、只在做收尾整理的段（导航摘要或图谱总览统计补齐中的 `summary_pending`，检索索引补建时的扫描）：
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
@@ -337,11 +395,12 @@ export function overall(status: PipelineStatus): Overall {
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
+  const riskRules = status.segments.some((segment) => isRisk(segment) && segment.waiting?.some((wait) => wait.condition === "rules_changed"));
   const working = busy || upkeep.length > 0 || status.segments.some((segment) => isRisk(segment) && (segment.state === "queued" || segment.state === "running"));
   if (status.unpublished && !working) {
-    return { done, total, failed, active: false, consent, upkeep, held: true };
+    return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
-  return { done, total, failed, active: !status.caught_up, consent, upkeep, ...(status.ocr_skipped || status.partly_read ? { unread: true } : {}) };
+  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(resultsIncomplete(status) ? { unread: true } : {}) };
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -365,7 +424,11 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
-  return { key: total.held ? "pipeline.held" : total.unread ? "pipeline.unread" : "pipeline.caught_up", vars: {} };
+  if (total.held) {
+    // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
+    return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
+  }
+  return { key: total.riskRules ? "pipeline.risk_rules" : total.unread ? "pipeline.unread" : "pipeline.caught_up", vars: {} };
 }
 
 /** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
@@ -556,6 +619,10 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     if (!deps.hasWork()) {
       backoff = 0;
       await deps.sleep(IDLE_MS);
+      continue;
+    }
+    // 取状态的时候可能换到了要升级的项目，或开始了前台写命令：再核一次，回到开头等。
+    if (deps.stopped() || !deps.ready()) {
       continue;
     }
     const outcome = await deps.run();

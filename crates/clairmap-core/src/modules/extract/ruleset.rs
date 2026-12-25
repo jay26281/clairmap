@@ -6,6 +6,7 @@
 //! 装配失败的导入包**整包跳过并记进报告**（`doctor` 用），不让一个坏包拖垮抽取（能提醒就不拒绝）。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::common::Signature;
@@ -16,7 +17,9 @@ use clairmap_rules::dict::{
     DictLimits, parse_dictionary, select_dictionaries,
     signing_payload_json as dictionary_payload_json,
 };
-use clairmap_rules::engine::{Ruleset, RulesetInput, compile_with_contextual_passwords};
+use clairmap_rules::engine::{
+    RequiredWords, Ruleset, RulesetInput, compile_with_contextual_passwords,
+};
 use clairmap_rules::pack::{
     LoadLimits, LoadReport, PackOrigin, parse_pack, signing_payload_json, text_digest,
 };
@@ -108,6 +111,35 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn assembly_count() -> u64 {
     ASSEMBLIES.get()
+}
+
+/// 内置包里各规则的必需词。
+pub(super) fn builtin_required_words() -> Arc<RequiredWords> {
+    static BUILTIN: LazyLock<Arc<RequiredWords>> = LazyLock::new(|| {
+        let mut words = RequiredWords::default();
+        for (_, text) in clairmap_rules::builtin::packs() {
+            if let Ok(pack) = parse_pack(text, &LoadLimits::BUILTIN) {
+                words.add(&pack);
+            }
+        }
+        Arc::new(words)
+    });
+    Arc::clone(&BUILTIN)
+}
+
+/// 内置包与启用的导入包里，各规则的必需词。读不了的包跳过：它的规则也不会产生命中。
+pub(crate) fn required_words(global: &Query<'_>) -> Result<Arc<RequiredWords>, SqlError> {
+    let mut words = builtin_required_words();
+    for source in global.query_all(
+        "SELECT source FROM ext_rule_pack WHERE deleted = 0 AND enabled = 1 ORDER BY pack_id",
+        &[],
+        |row| row.get_text(0),
+    )? {
+        if let Ok(pack) = parse_pack(&source, &LoadLimits::USER) {
+            Arc::make_mut(&mut words).add(&pack);
+        }
+    }
+    Ok(words)
 }
 
 pub(crate) fn active_ruleset_with_options(

@@ -62,18 +62,13 @@ pub(super) fn describe(
         let valid = graph::valid_fingerprints(view, global)?;
         ext::count_pipeline_rules_changed(view, global, &completed, valid.as_deref())?
     };
-    // 归档项目不推进图谱与风险，不提。
-    let (unpublished, ocr_skipped, partly_read) = if archived {
-        (None, None, None)
-    } else {
-        (
-            rsk::unpublished(view, project)?,
-            rsk::ocr_skipped(view, project)?,
-            rsk::partly_read(view)?,
-        )
-    };
+    let unread = rsk::Unread::read(view, project, archived)?;
     // 用户指定的读法让图谱放不下：没改回来以前不算追平。
-    let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
+    let oversized = !archived
+        && unread
+            .unpublished
+            .as_ref()
+            .is_some_and(UnpublishedHint::unsettled);
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
@@ -200,7 +195,7 @@ pub(super) fn describe(
                     if risk.backfill != 0 {
                         wait(&mut row, WaitCondition::BackfillRequired, risk.backfill);
                     }
-                    if risk.stale != 0 {
+                    if risk.stale != 0 || risk.rules_changed.is_some() {
                         wait(&mut row, WaitCondition::RulesChanged, risk.stale);
                     }
                 } else if table(view, "grf_projection_state")? {
@@ -308,9 +303,10 @@ pub(super) fn describe(
                 }),
             segments,
             reextract,
-            unpublished,
-            ocr_skipped,
-            partly_read,
+            unpublished: unread.unpublished,
+            ocr_skipped: unread.ocr_skipped,
+            partly_read: unread.partly_read,
+            not_read: unread.not_read,
         },
         index_scanning,
     })

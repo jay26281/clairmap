@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{command, queue_risk_document, risk_row};
 use crate::infra::db::{OpSpec, SqlError};
-use crate::modules::{graph, project};
+use crate::modules::{graph, parse, project};
 use crate::runtime::test_support::Env;
 use clairmap_contracts::audit::AuditAction;
 
@@ -43,6 +43,51 @@ impl Fixture {
         graph::with_test_run_budget(std::time::Duration::from_secs(600), || {
             command(&self.env.engine(), "pipeline.run", json!({}));
         });
+    }
+
+    fn run(&self, name: &str, args: Value) -> Value {
+        command(&self.env.engine(), name, args)
+    }
+
+    /// 失败项里“能做的”那句。
+    fn next_step(&self, doc: &str) -> String {
+        let failures = self.run("pipeline.failures", json!({"segment": "graph"}));
+        failures["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["document_id"] == doc)
+            .and_then(|item| item["next_step"].as_str())
+            .unwrap_or_else(|| panic!("没有写能做的：{failures}"))
+            .to_owned()
+    }
+
+    fn assert_nothing_unread(&self) {
+        for (name, value) in self.everywhere() {
+            for field in ["unpublished", "ocr_skipped", "partly_read", "not_read"] {
+                assert!(value.get(field).is_none(), "{name}: {value}");
+            }
+        }
+    }
+
+    /// 最近一次抽取改成超时失败。
+    fn fail_extraction(&self, doc: &str) {
+        self.session
+            .db
+            .write(
+                OpSpec::new(AuditAction::Parse, self.session.via),
+                |tx| -> Result<(), SqlError> {
+                    let changed = tx.execute(
+                        // xtask-allow(R1): 测试造抽取失败的任务状态
+                        "UPDATE job_task SET state='failed',error_class='timeout' \
+                     WHERE kind='extract' AND subject_id=?1",
+                        &[doc.into()],
+                    )?;
+                    assert_eq!(changed, 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
     }
 
     /// 清单、统计、运行回执、流水线状态与导出回执里的同一份说明。
@@ -106,14 +151,22 @@ fn fnd_001_a_document_with_one_value_too_often_is_listed_as_not_analyzed() {
     let doc = fixture.document("同一个值太多", false, &lines);
     fixture.settle();
     assert_not_analyzed(&fixture, &doc, "budget_exceeded", "value_too_frequent");
-    // 和这个值沾边的小资料也放不下，同样说得出原因。
-    let small = fixture.document("只提到一次", false, &["password=Synthetic-Same-7319!"]);
-    fixture.settle();
-    let status = command(&fixture.env.engine(), "pipeline.status", json!({}));
-    let rows = status["unpublished"]["documents"].as_array().unwrap();
-    if let Some(row) = rows.iter().find(|row| row["document_id"] == small.as_str()) {
-        assert_eq!(row["not_analyzed"], "value_too_frequent", "{status}");
-    }
+    // 单份自己就超的，另建项目没有用，不许这样劝。
+    let step = fixture.next_step(&doc);
+    assert!(
+        step.contains("自己就有一个值") && step.contains("拆成几份"),
+        "{step}"
+    );
+    assert!(
+        !step.contains("clairmap"),
+        "没有一条命令能让它放得下：{step}"
+    );
+
+    // 照说的拆开、放进别的项目，就放得下。
+    let half = Fixture::new();
+    half.document("拆出来的一半", false, &lines[..2_100]);
+    half.settle();
+    half.assert_nothing_unread();
 }
 
 // REQ: FND-001（图片没有识别：和没有算风险分开计数）
@@ -170,11 +223,7 @@ fn fnd_001_fully_read_projects_carry_no_unread_notes() {
     let fixture = Fixture::new();
     queue_risk_document(&fixture.env.engine(), &fixture.session, 1);
     fixture.settle();
-    for (name, value) in fixture.everywhere() {
-        assert!(value.get("unpublished").is_none(), "{name}: {value}");
-        assert!(value.get("ocr_skipped").is_none(), "{name}: {value}");
-        assert!(value.get("partly_read").is_none(), "{name}: {value}");
-    }
+    fixture.assert_nothing_unread();
 }
 
 // REQ: FND-001（内容块超过上限的和值太多的分开说；没有专门说法的归到别的原因，不漏）
@@ -231,23 +280,7 @@ fn fnd_001_every_unpublished_reason_has_a_stated_cause() {
 fn fnd_001_a_document_whose_extraction_failed_is_listed_as_not_analyzed() {
     let fixture = Fixture::new();
     let doc = fixture.document("抽取超时", false, &["password=Synthetic-Slow-7319!"]);
-    fixture
-        .session
-        .db
-        .write(
-            OpSpec::new(AuditAction::Parse, fixture.session.via),
-            |tx| -> Result<(), SqlError> {
-                let changed = tx.execute(
-                    // xtask-allow(R1): 测试造抽取失败的任务状态
-                    "UPDATE job_task SET state='failed',error_class='timeout' \
-                     WHERE kind='extract' AND subject_id=?1",
-                    &[(&doc).into()],
-                )?;
-                assert_eq!(changed, 1);
-                Ok(())
-            },
-        )
-        .unwrap();
+    fixture.fail_extraction(&doc);
     fixture.settle();
     assert_not_analyzed(&fixture, &doc, "extract_failed", "extract_failed");
 }
@@ -276,4 +309,286 @@ fn fnd_001_a_document_over_a_lowered_mention_limit_is_listed_as_not_analyzed() {
         .unwrap_or_else(|| panic!("应当没有发布：{status}"))
         .to_owned();
     assert_not_analyzed(&fixture, &doc, &reason, "truncated_extraction");
+}
+
+// REQ: FND-001（几份加起来才超的：照“能做的”注销一份、重来一次，真能放得下）
+#[test]
+fn fnd_001_following_the_advice_for_a_value_shared_between_documents_works() {
+    let fixture = Fixture::new();
+    let lines = vec!["password=Synthetic-Same-7319!"; 2_500];
+    let first = fixture.document("第一份", false, &lines);
+    fixture.settle();
+    fixture.assert_nothing_unread();
+    let second = fixture.document("第二份", false, &lines);
+    fixture.settle();
+    assert_not_analyzed(&fixture, &second, "budget_exceeded", "value_too_frequent");
+    let step = fixture.next_step(&second);
+    assert!(
+        step.contains("加起来") && step.contains("另一个项目"),
+        "{step}"
+    );
+    assert!(
+        step.contains("clairmap pipeline retry --segment graph --reason budget_exceeded"),
+        "{step}"
+    );
+
+    fixture.run("doc.delete", json!({"document": first, "yes": true}));
+    // “全部重试”不带它，点名原因的才照排。
+    let retry = |args| fixture.run("pipeline.retry", args)["requeued"].clone();
+    assert_eq!(retry(json!({"segment": "graph", "all": true})), 0);
+    assert_eq!(
+        retry(json!({"segment": "graph", "reason": ["budget_exceeded"]})),
+        1
+    );
+    fixture.settle();
+    fixture.assert_nothing_unread();
+}
+
+// REQ: FND-001（发布过又抽取失败：说停在上一次，不把写着同一口令的别的资料说成也停住了，也不改变追平）
+#[test]
+fn fnd_001_a_published_document_whose_new_extraction_failed_does_not_hold_others() {
+    let fixture = Fixture::new();
+    let lines = ["username=review-shared", "password=Synthetic-Shared-7319!"];
+    let first = fixture.document("甲", false, &lines);
+    fixture.document("乙", false, &lines);
+    fixture.settle();
+    let before = fixture.run("pipeline.status", json!({}));
+    assert_eq!(before["caught_up"], true, "{before}");
+    fixture.fail_extraction(&first);
+    let status = fixture.run("pipeline.status", json!({}));
+    let hint = &status["unpublished"];
+    assert_eq!(hint["total"], 1, "{status}");
+    assert_eq!(hint["tables"], 0, "{status}");
+    assert_eq!(hint["waiting_risk"], 0, "{status}");
+    assert!(hint.get("not_analyzed").is_none(), "{status}");
+    assert_eq!(status["caught_up"], true, "{status}");
+}
+
+// REQ: FND-001（旧版登记的没有细分原因：归到别的原因，再试一次就说得出）
+#[test]
+fn fnd_001_a_failure_recorded_by_an_older_version_gets_its_cause_after_a_retry() {
+    let fixture = Fixture::new();
+    let lines = vec!["虚构的一行"; 20_001];
+    let doc = fixture.document("太大", false, &lines);
+    fixture.settle();
+    fixture
+        .session
+        .db
+        .write(OpSpec::new(AuditAction::Parse, fixture.session.via), |tx| {
+            crate::infra::db::meta_set(tx, &format!("grf_limit_cause_v1:{doc}"), "")
+        })
+        .unwrap();
+    assert_not_analyzed(&fixture, &doc, "budget_exceeded", "other");
+    let step = fixture.next_step(&doc);
+    assert!(
+        step.contains("重抽一次") && !step.contains("clairmap"),
+        "{step}"
+    );
+    fixture.run(
+        "pipeline.retry",
+        json!({"segment": "graph", "reason": ["budget_exceeded"]}),
+    );
+    fixture.settle();
+    assert_not_analyzed(&fixture, &doc, "budget_exceeded", "too_large");
+    assert!(fixture.next_step(&doc).contains("拆成几份"));
+}
+
+// REQ: FND-001（上一次补做识别没有成功的，补做命令不会再带上，要先重试）
+#[test]
+fn fnd_001_a_failed_ocr_catch_up_says_to_retry_first() {
+    let fixture = Fixture::new();
+    let doc = fixture.document("扫描件", false, &["正文里没有口令"]);
+    fixture.settle();
+    fixture
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::Parse, fixture.session.via),
+            |tx| -> Result<(), SqlError> {
+                tx.execute(
+                    // xtask-allow(R1): 测试造图片没识别的解析结果
+                    "UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE document_id=?1",
+                    &[(&doc).into()],
+                )?;
+                parse::requeue_document(tx, &doc)?;
+                tx.execute(
+                    // xtask-allow(R1): 测试造补做识别失败的任务状态
+                    "UPDATE job_task SET state='failed' \
+                     WHERE kind='parse' AND subject_id=?1 AND state='queued'",
+                    &[(&doc).into()],
+                )?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let hint = fixture.run("finding.list", json!({}))["coverage"]["ocr_skipped"].clone();
+    assert_eq!((&hint["total"], &hint["failed"]), (&json!(1), &json!(1)));
+    assert!(
+        hint["retry_command"]
+            .as_str()
+            .is_some_and(|command| command.starts_with("clairmap parse run --retry-failed")),
+        "{hint}"
+    );
+}
+
+/// 登记一份还没解析的资料，把它的解析任务直接放到 `state`。
+fn unread_document(fixture: &Fixture, name: &str, state: &str) -> String {
+    let note = fixture.run("note.add", json!({"text": name, "no_parse": true}));
+    let doc = note["document_id"].as_str().unwrap().to_owned();
+    fixture
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::Parse, fixture.session.via),
+            |tx| -> Result<(), SqlError> {
+                parse::requeue_document(tx, &doc)?;
+                let changed = tx.execute(
+                    // xtask-allow(R1): 测试造没读成的解析任务
+                    "UPDATE job_task SET state=?2 WHERE kind='parse' AND subject_id=?1",
+                    &[(&doc).into(), state.into()],
+                )?;
+                assert_eq!(changed, 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+    doc
+}
+
+// REQ: FND-001（没读成的几种分开计数；还不支持的格式另算；不改变追平）
+#[test]
+fn fnd_001_documents_that_were_never_read_are_counted_by_kind() {
+    let fixture = Fixture::new();
+    queue_risk_document(&fixture.env.engine(), &fixture.session, 1);
+    fixture.settle();
+    let caught_up = fixture.run("pipeline.status", json!({}))["caught_up"].clone();
+    for (name, state) in [
+        ("坏文件", "failed"),
+        ("加密一", "blocked"),
+        ("加密二", "blocked"),
+        ("长树", "held"),
+        ("程序", "unsupported"),
+    ] {
+        unread_document(&fixture, name, state);
+    }
+    for (name, value) in fixture.everywhere() {
+        let hint = &value["not_read"];
+        for (field, count) in [
+            ("total", 4),
+            ("parse_failed", 1),
+            ("awaiting_password", 2),
+            ("held", 1),
+            ("unsupported", 1),
+        ] {
+            assert_eq!(hint[field], count, "{name} {field}: {value}");
+        }
+        assert!(hint.get("nothing_read").is_none(), "{name}: {value}");
+        assert!(value.get("unpublished").is_none(), "{name}: {value}");
+    }
+    assert_eq!(
+        fixture.run("pipeline.status", json!({}))["caught_up"],
+        caught_up
+    );
+}
+
+// REQ: FND-001（以前读成过、这次没读成的，结果还是上一次的，不说成没读成）
+#[test]
+fn fnd_001_a_failed_reparse_of_a_read_document_is_not_counted_as_never_read() {
+    let fixture = Fixture::new();
+    let doc = fixture.document("读成过", false, &["正文"]);
+    fixture.settle();
+    fixture
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::Parse, fixture.session.via),
+            |tx| -> Result<(), SqlError> {
+                parse::requeue_document(tx, &doc)?;
+                tx.execute(
+                    // xtask-allow(R1): 测试造重新解析失败的任务
+                    "UPDATE job_task SET state='failed' \
+                     WHERE kind='parse' AND subject_id=?1 AND state='queued'",
+                    &[(&doc).into()],
+                )?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let status = fixture.run("pipeline.status", json!({}));
+    assert!(status.get("not_read").is_none(), "{status}");
+}
+
+// REQ: FND-001（一份都没读成，或按那一份筛：不许写没有发现）
+#[test]
+fn fnd_001_a_project_or_document_with_nothing_read_never_claims_no_findings() {
+    let fixture = Fixture::new();
+    let doc = unread_document(&fixture, "程序", "unsupported");
+    let list = fixture.run("finding.list", json!({}));
+    let hint = &list["coverage"]["not_read"];
+    assert_eq!(
+        (&hint["total"], &hint["unsupported"]),
+        (&json!(0), &json!(1))
+    );
+    assert_eq!(hint["nothing_read"], true, "{list}");
+
+    let read = queue_risk_document(&fixture.env.engine(), &fixture.session, 1);
+    fixture.settle();
+    let list = fixture.run("finding.list", json!({"doc": doc}));
+    assert!(list["coverage"]["not_read"].get("nothing_read").is_none());
+    assert_eq!(list["document_not_read"], true, "{list}");
+    let list = fixture.run("finding.list", json!({"doc": read}));
+    assert!(list.get("document_not_read").is_none(), "{list}");
+}
+
+// REQ: FND-001（分卷压缩包、只识别不解密的整份加密文件算没读成；读出过内容的加密文件不算）
+#[test]
+fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_was_read() {
+    let fixture = Fixture::new();
+    let volume = fixture.document("分卷", false, &["成员名"]);
+    let encrypted = fixture.document("整份加密", false, &["版本"]);
+    let partly = fixture.document("加密的演示文稿，正文读出来了", false, &["正文"]);
+    let key = fixture.document("加密的私钥", false, &["指纹"]);
+    fixture
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::Parse, fixture.session.via),
+            |tx| -> Result<(), SqlError> {
+                for (doc, flag, detected) in [
+                    (&volume, "multi_volume", "zip"),
+                    (&encrypted, "encrypted", "encrypted_office"),
+                    (&partly, "encrypted", "ppt"),
+                    (&key, "encrypted", "text"),
+                ] {
+                    tx.execute(
+                        // xtask-allow(R1): 测试造整份加密与分卷的解析结果
+                        "UPDATE prs_result SET quality=?2,detected=?3 WHERE document_id=?1",
+                        &[
+                            doc.into(),
+                            format!("[\"{flag}\"]").as_str().into(),
+                            detected.into(),
+                        ],
+                    )?;
+                }
+                for doc in [&encrypted, &key] {
+                    tx.execute(
+                        // xtask-allow(R1): 测试造只有元数据的内容块
+                        "UPDATE prs_block SET kind='metadata' WHERE document_id=?1",
+                        &[doc.into()],
+                    )?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let list = fixture.run("finding.list", json!({"doc": volume}));
+    let hint = &list["coverage"]["not_read"];
+    assert_eq!(
+        (&hint["total"], &hint["unreadable"]),
+        (&json!(2), &json!(2))
+    );
+    assert!(hint.get("nothing_read").is_none(), "{list}");
+    assert_eq!(list["document_not_read"], true, "{list}");
+    let list = fixture.run("finding.list", json!({"doc": partly}));
+    assert!(list.get("document_not_read").is_none(), "{list}");
 }

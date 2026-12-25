@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
-use clairmap_contracts::{common::Severity, finding::*};
+use clairmap_contracts::{common::Severity, finding::*, pipeline::UnpublishedHint};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Error, decision, run::snapshot_error, store};
@@ -14,7 +14,7 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        extract, ingest, parse,
+        extract, ingest, parse, project,
         resolve::{ReadError, Snapshot},
         search::location::MentionAvailability,
     },
@@ -98,8 +98,14 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         };
         let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let unpublished = super::unpublished::hint(view, self.project)?;
-        let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
+        let rules_changed =
+            super::pipeline::OtherRules::load(view, approved, self.fingerprint)?.changed(&work);
+        let archived = project::archived_in(self.global, self.project)?;
+        let unread = super::Unread::read(view, self.project, archived)?;
+        let oversized = unread
+            .unpublished
+            .as_ref()
+            .is_some_and(UnpublishedHint::unsettled);
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
@@ -112,7 +118,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             };
             if backfill || state.project_pii_recheck {
                 RiskCoverage::BackfillRequired
-            } else if stale_findings != 0 {
+            } else if rules_changed.is_some() {
                 RiskCoverage::RulesChanged
             } else if oversized {
                 RiskCoverage::Pending
@@ -120,15 +126,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 RiskCoverage::Current
             }
         };
+        // 归档项目不能重算，也不能重试：不提示做不了的事，风险段的状态照实给。
         Ok(FindingCoverage {
             projection,
             risk,
             pending_documents: work.ready_documents,
             waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
-            unpublished,
-            ocr_skipped: super::unpublished::ocr_skipped(view, self.project)?,
-            partly_read: super::unpublished::partly_read(view)?,
+            failed: (failed != 0 && !archived).then_some(failed),
+            rules_changed: rules_changed.filter(|_| !archived),
+            unpublished: unread.unpublished,
+            ocr_skipped: unread.ocr_skipped,
+            partly_read: unread.partly_read,
+            not_read: unread.not_read,
         })
     }
 
@@ -205,10 +215,23 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             .iter()
             .map(|row| self.summary(row, None))
             .collect::<Result<_, _>>()?;
+        let document_not_read = match &filter.doc {
+            Some(document) => {
+                let view = self.graph.view;
+                crate::modules::parse::not_read(view)?
+                    .iter()
+                    .any(|(id, _)| id == document)
+                    || crate::modules::parse::flagged(view)?
+                        .unreadable
+                        .contains(document)
+            }
+            None => false,
+        };
         Ok(FindingList {
             items,
             next_cursor,
             coverage: Some(self.coverage()?),
+            document_not_read,
         })
     }
 

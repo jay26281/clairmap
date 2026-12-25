@@ -140,29 +140,50 @@ fn retryable(segment: PipelineSegment, reason: &str) -> bool {
         ))
 }
 
-/// 图谱放不下或没读全的，重排没有用，写真能做的事；别的失败没有。只插值编号与项目。
+/// 图谱放不下或没读全的，光重排没有用，写真能做的事；别的失败没有。只插值编号与项目。
 fn next_step(
+    view: &Query<'_>,
     segment: PipelineSegment,
-    reason: &str,
-    document: &str,
+    row: &FailureRow,
     project: &str,
-) -> Option<String> {
-    if segment != PipelineSegment::Graph {
-        return None;
+) -> Result<Option<String>, SqlError> {
+    if segment != PipelineSegment::Graph || retryable(segment, &row.reason) {
+        return Ok(None);
     }
-    let reparse = format!("clairmap doc reparse {document} --project {project}");
-    match reason {
-        "partial_parse" => Some(format!(
-            "拆成几份再导入；或调高输出上限后重新解析：clairmap config set sandbox.max_output_mb <MB>，再 {reparse}；按表格读的可以改回去：{reparse} --read-as auto"
-        )),
-        "truncated_extraction" => Some(format!(
-            "拆成几份再导入；上限调低过的，调高后重抽：clairmap config set extract.max_mentions_per_doc <数量>，再 clairmap extract run --doc {document} --project {project}"
-        )),
-        "budget_exceeded" => Some(format!(
-            "表格太大的拆成几份再导入，按表格读的也可以改回去：{reparse} --read-as auto；同一个值出现得太多的，另建一个项目导入"
-        )),
-        _ => None,
-    }
+    let document = &row.document;
+    let reparse = format!("clairmap doc reparse {document}");
+    let retry = format!(
+        "clairmap pipeline retry --segment graph --reason budget_exceeded --project {project}"
+    );
+    // 指定过按表格读、撤回真的起作用的才劝。
+    let revert = if ingest::revertible(view, std::slice::from_ref(document))?.is_empty() {
+        String::new()
+    } else {
+        format!("；也可以改回原来的读法：{reparse} --read-as auto --project {project}")
+    };
+    let split =
+        format!("拆成几份再导入，表格怎么拆见 clairmap doc show {document} --project {project}");
+    let mentions = format!(
+        "提及上限（extract.max_mentions_per_doc）调低过的，调高后重抽：clairmap extract run --doc {document} --project {project}；没有调低过的，{split}{revert}"
+    );
+    Ok(Some(match row.reason.as_str() {
+        "partial_parse" => format!(
+            "调高输出上限（sandbox.max_output_mb）后重新解析：{reparse} --project {project}；读全以后内容块超过 20,000 的仍放不下，要{split}{revert}"
+        ),
+        "truncated_extraction" => mentions,
+        _ => match graph::limit_cause(view, document)? {
+            Some(graph::LimitCause::TooLarge) => format!("{split}{revert}"),
+            Some(graph::LimitCause::MentionsDropped) => mentions,
+            Some(graph::LimitCause::ValueInDocument) => {
+                "这一份自己就有一个值超过 4,096 处，单独放进别的项目也放不下：拆成几份，每份不超过 4,096 处，分别导入不同的项目".into()
+            }
+            Some(graph::LimitCause::ValueInProject) => format!(
+                "几份资料加起来，同一个值超过 4,096 处：把这一份导入另一个项目；或者注销一些写着这个值的资料，再重来一次：{retry}"
+            ),
+            Some(graph::LimitCause::Other) => format!("内容太多，例如关系太多：{split}{revert}"),
+            None => "登记它的旧版没有记下具体原因，升级后重抽一次就会写明".into(),
+        },
+    }))
 }
 
 pub(super) fn failures(
@@ -204,6 +225,7 @@ pub(super) fn failures(
                 .into_iter()
                 .take(limit)
                 .map(|r| {
+                    let next_step = next_step(view, segment, &r, &target.project)?;
                     Ok(PipelineFailure {
                         file_name: if segment == PipelineSegment::Risk {
                             None
@@ -219,7 +241,7 @@ pub(super) fn failures(
                         attempts: (r.attempts != 0).then_some(r.attempts),
                         retryable: retryable(segment, &r.reason),
                         reason_text: reason_text(&r.reason).to_string(),
-                        next_step: next_step(segment, &r.reason, &r.document, &target.project),
+                        next_step,
                         reason: r.reason,
                         document_id: r.document,
                         channel: r.channel,

@@ -345,6 +345,13 @@ pub enum RiskCoverage {
     RulesChanged,
 }
 
+structure!(RiskRulesChanged {
+    /// 要重算的都已在待办里，不必再启动。
+    pub recalculating: bool,
+    /// 还没按现在的规则算过、也没有待办的资料数，要用户启动全部重算；`recalculating` 时为 0。
+    pub documents: u64,
+});
+
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
@@ -354,6 +361,12 @@ structure!(FindingCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
+    /// 分析失败、等用户重试的待办数；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
+    /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_changed: Option<RiskRulesChanged>,
     /// 图谱没能更新、所以没有算风险或风险停在上一次的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
@@ -363,6 +376,9 @@ structure!(FindingCoverage {
     /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<crate::pipeline::PartlyReadHint>,
+    /// 没读成的资料与还不支持的格式；都没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<crate::pipeline::NotReadHint>,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -423,6 +439,9 @@ structure!(FindingList {
     pub next_cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<FindingCoverage>,
+    /// 按某份资料筛、而这份资料没有读到内容：没有匹配的不等于没有发现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_not_read: bool,
 });
 
 structure!(FindingStatsParams {
@@ -667,6 +686,9 @@ structure!(FindingExportResult {
     /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<crate::pipeline::PartlyReadHint>,
+    /// 没读成的资料与还不支持的格式；都没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<crate::pipeline::NotReadHint>,
 });
 
 structure!(FindingRunParams {
@@ -702,9 +724,15 @@ structure!(FindingRun {
     /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partly_read: Option<crate::pipeline::PartlyReadHint>,
+    /// 没读成的资料与还不支持的格式；都没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<crate::pipeline::NotReadHint>,
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
+    /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_changed: Option<RiskRulesChanged>,
 });
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

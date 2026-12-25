@@ -25,7 +25,13 @@
       </div>
     {/each}
     {#if more > 0}<div class="muted small">{t("unpublished.more", { count: more.toLocaleString() })}</div>{/if}
-    <div class="muted small">{t("ocr_skipped.how")}</div>
-    <code>{hint.command}</code>
+    {#if hint.retry_command}
+      <div class="muted small">{t("ocr_skipped.failed", { count: (hint.failed ?? 0).toLocaleString() })}</div>
+      <code>{hint.retry_command}</code>
+    {/if}
+    {#if hint.command}
+      <div class="muted small">{t("ocr_skipped.how")}</div>
+      <code>{hint.command}</code>
+    {/if}
   </div>
 {/if}

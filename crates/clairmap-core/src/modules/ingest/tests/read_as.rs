@@ -481,9 +481,13 @@ fn crash_after_first_item(session: &ProjectSession, tree: &Tree, read_as: ReadAs
     assert!(try_import(session, &crashing).is_err());
 }
 
-/// 中断前第一个条目的处置是 `first`；注销后续导，由后面同内容的条目恢复。恢复它的条目可以适用，也可以不适用（后面再轮到适用的）。
+/// 中断前第一个条目的处置是 `first`；注销后续导，由后面同内容的条目恢复。恢复它的条目可以适用，也可以不适用（后面有没有适用的都一样）。
 fn restore_while_resuming(first: &str) {
-    for names in [&["a.txt", "b.txt"][..], &["a.txt", "b.log", "c.txt"]] {
+    for names in [
+        &["a.txt", "b.txt"][..],
+        &["a.txt", "b.log", "c.txt"],
+        &["a.txt", "b.log"],
+    ] {
         let project = TestProject::new();
         let session = &project.session;
         if first == "unchanged" {
@@ -522,8 +526,9 @@ fn restore_while_resuming(first: &str) {
         );
         assert_eq!(spec(session, &document).0, some("tsv"));
         let rows = dispositions(session, &resumed.batch.batch_id);
+        let last = rows.iter().rfind(|row| row.1.is_some());
         assert_eq!(
-            rows.last().map(|row| (row.1.clone(), row.2.clone())),
+            last.map(|row| (row.1.clone(), row.2.clone())),
             Some((some("registered"), Some(task.task_id))),
             "{first} {names:?}"
         );
@@ -645,4 +650,95 @@ fn prs_008_read_as_and_claims_racing_never_leave_a_stale_dispatch() {
             Reparse::NotEligible => panic!("应当适用"),
         }
     }
+}
+
+// REQ: ING-001、RSK-005（D201：只有图谱放不下的才劝改回读法；正在重新处理的不说原因；别的失败照实给失败项）
+#[test]
+fn ing_001_rsk_005_the_unpublished_hint_follows_the_reason() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let tree = Tree::new();
+    tree.write("a.txt", TABLE);
+    run(session, &tree, Some(ReadAs::Table));
+    let document = only_document(session);
+    let hint = |reason: &str, published: Option<&str>, task: TaskState| {
+        write_tx(session, |tx| {
+            crate::modules::graph::set_failure_for_tests(tx, &document, reason, published)?;
+            jobs::set_state_for_tests(tx, &document, task)
+        });
+        session
+            .db
+            .read(|view| {
+                crate::modules::rsk::Unread::read(view, &session.id, false)
+                    .map(|unread| unread.unpublished)
+            })
+            .expect("说明")
+    };
+
+    let over = hint("budget_exceeded", None, TaskState::Done).expect("自己选的读法放不下");
+    assert_eq!((over.total, over.tables, over.reprocessing), (1, 1, 0));
+    assert!(over.documents[0].command.is_some() && over.unsettled());
+    assert!(over.message().contains("图谱放不下"), "{}", over.message());
+
+    // 点了改回或重新处理、还在排队：不说是词典造成的，也不再劝一遍。
+    let waiting = hint("budget_exceeded", Some("x"), TaskState::Queued).expect("正在重新处理");
+    assert_eq!(
+        (waiting.total, waiting.tables, waiting.reprocessing),
+        (1, 0, 1)
+    );
+    assert!(waiting.documents[0].reprocessing && waiting.documents[0].command.is_none());
+    assert!(waiting.unsettled() && waiting.message().contains("正在重新处理"));
+
+    for reason in ["failed", "partial_parse", "truncated_extraction"] {
+        let failed = hint(reason, Some("x"), TaskState::Done).expect("以前发布过，会连累别人");
+        assert_eq!(
+            (failed.total, failed.tables, failed.reprocessing),
+            (1, 0, 0)
+        );
+        assert!(failed.documents[0].command.is_none() && !failed.unsettled());
+        assert!(!failed.message().contains("放不下"), "{}", failed.message());
+        // 从没发布过的只影响自己，写成没有算风险，不改变追平。
+        let never = hint(reason, None, TaskState::Done).expect("没有算风险");
+        assert_eq!((never.total, never.tables, never.not_analyzed), (1, 0, 1));
+        assert!(never.documents[0].command.is_none() && !never.unsettled());
+        // 正在重新处理的已在段的待办里，不列。
+        assert!(hint(reason, None, TaskState::Queued).is_none());
+    }
+
+    // 选了表格，生效的却还是文本那一代（表格没解析成）：改回去也放不下，不劝。
+    crate::modules::graph::stage_paragraphs(session, &document, 1, false, &["正文"]);
+    let text = hint("budget_exceeded", Some("x"), TaskState::Done).expect("以前发布过");
+    assert_eq!((text.total, text.tables), (1, 0));
+    assert!(text.documents[0].command.is_none() && !text.unsettled());
+    let never = hint("budget_exceeded", None, TaskState::Done).expect("没有算风险");
+    assert_eq!((never.total, never.tables, never.not_analyzed), (1, 0, 1));
+}
+
+// REQ: FND-001（按表格读的抽取失败：不算图谱放不下，不改变追平）
+#[test]
+fn fnd_001_a_table_whose_extraction_failed_does_not_change_caught_up() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let tree = Tree::new();
+    tree.write("a.txt", TABLE);
+    run(session, &tree, Some(ReadAs::Table));
+    let document = only_document(session);
+    write_tx(session, |tx| {
+        crate::modules::graph::set_failure_for_tests(tx, &document, "budget_exceeded", None)?;
+        jobs::set_state_for_tests(tx, &document, TaskState::Done)?;
+        jobs::enqueue_once(tx, jobs::JobKind::Extract, &document, 0)?;
+        tx.execute(
+            "UPDATE job_task SET state='failed',error_class='timeout' WHERE kind='extract'",
+            &[],
+        )
+    });
+    let hint = session
+        .db
+        .read(|view| crate::modules::rsk::Unread::read(view, &session.id, false))
+        .expect("说明")
+        .unpublished
+        .expect("没有算风险");
+    assert_eq!((hint.total, hint.tables, hint.not_analyzed), (1, 0, 1));
+    assert_eq!(hint.documents[0].reason, "extract_failed");
+    assert!(!hint.unsettled() && hint.documents[0].command.is_none());
 }

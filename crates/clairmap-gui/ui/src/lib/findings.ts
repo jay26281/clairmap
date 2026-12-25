@@ -2,7 +2,7 @@
 // 类型、列表参数、处置与原因的配套。页面在 pages/Findings.svelte。
 
 import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
-import type { OcrSkippedHint, PartlyReadHint, UnpublishedHint } from "./pipeline";
+import type { NotReadHint, OcrSkippedHint, PartlyReadHint, UnpublishedHint } from "./pipeline";
 
 export const FINDING_TYPES = [
   "plaintext_credential",
@@ -108,23 +108,38 @@ export interface FindingItem {
   acceptance_expired?: boolean;
 }
 
+/** 风险规则变了、旧结果还没重算完；旧核心不给，没有这种情况时也不给。 */
+export interface RiskRulesChanged {
+  /** 要重算的都已在待办里，不必再启动。 */
+  recalculating: boolean;
+  /** 还没按现在的规则算过、也没有待办的资料数。 */
+  documents: number;
+}
+
 export interface FindingCoverage {
   projection: ProjectionStatus["state"];
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
   stale_findings: number;
+  /** 分析失败、等用户重试的项数；没有时不给。 */
+  failed?: number;
+  rules_changed?: RiskRulesChanged;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
   /** 图片没有识别文字的资料；没有时不报。 */
   ocr_skipped?: OcrSkippedHint;
   /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
   partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
 }
 
 export interface FindingList {
   items: FindingItem[];
   next_cursor?: string;
   coverage?: FindingCoverage;
+  /** 按某份资料筛、而这份资料没有读到内容。 */
+  document_not_read?: boolean;
 }
 
 export interface FindingCount<K extends string = string> {
@@ -224,11 +239,26 @@ export interface FindingRunResult {
   ocr_skipped?: OcrSkippedHint;
   /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
   partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
   interrupted: boolean;
   /** 时间预算用完（界面不设预算，按契约留着）。 */
   budget_reached?: boolean;
   /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
   yielded?: boolean;
+  rules_changed?: RiskRulesChanged;
+}
+
+/** 风险规则变了时发现页写什么、按钮跑哪一种；没变时为 null。旧结果只有全部重算才补得全。 */
+export type RulesChangedMode = "all" | "resume";
+
+export function rulesChangedMode(coverage: FindingCoverage): RulesChangedMode | null {
+  const change = coverage.rules_changed;
+  if (change?.recalculating) {
+    return "resume";
+  }
+  // 不看 `stale_findings`：剩下的旧发现可能在等上游或失败，再全部重算也消不掉。
+  return change || coverage.risk === "rules_changed" ? "all" : null;
 }
 
 /**
@@ -291,6 +321,8 @@ export interface FindingExportResult {
   ocr_skipped?: OcrSkippedHint;
   /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
   partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
 }
 
 /**

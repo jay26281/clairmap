@@ -15,7 +15,7 @@ pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
 pub(crate) use run::{RunOptions, run, snapshot_error};
-pub(crate) use unpublished::{hint as unpublished, ocr_skipped, partly_read};
+pub(crate) use unpublished::Unread;
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
@@ -84,6 +84,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 8,
             name: "upstream_wait",
             sql: include_str!("migrations/0008_upstream_wait.sql"),
+        },
+        Migration {
+            version: 9,
+            name: "document_rules",
+            sql: include_str!("migrations/0009_document_rules.sql"),
         },
     ],
 };

@@ -247,6 +247,9 @@ fn schedule(
     if state.approved(&rules.fingerprint)
         && state.mode.as_deref() == Some(mode.as_str())
         && store::has_plan(&view, mode.as_str())?
+        // 计划里只剩等上游或失败的几份时，别的资料可能又按另一版规则算过。
+        && (mode != RiskRunMode::All
+            || super::pipeline::OtherRules::load(&view, true, &rules.fingerprint)?.unplanned == 0)
     {
         return Ok(());
     }
@@ -403,9 +406,11 @@ fn empty() -> FindingRun {
         unpublished: None,
         ocr_skipped: None,
         partly_read: None,
+        not_read: None,
         interrupted: false,
         budget_reached: false,
         yielded: false,
+        rules_changed: None,
     }
 }
 
@@ -416,7 +421,7 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, upstream, failed, caught_up, unpublished, ocr_skipped, partly_read) =
+    let (pending, upstream, failed, caught_up, rules_changed, unread) =
         global.read(|global| {
             Ok(session.db.read(|view| {
                 if pipeline {
@@ -429,8 +434,7 @@ fn summarize(
                         store::pending_counts(view)?.1,
                         false,
                         None,
-                        None,
-                        None,
+                        super::Unread::default(),
                     ));
                 }
                 let state =
@@ -440,18 +444,21 @@ fn summarize(
                     && state.upstream == 0
                     && failed == 0
                     && state.backfill == 0
-                    && state.stale == 0;
-                let unpublished = super::unpublished::hint(view, &session.id)?;
-                let caught_up =
-                    caught_up && unpublished.as_ref().is_none_or(|hint| hint.tables == 0);
+                    && state.rules_changed.is_none();
+                // 归档的项目不能运行。
+                let unread = super::Unread::read(view, &session.id, false)?;
+                let caught_up = caught_up
+                    && unread
+                        .unpublished
+                        .as_ref()
+                        .is_none_or(|hint| !hint.unsettled());
                 Ok((
                     state.pending,
                     state.upstream,
                     failed,
                     caught_up,
-                    unpublished,
-                    super::unpublished::ocr_skipped(view, &session.id)?,
-                    super::unpublished::partly_read(view)?,
+                    state.rules_changed,
+                    unread,
                 ))
             }))
         })??;
@@ -459,9 +466,11 @@ fn summarize(
     result.waiting_upstream = (upstream != 0).then_some(upstream);
     result.failed = failed;
     result.caught_up = caught_up;
-    result.unpublished = unpublished;
-    result.ocr_skipped = ocr_skipped;
-    result.partly_read = partly_read;
+    result.rules_changed = rules_changed;
+    result.unpublished = unread.unpublished;
+    result.ocr_skipped = unread.ocr_skipped;
+    result.partly_read = unread.partly_read;
+    result.not_read = unread.not_read;
     Ok(())
 }
 
@@ -683,6 +692,7 @@ fn process(
                             &item.id,
                             prepared.profiles.get(&item.id),
                             prepared.detection.document_exclusions.get(&item.id),
+                            (!stale).then_some(rules.fingerprint.as_str()),
                         )?;
                     }
                 }
@@ -703,6 +713,9 @@ fn process(
                     )? {
                         if recheck {
                             store::set_project_pii_recheck(tx, false)?;
+                        }
+                        if !stale || recheck {
+                            store::record_project_pii_rules(tx, &rules.fingerprint)?;
                         }
                         changes.0 += created;
                         changes.1 += changed;

@@ -32,51 +32,62 @@ pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, Sql
     .map(i64::unsigned_abs)
 }
 
-/// 找含有常见值的资料：同类型的同一个值在全项目出现超过 `limit` 处。各份资料共用一个，同一个值只数一次。
-pub(crate) struct FrequentValues {
-    limit: u32,
-    seen: std::collections::HashMap<(String, String), bool>,
+/// 这一代最近一次抽取登记的提及数，不逐条数；没有抽取过的是 0。
+pub(crate) fn recorded_mentions(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+) -> Result<u64, SqlError> {
+    view.query_opt(
+        "SELECT mentions FROM ext_doc_state
+         WHERE document_id=?1 AND parse_generation=?2 AND task_id<>''",
+        &[document.into(), generation.into()],
+        |row| row.get_i64(0),
+    )
+    .map(|count| count.map_or(0, i64::unsigned_abs))
 }
 
-impl FrequentValues {
-    pub(crate) fn new(limit: u32) -> Self {
-        Self {
-            limit,
-            seen: Default::default(),
-        }
-    }
+/// 直接登记一次抽取的提及数，测大小判断用。
+#[cfg(test)]
+pub(crate) fn set_recorded_mentions_for_tests(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    generation: u32,
+    mentions: u32,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "INSERT INTO ext_doc_state (document_id,parse_generation,extract_generation,ruleset_fp,canon_v,
+           engine_version,mentions,truncated,task_id,extracted_hlc)
+         VALUES (?1,?2,0,?3,1,'1',?4,1,'task',1)
+         ON CONFLICT (document_id) DO UPDATE SET mentions=excluded.mentions",
+        &[
+            document.into(),
+            generation.into(),
+            "0".repeat(64).as_str().into(),
+            mentions.into(),
+        ],
+    )?;
+    Ok(())
+}
 
-    pub(crate) fn any_in(&mut self, view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-        let values = view.query_all(
-            "SELECT DISTINCT entity_type,normalized FROM ext_mention \
-             WHERE document_id=?1 AND deleted=0 AND normalized IS NOT NULL",
-            &[document.into()],
-            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
-        )?;
-        for value in values {
-            if let Some(&frequent) = self.seen.get(&value) {
-                if frequent {
-                    return Ok(true);
-                }
-                continue;
-            }
-            let count = view.query_i64(
-                "SELECT count(*) FROM (SELECT 1 FROM ext_mention \
-                 WHERE entity_type=?1 AND normalized=?2 AND deleted=0 LIMIT ?3)",
-                &[
-                    value.0.as_str().into(),
-                    value.1.as_str().into(),
-                    (i64::from(self.limit) + 1).into(),
-                ],
-            )?;
-            let frequent = count > i64::from(self.limit);
-            self.seen.insert(value, frequent);
-            if frequent {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
+/// 这份资料里同一个值最多出现多少处。
+pub(crate) fn most_repeated_value(view: &Query<'_>, document: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT coalesce(max(n),0) FROM (SELECT count(*) AS n FROM ext_mention
+         WHERE document_id=?1 AND deleted=0 AND normalized IS NOT NULL
+         GROUP BY entity_type,normalized)",
+        &[document.into()],
+    )
+    .map(i64::unsigned_abs)
+}
+
+/// 每条生效提及所在的块；一块有几条就出现几次。
+pub(crate) fn mention_blocks(view: &Query<'_>, document: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT block_id FROM ext_mention WHERE document_id=?1 AND deleted=0",
+        &[document.into()],
+        |row| row.get_text(0),
+    )
 }
 
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。

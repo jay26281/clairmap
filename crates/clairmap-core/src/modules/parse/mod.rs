@@ -1257,22 +1257,110 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
     )
 }
 
-/// 表格有几列：看这一代开头的一段单元格里最靠右的一列；没有单元格的为 `None`。
-pub(crate) fn table_columns(
+/// 一份表格的形状。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableShape {
+    /// 几列：看开头的一段单元格，取最多的行有的列数，个别特别宽的行不算。只用来显示，算行数不用它。
+    pub(crate) columns: u32,
+    /// 第一行（当作表头）的单元格的到达序号范围，不含末尾。
+    pub(crate) header: std::ops::Range<u32>,
+}
+
+/// 第一张表格的形状；没有单元格的为 `None`。
+pub(crate) fn table_shape(
     view: &Query<'_>,
     document_id: &str,
     generation: u32,
-) -> Result<Option<u32>, SqlError> {
-    Ok(view
-        .query_opt(
-            "SELECT max(json_extract(attrs,'$.column')) FROM (SELECT kind,attrs FROM prs_block \
+) -> Result<Option<TableShape>, SqlError> {
+    let key = [document_id.into(), generation.into()];
+    let first = view.query_opt(
+        "SELECT seq,parent_seq,json_extract(attrs,'$.row') FROM prs_block \
+         WHERE document_id=?1 AND generation=?2 AND kind='table_cell' AND parent_seq IS NOT NULL \
+         ORDER BY seq LIMIT 1",
+        &key,
+        |row| Ok((row.get_i64(0)?, row.get_i64(1)?, row.get_i64(2)?)),
+    )?;
+    let Some((seq, table, header)) = first else {
+        return Ok(None);
+    };
+    // 开头一大段都不是单元格时看不出列数。
+    let columns = view.query_opt(
+        "SELECT last FROM ( \
+           SELECT max(json_extract(attrs,'$.column')) AS last FROM ( \
+             SELECT kind,parent_seq,attrs FROM prs_block \
              WHERE document_id=?1 AND generation=?2 ORDER BY seq LIMIT 4096) \
-             WHERE kind='table_cell'",
-            &[document_id.into(), generation.into()],
-            |row| row.get_opt_i64(0),
-        )?
-        .flatten()
-        .map(|last| store::to_u32(last).saturating_add(1)))
+           WHERE kind='table_cell' GROUP BY parent_seq,json_extract(attrs,'$.row')) \
+         GROUP BY last ORDER BY count(*) DESC,last DESC LIMIT 1",
+        &key,
+        |row| row.get_i64(0),
+    )?;
+    let Some(last) = columns else {
+        return Ok(None);
+    };
+    let end = view.query_i64(
+        "SELECT coalesce( \
+           (SELECT seq FROM prs_block WHERE document_id=?1 AND generation=?2 AND seq>?3 \
+            AND NOT (kind='table_cell' AND parent_seq=?4 AND json_extract(attrs,'$.row')=?5) \
+            ORDER BY seq LIMIT 1), \
+           (SELECT max(seq)+1 FROM prs_block WHERE document_id=?1 AND generation=?2))",
+        &[
+            document_id.into(),
+            generation.into(),
+            seq.into(),
+            table.into(),
+            header.into(),
+        ],
+    )?;
+    Ok(Some(TableShape {
+        columns: store::to_u32(last).saturating_add(1),
+        header: store::to_u32(seq)..store::to_u32(end),
+    }))
+}
+
+/// 这些位置各在哪张表的哪一行，次序与给的一样；不是单元格的为 `None`。
+pub(crate) fn rows_at(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    seqs: &[u32],
+) -> Result<Vec<Option<(u32, u32)>>, SqlError> {
+    let seqs = serde_json::to_string(seqs).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT b.parent_seq,json_extract(b.attrs,'$.row') \
+         FROM json_each(?3) j LEFT JOIN prs_block b \
+           ON b.document_id=?1 AND b.generation=?2 AND b.seq=j.value AND b.kind='table_cell' \
+         ORDER BY j.key",
+        &[document_id.into(), generation.into(), seqs.as_str().into()],
+        |row| {
+            Ok(row
+                .get_opt_i64(0)?
+                .zip(row.get_opt_i64(1)?)
+                .map(|(table, line)| (store::to_u32(table), store::to_u32(line))))
+        },
+    )
+}
+
+/// 这些块的到达序号，从小到大；重复的块照样重复。只读索引，不读块本身。
+pub(crate) fn seqs_of(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    mut blocks: Vec<String>,
+) -> Result<Vec<u32>, SqlError> {
+    // 按索引的次序查，同一页只读一次。
+    blocks.sort_unstable();
+    let mut seqs = Vec::with_capacity(blocks.len());
+    for part in blocks.chunks(5_000) {
+        let ids = serde_json::to_string(part).map_err(|_| SqlError::row_shape(0))?;
+        seqs.extend(view.query_all(
+            "SELECT b.seq FROM json_each(?3) j CROSS JOIN prs_block b \
+             WHERE b.document_id=?1 AND b.generation=?2 AND b.block_id=j.value",
+            &[document_id.into(), generation.into(), ids.as_str().into()],
+            |row| row.get_i64(0).map(store::to_u32),
+        )?);
+    }
+    seqs.sort_unstable();
+    Ok(seqs)
 }
 
 /// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。
@@ -1557,14 +1645,38 @@ pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, Sq
     Ok(requeued)
 }
 
-/// 现行结果里图片没有识别文字的资料：份数与前 `limit` 份的 ID。
-pub(crate) fn ocr_skipped(view: &Query<'_>, limit: u64) -> Result<(u64, Vec<String>), SqlError> {
-    store::flagged_documents(view, "ocr_skipped", false, limit)
+/// 现行结果里没有读全的资料，按原因分开。
+pub(crate) fn flagged(view: &Query<'_>) -> Result<store::Flagged, SqlError> {
+    store::flagged_documents(view)
 }
 
-/// 现行结果里有的部分没读出来、又没有截断的资料：份数与前 `limit` 份的 ID。
-pub(crate) fn partly_read(view: &Query<'_>, limit: u64) -> Result<(u64, Vec<String>), SqlError> {
-    store::flagged_documents(view, "partial_failure", true, limit)
+/// 没有读到内容的资料与停在哪一步。以前读成过、这次没读成的不在里面，它们的结果还是上一次的。
+/// 等口令的压缩包可能列出了成员，仍算没读成。
+pub(crate) fn not_read(view: &Query<'_>) -> Result<Vec<(String, TaskState)>, SqlError> {
+    let tasks = jobs::unread_parses(view)?;
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<_> = tasks
+        .iter()
+        .map(|(id, _, generation)| (id.clone(), *generation))
+        .collect();
+    let kept = store::with_earlier_result(view, &ids)?;
+    Ok(tasks
+        .into_iter()
+        .filter(|(id, _, _)| !kept.contains(id))
+        .map(|(id, state, _)| (id, state))
+        .collect())
+}
+
+/// 项目里现行的结果有几份；等口令的只列出了成员，不算。
+pub(crate) fn results_read(view: &Query<'_>) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(DISTINCT r.document_id) FROM prs_result r WHERE r.state='current' \
+         AND coalesce(r.quality,'') NOT LIKE '%\"password_required\"%'",
+        &[],
+    )
+    .map(i64::unsigned_abs)
 }
 
 /// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。
@@ -1685,6 +1797,12 @@ pub(crate) fn text_blocks_at(
         .collect())
 }
 
+/// 测试：再写一代“不支持”的结论。
+#[cfg(test)]
+pub(crate) fn seed_unsupported(tx: &mut Tx<'_>, document_id: &str) -> Result<(), SqlError> {
+    store::seed_unsupported(tx, document_id)
+}
+
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn seed_current_text(
@@ -1703,6 +1821,13 @@ pub(crate) fn seed_stable_current_text(
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
 ) -> Result<(), SqlError> {
     store::seed_current_text(tx, document_id, blocks, true)
+}
+
+/// 最近一次解析的结论是不支持的文档；[`current_text_blocks`] 对它们返回空，即使更早的解析结果还在。
+pub(crate) fn unsupported_documents(
+    view: &Query<'_>,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    store::unsupported_documents(view)
 }
 
 /// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。

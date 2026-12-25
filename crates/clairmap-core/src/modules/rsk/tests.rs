@@ -1,4 +1,5 @@
 mod bench;
+mod rules_changed;
 mod unread;
 
 use clairmap_contracts::{

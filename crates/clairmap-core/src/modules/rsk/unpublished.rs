@@ -1,48 +1,123 @@
-//! 没有算风险、风险停在上一次与图片没识别的资料：流水线状态、风险清单的覆盖、运行与导出的回执都用这一份说明。
+//! 没有算风险、风险停在上一次、图片没识别与没读全的资料：流水线状态、风险清单的覆盖、运行与导出的回执都用这一份说明。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::pipeline::{
-    NotAnalyzedCause, NotAnalyzedCount, OcrSkippedHint, PartlyReadHint, UnpublishedDocument,
-    UnpublishedHint, UnreadDocument,
+    NotAnalyzedCause, NotAnalyzedCount, NotReadHint, OcrSkippedHint, PartlyReadHint,
+    UnpublishedDocument, UnpublishedHint, UnreadDocument,
 };
 
 use super::store;
 use crate::{
-    infra::db::{Query, SqlError, has_migration},
-    modules::{extract, graph, ingest, parse, resolve},
+    infra::{
+        db::{Query, SqlError, has_migration},
+        jobs::{self, JobKind, TaskState},
+    },
+    modules::{
+        graph::{self, LimitCause},
+        ingest, parse,
+    },
 };
 
+/// 几种没读全、没算风险的说明，各处一起给。
+#[derive(Default)]
+pub(crate) struct Unread {
+    pub(crate) unpublished: Option<UnpublishedHint>,
+    pub(crate) ocr_skipped: Option<OcrSkippedHint>,
+    pub(crate) partly_read: Option<PartlyReadHint>,
+    pub(crate) not_read: Option<NotReadHint>,
+}
+
+impl Unread {
+    /// 归档的项目照样说明结果不全，只是不给做不了的命令。
+    pub(crate) fn read(view: &Query<'_>, project: &str, archived: bool) -> Result<Self, SqlError> {
+        let flagged = parse::flagged(view)?;
+        let mut out = Self {
+            unpublished: hint(view, project)?,
+            ocr_skipped: ocr_skipped(view, project, &flagged.ocr_skipped)?,
+            partly_read: partly_read(view, &flagged.partly_read)?,
+            not_read: not_read(view, project, flagged.unreadable.len() as u64)?,
+        };
+        if archived {
+            for row in out
+                .unpublished
+                .iter_mut()
+                .flat_map(|hint| &mut hint.documents)
+            {
+                row.command = None;
+            }
+            if let Some(hint) = &mut out.ocr_skipped {
+                hint.command = None;
+                hint.retry_command = None;
+            }
+        }
+        Ok(out)
+    }
+}
+
+struct Row {
+    row: graph::Unpublished,
+    /// 用户指定按表格读、图谱放不下，改回来就能恢复。
+    table: bool,
+    reprocessing: bool,
+    /// 从没发布过、也不在重新处理的，为什么没有算风险。
+    cause: Option<NotAnalyzedCause>,
+}
+
 /// 没有这样的资料时为空。图谱最近一次没能更新的都算，不论原因，也不论以前发布过没有。
-pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<UnpublishedHint>, SqlError> {
+fn hint(view: &Query<'_>, project: &str) -> Result<Option<UnpublishedHint>, SqlError> {
     let failed = graph::unpublished(view)?;
     if failed.is_empty() {
         return Ok(None);
     }
     let ids: Vec<_> = failed.iter().map(|row| row.document.clone()).collect();
-    let tables = ingest::revertible(view, &ids)?;
-    let mut rows = failed;
-    rows.sort_by_key(|row| !tables.contains(&row.document));
+    let chosen = ingest::revertible(view, &ids)?;
+    let reprocessing = jobs::reprocessing_among(view, &ids)?;
+    let limits = graph::limit_causes(view)?;
+    let mut rows = Vec::new();
+    for mut row in failed {
+        let reprocessing = reprocessing.contains(&row.document);
+        // 不是因为太大的失败，改回读法没有用，不劝；选了表格而生效的仍是文本那一代（表格没解析成）的也一样。
+        let table = chosen.contains(&row.document)
+            && row.oversized(view)?
+            && parse::read_as::current(view, &row.document)?
+                .is_none_or(|reading| reading.is_table());
+        // 从没发布过、正在重新处理的，段里已经写着待办；抽取失败的不改变追平，也不算在重新处理里。
+        if reprocessing && !table && (!row.published || row.reason == graph::EXTRACT_FAILED) {
+            continue;
+        }
+        let table = table && !reprocessing;
+        let cause = (!row.published && !reprocessing)
+            .then(|| cause(&row.reason, limits.get(&row.document).copied()));
+        if table {
+            row.reason = graph::OVER_LIMIT.into();
+        }
+        rows.push(Row {
+            row,
+            table,
+            reprocessing,
+            cause,
+        });
+    }
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    rows.sort_by_key(|row| (!row.table, row.reprocessing));
+    // 抽取失败的，图谱里仍是上一次的结果，别的资料不必等它。
     let held: Vec<_> = rows
         .iter()
-        .filter(|row| row.published)
-        .map(|row| row.document.clone())
+        .filter(|row| row.row.published && row.row.reason != graph::EXTRACT_FAILED)
+        .map(|row| row.row.document.clone())
         .collect();
-    let mut frequent = extract::FrequentValues::new(resolve::MAX_SUPPORTS);
-    let mut causes = BTreeMap::new();
     let mut counts = BTreeMap::new();
-    for row in rows.iter().filter(|row| !row.published) {
-        let cause = cause(view, row, &mut frequent)?;
+    for cause in rows.iter().filter_map(|row| row.cause) {
         *counts.entry(cause).or_insert(0) += 1;
-        causes.insert(row.document.clone(), cause);
     }
     let mut hint = UnpublishedHint {
         total: rows.len() as u64,
-        tables: rows
-            .iter()
-            .filter(|row| tables.contains(&row.document))
-            .count() as u64,
-        not_analyzed: causes.len() as u64,
+        tables: rows.iter().filter(|row| row.table).count() as u64,
+        reprocessing: rows.iter().filter(|row| row.reprocessing).count() as u64,
+        not_analyzed: counts.values().sum(),
         not_analyzed_by_cause: counts
             .into_iter()
             .map(|(cause, count)| NotAnalyzedCount { cause, count })
@@ -50,17 +125,18 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
         waiting_risk: sharing(view, &held)?,
         documents: Vec::new(),
     };
-    for row in rows.into_iter().take(UnpublishedHint::LISTED) {
-        let not_analyzed = causes.get(&row.document).copied();
-        let split =
-            if tables.contains(&row.document) || not_analyzed == Some(NotAnalyzedCause::TooLarge) {
-                graph::split_table(view, &row.document)?
-            } else {
-                None
-            };
+    for Row {
+        row,
+        table,
+        reprocessing,
+        cause,
+    } in rows.into_iter().take(UnpublishedHint::LISTED)
+    {
         hint.documents.push(UnpublishedDocument {
             file_name: ingest::pipeline_file_name(view, &row.document)?,
-            command: tables.contains(&row.document).then(|| {
+            // 算行数要读内容，状态会被反复查，只在 `doc show` 与导入回执里算。
+            split: None,
+            command: table.then(|| {
                 format!(
                     "clairmap doc reparse {} --read-as auto --project {project}",
                     row.document
@@ -68,66 +144,104 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
             }),
             document_id: row.document,
             reason: row.reason,
-            not_analyzed,
-            split,
+            not_analyzed: cause,
+            reprocessing,
         });
     }
     Ok(Some(hint))
 }
 
-/// 从没发布过的一份为什么没有算风险。图谱的失败原因逐个对应，新加的没有说法的归到“别的原因”。
-fn cause(
-    view: &Query<'_>,
-    row: &graph::Unpublished,
-    frequent: &mut extract::FrequentValues,
-) -> Result<NotAnalyzedCause, SqlError> {
-    Ok(match row.reason.as_str() {
+/// 从没发布过的一份为什么没有算风险。图谱的失败原因逐个对应，没有专门说法的、旧版没记细分原因的归到“别的原因”。
+fn cause(reason: &str, limit: Option<LimitCause>) -> NotAnalyzedCause {
+    match reason {
         "partial_parse" => NotAnalyzedCause::PartialParse,
         "truncated_extraction" => NotAnalyzedCause::TruncatedExtraction,
         graph::EXTRACT_FAILED => NotAnalyzedCause::ExtractFailed,
-        "budget_exceeded" if row.mentions_dropped(view)? => NotAnalyzedCause::TruncatedExtraction,
-        "budget_exceeded" if row.too_large(view)? => NotAnalyzedCause::TooLarge,
-        "budget_exceeded" if frequent.any_in(view, &row.document)? => {
-            NotAnalyzedCause::ValueTooFrequent
-        }
+        graph::OVER_LIMIT => match limit {
+            Some(LimitCause::TooLarge) => NotAnalyzedCause::TooLarge,
+            Some(LimitCause::MentionsDropped) => NotAnalyzedCause::TruncatedExtraction,
+            Some(LimitCause::ValueInDocument | LimitCause::ValueInProject) => {
+                NotAnalyzedCause::ValueTooFrequent
+            }
+            Some(LimitCause::Other) | None => NotAnalyzedCause::Other,
+        },
         _ => NotAnalyzedCause::Other,
-    })
+    }
 }
 
 /// 现行结果里图片没有识别文字的资料；没有时为空。
-pub(crate) fn ocr_skipped(
+fn ocr_skipped(
     view: &Query<'_>,
     project: &str,
+    skipped: &[String],
 ) -> Result<Option<OcrSkippedHint>, SqlError> {
-    let (total, ids) = parse::ocr_skipped(view, UnpublishedHint::LISTED as u64)?;
-    if total == 0 {
+    if skipped.is_empty() {
         return Ok(None);
     }
+    // 上一次补做失败的，`--ocr-pending` 不再带上，要先重试。
+    let failed: BTreeSet<_> = jobs::pipeline_failures(view, &[JobKind::Parse])?
+        .into_iter()
+        .map(|failure| failure.document)
+        .collect();
+    let failed = skipped.iter().filter(|id| failed.contains(*id)).count() as u64;
     Ok(Some(OcrSkippedHint {
-        total,
-        documents: named(view, ids)?,
-        command: format!("clairmap parse run --ocr-pending --project {project}"),
+        total: skipped.len() as u64,
+        failed,
+        documents: named(view, skipped)?,
+        command: Some(format!(
+            "clairmap parse run --ocr-pending --project {project}"
+        )),
+        retry_command: (failed != 0)
+            .then(|| format!("clairmap parse run --retry-failed --project {project}")),
     }))
 }
 
 /// 有的部分没读出来、照常算了风险的资料；没有时为空。
-pub(crate) fn partly_read(view: &Query<'_>) -> Result<Option<PartlyReadHint>, SqlError> {
-    let (total, ids) = parse::partly_read(view, UnpublishedHint::LISTED as u64)?;
-    if total == 0 {
+fn partly_read(view: &Query<'_>, partly: &[String]) -> Result<Option<PartlyReadHint>, SqlError> {
+    if partly.is_empty() {
         return Ok(None);
     }
     Ok(Some(PartlyReadHint {
-        total,
-        documents: named(view, ids)?,
+        total: partly.len() as u64,
+        documents: named(view, partly)?,
     }))
 }
 
-fn named(view: &Query<'_>, ids: Vec<String>) -> Result<Vec<UnreadDocument>, SqlError> {
-    ids.into_iter()
+/// 没读成的与还不支持的；都没有时为空。`unreadable` 是任务做完了、但本版读不出内容的。
+fn not_read(
+    view: &Query<'_>,
+    project: &str,
+    unreadable: u64,
+) -> Result<Option<NotReadHint>, SqlError> {
+    let documents = parse::not_read(view)?;
+    if documents.is_empty() && unreadable == 0 {
+        return Ok(None);
+    }
+    let mut hint = NotReadHint {
+        nothing_read: parse::results_read(view)? == unreadable,
+        unreadable,
+        command: format!("clairmap parse status --failed --project {project}"),
+        ..NotReadHint::default()
+    };
+    for (_, state) in documents {
+        match state {
+            TaskState::Blocked => hint.awaiting_password += 1,
+            TaskState::Held => hint.held += 1,
+            TaskState::Unsupported => hint.unsupported += 1,
+            _ => hint.parse_failed += 1,
+        }
+    }
+    hint.total = hint.parse_failed + hint.awaiting_password + hint.held + hint.unreadable;
+    Ok(Some(hint))
+}
+
+fn named(view: &Query<'_>, ids: &[String]) -> Result<Vec<UnreadDocument>, SqlError> {
+    ids.iter()
+        .take(UnpublishedHint::LISTED)
         .map(|document_id| {
             Ok(UnreadDocument {
-                file_name: ingest::pipeline_file_name(view, &document_id)?,
-                document_id,
+                file_name: ingest::pipeline_file_name(view, document_id)?,
+                document_id: document_id.clone(),
             })
         })
         .collect()

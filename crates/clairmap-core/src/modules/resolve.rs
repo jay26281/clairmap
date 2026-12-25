@@ -23,7 +23,7 @@ pub(crate) use intent::{EntityDecisionError, EntityIntent};
 pub(super) use manual::{load_replay, prepare, selection, with_manual_selections};
 pub(super) use publish::{
     Assignment, DocProjectionInput, VerifiedAnchor, current_identities, project_document,
-    projection_budget_exceeded, refresh_replay,
+    projection_budget_exceeded, refresh_replay, value_budget_exceeded,
 };
 pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
