@@ -188,6 +188,7 @@ export function startRunner(): () => void {
         await refreshPipeline();
       },
       hasWork: () => hasWork(currentStatus(), isPaused),
+      paused: isPaused,
       run: async () => {
         const source = pipelineSource();
         const project = app.currentId;

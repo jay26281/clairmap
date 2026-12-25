@@ -249,7 +249,8 @@ fn retire_queued(
     let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
     let mut retired = 0_u64;
     loop {
-        if batch_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        // 每片至少收一批，再看到没到点。
+        if retired != 0 && batch_deadline.is_some_and(|deadline| Instant::now() >= deadline)
             || request
                 .interrupt
                 .as_ref()
@@ -375,9 +376,11 @@ impl Drain<'_> {
         self.stopped
             || self.broken
             || self.interrupted()
-            || self
-                .batch_deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
+            // 每片至少认领一份，再看到没到点。
+            || self.summary.documents != 0
+                && self
+                    .batch_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// 一个写事务，数据库忙时带退避重试到期限（与抽取相同）。

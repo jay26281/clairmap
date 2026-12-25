@@ -4,7 +4,7 @@
 // REQ: PLT-019
 import { describe, expect, it } from "vitest";
 
-import { afterRun, BUDGET_ONLY_LIMIT, budgetOnly, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
+import { afterRun, BUDGET_ONLY_LIMIT, budgetOnly, IDLE_MS, type LoopDeps, type PipelineRun, QUEUED_RETRY_LIMIT, runLoop } from "./pipeline";
 
 const progressed = (caughtUp: boolean): PipelineRun => ({
   caught_up: caughtUp,
@@ -16,7 +16,7 @@ const nothing = (caughtUp: boolean): PipelineRun => ({
 });
 
 /** 假时钟：sleep 记成定时器，由测试推进虚拟时间；wake() 让正在睡的那一觉立即结束。 */
-function harness(options: { work: () => boolean; run: (count: number) => PipelineRun }) {
+function harness(options: { work: () => boolean; run: (count: number) => PipelineRun; paused?: LoopDeps["paused"] }) {
   let now = 0;
   let timer: { at: number; resolve: () => void } | null = null;
   const sends: number[] = [];
@@ -29,6 +29,7 @@ function harness(options: { work: () => boolean; run: (count: number) => Pipelin
       statusReads.push(now);
     },
     hasWork: () => options.work(),
+    paused: options.paused,
     run: async () => {
       sends.push(now);
       if (sends.length > 500) {
@@ -112,20 +113,22 @@ describe("后台推进不空转（BUG-28）", () => {
     await loop.stop();
   });
 
-  it("plt_019 还有活排着却没推进：每次只等 5 秒，不越等越久；等锁照旧退避（BUG-111）", async () => {
+  it("plt_019 还有活排着却没推进：先每次只等 5 秒，连着几次推不动再翻倍；等锁与暂停的段照旧退避", async () => {
     const risk = (state: "queued" | "waiting_lock"): PipelineRun => ({
       caught_up: false,
       segments: [{ segment: "risk", processed: 0, failed: 0, remaining: 6, state }],
     });
-    const gapsOf = async (run: PipelineRun, until: number): Promise<number[]> => {
-      const loop = harness({ work: () => true, run: () => run });
+    const gapsOf = async (run: PipelineRun, until: number, paused?: LoopDeps["paused"]): Promise<number[]> => {
+      const loop = harness({ work: () => true, run: () => run, paused });
       await loop.advance(until);
       const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
       await loop.stop();
       return gaps;
     };
-    expect(await gapsOf(risk("queued"), 30_000)).toEqual([5000, 5000, 5000, 5000, 5000, 5000]);
+    const steady = Array.from({ length: QUEUED_RETRY_LIMIT }, () => 5000);
+    expect(await gapsOf(risk("queued"), 60_000)).toEqual([...steady, 10_000, 20_000]);
     expect(await gapsOf(risk("waiting_lock"), 35_000)).toEqual([5000, 10_000, 20_000]);
+    expect(await gapsOf(risk("queued"), 35_000, (segment) => segment === "risk")).toEqual([5000, 10_000, 20_000]);
     const stuck = await gapsOf({ ...risk("queued"), budget_reached: true }, 15_000);
     expect(stuck.slice(BUDGET_ONLY_LIMIT)).toEqual([5000, 5000, 5000]);
   });

@@ -2100,16 +2100,41 @@ fn plt_019_grf_008_one_run_catches_up_when_every_slice_is_already_over() {
     for n in 1..=10 {
         queue_risk_document(&engine, &session, n);
     }
+    // 夹具直接发布了解析结果，第 0 代任务没人消费。不结束它，概览的总数会一直不算。
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+            use crate::infra::{jobs, sandbox::AttemptOutcome};
+            use clairmap_contracts::worker::AttemptResult;
+            while let Some(job) =
+                jobs::claim_next(tx, "fixture-old-parse", &std::collections::BTreeSet::new())?
+            {
+                assert_eq!(job.generation, 0);
+                let outcome = AttemptOutcome::bare(AttemptResult::Unsupported, None);
+                jobs::finish(tx, &job, &outcome)?;
+            }
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
 
     let result = with_expired_slices(|| command(&engine, "pipeline.run", json!({})));
     assert_eq!(result["caught_up"], true, "{result}");
     let risk = risk_row(&engine);
     assert_eq!(risk["done"], 10);
     assert_eq!(risk["pending"], 0);
-    assert!(
-        !session.db.read(graph::pipeline_due).unwrap(),
-        "发布与跨文件关系都应做完"
-    );
+    let (due, totals) = runtime
+        .global
+        .read(|global| {
+            Ok(session.db.read(|view| {
+                let totals = crate::infra::db::meta_get(view, "grf_overview_totals_v1")?;
+                assert!(!graph::summary_due(view, global)?, "概览的总数应算完");
+                Ok((graph::pipeline_due(view)?, totals))
+            }))
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!due, "发布与跨文件关系都应做完");
+    assert!(totals.is_some(), "确实算过总数，不是不用算");
 
     let again = command(&engine, "finding.run", json!({"all":true}));
     for key in ["findings_new", "findings_changed", "findings_gone"] {

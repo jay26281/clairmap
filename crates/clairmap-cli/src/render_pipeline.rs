@@ -255,13 +255,16 @@ fn left(run: &PipelineRun) -> Option<String> {
         .segments
         .iter()
         .filter(|row| {
-            row.remaining != 0
-                && matches!(
-                    row.state,
-                    SegmentState::Queued | SegmentState::Running | SegmentState::WaitingLock
-                )
+            matches!(
+                row.state,
+                SegmentState::Queued | SegmentState::Running | SegmentState::WaitingLock
+            ) && (row.remaining != 0 || !run.caught_up)
         })
-        .map(|row| format!("{}还有 {} 份", stage(row.segment), row.remaining))
+        .map(|row| match row.remaining {
+            // 跨文件关系、总数、个人信息复核这些不按份数算。
+            0 => format!("{}还有收尾的活", stage(row.segment)),
+            count => format!("{}还有 {count} 份", stage(row.segment)),
+        })
         .collect();
     (!rows.is_empty()).then(|| rows.join("，"))
 }
@@ -333,9 +336,16 @@ mod tests {
         assert!(budget.contains(left) && !budget.contains(again));
         assert!(budget.contains("可用 clairmap pipeline run 继续"));
         // 做完了，或在等用户处理：不叫人白跑一次。
-        for (state, remaining) in [("idle", 0), ("waiting", 6), ("disabled", 6)] {
+        for (state, remaining) in [("idle", 0), ("queued", 0), ("waiting", 6), ("disabled", 6)] {
             assert!(!run(state, remaining, false).contains("还没做完"));
         }
+        // 没追平而份数是 0：剩的是跨文件关系一类，也要说。
+        let rest = serde_json::json!({
+            "segments": [{"segment":"graph","processed":0,"failed":0,"remaining":0,"state":"queued"}],
+            "caught_up": false
+        });
+        let rest = super::render_run(&rest).unwrap();
+        assert!(rest.contains(&format!("还没做完：图谱还有收尾的活。{again}")));
     }
 
     #[test]

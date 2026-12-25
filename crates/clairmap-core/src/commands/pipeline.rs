@@ -217,6 +217,8 @@ pub(crate) struct Rates {
     preparation: preparation::Cache,
     active: std::sync::Mutex<BTreeMap<(String, PipelineSegment), usize>>,
     next_batch: AtomicUsize,
+    /// 风险一批算到一半被叫停的次数，做成一批就减。每次把下一批减半。
+    risk_halvings: std::sync::atomic::AtomicU32,
 }
 
 struct ActiveBatch<'a> {
@@ -542,7 +544,8 @@ struct DriveContext<'a> {
     session: &'a project::ProjectSession,
     sandbox: OnceCell<(SandboxConfig, MinLevelSource)>,
     cooperative: bool,
-    risk_batch_size: u32,
+    /// 带预算或会让行的调用，例如桌面后台。
+    bounded: bool,
     wait_for_risk_batch: bool,
     /// 别的段都没有活了才数全项目总数，新资料的风险不被它拖慢。
     count_totals: bool,
@@ -817,11 +820,9 @@ fn batch(
                 return Ok(Batch::Waiting);
             }
             let interrupt = engine.interrupt();
-            // 以最近速率给风险写批留出一部分时间片用于收尾。
-            let batch_size = engine
-                .pipeline_rate(&session.id, segment)
-                .map_or(8, |per_minute| (per_minute * 0.75 / 60.0) as u32)
-                .clamp(1, context.risk_batch_size);
+            let halvings = &engine.pipeline_rates.risk_halvings;
+            let before = halvings.load(Ordering::Relaxed);
+            let batch_size = risk_batch_size(context.bounded, before);
             let result = rsk::run(
                 session,
                 &runtime.global,
@@ -838,6 +839,11 @@ fn batch(
             match result {
                 Ok(outcome) => {
                     let result = outcome.summary;
+                    if result.documents != 0 {
+                        halvings.store(before.saturating_sub(1), Ordering::Relaxed);
+                    } else if result.yielded {
+                        halvings.store((before + 1).min(MAX_RISK_HALVINGS), Ordering::Relaxed);
+                    }
                     let queue_advanced = outcome.scan_advanced
                         || (result.documents == 0
                             && !result.yielded
@@ -962,6 +968,22 @@ fn slice_time() -> Duration {
     PIPELINE_SLICE
 }
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
+/// 前台不限时的运行一批算几份风险，与 `finding run` 相同。
+const RISK_BATCH: u32 = 96;
+/// 桌面后台一批算几份风险。叫停时这一批白算，所以比前台小。
+const BOUNDED_RISK_BATCH: u32 = 8;
+const MAX_RISK_HALVINGS: u32 = 7;
+
+/// 一批份数不随快慢变。同一个值牵连的资料每批都要重读一遍，和这批几份几乎无关：
+/// 越慢越少取，每份都付一次重读，只会更慢。一再被叫停才减半，免得一批永远算不完。
+fn risk_batch_size(bounded: bool, halvings: u32) -> u32 {
+    let full = if bounded {
+        BOUNDED_RISK_BATCH
+    } else {
+        RISK_BATCH
+    };
+    (full >> halvings.min(MAX_RISK_HALVINGS)).max(1)
+}
 
 /// 用整批耗时估算一秒能接续多少份资料。遇到慢批立即缩小，恢复时最多翻倍。
 /// 时间到点和逐份让行仍由解析段检查，条数只用来限制需要收尾的任务。
@@ -991,7 +1013,7 @@ fn drive(
         session,
         sandbox: OnceCell::new(),
         cooperative: stoppable,
-        risk_batch_size: if bounded { 8 } else { 32 },
+        bounded,
         wait_for_risk_batch: false,
         count_totals: false,
     };
@@ -1013,6 +1035,8 @@ fn drive(
     let mut parse_error = None;
     let mut taken = 0;
     let mut blocked = 0;
+    // 抽取段剩下的活这次怎么跑都做不了，例如分类规则装不下、项目由更新版的程序写过。
+    let mut unworkable = false;
     let mut skipped = BTreeSet::new();
     let mut warned = false;
     let max_parse_batch = if bounded { 4 } else { 64 };
@@ -1143,6 +1167,11 @@ fn drive(
                     if summary.unavailable.is_some() {
                         skipped.insert(segment);
                     }
+                    unworkable = summary.unavailable.is_some()
+                        || summary
+                            .classify
+                            .as_ref()
+                            .is_some_and(|classify| !classify.engine_available);
                     let failed = summary.failed + summary.classify.as_ref().map_or(0, |c| c.failed);
                     let done = (summary.done + summary.failed).max(consumed);
                     extracted = parse::merge_extract(extracted.take(), Some(summary));
@@ -1284,6 +1313,14 @@ fn drive(
         }
         row.remaining = status.pending;
         row.waiting = status.waiting;
+        // 再跑也推不动的，不说成排着队，免得叫人白跑。
+        if unworkable
+            && !stop()
+            && row.segment == PipelineSegment::Extract
+            && row.state == SegmentState::Queued
+        {
+            row.state = SegmentState::Waiting;
+        }
     }
     if let Some(summary) = &mut parsed {
         summary.extract = extracted;

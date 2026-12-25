@@ -10,6 +10,14 @@ fn command(engine: &Engine, name: &str, params: serde_json::Value) -> serde_json
 }
 
 #[test]
+fn plt_019_risk_batch_keeps_its_size_and_only_shrinks_when_interrupted() {
+    assert_eq!(risk_batch_size(false, 0), 96);
+    let bounded: Vec<_> = (0..5).map(|n| risk_batch_size(true, n)).collect();
+    assert_eq!(bounded, [8, 4, 2, 1, 1]);
+    assert_eq!(risk_batch_size(false, u32::MAX), 1);
+}
+
+#[test]
 fn plt_019_parse_batch_size_follows_throughput_within_the_slice_limit() {
     let millis = Duration::from_millis;
     assert_eq!(parse_batch_size(64, 64, 6, millis(2700)), 2);

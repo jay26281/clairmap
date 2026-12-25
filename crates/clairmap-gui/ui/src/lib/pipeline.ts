@@ -462,12 +462,17 @@ export function nextBackoff(previous: number): number {
 }
 
 /**
- * 调用成功、什么也没推进，却还有活排着（不是等锁、不是等用户）：隔 5 秒就再试，不越等越久（BUG-111）。
- * 只看这次调用自己的返回；状态说法由 runLoop 另外核对，两边都说有才算，免得过时的状态引起空转（BUG-28）。
+ * 调用成功、什么也没推进，却还有活排着（不是等锁、不是等用户，也没被暂停）：隔 5 秒就再试，不越等越久。
+ * 只看这次调用自己的返回；状态说法由 runLoop 另外核对，两边都说有才算，免得过时的状态引起空转。
  */
-export function leftQueued(run: PipelineRun | null | undefined): boolean {
-  return (run?.segments ?? []).some((segment) => segment.remaining > 0 && (segment.state === "queued" || segment.state === "running"));
+export function leftQueued(run: PipelineRun | null | undefined, paused: (segment: PipelineSegment) => boolean = () => false): boolean {
+  return (run?.segments ?? []).some(
+    (segment) => !paused(segment.segment) && segment.remaining > 0 && (segment.state === "queued" || segment.state === "running"),
+  );
 }
+
+/** 有活排着却一直推不动，连着只等 5 秒的次数。再推不动就照常翻倍退避，不长期占着机器。 */
+export const QUEUED_RETRY_LIMIT = 6;
 
 /** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
 export interface LoopDeps {
@@ -478,6 +483,8 @@ export interface LoopDeps {
   refresh(): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
+  /** 这一段暂停了没有；没给时当作都没暂停。 */
+  paused?(segment: PipelineSegment): boolean;
   run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;
@@ -508,6 +515,7 @@ export function budgetOnly(run: PipelineRun | null | undefined): boolean {
 export async function runLoop(deps: LoopDeps): Promise<void> {
   let backoff = 0;
   let budgetStreak = 0;
+  let queuedStreak = 0;
   while (!deps.stopped()) {
     if (!deps.ready()) {
       // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
@@ -536,13 +544,15 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
     if (next === "backoff") {
-      // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时每次都只等 5 秒。
-      const queued = outcome.ok && leftQueued(outcome.data) && deps.hasWork();
-      backoff = nextBackoff(queued ? 0 : backoff);
+      // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时先只等 5 秒，连着几次推不动才翻倍。
+      const queued = outcome.ok && leftQueued(outcome.data, (segment) => deps.paused?.(segment) ?? false) && deps.hasWork();
+      queuedStreak = queued ? queuedStreak + 1 : 0;
+      backoff = nextBackoff(queued && queuedStreak <= QUEUED_RETRY_LIMIT ? 0 : backoff);
       await deps.sleep(backoff);
       continue;
     }
     backoff = 0;
+    queuedStreak = 0;
     if (next === "wait_foreground" || next === "idle") {
       // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
       await deps.sleep(IDLE_MS);
