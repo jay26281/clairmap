@@ -1,7 +1,7 @@
 // 概览“风险发现”一块写什么（试用反馈 22 号）：按 finding.stats 带回的覆盖状态写，没追平时不声称完整
 // （command-api.md 第 19.2 节：没有追平时照常返回已算出的发现，不声称完整，界面据此提示）。
 // 只有风险分析与图谱都已追平、条数又是 0 时，才写“没有发现”。
-import { type FindingStats, findingStep, type FindingStep } from "./findings";
+import { type FindingStats, findingStep, type FindingStep, type HaltReason } from "./findings";
 import type { MessageKey } from "./i18n";
 
 export interface OverviewFindingsText {
@@ -36,12 +36,14 @@ export interface OverviewNow {
   extracting?: boolean;
   /** 后台还剩多少份，停着时为 null（`chainLeft`）。 */
   left?: number | null;
+  /** 活没做完而后台停着（暂停、白跑、没读到新结果）。 */
+  halted?: HaltReason | null;
   /** 归档项目什么都不能做，不叫人点。 */
   archived?: boolean;
 }
 
 /** `stats` 为 null 表示还没取到（写“统计中”）。 */
-export function overviewFindingsText(stats: FindingStats | null, { extracting = false, left = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
+export function overviewFindingsText(stats: FindingStats | null, { extracting = false, left = null, halted = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -54,9 +56,12 @@ export function overviewFindingsText(stats: FindingStats | null, { extracting = 
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
   // 用户现在该做哪一步，与发现页同一个判断。
-  const step = findingStep(coverage, everFound(stats), extracting, left !== null);
+  const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted);
   if (archived && step !== null) {
     return { counts, key: counts ? "overview.findings.partial.archived" : "overview.findings.archived", vars: {} };
+  }
+  if (step === "halted") {
+    return { counts, key: counts ? "overview.findings.partial.halted" : "overview.findings.halted", vars: {} };
   }
   if (step === "working") {
     return left

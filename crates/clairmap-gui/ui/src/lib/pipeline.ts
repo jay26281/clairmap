@@ -183,9 +183,16 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
 /**
  * 抽取、图谱、风险这一串还在往下做时还剩多少份，停着时为 null。只算不用用户动手、自己会做完的：
  * 暂停的、只剩等待条件的（等同意、等口令、沙箱用不了）不算，那时要照常给用户下一步。
- * 只剩账号、口令这类跨资料的，或正在做收尾时，份数为 0。
+ * 只剩账号、口令这类跨资料的，或正在做收尾时，份数为 0。说在做的，后台循环必须真会去做（`hasWork`）。
+ *
+ * `resting`：后台白跑了一轮，正隔一会儿再试，排着的不算在做；`ownRun` 为真时，“进行中”是本窗口又在试，也不算。
  */
-export function chainLeft(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean, anyPaused: boolean): number | null {
+export function chainLeft(
+  status: PipelineStatus | null,
+  paused: (segment: PipelineSegment) => boolean,
+  anyPaused: boolean,
+  { resting = false, ownRun = false }: { resting?: boolean; ownRun?: boolean } = {},
+): number | null {
   let moving = false;
   let left = 0;
   for (const segment of status?.segments ?? []) {
@@ -198,7 +205,7 @@ export function chainLeft(status: PipelineStatus | null, paused: (segment: Pipel
     }
     // 别的程序正在做的，本窗口暂停也拦不住它；风险段跟着任何一段的暂停停下。
     const busy = segment.state === "running" || segment.state === "waiting_lock";
-    if (!busy && (risk ? anyPaused : paused(segment.segment))) {
+    if (busy ? resting && ownRun : resting || (risk ? anyPaused : paused(segment.segment))) {
       continue;
     }
     const count = remainingOf(segment);
@@ -516,6 +523,25 @@ export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
 }
 
+export interface RunOutcome {
+  ok: boolean;
+  data?: PipelineRun | null;
+  error?: { message: string };
+}
+
+/** 后台白跑一轮的原因：调用失败、别的程序占着，或没有进展。 */
+export interface Stall {
+  why: "error" | "lock" | "idle";
+  message?: string;
+}
+
+export function stallOf(outcome: RunOutcome): Stall {
+  if (!outcome.ok) {
+    return { why: "error", ...(outcome.error ? { message: outcome.error.message } : {}) };
+  }
+  return { why: outcome.data?.segments.some((segment) => segment.state === "waiting_lock") ? "lock" : "idle" };
+}
+
 /** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
 export interface LoopDeps {
   stopped(): boolean;
@@ -526,7 +552,9 @@ export interface LoopDeps {
   refresh(after?: boolean): Promise<void>;
   /** 按刚取到的状态，没暂停的段里还有可做的事。 */
   hasWork(): boolean;
-  run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
+  run(): Promise<RunOutcome>;
+  /** 一轮跑完，接下来怎么走：白跑了（`backoff`）的，页面要写原因，不再说正在做。 */
+  turned?(next: ReturnType<typeof afterRun>, outcome: RunOutcome): void;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;
 }
@@ -583,6 +611,7 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
     }
     // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
+    deps.turned?.(next, outcome);
     if (next === "backoff") {
       // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
       backoff = nextBackoff(backoff);
@@ -601,6 +630,7 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
 /**
  * 没暂停的段里还有可做的事（等锁的段不算：别的程序在处理，靠退避再试）。
  * 只剩导航摘要待补齐（`summary_pending`，老项目升级后）时待办与进行中都是 0，也要调用 `pipeline.run` 才会补齐。
+ * 核心说在排队的也算：只剩跨资料的风险、索引正在重建时，待办同样是 0。
  */
 export function hasWork(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean): boolean {
   return (status?.segments ?? []).some(
@@ -608,7 +638,7 @@ export function hasWork(status: PipelineStatus | null, paused: (segment: Pipelin
       !paused(segment.segment) &&
       segment.state !== "disabled" &&
       segment.state !== "waiting_lock" &&
-      (remainingOf(segment) > 0 || segment.summary_pending === true),
+      (remainingOf(segment) > 0 || segment.summary_pending === true || segment.state === "queued"),
   );
 }
 

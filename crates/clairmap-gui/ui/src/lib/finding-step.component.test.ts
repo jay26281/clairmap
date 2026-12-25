@@ -9,9 +9,12 @@ import { t } from "./i18n";
 import { overviewFindingsText } from "./overview-findings";
 import { chainLeft, type PipelineStatus, riskProgress } from "./pipeline";
 
-const { app, archived, paused, freshPipeline, call, navigate, openFailures, startExtract, startFindingRun } = vi.hoisted(() => ({
+const { app, archived, paused, stall, nudgeRunner, setAllPaused, freshPipeline, call, navigate, openFailures, startExtract, startFindingRun } = vi.hoisted(() => ({
   archived: { on: false },
   paused: { on: false },
+  stall: { why: null as { why: string; message?: string } | null },
+  nudgeRunner: vi.fn(),
+  setAllPaused: vi.fn(),
   freshPipeline: vi.fn(() => Promise.resolve()),
   navigate: vi.fn(),
   openFailures: vi.fn(),
@@ -59,7 +62,7 @@ vi.mock("./state.svelte", async () => {
 vi.mock("./pipeline-state.svelte", async () => {
   const { fromStore, writable } = await import("svelte/store");
   const status = fromStore(writable<unknown>(null));
-  return { anyPaused: () => paused.on, currentStatus: () => status.current, freshPipeline, isPaused: () => paused.on, pipeline: { riskRuns: 0 }, refreshPipeline: vi.fn(), setStatus: (next: unknown) => (status.current = next) };
+  return { anyPaused: () => paused.on, currentStatus: () => status.current, freshPipeline, isPaused: () => paused.on, currentStall: () => stall.why, nudgeRunner, setAllPaused, pipeline: { riskRuns: 0, running: false }, refreshPipeline: vi.fn(), setStatus: (next: unknown) => (status.current = next) };
 });
 vi.mock("./ipc", () => ({ pickPaths: vi.fn() }));
 
@@ -104,6 +107,7 @@ beforeEach(() => {
   app.job = null;
   archived.on = false;
   paused.on = false;
+  stall.why = null;
   freshPipeline.mockImplementation(() => Promise.resolve());
   app.findingRun = null;
   startExtract.mockResolvedValue(null);
@@ -527,8 +531,93 @@ describe("点了重抽以后", () => {
       });
       paused.on = true;
       await show(patch, 44, offered);
+      // 自己在做的几步停了：写已暂停，给恢复；只剩风险的，直接在这一页接着算
+      await show({ risk: "pending", pending_documents: 2, waiting_upstream: 4 }, 44, (text, buttons) => {
+        expect(text).toContain("还剩 6 份资料");
+        expect(text).toContain("后台处理已暂停");
+        buttons[0]?.click();
+        expect(setAllPaused).toHaveBeenCalledWith(false);
+      });
     } finally {
       setStatus(null);
+    }
+  });
+
+  test("grf_008 只剩跨资料的、后台试过没有进展：写真实原因，给继续", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    const status = (graph: number) => ({
+      caught_up: false,
+      segments: [
+        { segment: "graph", state: graph > 0 ? "queued" : "idle", total: 9, done: 0, running: 0, pending: graph, failed: 0 },
+        { segment: "risk", state: "queued", total: 9, done: 9, running: 0, pending: 0, failed: 0 },
+      ],
+    });
+    const shared = { risk: "pending", shared_pending: true } as const;
+    try {
+      setStatus(status(0));
+      await show(shared, 44, (text, buttons) => {
+        expect(text).toContain("后台正在更新风险");
+        expect(buttons).toHaveLength(0);
+      });
+      for (const [why, said] of [["idle", "没有进展"], ["lock", "别的程序正占着"], ["error", "磁盘满了"]] as const) {
+        stall.why = { why, ...(why === "error" ? { message: "磁盘满了" } : {}) };
+        startFindingRun.mockClear();
+        setStatus(status(0));
+        await show(shared, 44, (text, buttons) => {
+          expect(text).toContain("跨资料的发现");
+          expect(text).toContain(said);
+          expect(text).not.toContain("正在更新");
+          buttons[0]?.click();
+          expect(startFindingRun).toHaveBeenCalledTimes(1);
+        });
+        nudgeRunner.mockClear();
+        setStatus(status(3));
+        await show(shared, 44, (text, buttons) => {
+          expect(text).toContain("还剩 3 份资料");
+          buttons[0]?.click();
+          expect(nudgeRunner, "图谱也没做完：让后台马上再试").toHaveBeenCalledTimes(1);
+        });
+      }
+    } finally {
+      setStatus(null);
+    }
+  });
+
+  test("grf_008 新结果没读到：自动再试一次，还不行就照实说，不露出旧的全部重算", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    const risk = (state: string) => ({ caught_up: state === "idle", segments: [{ segment: "risk", state, total: 9, done: 0, running: 0, pending: state === "idle" ? 0 : 9, failed: 0 }] });
+    const coverage: FindingCoverage = { ...base, risk: "rules_changed", stale_findings: 44, rules_changed: rules };
+    let ok = true;
+    call.mockImplementation((name: string) =>
+      Promise.resolve(ok ? { ok, data: name === "finding.stats" ? stats(coverage, 44) : { items: [], coverage }, notices: [], suggestions: [] } : { ok, error: { code: "BUSY", message: "库忙" }, notices: [], suggestions: [] }),
+    );
+    vi.useFakeTimers();
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    setStatus(risk("queued"));
+    const view = mount(Findings, { target: root });
+    const pass = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await tick();
+    };
+    try {
+      await pass(100);
+      ok = false;
+      setStatus(risk("idle"));
+      await pass(1000);
+      expect(root.textContent).toContain("后台正在更新风险");
+      await pass(6000);
+      expect(root.textContent).toContain("最新的结果没读到");
+      expect(root.textContent).not.toContain("全部重算");
+      ok = true;
+      elements(root).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === t("findings.halt.reread"))?.click();
+      await pass(100);
+      expect(root.textContent).toContain("全部重算");
+    } finally {
+      await unmount(view);
+      root.remove();
+      setStatus(null);
+      vi.useRealTimers();
     }
   });
 

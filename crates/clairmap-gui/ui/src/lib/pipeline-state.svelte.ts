@@ -2,7 +2,7 @@
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
 import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
-import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
+import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type Stall, stallOf, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
 let mock: PipelineSource | null = null;
@@ -35,6 +35,10 @@ export const pipeline = $state({
   stamp: 0,
   /** 后台做过几次风险：发现页与概览据此看出“两次刷新之间就做完了”。 */
   riskRuns: 0,
+  /** 后台白跑了一轮、正隔一会儿再试：是哪个项目、为什么。有进展就清掉。 */
+  stall: null as (Stall & { projectId: string }) | null,
+  /** 本窗口的后台推进正在跑。 */
+  running: false,
 });
 
 /** 能不能在后台任务面板里看某段的失败项（原因与重试）。 */
@@ -46,6 +50,18 @@ export function failuresViewable(): boolean {
 /** 当前项目的状态；项目刚切换、还没取到时为 null。 */
 export function currentStatus(): PipelineStatus | null {
   return pipeline.projectId === app.currentId ? pipeline.status : null;
+}
+
+/** 当前项目的后台为什么在歇着；没歇着时为 null。 */
+export function currentStall(): Stall | null {
+  return pipeline.stall?.projectId === app.currentId ? pipeline.stall : null;
+}
+
+let wakeRunner: (() => void) | null = null;
+
+/** 用户点了“继续”：后台不等退避到点，马上再试。 */
+export function nudgeRunner(): void {
+  wakeRunner?.();
 }
 
 export function isPaused(segment: PipelineSegment): boolean {
@@ -174,6 +190,7 @@ export function startRunner(): () => void {
   let stopped = false;
   let wakeUp: (() => void) | null = null;
   let current: { token: string; project: string } | null = null;
+  let ran = "";
   const wake = (): void => {
     wakeUp?.();
   };
@@ -189,6 +206,7 @@ export function startRunner(): () => void {
         resolve();
       };
     });
+  wakeRunner = wake;
   const offWrite = onWriteDone(wake);
   // 窗口重新获得焦点、页面重新可见：立即看一次状态。
   const onFocus = (): void => wake();
@@ -220,7 +238,13 @@ export function startRunner(): () => void {
       refresh: async (after) => {
         await refreshPipeline(after);
       },
-      hasWork: () => hasWork(currentStatus(), isPaused),
+      // 风险段没有自己的开关，暂停了任意一段它就跟着停
+      hasWork: () => hasWork(currentStatus(), (segment) => ((segment as string) === "risk" ? anyPaused() : isPaused(segment))),
+      turned: (next, outcome) => {
+        if (next !== "wait_foreground") {
+          pipeline.stall = next === "backoff" ? { ...stallOf(outcome), projectId: ran } : null;
+        }
+      },
       run: async () => {
         const source = pipelineSource();
         const project = app.currentId;
@@ -231,8 +255,12 @@ export function startRunner(): () => void {
         const token = `pipeline-${runSeq}`;
         const segments = activeSegments();
         current = { token, project };
+        ran = project;
         const risky = currentStatus()?.segments.some((segment) => (segment.segment as string) === "risk" && (segment.state === "queued" || segment.state === "running"));
-        const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token);
+        pipeline.running = true;
+        const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token).finally(() => {
+          pipeline.running = false;
+        });
         current = null;
         if (risky) {
           pipeline.riskRuns += 1;
@@ -244,6 +272,7 @@ export function startRunner(): () => void {
   void loop();
   return () => {
     stopped = true;
+    wakeRunner = null;
     offWrite();
     window.removeEventListener("focus", onFocus);
     document.removeEventListener("visibilitychange", onVisible);

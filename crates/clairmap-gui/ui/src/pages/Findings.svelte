@@ -74,7 +74,7 @@
   import { label, t } from "../lib/i18n";
   import { followRisk } from "../lib/follow-risk.svelte";
   import { backgroundDoesRisk } from "../lib/pipeline";
-  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
   import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
@@ -496,7 +496,7 @@
     }
   }
   // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
-  const follow = followRisk(() => reread());
+  const follow = followRisk(() => reread(), () => listError !== null);
   function onAway(): void {
     away = true;
   }
@@ -1000,7 +1000,7 @@
     {@const rulesMode = rulesChangedMode(coverage)}
     {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
     {@const extracting = follow.extracting}
-    {@const step = findingStep(coverage, known, extracting, follow.left !== null)}
+    {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null)}
     <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
     {#if projectArchived()}
       <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
@@ -1010,6 +1010,28 @@
         <div>
           {follow.left ? t("findings.coverage.working", { count: follow.left.toLocaleString() }) : t("findings.coverage.working.now")}
           <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "halted" && follow.halt}
+      {@const halt = follow.halt}
+      <!-- 活没做完而后台停着：写真实的原因，给能接着做的按钮 -->
+      <div class="box notice" role="status">
+        <div>
+          {#if halt.why !== "unread"}
+            {halt.left > 0 ? t("findings.coverage.halted.left", { count: halt.left.toLocaleString() }) : t(halt.riskOnly ? "findings.coverage.shared" : "findings.coverage.halted.graph")}
+          {/if}
+          {t(`findings.halt.${halt.why}`)}{#if halt.message}<SafeText value={halt.message} mode="content" />{/if}
+        </div>
+        <div class="row">
+          {#if halt.why === "unread"}
+            <button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>
+          {:else if halt.riskOnly && runResume}
+            <button type="button" disabled={busy} onclick={() => run("resume")}>{running ? t("findings.run.busy") : t("findings.run.resume")}</button>
+          {:else if halt.why === "paused"}
+            <button type="button" onclick={() => setAllPaused(false)}>{t("findings.halt.resume")}</button>
+          {:else}
+            <button type="button" onclick={nudgeRunner}>{t("findings.halt.continue")}</button>
+          {/if}
         </div>
       </div>
     {:else if step === "reextracting"}
@@ -1072,6 +1094,9 @@
         </div>
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
       </div>
+    {/if}
+    {#if follow.halt && !projectArchived() && (step === "first" || step === "outdated" || step === "all")}
+      <div class="muted small">{t(`findings.halt.${follow.halt.why}`)}</div>
     {/if}
     {#if step === "wait" && !coverage.unpublished}
       <div class="box notice">{t("findings.coverage.waiting", { count: (coverage.waiting_upstream ?? 0).toLocaleString() })}</div>

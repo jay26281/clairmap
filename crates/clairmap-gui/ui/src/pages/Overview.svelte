@@ -92,6 +92,8 @@
   const findingsShown = $derived(availableAll(["finding.stats", "finding.list", "finding.show"]));
   let findings = $state<FindingStats | null>(null);
   let findingsLoading = $state(untrack(() => findingsShown));
+  /** 最近一次没读到。 */
+  let findingsFailed = $state(false);
   async function loadFindings(): Promise<void> {
     if (!findingsShown) {
       return;
@@ -99,7 +101,9 @@
     findingsLoading = true;
     try {
       // 重读没读到时留着上一次的，不退回“统计中”
-      findings = (await call<FindingStats>("finding.stats", withProject({}))).data ?? findings;
+      const outcome = await call<FindingStats>("finding.stats", withProject({}));
+      findings = outcome.data ?? findings;
+      findingsFailed = !outcome.ok;
     } finally {
       findingsLoading = false;
     }
@@ -108,8 +112,8 @@
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
     await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
-  });
-  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, left: follow.left, archived }));
+  }, () => findingsFailed);
+  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, left: follow.left, halted: follow.halt?.why ?? null, archived }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
