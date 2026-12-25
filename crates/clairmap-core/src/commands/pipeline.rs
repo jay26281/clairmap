@@ -997,11 +997,11 @@ fn slice_time() -> Duration {
     PIPELINE_SLICE
 }
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
-/// 前台不限时的运行一批算几份风险，与 `finding run` 相同。
-const RISK_BATCH: u32 = 96;
+/// 前台不限时的运行一批算几份风险。再多，写入一批占着写锁会超过 1 秒。
+const RISK_BATCH: u32 = 64;
 /// 桌面后台一批算几份风险。叫停时这一批白算，所以比前台小。
 const BOUNDED_RISK_BATCH: u32 = 8;
-const MAX_RISK_HALVINGS: u32 = 7;
+const MAX_RISK_HALVINGS: u32 = 6;
 
 /// 一批份数不随快慢变。同一个值牵连的资料每批都要重读一遍，和这批几份几乎无关：
 /// 越慢越少取，每份都付一次重读，只会更慢。一再被叫停才减半，免得一批永远算不完。
