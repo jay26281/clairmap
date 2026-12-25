@@ -114,6 +114,19 @@ pub(super) fn human_categories(
     Ok(out)
 }
 
+pub(super) fn never_classified(view: &Query<'_>, documents: &[&str]) -> Result<u64, SqlError> {
+    let mut count = 0;
+    for chunk in documents.chunks(500) {
+        let keys = serde_json::to_string(chunk).map_err(|_| SqlError::row_shape(0))?;
+        count += view.query_i64(
+            "SELECT count(*) FROM json_each(?1) j WHERE NOT EXISTS(
+               SELECT 1 FROM cls_human h WHERE h.document_id=j.value AND h.slot='category')",
+            &[keys.as_str().into()],
+        )?;
+    }
+    Ok(count.unsigned_abs())
+}
+
 pub(super) fn has_human_decision(
     view: &Query<'_>,
     doc: &str,

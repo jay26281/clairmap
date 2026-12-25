@@ -84,7 +84,7 @@ fn render_kept_preview(total: u64, groups: &[KeptGroup]) -> String {
         return "这一批里没有这样的资料，什么都不用改。\n".to_string();
     }
     format!(
-        "会改 {total} 份，它们现在是：{}。\n还没有改。确认就在同一条命令后面加 --yes。\n",
+        "会改 {total} 份，它们现在是：{}。\n还没有改。确认就在同一条命令后面加 --apply。\n",
         kept_groups(groups)
     )
 }
@@ -119,7 +119,7 @@ pub(super) fn category_receipt(receipt: &CategoryReceipt) -> String {
         }
         for command in &receipt.commands {
             out.push_str(&format!(
-                "  要把{} {} 份也改过去：{}\n",
+                "  要把{} {} 份也改过去（以执行时为准，之后才展开的子文件也算）：{}\n",
                 command.source.label(),
                 command.count,
                 safe_display(&command.command)
@@ -130,6 +130,12 @@ pub(super) fn category_receipt(receipt: &CategoryReceipt) -> String {
         out.push_str(&format!(
             "类别：{} 份重复的资料只提醒、什么都没登记，这次指定的“{requested}”没有用在它们上面\n",
             receipt.not_registered
+        ));
+    }
+    if receipt.members_unclassified > 0 {
+        out.push_str(&format!(
+            "类别：压缩包等容器里有 {} 份子文件没归过类；重复导入时不重新展开，没有按这次指定的“{requested}”归，要归请用 clairmap doc classify 逐份设置\n",
+            receipt.members_unclassified
         ));
     }
     out

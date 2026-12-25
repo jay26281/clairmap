@@ -171,6 +171,14 @@ pub(crate) fn human_categories(
         .collect())
 }
 
+/// 其中没有类别、用户也没有清除过的份数：从来没归过。规则归的不算归过。
+pub(crate) fn never_classified(view: &Query<'_>, documents: &[&str]) -> Result<u64, SqlError> {
+    if documents.is_empty() || !available(view)? {
+        return Ok(0);
+    }
+    store::never_classified(view, documents)
+}
+
 /// 一份资料现在的人工类别。
 pub(crate) fn human_category(
     view: &Query<'_>,

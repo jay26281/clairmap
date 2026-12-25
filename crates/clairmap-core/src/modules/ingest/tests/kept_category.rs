@@ -50,11 +50,14 @@ fn classify_as(session: &ProjectSession, document: &str, category: &str) {
 
 /// 没改的（类别，来源），按文档 ID。
 fn left(session: &ProjectSession, batch: &str) -> Vec<(String, KeptSource)> {
-    session
-        .db
-        .read(|view| kept(view, batch))
-        .expect("读")
+    [KeptSource::Manual, KeptSource::Import]
         .into_iter()
+        .flat_map(|source| {
+            session
+                .db
+                .read(|view| kept(view, batch, source))
+                .expect("读")
+        })
         .map(|row| (row.kept.category, row.kept.source))
         .collect()
 }

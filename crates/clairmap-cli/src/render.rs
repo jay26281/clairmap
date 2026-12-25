@@ -2005,6 +2005,9 @@ fn note_add(result: &NoteAddResult) -> String {
     if let Some(info) = &result.duplicate {
         text.push_str(&format!("提醒：{}\n", duplicate_text(info)));
     }
+    if result.category_not_used {
+        text.push_str("只提醒，没有登记：这次指定的类别没有用上\n");
+    }
     if let Some(kept) = &result.kept_category {
         text.push_str(&format!(
             "类别没有改：这份资料现在是“{}”（{}）\n",

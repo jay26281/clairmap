@@ -41,6 +41,11 @@
   "additionalProperties": false,
   "description": "`doc classify` 的参数：人工设或清类别与敏感级别、加或去标签。\n\n`documents` 与 `batch` 恰好给一种；每次至少改一项；`category` 与 `clear_category`、`sensitivity` 与\n`clear_sensitivity` 互斥。人工设的值来源记为人工，清除之后回落到规则或模型的值。审计 `doc_classify` 不记标签文字。",
   "properties": {
+    "apply": {
+      "default": false,
+      "description": "与 `only_kept` 同用：真的改。不给时只预告份数与现在的类别，什么都不改。",
+      "type": "boolean"
+    },
     "batch": {
       "default": null,
       "description": "整批：批次的写法同 `batch show`，含解析时展开出来的子文件。",
@@ -130,11 +135,6 @@
       },
       "maxItems": 32,
       "type": "array"
-    },
-    "yes": {
-      "default": false,
-      "description": "与 `only_kept` 同用：真的改。不给时只预告份数与现在的类别，什么都不改。",
-      "type": "boolean"
     }
   },
   "title": "DocClassifyParams",

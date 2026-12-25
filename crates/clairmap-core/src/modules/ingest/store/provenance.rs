@@ -253,7 +253,9 @@ fn insert(
 pub(crate) struct Arrival {
     pub(crate) document: String,
     /// 带来它的出处的 HLC：直接导入的取这一批的出处；只作为子文件来的，取容器与它自己的出处里较晚的。
-    pub(crate) at: i64,
+    /// 几个容器里都有时，`first` 是最早一次，`last` 是最晚一次。
+    pub(crate) first: i64,
+    pub(crate) last: i64,
     /// 只作为容器里的子文件来的。
     pub(crate) member: bool,
 }
@@ -272,18 +274,20 @@ pub(crate) fn batch_arrivals(view: &Query<'_>, batch: &str) -> Result<Vec<Arriva
                WHERE p.deleted=0 AND p.method='member'
              ), arrived AS (
                SELECT document_id, min(member) AS member,
-                      coalesce(max(at) FILTER (WHERE member=0), max(at)) AS at
+                      coalesce(min(at) FILTER (WHERE member=0), min(at)) AS first,
+                      coalesce(max(at) FILTER (WHERE member=0), max(at)) AS last
                FROM tree GROUP BY document_id
              )
-             SELECT d.document_id, a.at, a.member FROM arrived a JOIN ing_document d USING(document_id)
+             SELECT d.document_id, a.first, a.last, a.member FROM arrived a JOIN ing_document d USING(document_id)
              WHERE d.deleted=0 {current} ORDER BY d.document_id"
         ),
         &[batch.into()],
         |row| {
             Ok(Arrival {
                 document: row.get_text(0)?,
-                at: row.get_i64(1)?,
-                member: row.get_i64(2)? != 0,
+                first: row.get_i64(1)?,
+                last: row.get_i64(2)?,
+                member: row.get_i64(3)? != 0,
             })
         },
     )

@@ -4196,6 +4196,7 @@ mod tests {
         let note = NoteAddResult {
             restored: false,
             kept_category: None,
+            category_not_used: false,
             classify_command: None,
             note_id: None,
             document_id: format!("doc_{}", "ab".repeat(16)),
@@ -5025,6 +5026,7 @@ mod tests {
             let note = NoteAddResult {
                 restored: false,
                 kept_category: None,
+                category_not_used: false,
                 classify_command: None,
                 note_id: None,
                 document_id: format!("doc_{}", "ab".repeat(16)),

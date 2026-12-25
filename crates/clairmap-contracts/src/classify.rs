@@ -195,7 +195,7 @@ pub struct DocClassifyParams {
     pub only_kept: Option<KeptSource>,
     /// 与 `only_kept` 同用：真的改。不给时只预告份数与现在的类别，什么都不改。
     #[serde(default)]
-    pub yes: bool,
+    pub apply: bool,
 }
 
 /// 保留下来的人工类别从哪来。
@@ -252,11 +252,14 @@ pub struct CategoryReceipt {
     pub groups: Vec<KeptGroup>,
     /// 是哪几份，至多 [`CategoryReceipt::LISTED`] 份。
     pub documents: Vec<KeptDocument>,
-    /// 改过去的完整命令，手动归的与导入指定的分开；只改没改的那几份。
+    /// 改过去的完整命令，手动归的与导入指定的分开；只改没改的那几份，以执行时为准（之后才展开的子文件也算）。
     pub commands: Vec<KeptCommand>,
     /// 重复策略是只提醒、什么都没登记的资料里，现在不是这个类别的份数：本次指定的类别没有用在它们上面。没有时省略。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_registered: u64,
+    /// 容器里没归过类的子文件数：容器重复导入时子文件不重新展开，没有按这次指定的归。没有时省略。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub members_unclassified: u64,
 }
 
 impl CategoryReceipt {
@@ -301,7 +304,7 @@ pub struct KeptDocument {
 pub struct KeptCommand {
     /// 改的是哪种来源的。
     pub source: KeptSource,
-    /// 会改几份。
+    /// 现在会改几份；以执行时为准。
     pub count: u64,
     /// 完整命令。
     pub command: String,
@@ -338,7 +341,7 @@ pub struct DocClassifyResult {
     pub tags_added: u64,
     /// 去掉了至少一个标签的资料数。
     pub tags_removed: u64,
-    /// 只是预告（`only_kept` 没有带 `yes`）：会改哪些、现在是什么类别；什么都没改。
+    /// 只是预告（`only_kept` 没有带 `apply`）：会改哪些、现在是什么类别；什么都没改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Vec<KeptGroup>>,
 }

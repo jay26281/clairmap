@@ -72,6 +72,9 @@ pub struct NoteAddResult {
     /// 本次指定了类别，资料已有别的人工类别，保留原来的没有改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_category: Option<crate::classify::KeptCategory>,
+    /// 指定了类别，但重复策略是只提醒、什么都没登记，类别没有用上；现在就是这个类别的不算。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub category_not_used: bool,
     /// 与 `kept_category` 同有：改成这次指定的类别的完整命令。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classify_command: Option<String>,
@@ -288,6 +291,7 @@ mod tests {
         let fresh = NoteAddResult {
             restored: false,
             kept_category: None,
+            category_not_used: false,
             classify_command: None,
             note_id: Some("01900000-0000-7000-8000-000000000002".into()),
             document_id: format!("doc_{}", "ab".repeat(16)),
@@ -310,6 +314,7 @@ mod tests {
         let remind = NoteAddResult {
             restored: false,
             kept_category: None,
+            category_not_used: false,
             classify_command: None,
             note_id: None,
             document_id: fresh.document_id.clone(),

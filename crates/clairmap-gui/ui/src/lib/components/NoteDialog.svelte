@@ -79,6 +79,7 @@
       {@const result = last.data}
       <div class="box warn">
         {t(result.restored ? "notes.saved.restored" : "notes.saved.existing")}
+        {#if result.category_not_used}{t("notes.category.unused")}{/if}
         {#if result.kept_category}{t("notes.category.kept")}{/if}
         {#if result.duplicate}{t("notes.duplicate")} <SafeText value={timeText(result.duplicate.first_imported_at)} />{/if}
         <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: {}, doc: result.document_id, ...(result.note_id ? { note: result.note_id } : {}) })}>{t("notes.open")}</button>

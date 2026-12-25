@@ -110,6 +110,7 @@ export interface CategoryReceipt {
   documents: { document_id: string; file_name?: string; category: string; source: KeptSource; member?: boolean }[];
   commands: { source: KeptSource; count: number; command: string }[];
   not_registered?: number;
+  members_unclassified?: number;
 }
 
 export interface ImportReport {
@@ -258,6 +259,8 @@ export interface NoteAddResult {
   restored?: boolean;
   /** 本次指定了类别，资料已有别的人工类别，没有改。 */
   kept_category?: { category: string; source: KeptSource } | null;
+  /** 只提醒、什么都没登记，指定的类别没有用上。 */
+  category_not_used?: boolean;
   size: number;
   duplicate?: { first_imported_at: string } | null;
   parse?: ParseSummary | null;

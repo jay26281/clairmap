@@ -40,10 +40,10 @@ const ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "only_kept",
         "来源",
-        "只改 --batch 里没改的那几份：导入时指定了类别、它们保留了原来的；manual 是手动归的，import 是以前导入时指定的。不带 --yes 只预告",
+        "只改 --batch 里没改的那几份：导入时指定了类别、它们保留了原来的；manual 是手动归的，import 是以前导入时指定的。不带 --apply 只预告",
     )
     .choices(&["manual", "import"]),
-    ArgSpec::flag("yes", "与 --only-kept 同用：真的改"),
+    ArgSpec::flag("apply", "与 --only-kept 同用：真的改"),
 ];
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -74,7 +74,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             note: "为一份资料设置类别并添加标签",
             command: "clairmap doc classify doc_0123456789abcdef0123456789abcdef --category config_code --tag 测试资料",
         }, Example {
-            note: "先看这一批里手动归过、导入时没改的有几份；确认后加 --yes",
+            note: "先看这一批里手动归过、导入时没改的有几份；确认后加 --apply",
             command: "clairmap doc classify --batch @last --only-kept manual --category config_code",
         }])
         .effect(Effect::Write)
@@ -108,8 +108,8 @@ fn apply(
             "--only-kept 与 --batch、--category 同用，不能同时改别的",
         ));
     }
-    if params.yes && params.only_kept.is_none() {
-        return Err(CommandError::usage("--yes 只与 --only-kept 同用"));
+    if params.apply && params.only_kept.is_none() {
+        return Err(CommandError::usage("--apply 只与 --only-kept 同用"));
     }
     if (params.clear_category && params.category.is_some())
         || (params.clear_sensitivity && params.sensitivity.is_some())
@@ -133,6 +133,7 @@ fn apply(
     let (_, session) =
         ingest::write_session(engine, params.project.as_deref(), AuditAction::DocClassify)?;
     let mut kept = Vec::new();
+    let mut kept_in = None;
     let docs = session
         .db
         .read(|view| {
@@ -142,9 +143,9 @@ fn apply(
                         return crate::modules::ingest::classification_documents(view, &batch)
                             .map_err(Into::into);
                     };
-                    kept = crate::modules::ingest::kept_category::kept(view, &batch)?;
-                    kept.retain(|row| row.kept.source == source);
-                    Ok(kept.iter().map(|row| row.document.clone()).collect())
+                    kept = ingest_kept::kept(view, &batch, source)?;
+                    kept_in = Some((batch, source));
+                    Ok(Vec::new())
                 })
             } else {
                 params
@@ -157,7 +158,7 @@ fn apply(
         })
         .map_err(search::fixed_error)?
         .map_err(ingest::ingest_error)?;
-    if let Some(source) = params.only_kept.filter(|_| !params.yes) {
+    if let Some(source) = params.only_kept.filter(|_| !params.apply) {
         return Ok(preview(source, &kept));
     }
     let basis = enum_text(&session.via).unwrap_or_default();
@@ -175,12 +176,20 @@ fn apply(
                     tags_removed: 0,
                     preview: None,
                 };
+                // 名单和改在同一个写事务里：刚被别处改过的不算没改，不去盖它。
+                let kept: BTreeSet<String> = match &kept_in {
+                    Some((batch, source)) => ingest_kept::kept(&tx.query_view(), batch, *source)?
+                        .into_iter()
+                        .map(|row| row.document)
+                        .collect(),
+                    None => BTreeSet::new(),
+                };
                 let mut changes = classify::Changes::default();
                 let mut old_categories = BTreeSet::new();
                 let mut old_levels = BTreeSet::new();
                 let mut new_categories = BTreeSet::new();
                 let mut new_levels = BTreeSet::new();
-                for doc in &docs {
+                for doc in docs.iter().chain(&kept) {
                     if !crate::modules::ingest::search_document(&tx.query_view(), doc)? {
                         continue;
                     }

@@ -89,6 +89,8 @@ pub(crate) struct NoteAdded {
     pub(crate) restored: bool,
     /// 指定了类别而资料已有别的人工类别：保留的那个。
     pub(crate) kept_category: Option<clairmap_contracts::classify::KeptCategory>,
+    /// 指定了类别，但只提醒、什么都没登记，类别没有用上。
+    pub(crate) category_not_used: bool,
     /// 正文大小（UTF-8 字节数）。
     pub(crate) size: u64,
     /// 内容已存在时，它第一次出现的信息。
@@ -107,6 +109,7 @@ impl fmt::Debug for NoteAdded {
             .field("created_document", &self.created_document)
             .field("restored", &self.restored)
             .field("kept_category", &self.kept_category)
+            .field("category_not_used", &self.category_not_used)
             .field("size", &self.size)
             .field("duplicate", &self.duplicate.is_some())
             .finish()
@@ -124,6 +127,7 @@ impl From<NoteAdded> for NoteAddResult {
             created_document: added.created_document,
             restored: added.restored,
             kept_category: added.kept_category,
+            category_not_used: added.category_not_used,
             // 命令带项目 ID，由命令层填
             classify_command: None,
             size: added.size,
@@ -197,6 +201,12 @@ pub(crate) fn add_note(
         OpSpec::new(AuditAction::NoteAdd, session.via).target(target),
         |tx| {
             let mut added = record(tx, &prepared, &ctx, &note_id, &version_id)?;
+            if !added.created_note && opts.category.is_some() {
+                let current =
+                    crate::modules::classify::human_category(&tx.query_view(), &added.document_id)?;
+                added.category_not_used =
+                    current.as_ref().map(|now| now.category.as_str()) != opts.category;
+            }
             if added.created_note && (opts.category.is_some() || !opts.tags.is_empty()) {
                 // 已有人工类别的不改（与重复导入同一条规矩）；值相同的不算没改。
                 let current = opts
@@ -295,6 +305,7 @@ fn record(
         created_document: recorded.new_document,
         restored: recorded.restored,
         kept_category: None,
+        category_not_used: false,
         size: prepared.size,
         duplicate: recorded.duplicate_of,
     })

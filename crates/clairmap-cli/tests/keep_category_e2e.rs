@@ -161,7 +161,7 @@ fn ing_017_importing_again_keeps_every_human_category_and_says_so() {
         .collect();
     assert_eq!(tags, ["乙", "手打的", "甲"]);
 
-    // 照命令改：先不带 --yes 看一遍，什么都不改；两种来源分开改，只改没改的那几份。
+    // 照命令改：先不带 --apply 看一遍，什么都不改；两种来源分开改，只改没改的那几份。
     let commands = category["commands"].as_array().expect("命令");
     assert_eq!(commands.len(), 2);
     let import_command = commands
@@ -171,7 +171,7 @@ fn ing_017_importing_again_keeps_every_human_category_and_says_so() {
     let words = args(&import_command["command"]);
     let look: Vec<String> = words
         .iter()
-        .filter(|word| *word != "--yes")
+        .filter(|word| *word != "--apply")
         .cloned()
         .collect();
     let preview = run(&sandbox, &look);
@@ -315,6 +315,28 @@ fn nte_002_a_note_with_the_same_text_keeps_the_category() {
         (MANUAL.into(), "cli".into())
     );
     assert!(add(MANUAL).get("kept_category").is_none());
+    // 只提醒的什么都没登记，类别没有用上；现在就是这个类别的不提。
+    for (category, unused) in [(LATER, true), (MANUAL, false)] {
+        let args = [
+            "note",
+            "add",
+            "--text",
+            "-",
+            "--category",
+            category,
+            "--on-duplicate",
+            "remind",
+            "--no-parse",
+        ];
+        let json = sandbox
+            .run_stdin(&[&args[..], &["--json"]].concat(), &text)
+            .success()
+            .data();
+        assert_eq!(json["created_note"], false);
+        assert_eq!(json.get("category_not_used").is_some(), unused, "{json}");
+        let shown = sandbox.run_stdin(&args, &text).success().stdout;
+        assert_eq!(shown.contains("这次指定的类别没有用上"), unused, "{shown}");
+    }
     assert_eq!(
         run(&sandbox, &args(&kept["classify_command"]))["category_changed"],
         1
@@ -391,6 +413,91 @@ fn ing_017_container_members_count_in_the_receipt() {
     );
 }
 
+/// 装好 worker 的沙盒与一份压缩包；没有生产 worker 时为空。
+fn with_archive(tag: &str) -> Option<(Sandbox, String)> {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
+        eprintln!("跳过：未设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+        return None;
+    };
+    let sandbox = Sandbox::with_worker(tag, Path::new(&worker));
+    sandbox.init();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/finance-bank/压缩包/payfe_conf_backup_20261016.tar");
+    let body = std::fs::read(fixture).expect("样本");
+    let archive = path_arg(&write_file(&sandbox.src(), "synthetic.tar", &body));
+    Some((sandbox, archive))
+}
+
+fn members(sandbox: &Sandbox, outer: &str) -> Vec<Value> {
+    sandbox.json_data(&["doc", "list", "--parent", outer, "--limit", "1000"])["documents"]
+        .as_array()
+        .expect("子文件")
+        .clone()
+}
+
+// REQ: ING-017、ING-009（两次导入之后才展开：子文件归成第一次指定的，第二批的回执与命令都要管到）
+#[test]
+fn ing_017_members_expanded_after_a_second_import_are_counted_and_changed() {
+    let Some((sandbox, archive)) = with_archive("keep-late") else {
+        return;
+    };
+    let import = |category: &str| {
+        sandbox.json_data(&["import", &archive, "--category", category, "--no-parse"])
+    };
+    let outer = id(&import(FIRST));
+    let second = import(LATER);
+    assert_eq!(second["category"]["kept"], 1, "只有外层");
+    sandbox
+        .run_within(&["parse", "run", "--json"], Duration::from_secs(300))
+        .success();
+    let total = members(&sandbox, &outer).len() as u64 + 1;
+    assert!(total > 3);
+    let batch = second["batch"]["batch_id"].as_str().expect("批次");
+    let category = sandbox.json_data(&["batch", "show", batch])["category"].clone();
+    assert_eq!(
+        category["groups"],
+        json!([{"category": FIRST, "source": "import", "count": total}])
+    );
+    let command = args(&category["commands"][0]["command"]);
+    assert_eq!(run(&sandbox, &command)["category_changed"], total);
+    assert!(
+        sandbox
+            .json_data(&["batch", "show", batch])
+            .get("category")
+            .is_none()
+    );
+}
+
+// REQ: ING-017、ING-009（没归过类的子文件不按这次的归，回执写明）
+#[test]
+fn ing_017_unclassified_members_of_an_archive_are_mentioned() {
+    let Some((sandbox, archive)) = with_archive("keep-members") else {
+        return;
+    };
+    let import = |extra: &[&str]| {
+        let mut args = vec!["import", &archive, "--until", "parse", "--json"];
+        args.extend_from_slice(extra);
+        sandbox
+            .run_within(&args, Duration::from_secs(300))
+            .success()
+            .data()
+    };
+    let outer = id(&import(&[]));
+    let receipt = import(&["--category", LATER]);
+    let count = members(&sandbox, &outer).len();
+    assert_eq!(receipt["category"]["kept"], 0);
+    assert_eq!(
+        receipt["category"]["members_unclassified"], count,
+        "{receipt}"
+    );
+    let batch = receipt["batch"]["batch_id"].as_str().expect("批次");
+    let text = sandbox.run(&["batch", "show", batch]).success().stdout;
+    assert!(
+        text.contains(&format!("{count} 份子文件没归过类")),
+        "{text}"
+    );
+}
+
 // REQ: ING-017
 #[test]
 fn ing_017_only_kept_is_refused_with_anything_else() {
@@ -408,7 +515,7 @@ fn ing_017_only_kept_is_refused_with_anything_else() {
             "--tag",
             "甲",
         ],
-        &["--batch", "@last", "--category", LATER, "--yes"],
+        &["--batch", "@last", "--category", LATER, "--apply"],
     ] {
         let args: Vec<&str> = ["doc", "classify"].iter().chain(extra).copied().collect();
         sandbox.run(&args).exits(2);

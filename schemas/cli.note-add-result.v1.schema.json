@@ -1465,6 +1465,10 @@
         "null"
       ]
     },
+    "category_not_used": {
+      "description": "指定了类别，但重复策略是只提醒、什么都没登记，类别没有用上；现在就是这个类别的不算。",
+      "type": "boolean"
+    },
     "classify_command": {
       "description": "与 `kept_category` 同有：改成这次指定的类别的完整命令。",
       "type": [

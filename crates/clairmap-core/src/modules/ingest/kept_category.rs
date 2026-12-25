@@ -22,23 +22,38 @@ pub(crate) struct Kept {
     member: bool,
 }
 
-/// 这一批里没改的，按文档 ID；没有指定类别的批次为空。
-pub(crate) fn kept(view: &Query<'_>, batch: &str) -> Result<Vec<Kept>, SqlError> {
-    match classify::batch_category(view, batch)? {
-        Some(requested) => kept_against(view, batch, &requested),
-        None => Ok(Vec::new()),
-    }
+/// 这一批里没改的、原来的类别是 `source` 的，按文档 ID；没有指定类别的批次为空。
+pub(crate) fn kept(
+    view: &Query<'_>,
+    batch: &str,
+    source: KeptSource,
+) -> Result<Vec<Kept>, SqlError> {
+    let Some(requested) = classify::batch_category(view, batch)? else {
+        return Ok(Vec::new());
+    };
+    let mut kept = kept_among(view, store::batch_arrivals(view, batch)?, &requested)?;
+    kept.retain(|row| row.kept.source == source);
+    Ok(kept)
 }
 
-fn kept_against(view: &Query<'_>, batch: &str, requested: &str) -> Result<Vec<Kept>, SqlError> {
-    let arrivals = store::batch_arrivals(view, batch)?;
+fn kept_among(
+    view: &Query<'_>,
+    arrivals: Vec<store::Arrival>,
+    requested: &str,
+) -> Result<Vec<Kept>, SqlError> {
     let ids: Vec<&str> = arrivals.iter().map(|row| row.document.as_str()).collect();
     let mut human = classify::human_categories(view, &ids)?;
     Ok(arrivals
         .into_iter()
         .filter_map(|arrival| {
             let (kept, decided) = human.remove(&arrival.document)?;
-            (kept.category != requested && decided < arrival.at).then_some(Kept {
+            // 导入归的值与带来它的出处同一个事务写入，时间相等：容器两次导入之后才展开，子文件归成了第一次指定的。
+            // 用户自己归的要早于第一次带来它的出处才算：两个容器里有同一份、另一个很晚才展开时，中途改的不算没改。
+            let arrived = match kept.source {
+                KeptSource::Import => arrival.last,
+                KeptSource::Manual => arrival.first,
+            };
+            (kept.category != requested && decided <= arrived).then_some(Kept {
                 document: arrival.document,
                 kept,
                 member: arrival.member,
@@ -47,7 +62,7 @@ fn kept_against(view: &Query<'_>, batch: &str, requested: &str) -> Result<Vec<Ke
         .collect())
 }
 
-/// 没有未改的、也没有只提醒的重复项时为空。
+/// 没有未改的、没有只提醒的重复项、也没有没归过类的子文件时为空。
 fn receipt(
     view: &Query<'_>,
     project: &str,
@@ -56,7 +71,14 @@ fn receipt(
     let Some(requested) = classify::batch_category(view, batch)? else {
         return Ok(None);
     };
-    let kept = kept_against(view, batch, &requested)?;
+    let arrivals = store::batch_arrivals(view, batch)?;
+    let members: Vec<&str> = arrivals
+        .iter()
+        .filter(|row| row.member)
+        .map(|row| row.document.as_str())
+        .collect();
+    let members_unclassified = classify::never_classified(view, &members)?;
+    let kept = kept_among(view, arrivals, &requested)?;
     let reminded = store::reminded_documents(view, batch)?;
     let ids: Vec<&str> = reminded.iter().map(String::as_str).collect();
     let human = classify::human_categories(view, &ids)?;
@@ -69,7 +91,7 @@ fn receipt(
                 .is_none_or(|(now, _)| now.category != requested)
         })
         .count() as u64;
-    if kept.is_empty() && not_registered == 0 {
+    if kept.is_empty() && not_registered == 0 && members_unclassified == 0 {
         return Ok(None);
     }
     let mut groups: BTreeMap<(KeptSource, &str), u64> = BTreeMap::new();
@@ -94,7 +116,7 @@ fn receipt(
             source,
             count,
             command: format!(
-                "clairmap doc classify --batch {batch} --only-kept {} --category {requested} --yes --project {project}",
+                "clairmap doc classify --batch {batch} --only-kept {} --category {requested} --apply --project {project}",
                 source.as_str()
             ),
         })
@@ -117,6 +139,7 @@ fn receipt(
             documents,
             commands,
             not_registered,
+            members_unclassified,
         },
         kept,
     )))

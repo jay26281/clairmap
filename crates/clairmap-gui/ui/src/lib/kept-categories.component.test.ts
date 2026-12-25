@@ -67,7 +67,7 @@ test("ing_017 写明份数与现在的类别，点两次才改，只改选中的
   press(t("batch.category.confirm", { count: 2 }));
   await vi.waitFor(() => expect(call.mock.calls.some(([name]) => name === "doc.classify")).toBe(true));
   expect(call.mock.calls.find(([name]) => name === "doc.classify")?.[1]).toEqual({
-    batch: "b1", category: "b", only_kept: "import", yes: true, project: "p",
+    batch: "b1", category: "b", only_kept: "import", apply: true, project: "p",
   });
   await unmount(view);
 });

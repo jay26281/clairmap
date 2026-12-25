@@ -52,7 +52,7 @@
     busy = true;
     const outcome = await call<{ category_changed: number }>(
       "doc.classify",
-      withProject({ batch, category: receipt.requested, only_kept: source, yes: true }),
+      withProject({ batch, category: receipt.requested, only_kept: source, apply: true }),
     );
     busy = false;
     asking = null;
@@ -94,6 +94,7 @@
       {/if}
     {/if}
     {#if receipt.not_registered}<p>{t("batch.category.reminded", { count: receipt.not_registered })}</p>{/if}
+    {#if receipt.members_unclassified}<p>{t("batch.category.members", { count: receipt.members_unclassified })}</p>{/if}
     <ErrorBox {error} />
   </div>
 {/if}

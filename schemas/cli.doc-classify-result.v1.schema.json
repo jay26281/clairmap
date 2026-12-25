@@ -60,7 +60,7 @@
       "type": "integer"
     },
     "preview": {
-      "description": "只是预告（`only_kept` 没有带 `yes`）：会改哪些、现在是什么类别；什么都没改。",
+      "description": "只是预告（`only_kept` 没有带 `apply`）：会改哪些、现在是什么类别；什么都没改。",
       "items": {
         "$ref": "#/$defs/KeptGroup"
       },

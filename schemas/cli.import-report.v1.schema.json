@@ -187,7 +187,7 @@
       "description": "导入指定了类别、而有资料保留了原来的类别时的说明（ING-017）：已有人工类别的，重复导入一律不改。",
       "properties": {
         "commands": {
-          "description": "改过去的完整命令，手动归的与导入指定的分开；只改没改的那几份。",
+          "description": "改过去的完整命令，手动归的与导入指定的分开；只改没改的那几份，以执行时为准（之后才展开的子文件也算）。",
           "items": {
             "$ref": "#/$defs/KeptCommand"
           },
@@ -209,6 +209,12 @@
         },
         "kept": {
           "description": "没改的资料数（去重），含这一批容器里的子文件。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "members_unclassified": {
+          "description": "容器里没归过类的子文件数：容器重复导入时子文件不重新展开，没有按这次指定的归。没有时省略。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -822,7 +828,7 @@
           "type": "string"
         },
         "count": {
-          "description": "会改几份。",
+          "description": "现在会改几份；以执行时为准。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
