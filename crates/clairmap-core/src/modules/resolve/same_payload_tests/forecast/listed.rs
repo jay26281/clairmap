@@ -849,7 +849,7 @@ fn ext_010_nte_003_a_split_party_already_told_gone_may_still_come_back() {
         ok(&world.engine, "doc.reparse", args);
         world.docs[0].table = read_as.is_some();
         dictionary(&world, true);
-        let (now, gone) = world.now(&party);
+        let gone = world.now(&party).1;
         assert!(told, "第一次失效时点过名");
         assert_eq!(gone, read_as.is_some(), "读法没变就回来，变了回不来");
     }

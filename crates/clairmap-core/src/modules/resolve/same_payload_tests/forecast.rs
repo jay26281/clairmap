@@ -393,6 +393,7 @@ impl World {
             &self.project.session,
             &doc.id,
             generation,
+            &doc.id,
             quality,
             table,
             &borrowed,

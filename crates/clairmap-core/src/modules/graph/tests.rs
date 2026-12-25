@@ -152,14 +152,15 @@ pub(crate) fn stage_model_blocks(
         .iter()
         .map(|(parent, kind, text)| (*parent, kind.clone(), *text, TextOrigin::Native))
         .collect();
-    stage_sourced_blocks(session, doc, generation, quality, false, &native);
+    stage_sourced_blocks(session, doc, generation, "", quality, false, &native);
 }
 
-/// 同 [`stage_model_blocks`]，另给每块的文字来源、质量标记与是不是按用户指定的表格读。已经排着的那一代直接做完。
+/// 同 [`stage_model_blocks`]，另给每块的文字来源、质量标记与是不是按用户指定的表格读；`file` 混进块编号，几份资料的文字相同时用它分开。已经排着的那一代直接做完。
 pub(crate) fn stage_sourced_blocks(
     session: &crate::modules::project::ProjectSession,
     doc: &str,
     generation: u32,
+    file: &str,
     quality: Vec<QualityFlag>,
     read_as_table: bool,
     blocks: &[(Option<u32>, BlockKind, &str, TextOrigin)],
@@ -169,9 +170,8 @@ pub(crate) fn stage_sourced_blocks(
         .map(|(_, _, text, _)| *text)
         .collect::<Vec<_>>()
         .join("\n");
-    // 块编号按文件算，两份资料的文字相同也不会撞。
     let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(
-        format!("{doc}\n{body}").as_bytes(),
+        format!("{file}{body}").as_bytes(),
     ));
     let mut ir = StagedIr {
         head: AcceptedHead {
