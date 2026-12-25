@@ -1243,3 +1243,31 @@ pub(crate) fn relations_at_mention(
     }
     Ok(items)
 }
+
+/// 同一条关系在重新抽取后会换编号。按类型、两端实体与身份属性归组，供风险证据认出同一条。
+pub(crate) struct RelationIdentity {
+    pub(crate) group: String,
+    pub(crate) rejected: bool,
+}
+
+pub(crate) fn relation_identities(
+    view: &Query<'_>,
+    ids: &std::collections::BTreeSet<&str>,
+) -> Result<std::collections::BTreeMap<String, RelationIdentity>, SqlError> {
+    let mut output = std::collections::BTreeMap::new();
+    for mut edge in store::by_ids(view, ids)? {
+        // 退役的边可能已没有当前端点，这时按原端点归组。
+        edge.from.get_or_insert_with(|| edge.from_basis.clone());
+        edge.to.get_or_insert_with(|| edge.to_basis.clone());
+        let key = GroupKey::of(&edge).map_err(|_| SqlError::row_shape(0))?;
+        output.insert(
+            edge.id,
+            RelationIdentity {
+                group: serde_json::to_string(&(key.ty, key.from, key.to, key.identity))
+                    .map_err(|_| SqlError::row_shape(0))?,
+                rejected: edge.state == Status::Rejected,
+            },
+        );
+    }
+    Ok(output)
+}

@@ -1,6 +1,6 @@
 //! 风险读命令共用同一资料与结论快照，显示时按引用读取原值。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use clairmap_contracts::{common::Severity, finding::*, pipeline::UnpublishedHint};
@@ -33,6 +33,15 @@ pub(crate) struct Filter {
     pub model_only: bool,
     pub examples: FindingExamples,
     pub include_gone: bool,
+}
+
+/// 库里的标记说明写结果时分不清；当前处置之后没有新增的，不再提示。详情与导出同一口径。
+pub(super) fn keep_unplaced(item: &mut FindingEvidence, documents: &BTreeSet<String>) {
+    item.unplaced &=
+        store::evidence_document(&item.reference).is_some_and(|doc| documents.contains(doc));
+    if item.unplaced {
+        item.first_seen = None;
+    }
 }
 
 impl Filter {
@@ -135,6 +144,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             pending_documents: work.ready_documents,
             waiting_upstream: (upstream != 0 && !archived).then_some(upstream),
             stale_findings,
+            count_only: store::count_only_notice(view)?.into_keys().collect(),
             failed: (failed != 0 && !archived).then_some(failed),
             rules_changed: rules_changed.filter(|_| !archived),
             unpublished: unread.unpublished,
@@ -494,6 +504,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok(())
     }
 
+    /// 当前处置之后还有分不清哪一处是新增的资料。
+    pub(super) fn unplaced_documents(&self, id: &str) -> Result<BTreeSet<String>, Error> {
+        let view = self.graph.view;
+        let decisions = decision::history(view, self.project, id, self.signer)?;
+        Ok(match decision::decided_at(&decisions)? {
+            Some(time) => store::unplaced(view, id, time)?
+                .into_iter()
+                .map(|item| item.document_id)
+                .collect(),
+            None => BTreeSet::new(),
+        })
+    }
+
     pub fn show(&self, id: &str, limit: u32, cursor: Option<&str>) -> Result<FindingShow, Error> {
         let view = self.graph.view;
         let row = store::finding(view, id)?.ok_or(Error::NotFound)?;
@@ -521,10 +544,20 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             None
         };
         let details = self.evidence_details(page.iter().map(|(_, evidence, _)| evidence))?;
+        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
+        let unplaced_evidence = match decision::decided_at(&decisions)? {
+            Some(time) => store::unplaced(view, &row.id, time)?,
+            None => Vec::new(),
+        };
+        let unplaced = unplaced_evidence
+            .iter()
+            .map(|item| item.document_id.clone())
+            .collect();
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
                 self.verify_evidence(&mut item, first, &details)?;
+                keep_unplaced(&mut item, &unplaced);
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;
@@ -559,7 +592,6 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             };
             items.push(ImpactItem { reference, label });
         }
-        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
         let summary = self.summary(&row, Some(&decisions))?;
         let related = related
             .iter()
@@ -585,6 +617,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             non_client_impact,
             evidence,
             evidence_counts: payload.evidence_counts,
+            unplaced_evidence,
             decisions,
             related,
             requested_id,

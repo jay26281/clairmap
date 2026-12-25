@@ -121,6 +121,8 @@ export interface FindingCoverage {
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
   stale_findings: number;
+  /** 后台算完、只核了处数的已处置发现；手动重算或重新处置后不再列出。 */
+  count_only?: string[];
   /** 分析失败、等用户重试的项数；没有时不给。 */
   failed?: number;
   rules_changed?: RiskRulesChanged;
@@ -186,6 +188,8 @@ export interface FindingEvidence {
   first_seen?: FindingTime;
   retired?: boolean;
   unavailable?: boolean;
+  /** 这份资料里几处同值，其中有新增的，但分不清是哪一处。 */
+  unplaced?: boolean;
 }
 
 export interface ImpactItem {
@@ -228,6 +232,7 @@ export interface FindingShow {
   non_client_impact: ImpactItem[];
   evidence: FindingEvidence[];
   evidence_counts: { document_id: string; category: string; count: number; low_confidence_count?: number }[];
+  unplaced_evidence?: { document_id: string; new_count: number; candidate_count: number }[];
   decisions: FindingDecisionHistory[];
   related: FindingItem[];
   requested_id?: string;
@@ -258,6 +263,8 @@ export interface FindingRunResult {
   budget_reached?: boolean;
   /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
   yielded?: boolean;
+  /** 换版后头一次计算只核了处数、没逐个核的已处置发现。 */
+  count_only?: string[];
   rules_changed?: RiskRulesChanged;
   /** 发布等待所涉及的资料数；没有时不给。 */
   waiting_upstream?: number;

@@ -477,6 +477,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
             // 这里的失败数只是本次新出现的，够指路；以前失败的由 `pipeline status` 说。
             stuck,
         );
+        super::finding::count_only(&mut out, &row.count_only);
     }
     unread(
         &mut out,

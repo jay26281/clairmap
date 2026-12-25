@@ -379,6 +379,13 @@
           "description": "项目已归档：不全也不能接着算，只在归档时给出。",
           "type": "boolean"
         },
+        "count_only": {
+          "description": "换版后头一次计算在后台完成、或手动重算中途出错时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "failed": {
           "description": "分析失败、等用户重试的待办数；没有时省略。",
           "format": "uint64",

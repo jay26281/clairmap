@@ -136,6 +136,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         } else {
             "\n  项目已归档，风险分析没做完，结果可能不全\n"
         });
+        count_only(out, &item.count_only);
         super::pipeline::unread(
             out,
             item.unpublished.as_ref(),
@@ -148,6 +149,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
     // 资料要先重抽时只说这一步：命令写在后面的提示里，这时算风险一份也不会做。
     if let Some(count) = item.reextracting {
         let _ = writeln!(out, "，正在重抽，还差 {count} 份");
+        count_only(out, &item.count_only);
         super::pipeline::unread(
             out,
             item.unpublished.as_ref(),
@@ -159,6 +161,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
     }
     if let Some(count) = item.reextract_first {
         let _ = writeln!(out, "，等重抽 {count} 份");
+        count_only(out, &item.count_only);
         super::pipeline::unread(
             out,
             item.unpublished.as_ref(),
@@ -169,6 +172,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         return;
     }
     out.push('\n');
+    count_only(out, &item.count_only);
     if let Some(count) = item.waiting_upstream {
         waiting_graph(out, count, item.upstream_failed.as_ref());
     }
@@ -315,7 +319,21 @@ fn show(value: &Value) -> Option<String> {
             }
         );
     }
+    for item in &value.unplaced_evidence {
+        let _ = writeln!(
+            out,
+            "这份资料里新增 {} 处，分不清是哪一处（下面标了“可能是新增”的 {} 处同值）  {}",
+            item.new_count,
+            item.candidate_count,
+            safe_display(&item.document_id)
+        );
+    }
     for evidence in value.evidence {
+        let unplaced = if evidence.unplaced {
+            "  可能是新增"
+        } else {
+            ""
+        };
         match evidence.reference {
             EvidenceRef::Mention {
                 document_id,
@@ -325,7 +343,7 @@ fn show(value: &Value) -> Option<String> {
             } => {
                 let _ = writeln!(
                     out,
-                    "证据  {}  {}  {}..{}{}",
+                    "证据  {}  {}  {}..{}{}{unplaced}",
                     safe_display(&document_id),
                     safe_display(&block_id),
                     span.start,
@@ -443,6 +461,21 @@ fn export(value: &Value) -> Option<String> {
     Some(out)
 }
 
+/// 换版后头一次计算的说明，`finding run` 与流水线回执共用。
+pub(super) fn count_only(out: &mut String, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "有 {} 条只核了处数，没逐个核，可能漏了新增：旧版没有留下计入名单，只有这一次。请用 clairmap finding show 看一眼这几条：",
+        ids.len()
+    );
+    for id in ids {
+        let _ = writeln!(out, "  {}", safe_display(id));
+    }
+}
+
 fn run(value: &Value) -> Option<String> {
     let value: FindingRun = serde_json::from_value(value.clone()).ok()?;
     let mut out = match value.reextract_first {
@@ -472,6 +505,7 @@ fn run(value: &Value) -> Option<String> {
     if value.yielded {
         out.push_str("等待图谱或项目写入完成，可续跑\n");
     }
+    count_only(&mut out, &value.count_only);
     // 资料要先重抽时只说这一步，命令写在后面的提示里。
     if value.reextract_first.is_some() || value.reextracting.is_some() {
         super::pipeline::unread(

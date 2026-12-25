@@ -12,7 +12,8 @@ use clairmap_contracts::{
     ontology::{EntityType, Source},
 };
 use clairmap_rules::risk::{
-    Detection, detect_project_pii, detect_scoped, input_keys, pii_profiles, stable_finding_id,
+    Detection, counted_values, detect_project_pii, detect_scoped, input_keys, pii_profiles,
+    stable_finding_id,
 };
 
 use super::{Error, decision, store};
@@ -350,7 +351,15 @@ pub(crate) fn run(
         }))
     })??;
     let mut result = empty();
+    // 后台那次没人看回执，留到用户手动重算时一并写出。
+    let noticed = !pipeline && !session.db.read(store::count_only_notice)?.is_empty();
     if !has_work {
+        if noticed {
+            result.count_only = session.db.write(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+                |tx| store::take_count_only_notice(tx).map_err(Error::from),
+            )?;
+        }
         summarize(session, global, &rules, pipeline, &mut result)?;
         return Ok(RunOutcome {
             summary: result,
@@ -377,6 +386,18 @@ pub(crate) fn run(
         started,
         &mut result,
     );
+    let outcome = outcome.and_then(|outcome| {
+        // 手动算的也先落库，写到一半出错或被杀，下次重算时照样列出；算完由这份回执接过去。
+        if !pipeline && (noticed || !result.count_only.is_empty()) {
+            let earlier = op.write(|tx| store::take_count_only_notice(tx).map_err(Error::from))?;
+            for id in earlier {
+                if !result.count_only.contains(&id) {
+                    result.count_only.push(id);
+                }
+            }
+        }
+        Ok(outcome)
+    });
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -426,6 +447,7 @@ fn empty() -> FindingRun {
         interrupted: false,
         budget_reached: false,
         yielded: false,
+        count_only: Vec::new(),
         rules_changed: None,
         reextract_first: None,
         reextracting: None,
@@ -719,6 +741,7 @@ fn process(
                     return Err(Error::Busy);
                 }
                 store::initialize_totals(tx)?;
+                let mut count_only = BTreeSet::new();
                 let mut changes = apply(
                     tx,
                     session,
@@ -727,7 +750,9 @@ fn process(
                     &prepared,
                     &rules.fingerprint,
                     stale,
+                    &mut count_only,
                 )?;
+                store::add_count_only_notice(tx, &count_only)?;
                 for item in &ready {
                     if item.kind == "document" {
                         store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
@@ -800,11 +825,12 @@ fn process(
                         finished,
                     )?;
                 }
-                Ok::<_, Error>((changes, more))
+                Ok::<_, Error>((changes, more, count_only))
             }))
         })?;
         match batch {
-            Ok(((created, changed, gone), more)) => {
+            Ok(((created, changed, gone), more, count_only)) => {
+                result.count_only.extend(count_only);
                 wrote = true;
                 checkpoint.after = ready.last().map(store::Pending::position);
                 result.documents +=
@@ -909,6 +935,7 @@ fn refresh_project_pii(
         &output.scoped_exclusions,
     )?;
     if let Some(draft) = output.findings.first() {
+        store::count_project(tx)?;
         let (created, changed) = store::persist(tx, draft, &rules.fingerprint)?;
         if !created {
             decision::refresh(tx, &session.id, &draft.id, signer)?;
@@ -1091,6 +1118,7 @@ fn apply(
     prepared: &Prepared,
     fp: &str,
     stale: bool,
+    count_only: &mut BTreeSet<String>,
 ) -> Result<(u64, u64, u64), Error> {
     let docs: BTreeSet<_> = ready
         .iter()
@@ -1108,8 +1136,8 @@ fn apply(
         .filter_map(|id| prepared.by_id.get(id).copied())
         .collect();
     if !stale {
-        for id in docs {
-            selected.extend(prepared.by_document.get(id).into_iter().flatten());
+        for id in &docs {
+            selected.extend(prepared.by_document.get(*id).into_iter().flatten());
         }
         // 隐藏内容按资料成发现，其中的账号是否高权限可以由另一份资料的支持决定。
         for doc in &prepared.inputs.account_documents {
@@ -1160,6 +1188,42 @@ fn apply(
         .into_iter()
         .map(|index| &prepared.detection.findings[index])
         .collect();
+    // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
+    let counted: BTreeSet<_> = ready
+        .iter()
+        .filter(|item| item.kind == "document")
+        .map(|item| item.id.as_str())
+        .chain(
+            selected
+                .iter()
+                .filter(|draft| {
+                    draft.anchor.kind == AnchorKind::Document
+                        && matches!(
+                            draft.finding_type,
+                            FindingType::BulkPiiExposure | FindingType::BulkCredentialExposure
+                        )
+                })
+                .map(|draft| draft.anchor.key.as_str()),
+        )
+        .collect();
+    for doc in counted {
+        let values = prepared.profiles.get(doc).map(|profile| &profile.counted);
+        count_only.extend(store::count_document(
+            tx,
+            doc,
+            values.map_or(&[][..], Vec::as_slice),
+        )?);
+    }
+    // 可能撤下过证据的发现。新写的、证据没变的随后去掉。
+    let mut written: BTreeSet<String> = affected.iter().cloned().collect();
+    for draft in &selected {
+        written.insert(draft.id.clone());
+        written.extend(draft.aliases.iter().cloned());
+    }
+    let history = store::History::load(
+        &tx.query_view(),
+        &written.iter().map(String::as_str).collect(),
+    )?;
     let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
     let fresh_drafts: Vec<_> = selected
         .iter()
@@ -1171,12 +1235,16 @@ fn apply(
     for draft in selected {
         affected.remove(&draft.id);
         if fresh.contains(draft.id.as_str()) {
+            written.remove(&draft.id);
             continue;
         }
         for id in &draft.aliases {
             affected.remove(id);
         }
-        let (created, changed) = store::persist(tx, draft, fp)?;
+        let (created, changed) = store::persist_known(tx, draft, fp, &history)?;
+        if !created && !changed && draft.aliases.is_empty() {
+            written.remove(&draft.id);
+        }
         if !created || !draft.aliases.is_empty() {
             decision::refresh(tx, &session.id, &draft.id, signer)?;
         }
@@ -1186,6 +1254,7 @@ fn apply(
     for id in affected {
         changes.2 += u64::from(store::retire(tx, &id)?);
     }
+    store::mark_absent(tx, &docs, &written.iter().map(String::as_str).collect())?;
     Ok(changes)
 }
 
@@ -1200,6 +1269,7 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
                     revision: String::new(),
                     counts: BTreeMap::new(),
                     pii: None,
+                    counted: Vec::new(),
                 },
             )
         })
@@ -1253,6 +1323,11 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
     for (doc, pii) in pii_profiles(facts) {
         if let Some(profile) = rows.get_mut(&doc) {
             profile.pii = Some(pii);
+        }
+    }
+    for (doc, values) in counted_values(facts) {
+        if let Some(profile) = rows.get_mut(&doc) {
+            profile.counted = values;
         }
     }
     rows

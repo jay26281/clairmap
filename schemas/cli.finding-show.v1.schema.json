@@ -979,6 +979,10 @@
         "unavailable": {
           "default": false,
           "type": "boolean"
+        },
+        "unplaced": {
+          "description": "这份资料里几处同值，其中有处置后新增的，但分不清是哪一处。此时不给首次出现时间。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1626,6 +1630,32 @@
           "type": "string"
         }
       ]
+    },
+    "UnplacedEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_count": {
+          "description": "可能是新增的处数，都标了 `unplaced`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "new_count": {
+          "description": "处置后新增的处数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_id",
+        "new_count",
+        "candidate_count"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:cli.finding-show:v1",
@@ -1682,6 +1712,13 @@
         "string",
         "null"
       ]
+    },
+    "unplaced_evidence": {
+      "description": "处置后有新增、但指不准是哪一处的资料。",
+      "items": {
+        "$ref": "#/$defs/UnplacedEvidence"
+      },
+      "type": "array"
     }
   },
   "required": [

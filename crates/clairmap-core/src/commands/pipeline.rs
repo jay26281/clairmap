@@ -345,6 +345,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
                 state: s.state,
                 waiting: s.waiting,
                 op_id: None,
+                count_only: Vec::new(),
                 blocked: None,
             })
             .collect(),
@@ -1088,6 +1089,7 @@ fn drive(
         state: SegmentState::Idle,
         op_id: None,
         waiting: Vec::new(),
+        count_only: Vec::new(),
         blocked: None,
     });
     let mut parsed = None;
@@ -1297,6 +1299,11 @@ fn drive(
                         continue;
                     }
                     let failed = result.failed.saturating_sub(previous_failures);
+                    for id in result.count_only {
+                        if !row.count_only.contains(&id) {
+                            row.count_only.push(id);
+                        }
+                    }
                     (result.documents + failed, failed)
                 }
                 Batch::Indexed(result) => {
