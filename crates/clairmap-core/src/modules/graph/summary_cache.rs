@@ -294,7 +294,8 @@ pub(crate) fn summarize_batch(
     stopped: &dyn Fn() -> bool,
 ) -> Result<bool, DbError> {
     let expired = || Instant::now() >= deadline || stopped();
-    if expired() {
+    // 只看叫停。到没到点由下面每走一步再看，慢机器上每片也至少走一步。
+    if stopped() {
         return Ok(false);
     }
     let path = session.db.path();

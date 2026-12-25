@@ -4,24 +4,39 @@
   import { t } from "../i18n";
   import { reextractText } from "../pipeline";
   import { currentStatus, refreshPipeline } from "../pipeline-state.svelte";
-  import { app, available, hasArg, projectArchived, startExtract } from "../state.svelte";
+  import { app, available, hasArg, navigate, projectArchived, startExtract } from "../state.svelte";
   import SafeText from "./SafeText.svelte";
+
+  /** `lead`：先写的一句（发现页用来说明为什么先重抽）；给了就算状态还没取到也显示。 */
+  /** `next`：点了以后会做完什么。 */
+  let { lead = "", next = "" }: { lead?: string; next?: string } = $props();
 
   const hint = $derived(currentStatus()?.reextract);
   const text = $derived(reextractText(hint));
+  const extracting = $derived(app.job?.kind === "extract" && app.job.projectId === app.currentId);
   const runnable = $derived(available("extract.run") && hasArg("extract.run", "stale"));
 
   function restale(): void {
-    void startExtract({ stale: true }).then(() => refreshPipeline());
+    void startExtract({ stale: true }).then(() => refreshPipeline(true));
   }
 </script>
 
-{#if text !== ""}
+{#if text !== "" || lead !== ""}
   <div class="box notice">
-    <div><SafeText value={text} mode="content" /></div>
+    {#if lead !== ""}<div>{lead}</div>{/if}
+    {#if text !== ""}<div class:muted={lead !== ""}><SafeText value={text} mode="content" /></div>{/if}
     {#if hint?.dictionary_unreadable}
       <!-- 现在重抽一定失败，只写说明。 -->
+    {:else if extracting}
+      <div role="status">{t("reextract.running")}</div>
+    {:else if runnable && hint?.judgements_at_risk}
+      <!-- 直接重抽补不回来：主要按钮给配模型，重抽退成文字链接，不和“点一次会做完这些”一起出现。 -->
+      <div class="row">
+        <button type="button" onclick={() => navigate({ page: "settings", section: "models" })}>{t("reextract.hold.models")}</button>
+        <button type="button" class="link" disabled={app.job !== null || projectArchived()} onclick={restale}>{t("reextract.hold.anyway")}</button>
+      </div>
     {:else if runnable}
+      {#if next !== ""}<div class="muted">{next}</div>{/if}
       <div class="row">
         <button type="button" disabled={app.job !== null || projectArchived()} onclick={restale}>{t("rules.stale.run")}</button>
       </div>

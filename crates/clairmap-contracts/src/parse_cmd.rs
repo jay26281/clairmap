@@ -182,6 +182,9 @@ pub struct ParseSummary {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// 人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
     /// `doc reparse` 的读法回执（D201）；其他命令没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ParseRunReadAs>,
@@ -252,6 +255,13 @@ pub struct ParseRunParams {
     /// 界面调用时传 `none`，处理交给后台推进。
     #[serde(default)]
     pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 上面有人工处理过的实体的也重新解析。缺省不做：先列出这些实体，等确认。只与 `ocr_pending` 同用，
+    /// 并且要带上名单代号
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub invalidate_registered: bool,
+    /// 确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_confirmation: Option<String>,
 }
 
 /// `parse status` 的参数（D55 第 3 点）。只读。
@@ -285,6 +295,15 @@ pub struct DocReparseParams {
     /// 界面调用时传 `none`，处理交给后台推进。
     #[serde(default)]
     pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 上面有人工处理过的实体的也重新解析。缺省不做：先列出这些实体，等确认。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub invalidate_registered: bool,
+    /// 确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_confirmation: Option<String>,
+    /// 只列出重新解析会影响哪些人工处理过的实体（`registered_loss.held`），什么都不做。界面做完一份之后用它刷新其余几份的名单。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub list_registered: bool,
     /// 这份资料怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；省略时沿用已存的选择。
     /// 只支持有 `.txt` 或无扩展名出处的资料。
     #[serde(default)]
@@ -676,6 +695,7 @@ mod tests {
             estimate: None,
             extract: None,
             pipeline: None,
+            registered_loss: None,
             read_as: None,
         }
     }
@@ -924,6 +944,7 @@ mod tests {
             remaining: 0,
             stale_reasons: None,
             unavailable: None,
+            registered_loss: None,
         });
         let value = serde_json::to_value(&run).expect("序列化");
         assert_eq!(value["extract"]["trigger"], "auto");

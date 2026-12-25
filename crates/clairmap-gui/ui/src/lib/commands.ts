@@ -1,6 +1,7 @@
 import type { CommandName } from "./command-names";
 import type { ConfidenceEvidence } from "./confidence";
 import type { SplitTable } from "./pipeline";
+import type { RegisteredImpact } from "./registered";
 import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export { COMMANDS, type CommandName } from "./command-names";
@@ -70,6 +71,8 @@ export interface ReadAsSummary {
   parsed_as_table: number;
   failed: number;
   conflicts: number;
+  /** 改读法的资料上有人工处理过的实体、留着等确认的。 */
+  registered_entities?: number;
   inapplicable: number;
   existing_other_reading: number;
   replaced?: number;
@@ -149,6 +152,8 @@ export interface DocumentSummary {
   /** 首次来源那几项所取的那条出处的时间；更早的出处已撤下时比 `created_at` 晚。显示来源时配这个时间（#369）。 */
   first_imported_at?: string | null;
   parse_status?: string | null;
+  /** 还没补做文字识别：重新解析会影响几个人工处理过的实体，等用户确认。 */
+  reparse_waiting?: number;
   provenance_count: number;
   /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */
   category?: Classified<string> | null;
@@ -296,6 +301,9 @@ export interface DeleteResult {
   model_dictionary_stopped?: number;
   model_dictionary_unknown?: number;
   model_dictionary_notice?: LlmModelDictionaryUnknownSources;
+  /** 本来只靠这里注销的资料撑着、其余的证据都等着重新解析的实体。 */
+  stranded?: RegisteredImpact[];
+  stranded_omitted?: number;
 }
 
 /** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */
@@ -1059,6 +1067,8 @@ export interface LlmJobView {
   chunks_done: number;
   eta_seconds?: number;
   error?: string;
+  /** 有没答好的块时才有。 */
+  gaps?: LlmJobGaps;
   created_at: string;
 }
 
@@ -1067,6 +1077,7 @@ export interface LlmQueueReport {
   jobs: LlmJobView[];
   changed: number;
   eta_seconds?: number;
+  stopped?: LlmStopped;
 }
 
 export interface LlmSkip {
@@ -1102,6 +1113,29 @@ export interface LlmCandidate {
   mention_id?: string;
 }
 
+/** 一项任务里没答好的部分；`message` 是核心给的说明，命令行也显示同一句。 */
+export interface LlmJobGaps {
+  answered: number;
+  unanswered: number;
+  unasked?: number;
+  reasons: { reason: string; count: number }[];
+  /** 命中判断：判了几处（已生效）、几处没判成。 */
+  judged?: number;
+  unjudged?: number;
+  tries?: number;
+  /** 现有模型都试过多轮，再跑多半还是这样。 */
+  exhausted?: boolean;
+  message: string;
+}
+
+/** 模型服务用不了，队列提前停下。 */
+export interface LlmStopped {
+  reason: string;
+  task: string;
+  document_id: string;
+  message: string;
+}
+
 export interface LlmJobResult {
   job: LlmJobView;
   /** 命中判断是判为真的条数；其他任务是通过落地核对的候选数（不等于判为真）。 */
@@ -1126,6 +1160,7 @@ export interface LlmRunReport {
   eta_seconds?: number;
   busy: boolean;
   budget_exhausted: boolean;
+  stopped?: LlmStopped;
 }
 
 export interface LlmCandidateList {

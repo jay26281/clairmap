@@ -204,9 +204,9 @@ fn llm_006_judge_window_boundaries() {
     let (_, after, _, cut) = window(&format!("[值]x{}", "甲".repeat(30)));
     assert_eq!((after, cut), (format!("x{}", "甲".repeat(19)), true));
     // 区间不合块文本。
-    assert_eq!(judge_window("甲乙", 1, 3), None);
-    assert_eq!(judge_window("甲乙", 3, 9), None);
-    assert_eq!(judge_window("甲乙", 6, 3), None);
+    assert!(judge_window("甲乙", 1, 3).is_none());
+    assert!(judge_window("甲乙", 3, 9).is_none());
+    assert!(judge_window("甲乙", 6, 3).is_none());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -382,6 +382,17 @@ fn assert_only_blocked(fixture: &Upgraded, reason: OutdatedJudgementBlock) {
     assert_eq!(list.blocked_documents, 1);
     assert_eq!(list.blocked[0].document_id, fixture.doc);
     assert_eq!(list.blocked[0].reason, reason);
+}
+
+/// 导入一份词典，让全部资料都要重抽。
+fn import_department_dict(engine: &Engine) {
+    crate::modules::extract::import_dict(
+        &engine.runtime().unwrap().global,
+        Via::Cli,
+        "format_version = 1\nid = \"example.hold\"\nname = \"换规则夹具\"\nversion = \"1.0.0\"\nkind = \"keywords\"\nproduces = \"department\"\n[[entries]]\nkey = \"虚构部门甲\"\n",
+        false,
+    )
+    .unwrap();
 }
 
 fn remove_config(engine: &Engine, name: &str) {
@@ -654,6 +665,18 @@ fn llm_006_without_a_usable_model_nobody_is_told_to_extract_again() {
     );
     assert_only_blocked(&fixture, OutdatedJudgementBlock::NoModel);
     assert!(fixture.published(), "照提示做，提及不会少");
+    assert_eq!(
+        notice(&fixture.engine).unwrap().hold_extract,
+        0,
+        "没有要重抽的"
+    );
+    // 规则变了，资料要重抽：写明这一份先别重抽。再来一份没有旧判断的，只有它可以重抽。
+    let other = note_with_text(&fixture.engine, "值班电话 13927645801");
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": other}));
+    import_department_dict(&fixture.engine);
+    let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
+    assert_eq!(status.documents_stale, 2);
+    assert_eq!(status.outdated_judgements.unwrap().hold_extract, 1);
 
     // 有了能用的模型，再提示重跑，照做就回来。
     add_config(&fixture.engine, "again", &url, json!({"tier": "2A"}));
@@ -678,6 +701,11 @@ fn llm_006_unsupported_or_failed_documents_are_not_told_to_judge_again() {
         )
     });
     assert_only_blocked(&fixture, OutdatedJudgementBlock::ExtractFailed);
+    // 规则变了要重抽：抽失败的出路正是再抽一次，不能拦。
+    import_department_dict(&fixture.engine);
+    let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
+    assert_eq!(status.documents_stale, 1);
+    assert_eq!(status.outdated_judgements.unwrap().hold_extract, 0);
     // 抽取成功了就能重判。
     let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
     assert_eq!(fixture.outdated().expect("能重判了").documents, 1);
@@ -1134,4 +1162,216 @@ fn llm_006_withdrawn_terms_and_old_judgements_are_told_apart() {
     assert_eq!(fixture.mentions(), judged);
     let status: ExtractStatus = ok(engine, "extract.status", json!({}));
     assert_eq!(status.documents_stale, 0);
+}
+
+/// 最近一次抽取失败的，出路正是再抽一次：同一屏里不能一边叫整批重抽、一边说不要整批重抽。
+#[test]
+fn llm_006_a_failed_extraction_does_not_withhold_the_whole_project_commands() {
+    let fixture = upgraded();
+    for n in 1..=2 {
+        let other = judged_note(&fixture.engine, n);
+        assert_eq!(age(&fixture.engine, &other), 2);
+    }
+    change(&fixture.engine, |tx| {
+        crate::infra::jobs::fail_latest_for_test(
+            tx,
+            crate::infra::jobs::JobKind::Extract,
+            &fixture.doc,
+        )
+    });
+    assert_eq!(notice(&fixture.engine).unwrap().hold_extract, 0);
+    let list = fixture.outdated().unwrap();
+    assert_eq!((list.documents, list.blocked_documents), (2, 1));
+    assert_eq!(list.batch_commands.len(), 2);
+}
+
+/// 旧项目，低档一直答不合规、高档答对：照提示走完两步，分数回来、重抽后还在、提示消失。
+#[test]
+fn llm_006_an_upgraded_project_is_settled_by_the_higher_tier() {
+    let fixture = upgraded();
+    let engine = &fixture.engine;
+    let before = fixture.mentions();
+    fixture.healthy.store(false, Ordering::SeqCst);
+    let high = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(engine, "high", &high.base_url(), json!({"tier": 3}));
+    for command in &fixture.outdated().expect("要有提示").items[0].commands {
+        follow(engine, command);
+    }
+    assert_eq!(high.seen().len(), 2, "普通命中与放宽候选都换高档");
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+    let listed: Value = ok(engine, "llm.candidates", json!({"document": fixture.doc}));
+    let listed = listed["candidates"].as_array().unwrap();
+    assert!(listed.len() == 2 && listed.iter().all(|c| c["config"] == "high"));
+    let _: Value = ok(engine, "extract.run", json!({"all": true}));
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+}
+
+/// 旧项目，只有一处答不合规、没有更高档的：别处生效，提示只剩那一处，两轮后不再劝人重跑。
+#[test]
+fn llm_006_an_upgraded_project_keeps_only_the_unanswered_hit_in_the_notice() {
+    let fixture = upgraded();
+    let engine = &fixture.engine;
+    let before = fixture.mentions();
+    remove_config(engine, "judge");
+    let picky = FakeServer::start(|request, _| {
+        openai_stream(if request.user().contains(PUBLISHED) {
+            "不合规"
+        } else {
+            r#"{"j":"t"}"#
+        })
+    });
+    add_config(engine, "picky", &picky.base_url(), json!({"tier": "2A"}));
+    for command in &fixture.outdated().expect("要有提示").items[0].commands {
+        follow(engine, command);
+    }
+    let rest: Vec<_> = before
+        .iter()
+        .filter(|m| m.1 != PUBLISHED)
+        .cloned()
+        .collect();
+    assert_eq!(
+        fixture.mentions(),
+        rest,
+        "判好的那一处照旧，没判成的暂不发布"
+    );
+    let list = fixture.outdated().expect("还剩一处");
+    assert_eq!((list.documents, list.hits, list.unpublished), (1, 1, 1));
+    assert!(!list.items[0].needs_extract, "不用再重抽");
+    let asked = picky.seen().len();
+    let report = fixture.judge();
+    assert!(
+        picky.seen()[asked..]
+            .iter()
+            .all(|r| r.user().contains(PUBLISHED))
+    );
+    let gaps = report.results[0].job.gaps.as_ref().unwrap();
+    assert_eq!((gaps.unjudged, gaps.tries), (Some(1), Some(2)));
+    assert!(gaps.message.contains("已试过 2 轮") && gaps.message.contains("就这样用"));
+
+    // 提示不再叫重判，只说明原因；重抽不会再丢什么，不用拦。
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::Unanswered);
+    assert_eq!(notice(engine).unwrap().hold_extract, 0);
+    // 加了更强的模型就再提示，照做即可。
+    let high = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(engine, "high", &high.base_url(), json!({"tier": 3}));
+    let list = fixture.outdated().expect("换了模型，再提示");
+    assert_eq!((list.documents, list.blocked_documents), (1, 0));
+    for command in &list.items[0].commands {
+        follow(engine, command);
+    }
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+}
+
+/// 低档答不出时只换本机或自托管的，在线的一次也收不到，普通命中与放宽候选都一样。
+// REQ: LLM-002、LLM-006
+#[test]
+fn llm_002_judgements_never_escalate_to_an_online_model() {
+    let fixture = upgraded();
+    let engine = &fixture.engine;
+    fixture.healthy.store(false, Ordering::SeqCst);
+    let online = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(
+        engine,
+        "online",
+        &online.base_url(),
+        json!({"tier": null, "kind": "online"}),
+    );
+    let _: Value = ok(engine, "extract.run", json!({"doc": fixture.doc}));
+    let asked = fixture.server.seen().len();
+    fixture.judge();
+    let report = fixture.judge();
+    assert_eq!(
+        fixture.server.seen().len() - asked,
+        8,
+        "两处各问两次，跑了两轮"
+    );
+    let gaps = report.results[0].job.gaps.as_ref().unwrap();
+    assert_eq!(
+        (gaps.unjudged, gaps.tries, gaps.exhausted),
+        (Some(2), Some(2), true)
+    );
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::Unanswered);
+    // 点名用它也不发，和别的任务一样。
+    let named: LlmRunReport = ok(
+        engine,
+        "llm.run",
+        json!({"document": fixture.doc, "task": "hit_judge", "config": "online"}),
+    );
+    assert_eq!(
+        (named.enqueued, named.skipped[0].code.as_str()),
+        (0, "gate")
+    );
+    assert!(online.seen().is_empty(), "资料发给了在线模型");
+
+    // 另有自托管的高档，就换它；一处多问一次。
+    let high = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    add_config(engine, "high", &high.base_url(), json!({"tier": 3}));
+    let report = fixture.judge();
+    assert_eq!(report.results[0].job.state, "done");
+    assert_eq!((high.seen().len(), online.seen().len()), (2, 0));
+}
+
+/// 表格列与键值块：列名、键名随样例送出，判断按送出去的那一段缓存，重抽后沿用。
+#[test]
+fn llm_006_table_cells_and_key_values_go_through_the_whole_flow() {
+    let long = "登录口令".repeat(12);
+    let cell = |r: u32, c: u32| format!(r#"{{"row":{r},"column":{c},"row_span":1,"col_span":1}}"#);
+    let attrs = [cell(0, 0), cell(1, 0)];
+    let secret = "FictionOnly7Z_Kept82";
+    let table = [
+        ("table", Some(r#"{"rows":2,"columns":1}"#), "", None),
+        (
+            "table_cell",
+            Some(attrs[0].as_str()),
+            long.as_str(),
+            Some(0),
+        ),
+        ("table_cell", Some(attrs[1].as_str()), HASHES[0], Some(0)),
+    ];
+    let pair = [("key_value", Some(r#"{"key":"password"}"#), secret, None)];
+    for (blocks, value, name) in [
+        (&table[..], HASHES[0], format!("列名：{}…\n", &long[..120])),
+        (&pair[..], secret, "键名：password\n".to_owned()),
+    ] {
+        let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+        let (_env, engine) = env_and_engine();
+        add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+        let doc = note_with_text(&engine, "结构夹具");
+        seed_text(&engine, &doc, blocks);
+        let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+        let score = || {
+            let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+            let row = list
+                .items
+                .iter()
+                .find(|row| row.raw == value)
+                .expect("夹具要有命中");
+            row.confidence
+        };
+        let before = score();
+        let run = || -> LlmRunReport {
+            ok(
+                &engine,
+                "llm.run",
+                json!({"document": doc, "task": "hit_judge"}),
+            )
+        };
+        assert_eq!(run().results[0].job.state, "done");
+        let seen = server.seen();
+        assert!(
+            seen.iter().any(|r| r.user().contains(&name)),
+            "{}",
+            seen[0].user()
+        );
+        let judged = score();
+        assert!(judged > before);
+        // 发出去的和算指纹的是同一段：重抽后还认得，不再问。
+        let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+        assert_eq!(score(), judged);
+        assert!(run().results.is_empty());
+        assert_eq!(server.seen().len(), seen.len());
+    }
 }

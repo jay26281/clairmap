@@ -679,7 +679,7 @@ fn ext_012_record_support_survives_reextract_and_manual_lock() {
         sandbox.json_data(&["relation", "show", id])["relation"]["records"],
         edge["records"]
     );
-    sandbox.json_data(&["doc", "reparse", doc]);
+    sandbox.json_data(&["doc", "reparse", doc, "--invalidate-registered"]);
     assert_eq!(items(&list("has_account")).len(), 2);
     assert_eq!(items(&list("uses_credential")).len(), 2);
     let account = edge["to"]["id"].as_str().unwrap();

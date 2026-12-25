@@ -146,6 +146,14 @@ pub enum WaitCondition {
     UpstreamPublication,
     /// 模型队列已持久暂停。
     LlmPaused,
+    /// 模型服务用不了，这一轮已停下，没做的留在队列里；停在的那一份记失败，原因见失败项。
+    LlmStopped,
+    /// 还没补做文字识别：重新解析会让这些资料上人工处理过的实体失效，等用户逐份确认（`doc reparse`）。
+    RegisteredEntities,
+    /// 同上，但文字识别关着：现在没有要确认的，打开识别以后才需要。
+    RegisteredOcrDisabled,
+    /// 同上，但没有可用的识别模型：现在没有要确认的，装好模型以后才需要。
+    RegisteredOcrUnavailable,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。
@@ -241,6 +249,13 @@ pub struct ReextractHint {
     /// 模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dictionary_unreadable: bool,
+    /// 按旧规则抽过、已经排队或正在重抽的资料数。它们做完以前仍算重抽这一步。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reextracting: u64,
+    /// 项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。
+    /// 只看这两样，不逐份核对。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judgements_at_risk: bool,
 }
 
 /// 变过的一份词典、规则包或一条规则。
@@ -262,6 +277,9 @@ impl ReextractHint {
     #[must_use]
     pub fn message(&self) -> String {
         let mut out = String::new();
+        if self.reextracting != 0 {
+            out.push_str(&format!("正在重抽，还差 {} 份资料。", self.reextracting));
+        }
         if self.rules_changed != 0 {
             let sources: Vec<_> = self
                 .changed
@@ -293,6 +311,9 @@ impl ReextractHint {
                 "还有 {} 份没用上模型词表，重抽后可能认出更多。",
                 self.missing_model_terms
             ));
+        }
+        if self.judgements_at_risk {
+            out.push_str("有旧版的模型判断，现在又没有可用的模型：先配好模型并测过再重抽。不配就重抽，靠旧判断列出的提及会没有，补不回来。");
         }
         out
     }
@@ -635,6 +656,12 @@ pub struct SegmentStatus {
     pub total: u64,
     /// 当前代已完成的。
     pub done: u64,
+    /// 模型段：`done` 里最近一次命中判断只判好一部分、还有几处没判成的资料数。没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub partial: u64,
+    /// 模型段：因模型服务用不了停过（`waiting` 里的 `llm_stopped`），歇够了，可以再推进。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumable: bool,
     /// 进行中的。
     pub running: u64,
     /// 待办（不含进行中、失败与等待）。
@@ -731,6 +758,9 @@ pub struct PipelineRun {
     /// 被中断（CLI 第一次 Ctrl+C）后在批边界收尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// 人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
 
 /// 一段本次的推进结果。
@@ -753,6 +783,20 @@ pub struct SegmentRun {
     /// 结束时按条件计数的等待项。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<WaitCount>,
+    /// 剩下的待办再跑一次也做不了的原因；`state` 照旧报排队，与 `pipeline status` 一致。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<RunBlock>,
+}
+
+/// 剩下的待办再跑一次也做不了的原因，处理好以前不必重跑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunBlock {
+    /// 启用的文件分类规则合起来太大，一次装不下。
+    ClassifyRulesTooLarge,
+    /// 项目由更新版本的程序写过，要先升级程序。
+    ProjectNewer,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -865,6 +909,9 @@ pub struct PipelineRetryResult {
     pub segment: PipelineSegment,
     /// 重新入队的项数；没有可重排的为 0。
     pub requeued: u64,
+    /// 人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {
@@ -988,11 +1035,21 @@ mod tests {
                 },
             ],
             waiting_risk: 1,
-            dictionary_unreadable: false,
+            ..Default::default()
         };
         assert_eq!(
             hint.message(),
             "模型词表（姓名）、example.systems变过，12 份资料要重抽，1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。"
+        );
+        let hold = ReextractHint {
+            rules_changed: 2,
+            judgements_at_risk: true,
+            ..Default::default()
+        };
+        assert!(
+            hold.message().contains("先配好模型并测过再重抽"),
+            "{}",
+            hold.message()
         );
         let only_missing = ReextractHint {
             missing_model_terms: 3,
@@ -1043,6 +1100,7 @@ mod tests {
                 state: SegmentState::Idle,
                 op_id: None,
                 waiting: Vec::new(),
+                blocked: None,
             }],
             caught_up: true,
             reextract: None,
@@ -1053,6 +1111,7 @@ mod tests {
             budget_reached: false,
             yielded: false,
             interrupted: false,
+            registered_loss: None,
         };
         let value = serde_json::to_value(&run).expect("可序列化");
         assert!(value.get("budget_reached").is_none());

@@ -10,6 +10,25 @@ fn command(engine: &Engine, name: &str, params: serde_json::Value) -> serde_json
 }
 
 #[test]
+fn plt_019_stalled_graph_slices_are_counted_again_after_any_progress() {
+    let mut stalled = Stalled::default();
+    for _ in 0..2 {
+        for _ in 0..MAX_STALLED_SLICES {
+            assert!(stalled.go_on(false, true));
+        }
+        assert!(stalled.go_on(true, true), "写下过东西就重新数");
+    }
+    for _ in 0..MAX_STALLED_SLICES {
+        assert!(stalled.go_on(false, true));
+    }
+    assert!(!stalled.go_on(false, true), "一直写不下就停");
+    assert!(
+        !Stalled::default().go_on(true, false),
+        "没到点就是没有可做的了"
+    );
+}
+
+#[test]
 fn plt_019_parse_batch_size_follows_throughput_within_the_slice_limit() {
     let millis = Duration::from_millis;
     assert_eq!(parse_batch_size(64, 64, 6, millis(2700)), 2);

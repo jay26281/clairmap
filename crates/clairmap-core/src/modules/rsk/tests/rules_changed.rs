@@ -473,6 +473,7 @@ fn one_batch(
                 interrupt: None,
                 yield_now: &|| false,
                 pipeline_batch_size: Some(1),
+                loaded: None,
             },
             lock,
         )

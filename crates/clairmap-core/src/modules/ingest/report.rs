@@ -366,6 +366,7 @@ fn document_summary(view: &Query<'_>, row: &DocumentRow) -> Result<DocumentSumma
         category: None,
         sensitivity: None,
         tags: Vec::new(),
+        reparse_waiting: None,
     };
     crate::modules::classify::fill(view, &mut summary)?;
     Ok(summary)
@@ -428,6 +429,7 @@ pub(super) fn import_report(
             parse: None,
             pipeline: None,
             read_as: None,
+            registered_loss: None,
             category: None,
         }))
     })?
@@ -478,6 +480,7 @@ pub(super) fn batch_report(
             parse: None,
             pipeline: None,
             read_as: None,
+            registered_loss: None,
             category: None,
         }))
     })?

@@ -14,7 +14,7 @@
   const runnable = $derived(available("extract.run") && hasArg("extract.run", "stale"));
 
   function restale(): void {
-    void startExtract({ stale: true }).then(() => refreshPipeline());
+    void startExtract({ stale: true }).then(() => refreshPipeline(true));
   }
 </script>
 
@@ -25,6 +25,7 @@
       <div><SafeText value={reextractText(hint)} mode="content" /></div>
     {:else}
       <div>{t("rules.changed", { count: count.toLocaleString() })}</div>
+      {#if hint?.judgements_at_risk}<div>{t("reextract.hold")}</div>{/if}
       {#if runnable}
         <div class="row">
           <button type="button" class="primary" disabled={app.job !== null || projectArchived()} onclick={restale}>{t("pipeline.action.restale")}</button>

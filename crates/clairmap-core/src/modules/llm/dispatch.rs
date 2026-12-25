@@ -255,6 +255,13 @@ impl<'a> Dispatch<'a> {
         }))
     }
 
+    /// 这套配置还要退避多久。
+    pub(crate) fn backoff(&self) -> Result<Duration, LlmError> {
+        let (_, backoff) = self.db.read(|view| store::times(view, self.id))?;
+        let left = backoff.saturating_sub(wall()).clamp(0, BACKOFF_MS);
+        Ok(Duration::from_millis(left.unsigned_abs()))
+    }
+
     /// HTTP 429 使用固定有界退避，两个入口共享截止时间。
     pub(crate) fn rate_limited(&self) -> Result<(), LlmError> {
         let gate = file(&self.dir.join("select.lock"))?;

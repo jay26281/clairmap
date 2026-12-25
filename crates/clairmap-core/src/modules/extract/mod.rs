@@ -99,7 +99,7 @@ pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
     complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
     graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
-    near_hosts, risk_account_mentions,
+    near_hosts, risk_account_mentions, same_text_mentions,
 };
 
 #[cfg(test)]
@@ -115,7 +115,8 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
     FingerprintUse, RuleProof, cached_fingerprint, extraction_proof, global_rule_revision,
-    read as stored_rule_proof, verified as verified_rule_proof, verified_extraction,
+    read as stored_rule_proof, rule_input_digest, verified as verified_rule_proof,
+    verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
@@ -132,8 +133,8 @@ pub(crate) use self::run::{
 pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
-    MENTION_MASK, completed_extractions, count_pipeline_rules_changed, document_extraction,
-    fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
+    MENTION_MASK, completed_extractions, count_pipeline_rules_changed, count_reextracting,
+    document_extraction, fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
     mention_page_with_coverage, mention_show_output, outdated_judgement_list, reextract_hint,
     stale_reasons, status, status_configured,
 };

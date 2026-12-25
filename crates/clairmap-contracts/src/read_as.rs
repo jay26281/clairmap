@@ -82,6 +82,8 @@ pub mod outcome {
     pub const UNCHANGED: &str = "unchanged";
     /// 资料正在解析，选择没有记下。
     pub const CONFLICT: &str = "conflict";
+    /// 改读法的资料上有人工处理过的实体：选择没有记下，等用户逐份确认。
+    pub const REGISTERED_ENTITIES: &str = "registered_entities";
     /// 选项对这个文件不起作用。
     pub const INAPPLICABLE: &str = "inapplicable";
     /// 没有给选项；内容已在库里，按另一种读法读。
@@ -92,6 +94,8 @@ pub mod outcome {
 pub mod reason {
     /// 资料正在解析。
     pub const PARSING: &str = "parsing";
+    /// 上面有人工处理过的实体，改读法会让它们失效；还没有确认。
+    pub const REGISTERED_ENTITIES: &str = "registered_entities";
     /// 文件名不是 `.txt`，也不是没有扩展名。
     pub const FILE_NAME: &str = "file_name";
     /// 登记过或读法没有变化，后来又改了读法，现在不是按这次的要求读。
@@ -136,6 +140,9 @@ pub struct ReadAsSummary {
     pub failed: u64,
     /// 正在解析、选择没有记下的。
     pub conflicts: u64,
+    /// 改读法的资料上有人工处理过的实体、留着等确认的；后来已经改成这次要求的读法的不算。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub registered_entities: u64,
     /// 选项对它不起作用的。
     pub inapplicable: u64,
     /// 内容已在库里、按另一种读法读的。
@@ -179,11 +186,11 @@ pub struct ReadAsSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemReadAs {
     /// 处置，见 [`outcome`]。
-    #[schemars(extend("examples" = ["registered", "unchanged", "conflict", "inapplicable", "existing"]))]
+    #[schemars(extend("examples" = ["registered", "unchanged", "conflict", "registered_entities", "inapplicable", "existing"]))]
     pub outcome: String,
     /// 没有生效的固定原因，见 [`reason`]。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("examples" = ["parsing", "file_name", "replaced", "not_table", "table_by_file_name", "read_as_text"]))]
+    #[schemars(extend("examples" = ["parsing", "registered_entities", "file_name", "replaced", "not_table", "table_by_file_name", "read_as_text"]))]
     pub reason: Option<String>,
     /// 关联的解析代次；沿用原任务时是原代次。
     #[serde(default, skip_serializing_if = "Option::is_none")]

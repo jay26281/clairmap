@@ -445,6 +445,28 @@
         "document_id"
       ],
       "type": "object"
+    },
+    "UpstreamFailed": {
+      "additionalProperties": false,
+      "properties": {
+        "extract": {
+          "description": "抽取失败的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "graph": {
+          "description": "图谱没处理成功的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "extract",
+        "graph"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:cli.finding-run:v1",
@@ -524,6 +546,24 @@
       "minimum": 0,
       "type": "integer"
     },
+    "reextract_first": {
+      "description": "抽取规则变过、要先重抽的资料数。不为空时先重抽（`extract run --stale`）再推进流水线，风险不必先算；没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reextracting": {
+      "description": "按旧规则抽过、已经排队或正在重抽的资料数。做完以前仍算重抽这一步，不必算风险；没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "rules_changed": {
       "anyOf": [
         {
@@ -535,6 +575,10 @@
       ],
       "description": "旧结果还没按现在的风险规则重算完；没有这种情况时省略。"
     },
+    "shared_pending": {
+      "description": "没有资料待办，但还有跨资料的发现可以接着算；没有时省略。",
+      "type": "boolean"
+    },
     "unpublished": {
       "anyOf": [
         {
@@ -545,6 +589,17 @@
         }
       ],
       "description": "同 `pipeline status` 的 `unpublished`。"
+    },
+    "upstream_failed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UpstreamFailed"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "有资料在等，而上游有失败的：和失败的那几份有关联的会一直等。没有这种情况时省略。"
     },
     "waiting_upstream": {
       "description": "发布等待所涉及的资料数，按资料去重。",

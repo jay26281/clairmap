@@ -133,8 +133,8 @@ def compare(os_name, full, total):
 def main():
     os_name = sys.argv[1]
     if os_name != "ubuntu-22.04":
-        compare(os_name, False, 4 if os_name == "windows-2022" else 2)
-    compare(os_name, True, {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 4}[os_name])
+        compare(os_name, False, 5 if os_name == "windows-2022" else 2)
+    compare(os_name, True, {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 5}[os_name])
 
 
 if __name__ == "__main__":

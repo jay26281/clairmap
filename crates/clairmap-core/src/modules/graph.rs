@@ -19,7 +19,7 @@ pub(crate) use maintenance::{stage_republication_budget_failure, with_test_run_b
 #[cfg(test)]
 pub(crate) use tests::{
     stage_model_blocks, stage_paragraphs, stage_parallel_credential_relations,
-    stage_partial_publication,
+    stage_partial_publication, stage_sourced_blocks, stage_unsupported,
 };
 mod write;
 mod xref;
@@ -32,10 +32,10 @@ pub(crate) use limit::{
 };
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
-    published_risk_count, published_risk_inputs, refresh_rule_proof, refresh_rule_proof_step,
-    retry_pipeline_document, risk_input, risk_republishing_documents,
-    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, settled_among,
-    waiting_publications,
+    published_generation, published_generations, published_risk_count, published_risk_inputs,
+    refresh_rule_proof, refresh_rule_proof_step, retry_pipeline_document, risk_input,
+    risk_republishing_documents, risk_waiting_account_documents, risk_waiting_documents,
+    rule_proof_due, settled_among, waiting_publications,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
