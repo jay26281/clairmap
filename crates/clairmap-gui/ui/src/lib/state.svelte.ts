@@ -1258,11 +1258,11 @@ export function findingRunning(): boolean {
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
   // 资料要先重抽：接着算也是 0 份，只说重抽。
+  const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
   if (data.reextracting) {
-    return t("findings.run.reextracting", { count: data.reextracting.toLocaleString() });
+    return `${lead}${t("findings.run.reextracting", { count: data.reextracting.toLocaleString() })}`;
   }
   if (data.reextract_first) {
-    const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
     return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
   }
   if (data.interrupted) {

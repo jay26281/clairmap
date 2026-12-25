@@ -140,6 +140,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             reextracting: None,
             upstream_failed: None,
             shared_pending: work.shared_only() && !archived,
+            archived,
         })
     }
 

@@ -65,7 +65,7 @@ vi.mock("./state.svelte", async () => {
     withStreamNotices: (request: Promise<unknown>) => request,
   };
 });
-vi.mock("./pipeline-state.svelte", () => ({ pipeline: { riskRuns: 0 }, anyPaused: () => false, currentStatus: () => null }));
+vi.mock("./pipeline-state.svelte", () => ({ pipeline: { riskRuns: 0 }, freshPipeline: () => Promise.resolve(), isPaused: () => false, anyPaused: () => false, currentStatus: () => null }));
 vi.mock("./ipc", () => ({ pickPaths: vi.fn() }));
 
 const coverage = { projection: "current", risk: "current", pending_documents: 0, stale_findings: 0 } as const;

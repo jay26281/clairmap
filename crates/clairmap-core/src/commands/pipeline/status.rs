@@ -405,19 +405,26 @@ pub(in crate::commands) fn reextract(
 }
 
 /// 有资料在等，而上游有失败的。只数失败的份数，不逐份认谁在等谁：图谱与抽取都不动了还在等的，就是等它们。
+/// 还有排着、在做的时候不报：等的可能只是它们，做完就好。分类失败不影响抽取结果，不算。
 pub(in crate::commands) fn upstream_failed(
     view: &Query<'_>,
 ) -> Result<Option<UpstreamFailed>, SqlError> {
-    let extract = jobs::pipeline_counts(view, kinds(PipelineSegment::Extract))?
-        .into_iter()
-        .filter(|(state, _, _)| state == "failed")
-        .map(|(_, _, count)| count)
-        .sum();
-    let graph = graph::pipeline_counts(view)?
-        .failed
-        .iter()
-        .map(|reason| reason.count)
-        .sum();
+    let jobs = jobs::pipeline_counts(view, &[JobKind::Extract])?;
+    let extractions = |states: &[&str]| -> u64 {
+        jobs.iter()
+            .filter(|(state, _, _)| states.contains(&state.as_str()))
+            .map(|(_, _, count)| count)
+            .sum()
+    };
+    if extractions(&["queued", "running"]) != 0 {
+        return Ok(None);
+    }
+    let projections = graph::pipeline_counts(view)?;
+    if projections.pending != 0 {
+        return Ok(None);
+    }
+    let extract = extractions(&["failed"]);
+    let graph = projections.failed.iter().map(|reason| reason.count).sum();
     Ok((extract + graph != 0).then_some(UpstreamFailed { extract, graph }))
 }
 

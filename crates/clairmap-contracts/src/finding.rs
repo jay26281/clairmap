@@ -389,6 +389,9 @@ structure!(FindingCoverage {
     /// 没有资料待办，但还有跨资料的发现可以接着算；没有时省略。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_pending: bool,
+    /// 项目已归档：不全也不能接着算，只在归档时给出。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

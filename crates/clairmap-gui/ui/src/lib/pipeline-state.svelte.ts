@@ -79,8 +79,27 @@ let inflight = false;
 /** 正在取的时候刚做完一件事：那一次可能是做完之前读的，取完马上再取一次，不等下一轮定时。 */
 let again = false;
 
-/** 取一次当前项目的状态。 */
-export async function refreshPipeline(after = false): Promise<Outcome<PipelineStatus> | null> {
+let reading: Promise<unknown> | null = null;
+
+/** 取到一次从现在开始读的状态。正在取的那次可能是之前发的，等它回来再取。 */
+export async function freshPipeline(): Promise<void> {
+  await refreshPipeline(true);
+  while (reading) {
+    await reading;
+  }
+}
+
+/** 取一次当前项目的状态。`after`：刚做完一件事，撞上正在取的也要补一次。 */
+export function refreshPipeline(after = false): Promise<Outcome<PipelineStatus> | null> {
+  const run = readPipeline(after);
+  if (inflight && !reading) {
+    // 出错的由发起的人处理，这里只等它结束
+    reading = run.catch(() => null);
+  }
+  return run;
+}
+
+async function readPipeline(after: boolean): Promise<Outcome<PipelineStatus> | null> {
   const source = pipelineSource();
   const project = app.currentId;
   if (!source || project === null) {
@@ -101,6 +120,7 @@ export async function refreshPipeline(after = false): Promise<Outcome<PipelineSt
     return outcome;
   } finally {
     inflight = false;
+    reading = null;
     if (again) {
       again = false;
       void refreshPipeline();

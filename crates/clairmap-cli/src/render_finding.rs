@@ -117,6 +117,16 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         "覆盖  图谱 {:?}，风险 {:?}，待处理 {}，旧规则发现 {}",
         item.projection, item.risk, item.pending_documents, item.stale_findings
     );
+    if item.archived {
+        // 归档项目不能算也不能重抽，不给做不了的命令。
+        out.push_str(if item.risk == RiskCoverage::Current {
+            "\n"
+        } else {
+            "\n  项目已归档，风险分析没做完，结果可能不全\n"
+        });
+        super::pipeline::unpublished(out, item.unpublished.as_ref());
+        return;
+    }
     // 资料要先重抽时只说这一步：命令写在后面的提示里，这时算风险一份也不会做。
     if let Some(count) = item.reextracting {
         let _ = writeln!(out, "，正在重抽，还差 {count} 份");
@@ -485,6 +495,15 @@ mod tests {
             !text.contains("--segment graph") && !text.contains("在等图谱"),
             "{text}"
         );
+        for risk in ["pending", "backfill_required"] {
+            let text = list(&json!({"items": [], "coverage": {
+                "projection": "current", "risk": risk, "pending_documents": 0,
+                "stale_findings": 44, "archived": true,
+            }}))
+            .unwrap();
+            assert!(text.contains("项目已归档"), "{text}");
+            assert!(!text.contains("clairmap "), "不给做不了的命令：{text}");
+        }
         let text = run(&run_result(json!({"shared_pending": true}))).unwrap();
         assert!(text.contains("跨资料的发现还没算完"), "{text}");
     }

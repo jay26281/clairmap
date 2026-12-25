@@ -243,6 +243,11 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     expect(text).not.toContain("0 份");
   });
 
+  it("grf_008 有资料在重抽时，回执也写这次已经保存了几份", () => {
+    expect(state.findingRunText({ ...result, documents: 6, caught_up: false, reextracting: 9 }, false)).toContain("6 份");
+    expect(state.findingRunText({ ...result, documents: 0, caught_up: false, reextracting: 9 }, false)).not.toContain("0 份");
+  });
+
   it("grf_008 没有资料待办时，回执不写“还剩 0 份”", () => {
     const zero = { ...result, documents: 2, pending: 0, caught_up: false };
     for (const patch of [{}, { interrupted: true }, { yielded: true }, { waiting_upstream: 2 }, { shared_pending: true }]) {

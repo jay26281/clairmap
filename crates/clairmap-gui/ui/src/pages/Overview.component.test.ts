@@ -30,7 +30,7 @@ vi.mock("../lib/state.svelte", () => ({
 vi.mock("../lib/pipeline-state.svelte", async () => {
   const { fromStore, writable } = await import("svelte/store");
   const status = fromStore(writable<unknown>(null));
-  return { currentStatus: () => status.current, pipeline: { riskRuns: 0 }, setStatus: (next: unknown) => (status.current = next) };
+  return { anyPaused: () => false, currentStatus: () => status.current, freshPipeline: () => Promise.resolve(), isPaused: () => false, pipeline: { riskRuns: 0 }, setStatus: (next: unknown) => (status.current = next) };
 });
 vi.mock("../lib/ipc", () => ({ pickPaths: vi.fn() }));
 vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePending: () => [{ id: "failed", title: "nav.pending", icon: "inbox", count: () => 1 }] }));

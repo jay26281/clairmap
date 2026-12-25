@@ -31,8 +31,17 @@ const STEP_TEXT: Partial<Record<NonNullable<FindingStep>, [MessageKey, MessageKe
   wait: ["overview.findings.partial.waiting", "overview.findings.waiting"],
 };
 
-/** `stats` 为 null 表示还没取到（写“统计中”）。`extracting` 同 `findingStep`。 */
-export function overviewFindingsText(stats: FindingStats | null, extracting = false): OverviewFindingsText {
+export interface OverviewNow {
+  /** 同 `findingStep`。 */
+  extracting?: boolean;
+  /** 后台还剩多少份，停着时为 null（`chainLeft`）。 */
+  left?: number | null;
+  /** 归档项目什么都不能做，不叫人点。 */
+  archived?: boolean;
+}
+
+/** `stats` 为 null 表示还没取到（写“统计中”）。 */
+export function overviewFindingsText(stats: FindingStats | null, { extracting = false, left = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -45,7 +54,15 @@ export function overviewFindingsText(stats: FindingStats | null, extracting = fa
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
   // 用户现在该做哪一步，与发现页同一个判断。
-  const step = findingStep(coverage, everFound(stats), extracting);
+  const step = findingStep(coverage, everFound(stats), extracting, left !== null);
+  if (archived && step !== null) {
+    return { counts, key: counts ? "overview.findings.partial.archived" : "overview.findings.archived", vars: {} };
+  }
+  if (step === "working") {
+    return left
+      ? { counts, key: counts ? "overview.findings.partial.working" : "overview.findings.working", vars: { count: left.toLocaleString() } }
+      : { counts, key: counts ? "overview.findings.partial.working.now" : "overview.findings.working.now", vars: {} };
+  }
   const said = step && !(step === "wait" && coverage.unpublished) ? STEP_TEXT[step] : undefined;
   if (said) {
     return { counts, key: said[counts ? 0 : 1], vars: {} };

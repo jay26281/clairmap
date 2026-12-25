@@ -2007,21 +2007,26 @@ pub(crate) fn pipeline_counts(
 pub(crate) fn pipeline_unsettled_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     extractions_in(
         view,
+        &[JobKind::Extract, JobKind::Classify],
         "'queued','running','failed','blocked','held','retired'",
     )
 }
 
-/// 当前代次的抽取或分类在排队、在做的资料。
+/// 当前代次的抽取在排队、在做的资料。分类不算：它不会让资料按新规则重抽，沙箱用不了时还会一直排着。
 pub(crate) fn pipeline_moving_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    extractions_in(view, "'queued','running'")
+    extractions_in(view, &[JobKind::Extract], "'queued','running'")
 }
 
 /// `states` 是写死的状态名单。
-fn extractions_in(view: &Query<'_>, states: &'static str) -> Result<Vec<String>, SqlError> {
+fn extractions_in(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+    states: &'static str,
+) -> Result<Vec<String>, SqlError> {
     if !crate::infra::db::has_migration(view, "job", 1)? {
         return Ok(Vec::new());
     }
-    let Some(kinds) = kinds_sql(&[JobKind::Extract, JobKind::Classify]) else {
+    let Some(kinds) = kinds_sql(kinds) else {
         return Ok(Vec::new());
     };
     // 没做完的通常很少，按状态取。不指定时会改走资料索引，把做完的也逐行看一遍。

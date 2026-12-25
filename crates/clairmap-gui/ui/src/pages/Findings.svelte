@@ -72,8 +72,9 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
-  import { backgroundDoesRisk, riskProgress } from "../lib/pipeline";
-  import { anyPaused, currentStatus, pipeline } from "../lib/pipeline-state.svelte";
+  import { followRisk } from "../lib/follow-risk.svelte";
+  import { backgroundDoesRisk } from "../lib/pipeline";
+  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
   import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
@@ -448,7 +449,7 @@
   // 重读当前这一页（保留游标）、统计与详情；名单与两份草稿不动。不轮询。
   // 上一轮没回来就不另起一轮；期间又离开过再回来的，等它回来后补一轮，免得漏掉那段时间里别处的改动。
   let away = false;
-  let rereading = false;
+  let rereading: Promise<void> | null = null;
   let rereadAgain = false;
   function refreshOnReturn(): void {
     const left = away;
@@ -459,19 +460,22 @@
     }
   }
   /** 重读一轮；正在重读时记下来，等它回来后再读一轮，此刻之前的改动不会漏。 */
-  async function reread(): Promise<void> {
+  function reread(): Promise<void> {
     if (rereading) {
       rereadAgain = true;
-      return;
+      return rereading;
     }
-    rereading = true;
+    rereading = rereadAll();
+    return rereading;
+  }
+  async function rereadAll(): Promise<void> {
     try {
       do {
         rereadAgain = false;
         await Promise.all([rereadList(), loadStats(), rereadDetail()]);
       } while (rereadAgain && alive);
     } finally {
-      rereading = false;
+      rereading = null;
     }
   }
   // 用户点的那次还没回来：等它读到再重读，不顶掉点击
@@ -492,19 +496,7 @@
     }
   }
   // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
-  let seenProgress: string | null = null;
-  $effect(() => {
-    const progress = riskProgress(currentStatus(), pipeline.riskRuns);
-    if (progress === null || progress === seenProgress) {
-      return;
-    }
-    const first = seenProgress === null;
-    seenProgress = progress;
-    if (!first) {
-      // 正在重读时也不会漏：reread 记下来，回来后再读一轮
-      untrack(() => void reread());
-    }
-  });
+  const follow = followRisk(() => reread());
   function onAway(): void {
     away = true;
   }
@@ -1007,12 +999,23 @@
   {#if coverage}
     {@const rulesMode = rulesChangedMode(coverage)}
     {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
-    {@const extracting = app.job?.kind === "extract" && app.job.projectId === app.currentId}
-    {@const step = findingStep(coverage, known, extracting)}
+    {@const extracting = follow.extracting}
+    {@const step = findingStep(coverage, known, extracting, follow.left !== null)}
     <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
-    {#if step === "reextracting"}
+    {#if projectArchived()}
+      <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
+      {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
+    {:else if step === "working"}
+      <div class="box notice" role="status">
+        <div>
+          {follow.left ? t("findings.coverage.working", { count: follow.left.toLocaleString() }) : t("findings.coverage.working.now")}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+      </div>
+    {:else if step === "reextracting"}
       <!-- 份数随后台变，状态里的比这一页读到的新 -->
-      {@const left = currentStatus()?.reextract?.reextracting ?? coverage.reextracting ?? 0}
+      {@const status = currentStatus()}
+      {@const left = (status ? status.reextract?.reextracting : coverage.reextracting) ?? 0}
       <div class="box notice" role="status">
         <div>
           {#if left === 0}

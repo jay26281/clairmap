@@ -136,6 +136,8 @@ export interface FindingCoverage {
   upstream_failed?: { extract: number; graph: number };
   /** 没有资料待办，但还有跨资料的发现可以接着算。 */
   shared_pending?: boolean;
+  /** 项目已归档。 */
+  archived?: boolean;
 }
 
 export interface FindingList {
@@ -257,17 +259,27 @@ export interface FindingRunResult {
 
 /**
  * 发现页现在给用户哪一步（一次只给一步，做完才出下一步）。要重抽的那些资料，先算风险一份也不会做。
- * - `reextracting`：正在重抽，等它做完；`reextract`：先重抽；`all`：全部重算；`first`：从没分析过，开始分析；`outdated`：旧版算过，按新规则重算；
+ * - `reextracting`：正在重抽，等它做完；`working`：后台正在往下做，等它做完；`reextract`：先重抽；`all`：全部重算；`first`：从没分析过，开始分析；`outdated`：旧版算过，按新规则重算；
  * - `resume`：接着做；`retry`：重试失败的；`wait`：在等图谱，没有用户要做的；
  * - `blocked`：在等的资料里上游有失败的，不会自己好，去看原因与重试；null：不用做什么。
  */
-export type FindingStep = "reextracting" | "reextract" | "blocked" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | null;
+export type FindingStep = "reextracting" | "working" | "reextract" | "blocked" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | null;
 
 /**
  * `known` 为真表示这个项目有算出过的发现（含已消失的）。`extracting` 为真表示本窗口正在重抽：资料一排进队，
  * 核心报的“规则变过”份数就少了，上一次读到的覆盖也可能是点之前的，所以以正在跑的为准。
+ * `working` 为真表示抽取、图谱、风险还有哪一段在往下做（`chainLeft`）：覆盖是上一次读的，做着的时候不能据它
+ * 叫用户再点一次。要先重抽的、上游失败的后台做不了，照常说。
  */
-export function findingStep(coverage: FindingCoverage, known: boolean, extracting = false): FindingStep {
+export function findingStep(coverage: FindingCoverage, known: boolean, extracting = false, working = false): FindingStep {
+  const step = stoppedStep(coverage, known, extracting);
+  return working && step !== null && WORKING_COVERS.includes(step) ? "working" : step;
+}
+
+/** 后台还在做时，这几步都等它做完再说。 */
+const WORKING_COVERS: readonly FindingStep[] = ["first", "outdated", "all", "resume", "wait"];
+
+function stoppedStep(coverage: FindingCoverage, known: boolean, extracting: boolean): FindingStep {
   if (extracting || coverage.reextracting) {
     return "reextracting";
   }

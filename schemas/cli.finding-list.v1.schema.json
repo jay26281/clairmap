@@ -375,6 +375,10 @@
     "FindingCoverage": {
       "additionalProperties": false,
       "properties": {
+        "archived": {
+          "description": "项目已归档：不全也不能接着算，只在归档时给出。",
+          "type": "boolean"
+        },
         "failed": {
           "description": "分析失败、等用户重试的待办数；没有时省略。",
           "format": "uint64",

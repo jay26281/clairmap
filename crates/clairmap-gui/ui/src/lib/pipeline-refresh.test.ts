@@ -1,7 +1,7 @@
 // 状态正在取的时候刚做完一件事：取完马上再取，页面不必等下一轮定时才看到做完。定时来的撞上就丢，免得一直读下去。
 // REQ: PLT-019
 import { expect, it, vi } from "vitest";
-import { pipeline, refreshPipeline } from "./pipeline-state.svelte";
+import { freshPipeline, pipeline, refreshPipeline } from "./pipeline-state.svelte";
 
 const { app, waiting } = vi.hoisted(() => ({ app: { currentId: "甲", overlay: null }, waiting: [] as ((outcome: unknown) => void)[] }));
 const answer = vi.hoisted(() => () => new Promise((resolve) => waiting.push(resolve)));
@@ -73,4 +73,22 @@ it("plt_019 状态读得比间隔还慢：两处定时各来各的，不会首�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("plt_019 要一份从现在开始读的状态：正在取的那次是之前发的，等补的那次回来才算", async () => {
+  waiting.length = 0;
+  void refreshPipeline();
+  await settle();
+  let fresh = false;
+  const done = freshPipeline().then(() => {
+    fresh = true;
+  });
+  const answer = { ok: true, data: { caught_up: true, segments: [] } };
+  waiting[0]!(answer);
+  await settle();
+  expect(waiting).toHaveLength(2);
+  expect(fresh, "之前发的那次回来了还不算").toBe(false);
+  waiting[1]!(answer);
+  await done;
+  expect(fresh).toBe(true);
 });

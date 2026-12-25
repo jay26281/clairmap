@@ -181,8 +181,40 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
 }
 
 /**
+ * 抽取、图谱、风险这一串还在往下做时还剩多少份，停着时为 null。只算不用用户动手、自己会做完的：
+ * 暂停的、只剩等待条件的（等同意、等口令、沙箱用不了）不算，那时要照常给用户下一步。
+ * 只剩账号、口令这类跨资料的，或正在做收尾时，份数为 0。
+ */
+export function chainLeft(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean, anyPaused: boolean): number | null {
+  let moving = false;
+  let left = 0;
+  for (const segment of status?.segments ?? []) {
+    const risk = isRisk(segment);
+    if (!risk && segment.segment !== "extract" && segment.segment !== "graph") {
+      continue;
+    }
+    if (segment.state === "disabled" || segment.state === "waiting") {
+      continue;
+    }
+    // 别的程序正在做的，本窗口暂停也拦不住它；风险段跟着任何一段的暂停停下。
+    const busy = segment.state === "running" || segment.state === "waiting_lock";
+    if (!busy && (risk ? anyPaused : paused(segment.segment))) {
+      continue;
+    }
+    const count = remainingOf(segment);
+    // 图谱的收尾（跨文件核对、规则证明）做完，可能又有资料可以算风险
+    const upkeep = segment.segment === "graph" && segment.summary_pending === true;
+    if (busy || count > 0 || upkeep || (risk && segment.state === "queued")) {
+      moving = true;
+      left += count;
+    }
+  }
+  return moving ? left : null;
+}
+
+/**
  * 风险结果可能变了没有：发现页与概览据此重读，不用离开再回来。还有没有资料等重抽、整条追平没有、风险段在不在做、
- * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做，不跟着每一批重读。状态还没取到时为 null。
+ * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做、还有没有按旧规则没排进来的，不跟着每一批重读。状态还没取到时为 null。
  * `runs` 是后台做过几次风险（`pipeline.riskRuns`）：在两次刷新之间就做完、份数又没变的，靠它看出来。
  */
 export function riskProgress(status: PipelineStatus | null, runs = 0): string | null {
@@ -192,7 +224,8 @@ export function riskProgress(status: PipelineStatus | null, runs = 0): string | 
   const risk = status.segments.find((segment) => isRisk(segment));
   const working = risk?.state === "queued" || risk?.state === "running";
   const settled = risk && !working ? [runs, risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
-  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, working, ...settled].join("/");
+  const unplanned = (risk?.waiting ?? []).some((wait) => wait.condition === "rules_changed" && wait.count > 0);
+  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, working, unplanned, ...settled].join("/");
 }
 
 export interface SegmentRun {

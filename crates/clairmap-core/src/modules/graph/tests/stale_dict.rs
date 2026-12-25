@@ -461,15 +461,10 @@ fn plt_019_queued_reextraction_is_still_the_step_and_failures_are_named() {
     let docs = [case.add(1), case.add(2)];
     case.run("extract.run", json!({}));
     case.pipeline();
-    let old = "0".repeat(64);
-    write_tx(&case.p.session, |tx| {
-        tx.execute(
-            // xtask-allow(R1): 测试造旧版引擎留下的抽取状态
-            "UPDATE ext_doc_state SET ruleset_fp=?1",
-            &[old.as_str().into()],
-        )?;
-        crate::modules::graph::rule_version::remove_proof_for_test(tx)
-    });
+    write_tx(
+        &case.p.session,
+        crate::modules::graph::rule_version::age_for_test,
+    );
     let coverage = || case.run("finding.list", json!({}))["coverage"].clone();
     assert_eq!(coverage()["reextract_first"], 2);
     assert_eq!(coverage()["reextracting"], Value::Null);
@@ -493,23 +488,86 @@ fn plt_019_queued_reextraction_is_still_the_step_and_failures_are_named() {
         "{run}"
     );
 
-    case.run("extract.run", json!({}));
     write_tx(&case.p.session, |tx| {
-        jobs::enqueue_next(tx, JobKind::Extract, &docs[0])?;
         jobs::fail_latest_for_test(tx, JobKind::Extract, &docs[0])
     });
+    case.run("extract.run", json!({}));
     case.pipeline();
     let run = case.run("finding.run", json!({"all": true}));
     assert_eq!(run["reextracting"], Value::Null, "{run}");
-    if run["waiting_upstream"].is_u64() {
-        assert_eq!(
-            run["upstream_failed"],
-            json!({"extract": 1, "graph": 0}),
-            "{run}"
+    assert!(run["waiting_upstream"].is_u64(), "失败的那份还在等：{run}");
+    assert_eq!(
+        run["upstream_failed"],
+        json!({"extract": 1, "graph": 0}),
+        "{run}"
+    );
+}
+
+/// 分类任务可能因为沙箱用不了一直排着，它不会让资料按新规则重抽，不能算“正在重抽”。
+#[test]
+fn plt_019_queued_classification_is_not_reextraction() {
+    use crate::infra::jobs::{self, JobKind};
+    let case = Case::new();
+    let docs = [case.add(1), case.add(2)];
+    case.run("extract.run", json!({}));
+    case.pipeline();
+    write_tx(&case.p.session, |tx| {
+        crate::modules::graph::rule_version::age_for_test(tx)?;
+        for doc in &docs {
+            jobs::enqueue_next(tx, JobKind::Classify, doc)?;
+        }
+        Ok::<_, crate::infra::db::SqlError>(())
+    });
+    let coverage = case.run("finding.list", json!({}))["coverage"].clone();
+    assert_eq!(coverage["reextracting"], Value::Null, "{coverage}");
+}
+
+/// 有一份抽取失败，别的只是还排着队：后台还在动，不能说“不会自己好”。都停了才报，分类失败不算抽取失败。
+#[test]
+fn plt_019_upstream_failure_waits_until_nothing_is_moving() {
+    use crate::infra::jobs::{self, JobKind};
+    let case = Case::new();
+    let docs = [case.add(1), case.add(2), case.add(3)];
+    case.run("extract.run", json!({}));
+    case.pipeline();
+    write_tx(
+        &case.p.session,
+        crate::modules::graph::rule_version::age_for_test,
+    );
+    // 升级后先算风险：一份也算不了，都在等上游。
+    case.run("finding.run", json!({"all": true}));
+    let coverage = || {
+        let coverage = case.run("finding.list", json!({}))["coverage"].clone();
+        assert!(
+            coverage["waiting_upstream"].is_u64(),
+            "要有在等的才量得到：{coverage}"
         );
-    } else {
-        assert_eq!(run["upstream_failed"], Value::Null, "{run}");
-    }
+        coverage
+    };
+    let fail = |kind, doc: &str| {
+        write_tx(&case.p.session, |tx| {
+            jobs::enqueue_next(tx, kind, doc)?;
+            jobs::fail_latest_for_test(tx, kind, doc)
+        });
+    };
+    fail(JobKind::Classify, &docs[2]);
+    let classified = coverage();
+    assert_eq!(classified["upstream_failed"], Value::Null, "{classified}");
+
+    fail(JobKind::Extract, &docs[0]);
+    write_tx(&case.p.session, |tx| {
+        jobs::enqueue_next(tx, JobKind::Extract, &docs[1])
+    });
+    let moving = coverage();
+    assert_eq!(moving["upstream_failed"], Value::Null, "{moving}");
+
+    fail(JobKind::Extract, &docs[1]);
+    let stopped = coverage();
+    assert_eq!(
+        stopped["upstream_failed"],
+        json!({"extract": 2, "graph": 0}),
+        "{stopped}"
+    );
 }
 
 /// 带与不带词表的结果各两份，换着次序跑，发布状态和风险编号都不变。
