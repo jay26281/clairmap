@@ -2902,6 +2902,195 @@ fn grf_008_fresh_batch_matches_individual_finding_writes() {
         .unwrap();
 }
 
+/// 库里所有发现的内容。时间只留“首次出现”与“是不是这次写的”，两次写入才好比。
+fn finding_rows(tx: &crate::infra::db::Tx<'_>, now: i64) -> Vec<String> {
+    let mut rows = Vec::new();
+    for sql in [
+        "SELECT json_array('f',id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
+           display_state,accepted_until,active,model_only,fingerprint,payload,last_seen=?1,
+           CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted) FROM rsk_finding ORDER BY id",
+        "SELECT json_array('b',finding_id,payload,CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted)
+         FROM rsk_finding_body ORDER BY finding_id",
+        "SELECT json_array('e',finding_id,reference_key,document_id,payload,
+           CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted)
+         FROM rsk_finding_evidence ORDER BY finding_id,reference_key",
+        "SELECT json_array('s',finding_id,entity_id,role,client_asset,
+           CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted)
+         FROM rsk_finding_subject ORDER BY finding_id,entity_id,role",
+        "SELECT json_array('t',finding_type,severity,band,display_state,expiry,total)
+         FROM rsk_finding_totals WHERE ?1=?1 ORDER BY finding_type,severity,band,display_state,expiry",
+    ] {
+        rows.extend(
+            tx.query_view()
+                .query_all(sql, &[now.into()], |row| row.get_text(0))
+                .unwrap(),
+        );
+    }
+    rows
+}
+
+/// 成批更新旧发现与逐条更新，写出的库内容、计数与首次出现时间都要相同；中途出错整批不留。
+#[test]
+fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id);
+    let id = |n: usize| format!("fnd_{n:032x}");
+    let subject = |n: usize, role, client_asset| ImpactRef {
+        id: format!("ent_{n:032x}"),
+        entity_type: Some(clairmap_contracts::ontology::EntityType::Account),
+        role,
+        client_asset,
+    };
+    let base = |n: usize| {
+        let mut finding = draft();
+        finding.id = id(n);
+        finding.evidence = (0..n % 5 + 1)
+            .map(|k| evidence(&format!("doc_{k}")))
+            .collect();
+        finding.impact = (0..n % 4)
+            .map(|k| subject(k, ImpactRole::Account, k % 2 == 0))
+            .collect();
+        finding
+    };
+    // 150 条跨过一页。
+    let old: Vec<_> = (0..150).map(base).collect();
+    session
+        .db
+        .write(spec(), |tx| {
+            store::initialize_totals(tx)?;
+            for finding in &old {
+                store::persist(tx, finding, "old")?;
+            }
+            // 已撤下的、明细还在主表行内的、归到别的发现名下的旧行。
+            for n in (0..150).step_by(13) {
+                store::retire(tx, &id(n))?;
+            }
+            for n in (1..150).step_by(17) {
+                tx.execute(
+                    "UPDATE rsk_finding SET payload=(SELECT payload FROM rsk_finding_body WHERE finding_id=?1)
+                     WHERE id=?1",
+                    &[id(n).as_str().into()],
+                )?;
+                tx.execute(
+                    "DELETE FROM rsk_finding_body WHERE finding_id=?1",
+                    &[id(n).as_str().into()],
+                )?;
+            }
+            for (from, to) in [(20, 21), (40, 200)] {
+                tx.execute(
+                    "UPDATE rsk_finding SET canonical_id=?2 WHERE id=?1",
+                    &[id(from).as_str().into(), id(to).as_str().into()],
+                )?;
+            }
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    for (n, action, reason) in [
+        (30, "fixed", Some("rotated")),
+        (31, "fixed", Some("rotated")),
+        (32, "false_positive", Some("test_data")),
+        (33, "confirmed", None),
+    ] {
+        let mut params = json!({"id":[id(n)],"as":action});
+        if let Some(reason) = reason {
+            params["reason"] = reason.into();
+        }
+        let params = serde_json::from_value(params).unwrap();
+        decision::decide(&session, &runtime.client, params).unwrap();
+    }
+
+    let mut new: Vec<_> = (0..160).map(base).collect();
+    for (n, finding) in new.iter_mut().enumerate() {
+        if n % 2 == 0 {
+            finding.title = format!("改过的标题 {n}");
+        }
+        if n % 3 == 0 {
+            finding.severity.level = Severity::High;
+            finding.score.score = 7.3 + n as f32 / 100.0;
+        }
+        if n % 4 == 0 {
+            finding.evidence.remove(0);
+        }
+        // 31 号没有新证据，30 号有：前者仍是已修复，后者变成复发。
+        if n % 5 == 0 {
+            finding.evidence.push(evidence("doc_new"));
+        }
+        if n % 7 == 0 {
+            finding.impact.reverse();
+            finding.impact.truncate(1);
+            finding.impact.push(subject(9, ImpactRole::Target, true));
+            finding.impact.push(subject(9, ImpactRole::Target, false));
+        }
+        if n % 11 == 0 {
+            finding.canonical_entity = Some(format!("ent_{n:032x}"));
+        }
+    }
+    // 带别名的与证据重复的留给逐条写。
+    new[50].aliases.push(id(300));
+    let repeated = new[51].evidence[0].clone();
+    new[51].evidence.push(repeated);
+    let drafts: Vec<_> = new.iter().collect();
+
+    let run = |bulk: bool| {
+        let mut seen = None;
+        let stopped = session.db.write(spec(), |tx| {
+            let mut counts = (0, 0);
+            let updated = if bulk {
+                super::run::update_known(tx, &session.id, &runtime.client, &drafts, "new")?
+            } else {
+                Default::default()
+            };
+            for finding in &drafts {
+                let (created, changed) = match updated.get(finding.id.as_str()) {
+                    Some(row) => (row.created, row.changed),
+                    None => {
+                        let result = store::persist(tx, finding, "new")?;
+                        if !result.0 || !finding.aliases.is_empty() {
+                            decision::refresh(tx, &session.id, &finding.id, &runtime.client)?;
+                        }
+                        result
+                    }
+                };
+                counts.0 += u32::from(created);
+                counts.1 += u32::from(changed);
+            }
+            seen = Some((counts, updated.len(), finding_rows(tx, tx.hlc_packed())));
+            Err::<(), _>(Error::Busy)
+        });
+        assert!(stopped.is_err());
+        seen.unwrap()
+    };
+    let before = session
+        .db
+        .write(spec(), |tx| Ok::<_, Error>(finding_rows(tx, 0)))
+        .unwrap();
+    let (counts, _, single) = run(false);
+    let (bulk_counts, bulk_len, bulk) = run(true);
+    assert!(bulk_len > 140, "{bulk_len} 条走了成批");
+    assert_eq!(bulk_counts, counts);
+    assert_eq!(bulk.len(), single.len());
+    for (bulk, single) in bulk.iter().zip(&single) {
+        assert_eq!(bulk, single);
+    }
+    for (n, state) in [(30, "recurred"), (31, "fixed"), (32, "false_positive")] {
+        let row = bulk
+            .iter()
+            .find(|row| row.starts_with(&format!("[\"f\",\"{}\"", id(n))));
+        assert!(row.unwrap().contains(state), "{n} {row:?}");
+    }
+    // 两次都在最后一步放弃，库里一点没动。
+    let after = session
+        .db
+        .write(spec(), |tx| Ok::<_, Error>(finding_rows(tx, 0)))
+        .unwrap();
+    assert_eq!(after, before);
+}
+
 #[test]
 fn grf_008_asset_only_document_advances_risk_coverage() {
     use crate::{

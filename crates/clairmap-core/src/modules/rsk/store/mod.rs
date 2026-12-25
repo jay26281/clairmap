@@ -1,6 +1,8 @@
 //! 风险模块的私有 SQL，只访问 rsk 表。
 
+mod bulk;
 mod query;
+pub(super) use bulk::{Updated, persist_many};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
     identities, marks, page, related, since, stale, stale_documents, with_new_evidence,

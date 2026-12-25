@@ -8,11 +8,12 @@ use std::{
 
 use clairmap_contracts::{
     audit::AuditAction,
-    finding::{AnchorKind, FindingRun, FindingType, RiskRunMode},
+    finding::{AnchorKind, FindingRun, FindingState, FindingType, RiskRunMode},
     ontology::{EntityType, Source},
 };
 use clairmap_rules::risk::{
-    Detection, detect_project_pii, detect_scoped, input_keys, pii_profiles, stable_finding_id,
+    Detection, FindingDraft, detect_project_pii, detect_scoped, input_keys, pii_profiles,
+    stable_finding_id,
 };
 
 use super::{Error, decision, store};
@@ -1073,6 +1074,28 @@ fn prepare(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 成批更新已有发现，连同显示状态。带别名等要拆分归属的不在返回值里，由调用方逐条写。
+pub(super) fn update_known<'a>(
+    tx: &mut Tx<'_>,
+    project: &str,
+    signer: &ClientIdentity,
+    drafts: &[&'a FindingDraft],
+    fp: &str,
+) -> Result<BTreeMap<&'a str, store::Updated>, Error> {
+    let updated = store::persist_many(tx, drafts, fp)?;
+    // 没有人工处置的都显示为“新”，一次写完；有处置的要核对签名，逐条重算。
+    let undecided = updated
+        .iter()
+        .filter(|(_, row)| !row.created && !row.decided)
+        .map(|(id, _)| (*id, FindingState::New))
+        .collect();
+    store::set_displays(tx, &undecided, None)?;
+    for (id, _) in updated.iter().filter(|(_, row)| row.decided) {
+        decision::refresh(tx, project, id, signer)?;
+    }
+    Ok(updated)
+}
+
 fn apply(
     tx: &mut Tx<'_>,
     session: &ProjectSession,
@@ -1158,9 +1181,20 @@ fn apply(
         .collect();
     store::persist_fresh(tx, &fresh_drafts, fp)?;
     let mut changes = (fresh_drafts.len() as u64, 0, 0);
+    let known: Vec<_> = selected
+        .iter()
+        .copied()
+        .filter(|draft| !fresh.contains(draft.id.as_str()))
+        .collect();
+    let updated = update_known(tx, &session.id, signer, &known, fp)?;
     for draft in selected {
         affected.remove(&draft.id);
         if fresh.contains(draft.id.as_str()) {
+            continue;
+        }
+        if let Some(row) = updated.get(draft.id.as_str()) {
+            changes.0 += u64::from(row.created);
+            changes.1 += u64::from(row.changed);
             continue;
         }
         for id in &draft.aliases {
