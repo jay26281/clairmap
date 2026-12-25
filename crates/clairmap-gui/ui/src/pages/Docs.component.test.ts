@@ -29,6 +29,7 @@ vi.mock("../lib/components/DocEntities.svelte", empty);
 vi.mock("../lib/components/DocNav.svelte", empty);
 vi.mock("../lib/components/DocClassification.svelte", empty);
 vi.mock("../lib/components/ReadAsActions.svelte", empty);
+vi.mock("../lib/components/KeptCategories.svelte", empty);
 vi.mock("../lib/components/ReadAsBatch.svelte", empty);
 vi.mock("../lib/components/RelatedFindings.svelte", empty);
 
