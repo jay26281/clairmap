@@ -548,6 +548,8 @@ fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_wa
     let encrypted = fixture.document("整份加密", false, &["版本"]);
     let partly = fixture.document("加密的演示文稿，正文读出来了", false, &["正文"]);
     let key = fixture.document("加密的私钥", false, &["指纹"]);
+    let program = fixture.document("一段文字也没有的程序", false, &["占位"]);
+    let strings = fixture.document("找到过文字的程序", false, &["文字"]);
     fixture
         .session
         .db
@@ -559,6 +561,8 @@ fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_wa
                     (&encrypted, "encrypted", "encrypted_office"),
                     (&partly, "encrypted", "ppt"),
                     (&key, "encrypted", "text"),
+                    (&program, "unparsed_format", "pe"),
+                    (&strings, "unparsed_format", "pe"),
                 ] {
                     tx.execute(
                         // xtask-allow(R1): 测试造整份加密与分卷的解析结果
@@ -570,6 +574,11 @@ fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_wa
                         ],
                     )?;
                 }
+                tx.execute(
+                    // xtask-allow(R1): 测试造一段文字也没找到的解析结果
+                    "UPDATE prs_result SET blocks=0 WHERE document_id=?1",
+                    &[(&program).into()],
+                )?;
                 for doc in [&encrypted, &key] {
                     tx.execute(
                         // xtask-allow(R1): 测试造只有元数据的内容块
@@ -584,11 +593,15 @@ fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_wa
     let list = fixture.run("finding.list", json!({"doc": volume}));
     let hint = &list["coverage"]["not_read"];
     assert_eq!(
-        (&hint["total"], &hint["unreadable"]),
-        (&json!(2), &json!(2))
+        (&hint["total"], &hint["unreadable"], &hint["unsupported"]),
+        (&json!(2), &json!(2), &json!(1))
     );
     assert!(hint.get("nothing_read").is_none(), "{list}");
     assert_eq!(list["document_not_read"], true, "{list}");
-    let list = fixture.run("finding.list", json!({"doc": partly}));
-    assert!(list.get("document_not_read").is_none(), "{list}");
+    let list = fixture.run("finding.list", json!({"doc": program}));
+    assert_eq!(list["document_not_read"], true, "{list}");
+    for doc in [&partly, &strings] {
+        let list = fixture.run("finding.list", json!({"doc": doc}));
+        assert!(list.get("document_not_read").is_none(), "{list}");
+    }
 }

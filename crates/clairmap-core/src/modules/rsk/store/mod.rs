@@ -678,11 +678,13 @@ pub(super) fn indexed_count(view: &Query<'_>) -> Result<u64, SqlError> {
     Ok(view.query_i64("SELECT count(*) FROM rsk_doc_profile WHERE indexed=1", &[])? as u64)
 }
 
+/// 要指定索引，理由同 [`PII_BY_THESE_RULES`]：状态对每份待办都问一次。
+const PROFILE_INDEXED: &str =
+    "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile INDEXED BY rsk_doc_profile_indexed
+       WHERE document_id=?1 AND indexed=1)";
+
 pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile WHERE document_id=?1 AND indexed=1)",
-        &[doc.into()],
-    )? != 0)
+    Ok(view.query_i64(PROFILE_INDEXED, &[doc.into()])? != 0)
 }
 
 /// 分三段按索引查：都是现在这一版时，三段都是空的，不用逐份翻资料。
@@ -698,10 +700,11 @@ const PII_BY_THESE_RULES: &str =
           AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
             WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND p.document_id=s.document_id))";
 
-/// 分析过的资料里，现在的结果不是按这一版规则算的。
+/// 分析过的资料里，现在的结果不是按这一版规则算的。`stale_findings` 是旧规则的发现数（[`stale`]）。
 pub(super) fn documents_by_other_rules(
     view: &Query<'_>,
     fingerprint: &str,
+    stale_findings: u64,
 ) -> Result<BTreeSet<String>, SqlError> {
     // 升级前以只读方式打开的旧项目没有这一列，都是旧结果。
     if !crate::infra::db::has_migration(view, "rsk", 9)? {
@@ -718,8 +721,8 @@ pub(super) fn documents_by_other_rules(
         documents.extend(project_pii_documents(view)?);
     }
     // 资料算过而发现还是旧的，也要重算。项目级的发现看上面那一列。
-    if query::stale(view, fingerprint)? != 0 {
-        documents.extend(query::stale_indexed_documents(view, fingerprint)?);
+    if stale_findings != 0 {
+        documents.extend(query::stale_current_documents(view, fingerprint)?);
     }
     Ok(documents)
 }
@@ -1355,7 +1358,13 @@ pub(super) fn append_decisions(
 #[cfg(test)]
 pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     let mut plans = Vec::new();
-    for sql in [DOCUMENTS_BY_OTHER_RULES, PII_BY_THESE_RULES] {
+    for sql in [
+        DOCUMENTS_BY_OTHER_RULES,
+        PII_BY_THESE_RULES,
+        query::STALE,
+        query::STALE_CURRENT_DOCUMENTS,
+        PROFILE_INDEXED,
+    ] {
         plans.extend(view.query_all(
             &format!("EXPLAIN QUERY PLAN {sql}"),
             &["fingerprint".into()],

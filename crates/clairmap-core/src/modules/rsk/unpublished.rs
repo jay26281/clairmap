@@ -36,7 +36,12 @@ impl Unread {
             unpublished: hint(view, project)?,
             ocr_skipped: ocr_skipped(view, project, &flagged.ocr_skipped)?,
             partly_read: partly_read(view, &flagged.partly_read)?,
-            not_read: not_read(view, project, flagged.unreadable.len() as u64)?,
+            not_read: not_read(
+                view,
+                project,
+                flagged.unreadable.len() as u64,
+                flagged.unparsed.len() as u64,
+            )?,
         };
         if archived {
             for row in out
@@ -207,19 +212,21 @@ fn partly_read(view: &Query<'_>, partly: &[String]) -> Result<Option<PartlyReadH
     }))
 }
 
-/// 没读成的与还不支持的；都没有时为空。`unreadable` 是任务做完了、但本版读不出内容的。
+/// 没读成的与还不支持的；都没有时为空。任务做完了、却没有读到内容的也在内。
 fn not_read(
     view: &Query<'_>,
     project: &str,
     unreadable: u64,
+    unparsed: u64,
 ) -> Result<Option<NotReadHint>, SqlError> {
     let documents = parse::not_read(view)?;
-    if documents.is_empty() && unreadable == 0 {
+    if documents.is_empty() && unreadable + unparsed == 0 {
         return Ok(None);
     }
     let mut hint = NotReadHint {
-        nothing_read: parse::results_read(view)? == unreadable,
+        nothing_read: parse::results_read(view)? == unreadable + unparsed,
         unreadable,
+        unsupported: unparsed,
         command: format!("clairmap parse status --failed --project {project}"),
         ..NotReadHint::default()
     };

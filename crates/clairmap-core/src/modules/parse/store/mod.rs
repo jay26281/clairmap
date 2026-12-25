@@ -1002,6 +1002,8 @@ pub(crate) struct Flagged {
     pub(crate) partly_read: Vec<String>,
     /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
     pub(crate) unreadable: Vec<String>,
+    /// 认不出的格式只试着找文字，一段也没找到：任务照常做完，等于没有读。
+    pub(crate) unparsed: Vec<String>,
 }
 
 /// 整份加密时只交出元数据的种类。加密的私钥、密钥库也带 `encrypted`，但读出过内容，不在里面。
@@ -1011,10 +1013,11 @@ const ENCRYPTED_WHOLE: &[&str] = &["encrypted_office", "doc", "ppt", "pdf", "kdb
 pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
     let rows = view.query_all(
         "SELECT r.document_id, r.quality, r.omitted_blocks = 0 AND r.omitted_bytes = 0, r.detected, \
-                r.generation \
+                r.generation, r.blocks = 0 \
          FROM prs_result r WHERE r.state = 'current' AND r.quality IS NOT NULL \
          AND (r.quality LIKE '%\"ocr_skipped\"%' OR r.quality LIKE '%\"partial_failure\"%' \
-              OR r.quality LIKE '%\"encrypted\"%' OR r.quality LIKE '%\"multi_volume\"%') \
+              OR r.quality LIKE '%\"encrypted\"%' OR r.quality LIKE '%\"multi_volume\"%' \
+              OR (r.blocks = 0 AND r.quality LIKE '%\"unparsed_format\"%')) \
          AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
              AND n.generation > r.generation AND n.state = 'current') \
          ORDER BY r.document_id",
@@ -1026,11 +1029,12 @@ pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
                 row.get_i64(2)? != 0,
                 row.get_opt_text(3)?,
                 row.get_i64(4)?,
+                row.get_i64(5)? != 0,
             ))
         },
     )?;
     let mut out = Flagged::default();
-    for (document, quality, complete, detected, generation) in rows {
+    for (document, quality, complete, detected, generation, empty) in rows {
         let has = |flag: &str| quality.contains(&format!("\"{flag}\""));
         let encrypted = has("encrypted")
             && detected
@@ -1038,6 +1042,10 @@ pub(crate) fn flagged_documents(view: &Query<'_>) -> Result<Flagged, SqlError> {
                 .is_some_and(|detected| ENCRYPTED_WHOLE.contains(&detected));
         if has("multi_volume") || encrypted && only_metadata(view, &document, generation)? {
             out.unreadable.push(document);
+            continue;
+        }
+        if empty && has("unparsed_format") {
+            out.unparsed.push(document);
             continue;
         }
         if has("ocr_skipped") {

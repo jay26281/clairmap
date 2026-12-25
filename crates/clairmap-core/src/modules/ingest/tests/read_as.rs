@@ -727,10 +727,7 @@ fn fnd_001_a_table_whose_extraction_failed_does_not_change_caught_up() {
         crate::modules::graph::set_failure_for_tests(tx, &document, "budget_exceeded", None)?;
         jobs::set_state_for_tests(tx, &document, TaskState::Done)?;
         jobs::enqueue_once(tx, jobs::JobKind::Extract, &document, 0)?;
-        tx.execute(
-            "UPDATE job_task SET state='failed',error_class='timeout' WHERE kind='extract'",
-            &[],
-        )
+        jobs::fail_latest_for_test(tx, jobs::JobKind::Extract, &document)
     });
     let hint = session
         .db

@@ -347,7 +347,7 @@ pub struct NotReadHint {
     /// 整份加密而本版只识别、不解密的，与分卷压缩包：任务照常做完，但没有读到内容。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unreadable: u64,
-    /// 程序还不支持的格式。
+    /// 程序还不支持的格式，包括只试着找文字、一段也没找到的。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unsupported: u64,
     /// 项目里一份都没读成。

@@ -98,8 +98,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         };
         let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
+        let old = store::documents_by_other_rules(view, self.fingerprint, stale_findings)?;
         let rules_changed =
-            super::pipeline::OtherRules::load(view, approved, self.fingerprint)?.changed(&work);
+            super::pipeline::OtherRules::load(view, approved, self.fingerprint, &old)?
+                .changed(&work);
         let archived = project::archived_in(self.global, self.project)?;
         let unread = super::Unread::read(view, self.project, archived)?;
         let oversized = unread
@@ -114,7 +116,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             let backfill = if projection == clairmap_contracts::entity::ProjectionState::Current {
                 crate::modules::graph::published_risk_count(view)? > store::indexed_count(view)?
             } else {
-                super::pipeline::status_for(view, self.fingerprint)?.backfill != 0
+                super::pipeline::status_for(view, self.fingerprint, &old)?.backfill != 0
             };
             if backfill || state.project_pii_recheck {
                 RiskCoverage::BackfillRequired
@@ -221,9 +223,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 crate::modules::parse::not_read(view)?
                     .iter()
                     .any(|(id, _)| id == document)
-                    || crate::modules::parse::flagged(view)?
-                        .unreadable
-                        .contains(document)
+                    || {
+                        let flagged = crate::modules::parse::flagged(view)?;
+                        flagged.unreadable.contains(document) || flagged.unparsed.contains(document)
+                    }
             }
             None => false,
         };

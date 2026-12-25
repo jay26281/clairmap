@@ -581,7 +581,7 @@
           "type": "integer"
         },
         "unsupported": {
-          "description": "程序还不支持的格式。",
+          "description": "程序还不支持的格式，包括只试着找文字、一段也没找到的。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
