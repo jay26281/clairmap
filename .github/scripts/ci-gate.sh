@@ -64,6 +64,7 @@ judge() {
 self_test_matrix() {
   python3 -I - "$(dirname -- "${BASH_SOURCE[0]}")/../workflows/ci.yml" <<'PY'
 from collections import Counter
+import ast
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,34 @@ import sys
 import tomllib
 
 workflow_path = Path(sys.argv[1]).resolve()
+scripts_dir = workflow_path.parent.parent / "scripts"
+
+
+def check_script(path, source=None):
+    source = path.read_text(encoding="utf-8") if source is None else source
+    if path.suffix == ".py":
+        try:
+            ast.parse(source, filename=str(path))
+        except SyntaxError:
+            return False
+        return True
+    result = subprocess.run(
+        ["bash", "-n", "-"], input=source, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    return result.returncode == 0
+
+
+script_files = sorted(scripts_dir.glob("*.py")) + sorted(scripts_dir.glob("*.sh"))
+failed_scripts = [path for path in script_files if not check_script(path)]
+if failed_scripts:
+    sys.exit(f"自测不符：脚本语法检查失败：{failed_scripts}")
+if check_script(scripts_dir / "syntax-negative.py", "def broken(:\n"):
+    sys.exit("自测不符：Python 语法反例没有失败")
+if check_script(scripts_dir / "syntax-negative.sh", "if then\n"):
+    sys.exit("自测不符：shell 语法反例没有失败")
+print(f"脚本语法自测通过（{sum(path.suffix == '.py' for path in script_files)} 个 Python、"
+      f"{sum(path.suffix == '.sh' for path in script_files)} 个 shell；反例均失败）")
 workflow = workflow_path.read_text(encoding="utf-8")
 jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S))
 test_job = jobs.get("test", "")
@@ -89,9 +118,9 @@ if matrix is None or gate is None:
     sys.exit("自测不符：无法读取 ci.yml 的 test 矩阵或 gate.needs")
 
 expected = {
-    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 5},
-    "push": {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 5},
-    "workflow_dispatch": {"ubuntu-24.04": 4, "windows-2022": 5},
+    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 9},
+    "push": {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9},
+    "workflow_dispatch": {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9},
 }
 rows = {
     event: json.loads(encoded)
@@ -139,17 +168,65 @@ def test_step_error(job):
     return None
 
 
+def estimate_step_error(job):
+    estimate = re.search(
+        r"^      - name: 快档后的全档分片估算（仅 PR 第一片）\n(.*?)(?=^      - |\Z)",
+        job,
+        re.M | re.S,
+    )
+    report = re.search(
+        r"^      - name: 估算步骤被执行器中断的告警（仅 PR 第一片）\n(.*?)(?=^      - |\Z)",
+        job,
+        re.M | re.S,
+    )
+    if estimate is None or report is None:
+        return "估算步骤缺少超时告警步骤"
+    step = estimate[1]
+    if not re.search(r"^        id: estimate_shards$", step, re.M):
+        return "估算步骤缺少可观察的 id"
+    if not re.search(r"^        timeout-minutes: 5$", step, re.M):
+        return "估算步骤必须有 5 分钟超时"
+    if not re.search(r"^        continue-on-error: true$", step, re.M):
+        return "估算步骤超时必须继续执行"
+    if not re.search(
+        r"^        if: always\(\) && github\.event_name == 'pull_request' && matrix\.k == 1 && "
+        r"steps\.estimate_shards\.outcome != 'success'$",
+        report[1],
+        re.M,
+    ):
+        return "估算超时告警步骤必须观察 outcome 并 always 执行"
+    return None
+
+
 if error := matrix_error(rows, needs):
     sys.exit(f"自测不符：{error}")
 if error := test_step_error(test_job):
     sys.exit(f"自测不符：{error}")
+if error := estimate_step_error(test_job):
+    sys.exit(f"自测不符：{error}")
+for label, outcome, warning in [
+    ("估算正常", "success", False),
+    ("估算脚本报错", "success", False),
+    ("估算执行器超时", "failure", True),
+    ("估算步骤被取消", "cancelled", True),
+]:
+    if (outcome != "success") != warning:
+        sys.exit(f"自测不符：{label} 的后续告警路径错误")
+print("估算步骤自测通过（正常、脚本错误、执行器超时均不拦 test）")
 pr = rows["pull_request"]
-middle = {"os": "windows-2022", "k": 3, "n": 5}
+middle = {"os": "windows-2022", "k": 3, "n": 9}
 missing = [row for row in pr if row != middle]
-duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 5}]
+duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 9}]
+pure_duplicate = pr + [pr[0]]
+wrong_n = [
+    {**row, "n": 8} if row["os"] == "windows-2022" and row["k"] == 1 else row
+    for row in pr
+]
 for label, trial, trial_needs in [
-    ("少了中间一片", {**rows, "pull_request": missing}, needs),
-    ("有重复片", {**rows, "pull_request": duplicate}, needs),
+    ("九片少了一片", {**rows, "pull_request": missing}, needs),
+    ("重复且少片", {**rows, "pull_request": duplicate}, needs),
+    ("纯重复", {**rows, "pull_request": pure_duplicate}, needs),
+    ("只改总片数 n", {**rows, "pull_request": wrong_n}, needs),
     ("gate.needs 缺少 test", rows, needs - {"test"}),
 ]:
     if matrix_error(trial, trial_needs) is None:
@@ -162,7 +239,7 @@ for label, replacement in [
 ]:
     if test_step_error(test_job.replace(run_line, replacement, 1)) is None:
         sys.exit(f"自测不符：{label} 应当失败")
-print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、5 个反例）")
+print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、7 个反例）")
 
 # 只为新测试发用时表提示。名称已经命中一个组时，照常分给该组。
 rust_noise = re.compile(
@@ -304,6 +381,8 @@ self_test() {
     # 任何一个失败或被取消
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=failure sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     "fail|workflow_dispatch|false|false|changes=success docs-checks=skipped test=cancelled sandbox-matrix=success windows-2022-checks=success supply-chain=success"
+    # GitHub 超时在 needs.test.result 中按 cancelled 处理，必须拦截
+    "fail|push|false|false|changes=success docs-checks=skipped test=cancelled sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=failure supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=cancelled windows-2022-checks=success supply-chain=success"
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=failure"
