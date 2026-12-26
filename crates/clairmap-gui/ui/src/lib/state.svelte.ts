@@ -570,6 +570,20 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
   }
 }
 
+/**
+ * 一条命令回来以后显示它带的提示与回执。显示时出错不往外抛：命令已经做完，结果照样要交回，后台循环也不能因此停；
+ * 但要说一声，不然用户以为什么都没发生。出错的原文只进控制台。
+ */
+function present(name: CommandName, epoch: number, projectId: string | null, show: () => void): void {
+  try {
+    show();
+  } catch (error) {
+    console.error(name, error);
+    const text = t("notice.show_failed", { command: name.replace(".", " ") });
+    pushNotice(epoch === projectEpoch ? text : staleProjectText(projectId, text), { key: `show_failed:${name}:${projectId ?? ""}` });
+  }
+}
+
 /** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
 /** 别的项目的提示的写法：文字前标“上一个项目（称呼）：”。 */
 function staleProjectText(projectId: string | null, text: string): string {
@@ -772,8 +786,10 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch, projectId);
-  showRegistered(name, params, outcome, epoch, projectId, background);
+  present(name, epoch, projectId, () => {
+    pushCoreNotices(outcome, epoch, projectId);
+    showRegistered(name, params, outcome, epoch, projectId, background);
+  });
   done();
   return outcome;
 }
@@ -788,7 +804,7 @@ export async function withStreamNotices<T>(request: Promise<Outcome<T>>): Promis
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch, projectId);
+  present("qa.ask", epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
   return outcome;
 }
 
@@ -803,8 +819,10 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch, projectId);
-  showRegistered(name, params, outcome, epoch, projectId, false);
+  present(name, epoch, projectId, () => {
+    pushCoreNotices(outcome, epoch, projectId);
+    showRegistered(name, params, outcome, epoch, projectId, false);
+  });
   done();
   return outcome;
 }

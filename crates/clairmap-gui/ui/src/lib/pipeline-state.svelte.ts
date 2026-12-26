@@ -1,7 +1,7 @@
 // 后台流水线在界面里的共享状态（gui.md 第 6.16 节）：当前项目的 `pipeline.status`、本窗口的暂停，以及刷新节奏。
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
-import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
+import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, pushNotice, withProject } from "./state.svelte";
 import { coreSource, hasWork, isRisk, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type Stall, stallOf, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
@@ -159,7 +159,8 @@ export function watchPipeline(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   const tick = async (): Promise<void> => {
-    await refreshPipeline();
+    // 这一次出错也接着定时取，不然进度停在那里不再动；原因由调用处提示。
+    await refreshPipeline().catch(() => null);
     if (!stopped) {
       timer = setTimeout(() => void tick(), refreshInterval(app.overlay === "activity"));
     }
@@ -249,6 +250,7 @@ export function startRunner(): () => void {
           pipeline.stall = next === "backoff" ? { ...stallOf(outcome), projectId: ran } : null;
         }
       },
+      failed: (message) => pushNotice(message, { key: "pipeline-loop" }),
       paused: (segment) => stopsNow(segment.segment),
       run: async () => {
         const source = pipelineSource();
@@ -265,8 +267,8 @@ export function startRunner(): () => void {
         pipeline.running = true;
         const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token).finally(() => {
           pipeline.running = false;
+          current = null;
         });
-        current = null;
         if (risky) {
           pipeline.riskRuns += 1;
         }

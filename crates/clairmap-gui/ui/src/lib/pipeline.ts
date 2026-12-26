@@ -605,6 +605,8 @@ export interface LoopDeps {
   run(): Promise<RunOutcome>;
   /** 一轮跑完，接下来怎么走：白跑了（`backoff`）的，页面要写原因，不再说正在做。 */
   turned?(next: ReturnType<typeof afterRun>, outcome: RunOutcome): void;
+  /** 界面自己处理时出错：循环接着走，这里负责告诉用户。 */
+  failed?(message: string): void;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;
 }
@@ -636,48 +638,63 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
   let budgetStreak = 0;
   let queuedStreak = 0;
   while (!deps.stopped()) {
-    if (!deps.ready()) {
-      // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
-      await deps.sleep(IDLE_MS);
-      continue;
-    }
-    await deps.refresh();
-    if (!deps.hasWork()) {
+    try {
+      if (!deps.ready()) {
+        // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
+        await deps.sleep(IDLE_MS);
+        continue;
+      }
+      await deps.refresh();
+      if (!deps.hasWork()) {
+        backoff = 0;
+        await deps.sleep(IDLE_MS);
+        continue;
+      }
+      // 取状态的时候可能换到了要升级的项目，或开始了前台写命令：再核一次，回到开头等。
+      if (deps.stopped() || !deps.ready()) {
+        continue;
+      }
+      const outcome = await deps.run();
+      if (deps.stopped()) {
+        break;
+      }
+      await deps.refresh(true);
+      // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
+      if (!(outcome.ok && outcome.data?.yielded)) {
+        budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
+      }
+      // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
+      const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
+      deps.turned?.(next, outcome);
+      if (next === "backoff") {
+        // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时先只等 5 秒，连着几次推不动才翻倍。
+        const queued = outcome.ok && leftQueued(outcome.data, (segment) => deps.paused?.(segment) ?? false) && deps.hasWork();
+        queuedStreak = queued ? queuedStreak + 1 : 0;
+        backoff = nextBackoff(queued && queuedStreak <= QUEUED_RETRY_LIMIT ? 0 : backoff);
+        await deps.sleep(backoff);
+        continue;
+      }
       backoff = 0;
-      await deps.sleep(IDLE_MS);
-      continue;
-    }
-    // 取状态的时候可能换到了要升级的项目，或开始了前台写命令：再核一次，回到开头等。
-    if (deps.stopped() || !deps.ready()) {
-      continue;
-    }
-    const outcome = await deps.run();
-    if (deps.stopped()) {
-      break;
-    }
-    await deps.refresh(true);
-    // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
-    if (!(outcome.ok && outcome.data?.yielded)) {
-      budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
-    }
-    // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
-    const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
-    deps.turned?.(next, outcome);
-    if (next === "backoff") {
-      // 调用失败、等锁，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。还有活排着时先只等 5 秒，连着几次推不动才翻倍。
-      const queued = outcome.ok && leftQueued(outcome.data, (segment) => deps.paused?.(segment) ?? false) && deps.hasWork();
-      queuedStreak = queued ? queuedStreak + 1 : 0;
-      backoff = nextBackoff(queued && queuedStreak <= QUEUED_RETRY_LIMIT ? 0 : backoff);
+      queuedStreak = 0;
+      if (next === "wait_foreground" || next === "idle") {
+        // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
+        await deps.sleep(IDLE_MS);
+      }
+      // 还有待办（或被取消、改跟新项目）：不经过定时器，直接回到循环开头。
+    } catch (error) {
+      // 处理结果时出错（界面自己的错）：不能让整个循环停在这里，不然后面的资料一直排着。记下原因给页面写，退避后接着推进。
+      console.error(error);
+      backoff = nextBackoff(backoff);
+      const message = t("pipeline.loop_error", { message: error instanceof Error ? error.message : String(error) });
+      for (const tell of [() => deps.turned?.("backoff", { ok: false, error: { message } }), () => deps.failed?.(message)]) {
+        try {
+          tell();
+        } catch (again) {
+          console.error(again);
+        }
+      }
       await deps.sleep(backoff);
-      continue;
     }
-    backoff = 0;
-    queuedStreak = 0;
-    if (next === "wait_foreground" || next === "idle") {
-      // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
-      await deps.sleep(IDLE_MS);
-    }
-    // 还有待办（或被取消、改跟新项目）：不经过定时器，直接回到循环开头。
   }
 }
 

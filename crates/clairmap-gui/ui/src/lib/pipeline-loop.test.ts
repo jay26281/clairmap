@@ -236,6 +236,7 @@ describe("处理结果时抛错", () => {
     let broken = true;
     const sleeps: number[] = [];
     const turns: { next: string; message?: string }[] = [];
+    const told: string[] = [];
     let sends = 0;
     const fail = (at: string): void => {
       if (broken && at === where) {
@@ -258,6 +259,7 @@ describe("处理结果时抛错", () => {
         fail("turned");
         turns.push({ next, ...(outcome.error ? { message: outcome.error.message } : {}) });
       },
+      failed: (message) => void told.push(message),
       sleep: async (ms) => {
         sleeps.push(ms);
         stopped ||= sleeps.length > 20;
@@ -266,5 +268,6 @@ describe("处理结果时抛错", () => {
     expect(sends, "出错以后还会接着推进").toBe(2);
     expect(sleeps[0]).toBeGreaterThan(0);
     expect(turns.some((turn) => turn.next === "backoff" && turn.message?.includes("界面处理后台结果时出错"))).toBe(true);
+    expect(told, "要告诉用户，不能一声不响").toHaveLength(1);
   });
 });
