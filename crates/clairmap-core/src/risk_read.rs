@@ -905,6 +905,27 @@ fn pending_private_key(row: &GraphMention) -> bool {
         && !row.unbound
 }
 
+fn mark_encrypted_private_key(row: &mut GraphMention) {
+    if row.entity_type != EntityType::PrivateKey
+        || !(row.raw.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+            || row.raw.contains("Proc-Type: 4,ENCRYPTED")
+            || row.attributes.iter().any(|attribute| {
+                (attribute.name == "encrypted" && attribute.value == "true")
+                    || (attribute.name == "key_format" && attribute.value == "encrypted_pem")
+            }))
+        || row
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "encrypted" && attribute.value == "true")
+    {
+        return;
+    }
+    row.attributes.push(AttributePair {
+        name: "encrypted".into(),
+        value: "true".into(),
+    });
+}
+
 fn eligible_mention(
     row: &GraphMention,
     assigned: bool,
@@ -1068,6 +1089,7 @@ impl RiskSnapshot {
                         value: "true".into(),
                     });
                 }
+                mark_encrypted_private_key(&mut row);
                 let Some((_, hidden, block, origin)) = blocks.get(&row.block_id).copied() else {
                     continue;
                 };

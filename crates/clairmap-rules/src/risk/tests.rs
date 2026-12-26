@@ -248,6 +248,28 @@ fn grf_002_rejected_private_key_mention_stays_out_of_plaintext_findings() {
 }
 
 #[test]
+fn grf_002_encrypted_private_key_is_lower_severity_and_records_factor() {
+    let properties = attrs(&[("encrypted", "true")]);
+    let mut mention = mention("m", "d", "x", E::PrivateKey);
+    mention.attributes = &properties;
+    mention.basis_entity = None;
+    let finding = one(
+        FindingType::PlaintextCredential,
+        Facts {
+            mentions: &[mention],
+            ..Default::default()
+        },
+        "private_key",
+    );
+    assert_eq!(finding.severity.base, Severity::High);
+    assert_eq!(finding.severity.level, Severity::Medium);
+    assert_eq!(
+        finding.severity.factors[0].factor,
+        SeverityFactor::EncryptedKey
+    );
+}
+
+#[test]
 fn grf_002_password_reuse_positive_and_negative() {
     let kind = FindingType::PasswordReuse;
     let entities = [
