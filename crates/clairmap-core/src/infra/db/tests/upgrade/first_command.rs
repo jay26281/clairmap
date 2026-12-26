@@ -19,17 +19,20 @@ fn half_published(
         "policy_revision": 3, "parse_generation": 1, "ruleset_fp": "", "task_id": "",
         "partial_parse": false, "truncated": false, "latest_done": false, "removed": false,
     });
+    // 资料、解析与抽取结果：没有登记过的资料不算在等发布。
+    seed(db, AuditAction::Import, PROJECT_SEED_SLICE_8, project);
     seed(
         db,
         AuditAction::RiskAnalyze,
         &[
             &format!(
-                "UPDATE grf_doc_projection SET reason='stale_input', published_input='{input}',
-                 pending_input='{input}', published_generation=1 WHERE document_id='{FILE_DOC}'"
+                "INSERT INTO grf_doc_projection
+                 (document_id, state, reason, published_input, pending_input, published_generation)
+                 VALUES ('{NOTE_DOC}', 'pending', 'stale_input', '{input}', '{input}', 1)"
             ),
             "UPDATE grf_projection_state SET phase='pending', reason='stale_input', policy_revision=3,
-             scan_complete=1, target_documents=1, published_documents=1, pending_documents=1",
-            &format!("INSERT INTO rsk_pending VALUES ('document','{FILE_DOC}','visibility',$HLC,NULL)"),
+             scan_complete=1, target_documents=2, published_documents=1, pending_documents=2",
+            &format!("INSERT INTO rsk_pending VALUES ('document','{NOTE_DOC}','visibility',$HLC,NULL)"),
         ],
         project,
     );
@@ -170,7 +173,7 @@ fn nfr_006_gui_reads_leave_the_upgrade_to_the_opening_step() {
         let gui = copy.engine().with_via(Via::Gui);
         for (name, params) in [
             ("pipeline.status", json!({})),
-            ("finding.marks", json!({"doc": [FILE_DOC]})),
+            ("finding.marks", json!({"doc": [NOTE_DOC]})),
         ] {
             let error = gui.run_command(name, with(project, &params)).unwrap_err();
             assert_eq!(error.code, ErrorCode::Conflict, "{name}");
