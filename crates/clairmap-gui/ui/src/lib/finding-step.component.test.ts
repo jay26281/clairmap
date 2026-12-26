@@ -209,7 +209,9 @@ describe("资料还没处理完", () => {
   const segment = (id: string, pending: number) => ({ segment: id, state: pending > 0 ? "queued" : "idle", total: 9, done: 0, running: 0, pending, failed: 0 });
   const status = (parse: number, extract: number, graph: number, risk: number) => ({
     caught_up: parse + extract + graph + risk === 0,
-    segments: [segment("parse", parse), segment("extract", extract), segment("graph", graph), segment("risk", risk)],
+    ...(parse + extract + graph + risk > 0 ? { unfinished: parse + extract + graph + risk } : {}),
+    // 抽取段另含只剩分类的 3 份：不算没处理完
+    segments: [segment("parse", parse), segment("extract", extract + 3), segment("graph", graph), segment("risk", risk)],
   });
 
   test("grf_008 刚导入、都在排队：写还有几份，不说没有，也不叫人开始分析", async () => {
@@ -263,18 +265,32 @@ describe("资料还没处理完", () => {
           setStatus(status(parse, extract, graph, risk));
           await settle();
           expect(root.textContent).toContain(`还有 ${parse + extract + graph + risk} 份资料没处理完`);
-          expect(root.textContent).not.toMatch(/没有发现。|没有符合条件的发现/u);
+          expect(root.textContent).not.toMatch(/(?<!有)没有发现。|没有符合条件的发现/u);
         }
         coverage = { ...base };
         setStatus(status(0, 0, 0, 0));
         await settle();
         expect(root.textContent).not.toContain("没处理完");
-        expect(root.textContent).toMatch(/没有发现。|没有符合条件的发现/u);
+        expect(root.textContent).toMatch(/(?<!有)没有发现。|没有符合条件的发现/u);
       } finally {
         await unmount(view);
         root.remove();
         setStatus(null);
       }
+    }
+  });
+
+  test("grf_008 沙箱用不了、解析不了的：写明原因，不说做完会自己换", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    try {
+      setStatus({ caught_up: true, unfinished: 8, segments: [{ ...segment("parse", 0), state: "waiting", waiting: [{ condition: "sandbox_unavailable", count: 8 }] }] });
+      await show(queued, 0, (text) => {
+        expect(text).toContain("还有 8 份资料没处理完，现在还不能下结论");
+        expect(text).toContain(t("pipeline.wait.sandbox_unavailable", { count: "8" }));
+        expect(text).not.toContain("自己换成新结果");
+      });
+    } finally {
+      setStatus(null);
     }
   });
 

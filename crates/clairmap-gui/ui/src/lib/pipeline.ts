@@ -62,6 +62,8 @@ export interface SegmentStatus {
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
+  /** 在排队或正在解析、抽取、整理图谱、算风险的资料数，与发现覆盖里的同一个数；没有时不报。 */
+  unfinished?: number;
   /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
   reextract?: ReextractHint;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
@@ -358,15 +360,16 @@ export function chainLeft(
 }
 
 /**
- * 解析、抽取、图谱、风险几段还没做完的资料数，与核心覆盖里的 `unfinished` 同一套数。状态还没取到时为 null。
+ * 还没处理完的资料数，核心在状态里直接给，与覆盖里的是同一个数。状态还没取到时为 null。
  * 覆盖不跟着每一批重读，页面上的份数用这个，跟着后台往下减。
  */
 export function unfinishedLeft(status: PipelineStatus | null): number | null {
-  return (
-    status?.segments
-      .filter((segment) => isRisk(segment) || segment.segment === "parse" || segment.segment === "extract" || segment.segment === "graph")
-      .reduce((sum, segment) => sum + remainingOf(segment), 0) ?? null
-  );
+  return status ? (status.unfinished ?? 0) : null;
+}
+
+/** 沙箱用不了、解析不了的资料数：等多久都不会自己做完。 */
+export function sandboxBlocked(status: PipelineStatus | null): number {
+  return (segmentOf(status, "parse")?.waiting ?? []).filter((wait) => wait.condition === "sandbox_unavailable").reduce((sum, wait) => sum + wait.count, 0);
 }
 
 /**
@@ -382,7 +385,7 @@ export function riskProgress(status: PipelineStatus | null, runs = 0): string | 
   const working = risk?.state === "queued" || risk?.state === "running";
   const settled = risk && !working ? [runs, risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
   const unplanned = (risk?.waiting ?? []).some((wait) => wait.condition === "rules_changed" && wait.count > 0);
-  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, working, unplanned, ...settled].join("/");
+  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, Boolean(status.unfinished), working, unplanned, ...settled].join("/");
 }
 
 export interface SegmentRun {

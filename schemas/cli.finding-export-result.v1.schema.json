@@ -269,6 +269,15 @@
       ],
       "type": "object"
     },
+    "RiskCoverage": {
+      "enum": [
+        "current",
+        "pending",
+        "backfill_required",
+        "rules_changed"
+      ],
+      "type": "string"
+    },
     "SplitTable": {
       "additionalProperties": false,
       "description": "太大的表怎么拆。",
@@ -492,8 +501,28 @@
       ],
       "description": "有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。"
     },
+    "risk": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RiskCoverage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "风险算到哪了，同 `finding list` 的 `coverage.risk`：不是 `current` 时导出的可能不全。"
+    },
     "rows": {
       "$ref": "#/$defs/FindingExportRows"
+    },
+    "unfinished": {
+      "description": "还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的，与 `pipeline status` 各段的待办对得上。\n不为空时没有匹配的不等于没有发现；没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "unpublished": {
       "anyOf": [

@@ -373,6 +373,9 @@ fn render_status(data: &Value) -> Option<String> {
         .as_ref()
         .is_some_and(|hint| hint.rules_changed + hint.reextracting != 0);
     let stuck = failed_upstream(result.segments.iter().map(|row| (row.segment, row.failed)));
+    if let Some(count) = result.unfinished {
+        let _ = writeln!(out, "还有 {count} 份资料没处理完");
+    }
     for row in result.segments {
         let _ = writeln!(
             out,

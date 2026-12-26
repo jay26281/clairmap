@@ -76,7 +76,7 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
-  import { backgroundDoesRisk, notReadText, resultsIncomplete, unfinishedLeft, unreadText, unsupportedText } from "../lib/pipeline";
+  import { backgroundDoesRisk, notReadText, resultsIncomplete, sandboxBlocked, unfinishedLeft, unreadText, unsupportedText } from "../lib/pipeline";
   import { followRisk } from "../lib/follow-risk.svelte";
   import { anyPaused, currentStall, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
@@ -1024,10 +1024,14 @@
       <!-- 份数随后台变，状态里的比这一页读到的新 -->
       {@const left = unfinishedLeft(currentStatus()) ?? coverage.unfinished ?? 0}
       {@const stall = anyPaused() ? null : currentStall()}
+      {@const blocked = sandboxBlocked(currentStatus())}
       <div class="box notice" role="status">
         <div>
           {#if anyPaused()}
             {t("findings.coverage.unprocessed.paused", { count: left.toLocaleString() })}{t("findings.halt.paused")}
+          {:else if blocked > 0}
+            <!-- 不会自己做完，不叫人等 -->
+            {t("findings.coverage.unprocessed.paused", { count: left.toLocaleString() })}{t("pipeline.wait.sandbox_unavailable", { count: blocked.toLocaleString() })}。
           {:else}
             {left > 0 ? t("findings.coverage.unprocessed", { count: left.toLocaleString() }) : t("findings.coverage.unprocessed.now")}
             {#if stall}{t(`findings.halt.${stall.why}`)}{#if stall.message}<SafeText value={stall.message} mode="content" />{/if}{/if}

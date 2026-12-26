@@ -478,6 +478,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "unfinished": {
+          "description": "还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的，与 `pipeline status` 各段的待办对得上。\n不为空时没有匹配的不等于没有发现；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "unpublished": {
           "anyOf": [
             {

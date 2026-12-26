@@ -208,6 +208,9 @@ pub struct PipelineStatus {
     pub caught_up: bool,
     /// 各段的状态，按推进顺序。
     pub segments: Vec<SegmentStatus>,
+    /// 在排队或正在解析、抽取、整理图谱、算风险的资料数，与发现覆盖里的同名字段是同一个数。没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
     /// 规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract: Option<ReextractHint>,

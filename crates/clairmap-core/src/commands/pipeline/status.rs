@@ -319,8 +319,19 @@ pub(super) fn describe(
             count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
         )?
     };
+    let ready = segments
+        .iter()
+        .find(|row| row.segment == PipelineSegment::Risk)
+        .map_or(0, |row| row.pending);
+    // 不拿各段的待办相加：抽取段把分类也算在内，同一份资料会数两遍。
+    let unfinished = if !archived && table(view, "grf_projection_state")? {
+        rsk::pipeline::unfinished(view, ready)?
+    } else {
+        None
+    };
     Ok(Snapshot {
         status: PipelineStatus {
+            unfinished,
             caught_up: !index_scanning
                 && !oversized
                 && segments.iter().all(|s| {

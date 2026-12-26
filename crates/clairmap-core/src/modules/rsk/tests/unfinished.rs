@@ -11,7 +11,7 @@ fn session(engine: &crate::Engine) -> project::ProjectSession {
     project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id).unwrap()
 }
 
-/// 四处报的还没处理完的份数，要一致。没有时为 0，这时风险须已追平。
+/// 五处报的还没处理完的份数，要一致。没有时为 0，这时风险须已追平。
 fn unfinished(env: &Env, engine: &crate::Engine) -> u64 {
     let list = command(engine, "finding.list", json!({}))["coverage"].clone();
     let count = list["unfinished"].as_u64().unwrap_or(0);
@@ -20,13 +20,23 @@ fn unfinished(env: &Env, engine: &crate::Engine) -> u64 {
     let args = json!({"out":out,"without_values":true});
     let export = command(engine, "finding.export", args);
     for (name, item) in [("清单", &list), ("统计", &stats), ("导出", &export)] {
-        assert_eq!(item["unfinished"].as_u64().unwrap_or(0), count, "{name}：{item}");
+        assert_eq!(
+            item["unfinished"].as_u64().unwrap_or(0),
+            count,
+            "{name}：{item}"
+        );
         assert_eq!(item["risk"] == "current", count == 0, "{name}：{item}");
     }
+    let status = command(engine, "pipeline.status", json!({}));
+    assert_eq!(
+        status["unfinished"].as_u64().unwrap_or(0),
+        count,
+        "{status}"
+    );
     count
 }
 
-/// 流水线状态里解析、抽取、图谱、风险几段还没做的份数。
+/// 流水线状态里解析、抽取、图谱、风险几段还没做的份数；测试里没有沙箱，待解析的记在等待里。
 fn left(engine: &crate::Engine) -> u64 {
     command(engine, "pipeline.status", json!({}))["segments"]
         .as_array()
@@ -35,7 +45,15 @@ fn left(engine: &crate::Engine) -> u64 {
         .filter(|row| {
             ["parse", "extract", "graph", "risk"].contains(&row["segment"].as_str().unwrap())
         })
-        .map(|row| row["pending"].as_u64().unwrap() + row["running"].as_u64().unwrap())
+        .map(|row| {
+            let blocked = row["waiting"].as_array().into_iter().flatten();
+            let blocked = blocked.filter(|wait| wait["condition"] == "sandbox_unavailable");
+            row["pending"].as_u64().unwrap()
+                + row["running"].as_u64().unwrap()
+                + blocked
+                    .map(|wait| wait["count"].as_u64().unwrap())
+                    .sum::<u64>()
+        })
         .sum()
 }
 
@@ -84,7 +102,11 @@ fn grf_008_unfinished_count_matches_the_pipeline_and_only_falls() {
     assert!(!known.as_array().unwrap().is_empty());
 
     // 算过以后又来一份在排队的：已经算出来的照列，但不说最新。
-    command(&engine, "note.add", json!({"text":"又一份","no_parse":true}));
+    command(
+        &engine,
+        "note.add",
+        json!({"text":"又一份","no_parse":true}),
+    );
     assert_eq!(unfinished(&env, &engine), 1);
     assert_eq!(command(&engine, "finding.list", json!({}))["items"], known);
 }
