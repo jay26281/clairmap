@@ -842,6 +842,157 @@ fn grf_008_document_deleted_by_an_old_version_before_calculation_makes_the_proje
     assert_eq!(w.state(&project), recurred(6));
 }
 
+/// 换新版前后注销又导回来，编号全换。两种次序：旧版里注销、没算就升级，头一次计算之前又导回来；
+/// 升级后先算完一次，再注销、再导回来（`calculated`）。
+/// `id` 是处置过的发现，`doc` 是注销又导回来的那份。
+struct ReturnedEarly<'a> {
+    w: &'a World,
+    id: &'a str,
+    name: &'a str,
+    doc: &'a str,
+    content: &'a [String],
+}
+
+impl ReturnedEarly<'_> {
+    fn check(&self, calculated: bool, news: u64, total: u64, documents: u64) {
+        let count = || {
+            let shown = self.w.show(self.id)["finding"].clone();
+            let number = |field: &str| shown[field].as_u64().unwrap();
+            // 前一个只数列出的样例，后一个是实际处数。没有分类处数的发现后一个是 0。
+            let listed = number("evidence_count");
+            (listed, self.w.counted(self.id), number("document_count"))
+        };
+        self.w.fix(self.id);
+        let before = count();
+        assert_eq!((before.0.max(before.1), before.2), (total, documents));
+        if calculated {
+            self.w.without_counted_values();
+            command(&self.w.engine, "finding.run", json!({"all":true}));
+            assert_eq!(self.w.state(self.id), unchanged(), "只是升级");
+            self.w.delete(self.doc);
+            self.w.settle();
+        } else {
+            self.w.delete(self.doc);
+            self.w.without_counted_values();
+        }
+        assert_eq!(self.w.add(self.name), self.doc);
+        parse(self.w, self.doc, 2, "再导入", self.content);
+        self.w.settle();
+        assert_eq!(
+            self.w.state(self.id),
+            recurred(news),
+            "先算过一次：{calculated}"
+        );
+        assert_eq!(count(), before, "回来以后照实算");
+    }
+}
+
+#[test]
+fn grf_008_personal_information_returned_before_the_first_calculation_recurs() {
+    for calculated in [false, true] {
+        let w = World::new();
+        let names: Vec<_> = (0..26).map(|n| format!("算之前导回的名单 {n}")).collect();
+        let docs: Vec<_> = names.iter().map(|name| w.add(name)).collect();
+        let content = |n: u32| -> Vec<String> {
+            (n * 10..n * 10 + 6)
+                .map(|n| format!("手机：136{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+                .collect()
+        };
+        for (n, doc) in (0..).zip(&docs) {
+            parse(&w, doc, 1, "正文", &content(n));
+        }
+        w.settle();
+        let list = command(
+            &w.engine,
+            "finding.list",
+            json!({"type":["bulk_pii_exposure"]}),
+        );
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "只有项目级一条：{list}");
+        assert_eq!(items[0]["subject"]["kind"], "project");
+        ReturnedEarly {
+            w: &w,
+            id: items[0]["id"].as_str().unwrap(),
+            name: &names[4],
+            doc: &docs[4],
+            content: &content(4),
+        }
+        .check(calculated, 6, 156, 26);
+    }
+}
+
+#[test]
+fn grf_008_credential_store_returned_before_the_first_calculation_recurs() {
+    for calculated in [false, true] {
+        let w = World::new();
+        let name = "算之前导回的凭据清单";
+        let doc = w.add(name);
+        let content = lines(800, 25);
+        parse(&w, &doc, 1, "正文", &content);
+        w.settle();
+        ReturnedEarly {
+            w: &w,
+            id: &w.id(&doc, "bulk_credential_exposure"),
+            name,
+            doc: &doc,
+            content: &content,
+        }
+        .check(calculated, 25, 25, 1);
+    }
+}
+
+#[test]
+fn grf_008_plaintext_credential_returned_before_the_first_calculation_recurs() {
+    for calculated in [false, true] {
+        let w = World::new();
+        let name = "算之前导回的单条口令";
+        let doc = w.add(name);
+        let content = lines(830, 1);
+        parse(&w, &doc, 1, "正文", &content);
+        w.settle();
+        ReturnedEarly {
+            w: &w,
+            id: &w.id(&doc, "plaintext_credential"),
+            name,
+            doc: &doc,
+            content: &content,
+        }
+        .check(calculated, 1, 1, 1);
+    }
+}
+
+#[test]
+fn grf_008_password_reuse_returned_before_the_first_calculation_recurs() {
+    for calculated in [false, true] {
+        let w = World::new();
+        let names = ["复用里没动过的", "复用里算之前导回的"];
+        let docs = names.map(|name| w.add(name));
+        let texts = [0, 1].map(|n| vec![format!("username=early-{n}\n{}", secret(840))]);
+        for (doc, text) in docs.iter().zip(&texts) {
+            parse(&w, doc, 1, "正文", text);
+        }
+        w.settle();
+        let id = w.id(&docs[0], "password_reuse");
+        let shown = w.show(&id)["finding"].clone();
+        let total = shown["evidence_count"].as_u64().unwrap();
+        let own = w.show(&id)["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["reference"]["document_id"] == docs[1].as_str())
+            .count() as u64;
+        assert!(own > 0 && own < total, "两份各有证据：{own}/{total}");
+        ReturnedEarly {
+            w: &w,
+            id: &id,
+            name: names[1],
+            doc: &docs[1],
+            content: &texts[1],
+        }
+        .check(calculated, own, total, 2);
+    }
+}
+
 #[test]
 fn grf_007_only_the_document_that_left_makes_a_project_summary_recur() {
     let w = World::new();
