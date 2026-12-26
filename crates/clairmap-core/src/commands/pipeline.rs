@@ -345,12 +345,16 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
                 state: s.state,
                 waiting: s.waiting,
                 op_id: None,
+                count_only: Vec::new(),
                 blocked: None,
             })
             .collect(),
         caught_up: status.caught_up,
         reextract: status.reextract,
         unpublished: status.unpublished,
+        ocr_skipped: status.ocr_skipped,
+        partly_read: status.partly_read,
+        not_read: status.not_read,
         budget_reached: false,
         yielded: false,
         interrupted: false,
@@ -1085,6 +1089,7 @@ fn drive(
         state: SegmentState::Idle,
         op_id: None,
         waiting: Vec::new(),
+        count_only: Vec::new(),
         blocked: None,
     });
     let mut parsed = None;
@@ -1294,6 +1299,11 @@ fn drive(
                         continue;
                     }
                     let failed = result.failed.saturating_sub(previous_failures);
+                    for id in result.count_only {
+                        if !row.count_only.contains(&id) {
+                            row.count_only.push(id);
+                        }
+                    }
                     (result.documents + failed, failed)
                 }
                 Batch::Indexed(result) => {
@@ -1406,6 +1416,9 @@ fn drive(
             caught_up: end.status.caught_up,
             reextract: end.status.reextract,
             unpublished: end.status.unpublished,
+            ocr_skipped: end.status.ocr_skipped,
+            partly_read: end.status.partly_read,
+            not_read: end.status.not_read,
             budget_reached: budget_now(),
             yielded: engine.pipeline_should_yield(),
             interrupted: interrupted_now(),

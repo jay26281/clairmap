@@ -66,14 +66,13 @@ pub(super) fn describe(
         let valid = graph::valid_fingerprints(view, global)?;
         ext::count_pipeline_rules_changed(view, global, &completed, valid.as_deref())?
     };
-    // 归档项目不推进图谱与风险，不提。
-    let unpublished = if archived {
-        None
-    } else {
-        rsk::unpublished(view, project)?
-    };
+    let unread = rsk::Unread::read(view, project, archived)?;
     // 用户指定的读法让图谱放不下：没改回来以前不算追平。
-    let oversized = unpublished.as_ref().is_some_and(UnpublishedHint::unsettled);
+    let oversized = !archived
+        && unread
+            .unpublished
+            .as_ref()
+            .is_some_and(UnpublishedHint::unsettled);
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
@@ -336,7 +335,10 @@ pub(super) fn describe(
                 }),
             segments,
             reextract,
-            unpublished,
+            unpublished: unread.unpublished,
+            ocr_skipped: unread.ocr_skipped,
+            partly_read: unread.partly_read,
+            not_read: unread.not_read,
         },
         index_scanning,
     })

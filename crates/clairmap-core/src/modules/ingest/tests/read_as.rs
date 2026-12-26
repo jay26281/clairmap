@@ -669,7 +669,10 @@ fn ing_001_rsk_005_the_unpublished_hint_follows_the_reason() {
         });
         session
             .db
-            .read(|view| crate::modules::rsk::unpublished(view, &session.id))
+            .read(|view| {
+                crate::modules::rsk::Unread::read(view, &session.id, false)
+                    .map(|unread| unread.unpublished)
+            })
             .expect("说明")
     };
 
@@ -695,10 +698,12 @@ fn ing_001_rsk_005_the_unpublished_hint_follows_the_reason() {
         );
         assert!(failed.documents[0].command.is_none() && !failed.unsettled());
         assert!(!failed.message().contains("放不下"), "{}", failed.message());
-        assert!(
-            hint(reason, None, TaskState::Done).is_none(),
-            "只影响自己，看失败项"
-        );
+        // 从没发布过的只影响自己，写成没有算风险，不改变追平。
+        let never = hint(reason, None, TaskState::Done).expect("没有算风险");
+        assert_eq!((never.total, never.tables, never.not_analyzed), (1, 0, 1));
+        assert!(never.documents[0].command.is_none() && !never.unsettled());
+        // 正在重新处理的已在段的待办里，不列。
+        assert!(hint(reason, None, TaskState::Queued).is_none());
     }
 
     // 选了表格，生效的却还是文本那一代（表格没解析成）：改回去也放不下，不劝。
@@ -706,5 +711,32 @@ fn ing_001_rsk_005_the_unpublished_hint_follows_the_reason() {
     let text = hint("budget_exceeded", Some("x"), TaskState::Done).expect("以前发布过");
     assert_eq!((text.total, text.tables), (1, 0));
     assert!(text.documents[0].command.is_none() && !text.unsettled());
-    assert!(hint("budget_exceeded", None, TaskState::Done).is_none());
+    let never = hint("budget_exceeded", None, TaskState::Done).expect("没有算风险");
+    assert_eq!((never.total, never.tables, never.not_analyzed), (1, 0, 1));
+}
+
+// REQ: FND-001（按表格读的抽取失败：不算图谱放不下，不改变追平）
+#[test]
+fn fnd_001_a_table_whose_extraction_failed_does_not_change_caught_up() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let tree = Tree::new();
+    tree.write("a.txt", TABLE);
+    run(session, &tree, Some(ReadAs::Table));
+    let document = only_document(session);
+    write_tx(session, |tx| {
+        crate::modules::graph::set_failure_for_tests(tx, &document, "budget_exceeded", None)?;
+        jobs::set_state_for_tests(tx, &document, TaskState::Done)?;
+        jobs::enqueue_once(tx, jobs::JobKind::Extract, &document, 0)?;
+        jobs::fail_latest_for_test(tx, jobs::JobKind::Extract, &document)
+    });
+    let hint = session
+        .db
+        .read(|view| crate::modules::rsk::Unread::read(view, &session.id, false))
+        .expect("说明")
+        .unpublished
+        .expect("没有算风险");
+    assert_eq!((hint.total, hint.tables, hint.not_analyzed), (1, 0, 1));
+    assert_eq!(hint.documents[0].reason, "extract_failed");
+    assert!(!hint.unsettled() && hint.documents[0].command.is_none());
 }

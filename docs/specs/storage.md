@@ -397,6 +397,8 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 
 项目库 `llm` v3 `header_template` 也为任务加可空的 `header_generation`：没有网络调用的全模板任务仍可按解析代次去重。全局库不变。冻结点 `m2b_relaxed` 接在 `slice_9b` 后；升级只建结构，不填历史候选，不替用户确认模板。
 
+图谱拒收一份放不下的资料时，在同一事务登记 `sys_meta` 键 `grf_limit_cause_v1:<资料 ID>`，只存细分原因的代码（`too_large`、`mentions_dropped`、`value_in_document`、`value_in_project`、`other`），下一次再放不下时覆盖。只在登记的原因是 `budget_exceeded` 时有意义。
+
 入队随 `llm_job` 在同一事务登记 `sys_meta` 键 `llm_job_input_v1:<任务 ID>`，只存资料生命周期戳与解析代次，不另建表或列。生命周期戳由 `ingest::location_document` 提供，并以 `None` 表示非活资料；模型模块不直接访问 `ing_` 表。资料失去最后一个活来源时，同一受审计事务取消该资料的队列任务并给 `llm_candidate` 打墓碑。调用历史留在加密库；已失效的响应不落正文。
 
 ### 6.3.11 `qa` 的本机项目问答

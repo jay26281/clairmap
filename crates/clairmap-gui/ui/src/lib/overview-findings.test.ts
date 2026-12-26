@@ -86,6 +86,16 @@ describe("概览的风险发现按覆盖状态写", () => {
     expect(done).toEqual({ counts: true, key: null, vars: {} });
   });
 
+  it("grf_008_活都做完但有资料没算风险或图片没识别时，不写“没有发现”", () => {
+    const unpublished = { total: 1, tables: 0, not_analyzed: 1, waiting_risk: 0, documents: [] };
+    const ocr_skipped = { total: 1, documents: [], command: "" };
+    for (const coverage of [{ unpublished }, { ocr_skipped }]) {
+      expect(text(stats(coverage))).toBe(t("overview.findings.unread"));
+      expect(text(stats(coverage))).toContain("读到的资料里");
+      expect(overviewFindingsText(stats(coverage, 4))).toEqual({ counts: true, key: "overview.findings.partial.unread", vars: {} });
+    }
+  });
+
   // REQ: ING-001（D201：与流水线面板同一个说法）
   it("ing_001_有资料没进图谱时，概览与流水线面板说的是同一回事", () => {
     const base = { total: 1, tables: 0, waiting_risk: 0, documents: [] };

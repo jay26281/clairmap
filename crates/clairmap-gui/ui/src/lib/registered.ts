@@ -88,11 +88,14 @@ function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-/** 命令结果里的 `registered_loss`：命令自己的，或导入、填口令接着解析的那一份。没有时为 null。 */
+/**
+ * 命令结果里的 `registered_loss`：命令自己的，或导入、填口令接着解析的那一份。没有时为 null。
+ * 核心不输出空的字段（没有人失效时没有 `entities`），在这里补成空的；别处一律用这里换算过的，不直接读结果。
+ */
 export function lossOf(data: unknown): RegisteredLoss | null {
   const root = record(data);
   const found = [root, record(root?.parse), record(root?.pipeline)].map((part) => record(part?.registered_loss)).find((loss) => loss);
-  return found ? (found as unknown as RegisteredLoss) : null;
+  return found ? { ...(found as unknown as RegisteredLoss), entities: (found.entities as RegisteredImpact[] | undefined) ?? [] } : null;
 }
 
 /** 几次后台推进各弄没几个：还没看过的并在一起，后来的不顶掉先来的。 */

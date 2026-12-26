@@ -212,6 +212,8 @@ pub(crate) fn retire_visibility(
 ) -> Result<u64, SqlError> {
     store::set_visibility(tx, document, visibility)?;
     crate::modules::rsk::enqueue_document(tx, document, "visibility")?;
+    // 注销与改掉随手记都算用户让这份内容离开。
+    crate::modules::rsk::forget_document(tx, document)?;
     if visibility == DocumentVisibility::Deleted {
         store::set_deleted(tx, document, true)?;
         return store::queue_gc(tx, document);

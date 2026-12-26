@@ -323,6 +323,9 @@ pub(in crate::modules::rsk) fn since(
     id: &str,
     time: i64,
 ) -> Result<u64, SqlError> {
+    if let Some(count) = super::counted::since(view, id, time)? {
+        return Ok(count);
+    }
     Ok(view.query_i64("SELECT count(*) FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0 AND created_hlc>?2",
         &[id.into(), time.into()])? as u64)
 }
@@ -423,5 +426,28 @@ pub(in crate::modules::rsk) fn marks(
         ),
         &[json.as_str().into()],
         |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)? as u64)),
+    )
+}
+
+/// 有新增却指不准是哪一处的资料。只数标了“分不清”的几处，其中有新有旧才算。
+pub(in crate::modules::rsk) fn unplaced(
+    view: &Query<'_>,
+    id: &str,
+    time: i64,
+) -> Result<Vec<UnplacedEvidence>, SqlError> {
+    view.query_all(
+        "SELECT document_id,sum(created_hlc>?2),count(*) FROM rsk_finding_evidence
+         WHERE finding_id=?1 AND deleted=0 AND document_id IS NOT NULL
+           AND json_extract(payload,'$.unplaced')=1
+         GROUP BY document_id HAVING sum(created_hlc>?2) BETWEEN 1 AND count(*)-1
+         ORDER BY document_id",
+        &[id.into(), time.into()],
+        |row| {
+            Ok(UnplacedEvidence {
+                document_id: row.get_text(0)?,
+                new_count: row.get_i64(1)? as u64,
+                candidate_count: row.get_i64(2)? as u64,
+            })
+        },
     )
 }

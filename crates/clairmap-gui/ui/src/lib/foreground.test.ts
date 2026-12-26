@@ -202,6 +202,9 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     expect(state.findingRunText({ ...yielded, yielded: false }, true)).toContain("后台会接着做");
     // 做完了不写
     expect(state.findingRunText(result, true)).not.toContain("后台会接着做");
+    // 换版后头一次只核了处数的，写明是哪几条
+    expect(state.findingRunText(result, true)).not.toContain("只核了处数");
+    expect(state.findingRunText({ ...result, count_only: ["fnd_a", "fnd_b"] }, true)).toContain("fnd_a、fnd_b");
   });
 
   it("grf_008 规则变了：没开始时全部重算，停下时继续，只剩失败的不算规则变了", () => {

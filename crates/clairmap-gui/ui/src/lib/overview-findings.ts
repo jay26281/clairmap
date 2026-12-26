@@ -3,6 +3,7 @@
 // 只有风险分析与图谱都已追平、条数又是 0 时，才写“没有发现”。
 import { type FindingStats, findingStep, type FindingStep, type HaltReason } from "./findings";
 import type { MessageKey } from "./i18n";
+import { resultsIncomplete } from "./pipeline";
 
 export interface OverviewFindingsText {
   /** 有已算出的发现时列各严重度的条数。 */
@@ -109,6 +110,10 @@ export function overviewFindingsText(stats: FindingStats | null, { extracting = 
   }
   if (coverage.projection !== "current") {
     return { counts, key: counts ? "overview.findings.partial.graph" : "overview.findings.graph", vars: {} };
+  }
+  // 活都做完了，但有资料没算风险、图片没识别或没读全：不写“没有发现”。
+  if (resultsIncomplete(coverage)) {
+    return { counts, key: counts ? "overview.findings.partial.unread" : "overview.findings.unread", vars: {} };
   }
   return { counts, key: counts ? null : "overview.findings.none", vars: {} };
 }

@@ -194,6 +194,7 @@ pub(super) fn evidence(
         first_seen: None,
         retired: false,
         unavailable: false,
+        unplaced: false,
     }
 }
 

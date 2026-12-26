@@ -1,5 +1,8 @@
 mod bench;
+mod counted;
+mod reparse;
 mod rules_changed;
+mod unread;
 
 use clairmap_contracts::{
     audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,
@@ -78,6 +81,7 @@ fn evidence(document: &str) -> FindingEvidence {
         first_seen: None,
         retired: false,
         unavailable: false,
+        unplaced: false,
     }
 }
 
@@ -898,12 +902,16 @@ fn assert_merged_account_waits_for_support(extracted: bool, failed: bool) {
     assert_eq!(result["waiting_upstream"], 1);
     assert!(stored() == before, "等待时必须保留发现、严重度和证据引用");
     if failed {
-        let retry = command(
-            &engine,
-            "pipeline.retry",
-            json!({"segment":"graph","all":true}),
-        );
-        assert_eq!(retry["requeued"], 1);
+        // 超限的重来还是超，全部重试不带它；点名的照办。
+        for (params, requeued) in [
+            (json!({"segment":"graph","all":true}), 0),
+            (json!({"segment":"graph","reason":["budget_exceeded"]}), 1),
+        ] {
+            assert_eq!(
+                command(&engine, "pipeline.retry", params)["requeued"],
+                requeued
+            );
+        }
     }
     pipeline(&["extract", "graph"]);
     assert_eq!(
@@ -1891,7 +1899,7 @@ fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
             command(
                 &engine,
                 "pipeline.retry",
-                json!({"segment":"graph","all":true})
+                json!({"segment":"graph","reason":["budget_exceeded"]})
             )["requeued"],
             1
         );
@@ -3154,7 +3162,8 @@ fn finding_rows(tx: &crate::infra::db::Tx<'_>, now: i64) -> Vec<String> {
         "SELECT json_array('b',finding_id,payload,CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted)
          FROM rsk_finding_body ORDER BY finding_id",
         "SELECT json_array('e',finding_id,reference_key,document_id,payload,
-           CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted)
+           CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,
+           CASE WHEN last_seen=?1 THEN 'now' ELSE last_seen END,absent,deleted)
          FROM rsk_finding_evidence ORDER BY finding_id,reference_key",
         "SELECT json_array('s',finding_id,entity_id,role,client_asset,
            CASE WHEN created_hlc=?1 THEN 'now' ELSE created_hlc END,deleted)
@@ -3223,6 +3232,23 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
                     &[id(n).as_str().into()],
                 )?;
             }
+            // 旧版写的证据行没有离开标记；其中几条还有早先撤下的、等着读回来的。
+            for n in (0..150).step_by(3) {
+                tx.execute(
+                    "UPDATE rsk_finding_evidence SET absent=NULL WHERE finding_id=?1",
+                    &[id(n).as_str().into()],
+                )?;
+            }
+            for n in (0..150).step_by(8) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,
+                       last_seen,created_by,created_hlc,updated_by,updated_hlc,deleted,absent)
+                     SELECT finding_id,'location:gone','doc_gone',json_set(payload,'$.document_id','doc_gone'),
+                       last_seen-(?2%3),created_by,created_hlc,created_by,created_hlc,1,absent
+                     FROM rsk_finding_evidence WHERE finding_id=?1 LIMIT 1",
+                    &[id(n).as_str().into(), (n as i64).into()],
+                )?;
+            }
             for (from, to) in [(20, 21), (40, 200)] {
                 tx.execute(
                     "UPDATE rsk_finding SET canonical_id=?2 WHERE id=?1",
@@ -3289,7 +3315,7 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
             };
             for finding in &drafts {
                 let (created, changed) = match updated.get(finding.id.as_str()) {
-                    Some(row) => (row.created, row.changed),
+                    Some(row) => (false, row.changed),
                     None => {
                         let result = store::persist(tx, finding, "new")?;
                         if !result.0 || !finding.aliases.is_empty() {
@@ -3330,7 +3356,8 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
         .unwrap();
     let (counts, _, single, single_gone) = run(false);
     let (bulk_counts, bulk_len, bulk, bulk_gone) = run(true);
-    assert!(bulk_len > 140, "{bulk_len} 条走了成批");
+    // 证据编号变了的与旧版要认回的走逐条。
+    assert!(bulk_len > 50, "{bulk_len} 条走了成批");
     assert_eq!(bulk_counts, counts);
     assert!(counts.1 > 20, "撤下 {} 条", counts.1);
     assert_eq!(bulk_gone, single_gone);

@@ -1108,6 +1108,18 @@ pub(crate) fn status_report(
             total: 0,
         },
     });
+    // 任务做完了、却没有读到内容的，也列在清单里。
+    let mut unread = HashMap::new();
+    if failed.is_some() {
+        let flagged = flagged(view)?;
+        unread.extend(flagged.unreadable.into_iter().map(|id| (id, "unreadable")));
+        unread.extend(
+            flagged
+                .unparsed
+                .into_iter()
+                .map(|id| (id, "unparsed_format")),
+        );
+    }
     visit_current_tasks(view, |task| {
         *counts.entry(task.state.as_str()).or_insert(0) += 1;
         if task.state == TaskState::Failed
@@ -1115,16 +1127,27 @@ pub(crate) fn status_report(
         {
             *reasons.entry(reason).or_insert(0) += 1;
         }
+        let empty = (task.state == TaskState::Done)
+            .then(|| unread.get(&task.subject_id).copied())
+            .flatten();
         if let Some(page) = &mut failed
-            && matches!(
-                task.state,
-                TaskState::Failed | TaskState::Unsupported | TaskState::Blocked | TaskState::Held
-            )
+            && (empty.is_some()
+                || matches!(
+                    task.state,
+                    TaskState::Failed
+                        | TaskState::Unsupported
+                        | TaskState::Blocked
+                        | TaskState::Held
+                ))
         {
             if page.page.total >= u64::from(page.page.offset)
                 && page.items.len() < page.page.limit as usize
             {
-                page.items.push(failed_document(view, task)?);
+                let mut item = failed_document(view, task)?;
+                if let Some(reason) = empty {
+                    item.reason = Some(reason.to_owned());
+                }
+                page.items.push(item);
             }
             page.page.total += 1;
         }
@@ -1255,6 +1278,32 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
             })
         },
     )
+}
+
+/// 生效结果是不是在识别关着或不可用时解析的，图片还等着补做。
+pub(crate) fn ocr_skipped(view: &Query<'_>, document_id: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id = ?1 AND state = 'current' \
+         AND quality LIKE '%\"ocr_skipped\"%')",
+        &[crate::infra::db::Param::from(document_id)],
+    )? != 0)
+}
+
+/// 某一时刻生效的那一代是不是在识别关着或不可用时解析的。换代后摘要行仍留着，所以以前的也查得到。
+pub(crate) fn ocr_skipped_at(
+    view: &Query<'_>,
+    document_id: &str,
+    at: i64,
+) -> Result<bool, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT coalesce(quality,'') LIKE '%\"ocr_skipped\"%' FROM prs_result
+             WHERE document_id = ?1 AND state IN ('current','superseded') AND created_hlc <= ?2
+             ORDER BY generation DESC LIMIT 1",
+            &[document_id.into(), at.into()],
+            |row| row.get_i64(0),
+        )?
+        .is_some_and(|skipped| skipped != 0))
 }
 
 /// 这份资料有比当前更新的一代在等着解析（排队、解析中、等口令、暂缓）。旧一代在它提交之前照常可用，提交时才换掉。
@@ -1738,6 +1787,90 @@ pub(crate) fn requeue_ocr_pending(
         }
     }
     Ok(requeued)
+}
+
+/// 没有读全的几种，各按文档 ID 排序。
+#[derive(Default)]
+pub(crate) struct Flagged {
+    /// 图片没有识别文字。
+    pub(crate) ocr_skipped: Vec<String>,
+    /// 有的部分没读出来；有截断或省略的不算，那些进不了图谱，另有说明。
+    pub(crate) partly_read: Vec<String>,
+    /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
+    pub(crate) unreadable: Vec<String>,
+    /// 上一项里正文加密、只读到了宏代码的。
+    pub(crate) macros_only: Vec<String>,
+    /// 没有读到内容、又对不上别的说法的：认不出的格式、只列了内部流名的。任务照常做完，等于没有读。
+    pub(crate) unparsed: Vec<String>,
+}
+
+/// 现行结果里没有读全的资料，按原因分开。
+pub(crate) fn flagged(view: &Query<'_>) -> Result<Flagged, SqlError> {
+    store::flagged_documents(view)
+}
+
+/// 没有读到内容的资料与停在哪一步。以前读成过、这次没读成的不在里面，它们的结果还是上一次的。
+/// 等口令的压缩包可能列出了成员，仍算没读成。
+pub(crate) fn not_read(view: &Query<'_>) -> Result<Vec<(String, TaskState)>, SqlError> {
+    let tasks = jobs::unread_parses(view)?;
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<_> = tasks
+        .iter()
+        .map(|(id, _, generation)| (id.clone(), *generation))
+        .collect();
+    let kept = store::with_earlier_result(view, &ids)?;
+    Ok(tasks
+        .into_iter()
+        .filter(|(id, _, _)| !kept.contains(id))
+        .map(|(id, state, _)| (id, state))
+        .collect())
+}
+
+/// 有没有读成的资料，见 [`store::any_read`]。
+pub(crate) fn any_read(
+    view: &Query<'_>,
+    unread: &[&String],
+    among: Option<&[String]>,
+) -> Result<bool, SqlError> {
+    store::any_read(view, unread, among)
+}
+
+/// 按一份资料筛、没有匹配时要另说的情形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DocumentGap {
+    /// 没有读到内容：没读成的、加密或分卷的、还不支持的，与里面一份都没读成的压缩包。
+    NotRead,
+    /// 它或它里面的资料还在排队、正在做。
+    Processing,
+}
+
+/// 这份资料属于上面哪一种；都不是时为空。
+pub(crate) fn document_gap(
+    view: &Query<'_>,
+    flagged: &Flagged,
+    document: &str,
+) -> Result<Option<DocumentGap>, SqlError> {
+    let unread: Vec<_> = flagged.unreadable.iter().chain(&flagged.unparsed).collect();
+    if unread.iter().any(|id| *id == document)
+        || not_read(view)?.iter().any(|(id, _)| id == document)
+    {
+        return Ok(Some(DocumentGap::NotRead));
+    }
+    let container = store::is_container(view, document)?;
+    let mut inside = crate::modules::ingest::document_tree(view, document)?;
+    let mut processing = false;
+    if container {
+        // 填了口令、正等着重新展开的，里面还会多出资料；它自己的抽取没有内容可读，不算。
+        processing = jobs::latest_task(view, document)?
+            .is_some_and(|task| matches!(task.state, TaskState::Queued | TaskState::Running));
+        inside.retain(|id| id != document);
+    }
+    if processing || jobs::processing_any(view, &inside)? {
+        return Ok(Some(DocumentGap::Processing));
+    }
+    Ok((container && !any_read(view, &unread, Some(&inside))?).then_some(DocumentGap::NotRead))
 }
 
 /// 等着补做文字识别的（文档，生效代次），按文档 ID 升序。

@@ -10,7 +10,9 @@ mod summaries;
 pub use external::external_reference_key;
 pub use facts::*;
 pub use pack::*;
-pub use summaries::{PiiMembers, PiiSummary, PiiTotals, pii_profiles};
+pub use summaries::{
+    CountedValue, PiiMembers, PiiSummary, PiiTotals, counted_values, pii_profiles,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +28,7 @@ use crate::engine::confidence::log_odds_score;
 use crate::ids::hex_prefix;
 
 pub const MAX_EVIDENCE: usize = 100_000;
-const MAX_SAMPLES_PER_CATEGORY: usize = 20;
+pub const MAX_SAMPLES_PER_CATEGORY: usize = 20;
 pub const FINDING_LABEL: &str = "finding";
 
 /// 发现 ID 在调用方的项目密钥域内生成，签名器遵守带标签 ID 的分段规则。

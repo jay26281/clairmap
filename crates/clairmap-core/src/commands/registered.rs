@@ -519,7 +519,7 @@ pub(super) fn with_hold(
 }
 
 /// 影响怎么说：现在的名单不判断谁一定没了。
-const MAY: &str = "重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回";
+const MAY: &str = "重新解析后，有的会自动认回来，有的要重新登记；做完会写明谁没了、怎么找回";
 
 /// 整条没做：单份重新解析没有得到确认。文字只有个数，名字在结果数据里。
 pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {

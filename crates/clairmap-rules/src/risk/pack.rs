@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::pack::{LoadLimits, PackOrigin, is_pack_id};
 
 pub const BUILTIN_RISK_PACK: &str = include_str!("../../risk/clairmap.risk.toml");
-pub const DETECTOR_REVISION: u32 = 4;
+pub const DETECTOR_REVISION: u32 = 5;
 pub const CONFIDENCE_VERSION: &str = "finding-confidence-v1";
 pub const SCORE_VERSION: &str = "risk-score-v1";
 

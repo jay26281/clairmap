@@ -304,6 +304,10 @@
         "unavailable": {
           "default": false,
           "type": "boolean"
+        },
+        "unplaced": {
+          "description": "这份资料里几处同值，其中有处置后新增的，但分不清是哪一处。此时不给首次出现时间。",
+          "type": "boolean"
         }
       },
       "required": [

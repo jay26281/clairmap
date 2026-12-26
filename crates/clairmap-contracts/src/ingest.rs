@@ -2194,7 +2194,8 @@ mod tests {
             let text = schema.to_string();
             let mut names = Vec::new();
             collect_property_names(&schema, &mut names);
-            for field in &names {
+            // `awaiting_password` 是等口令的份数，不是口令。
+            for field in names.iter().filter(|field| *field != "awaiting_password") {
                 let lower = field.to_ascii_lowercase();
                 assert!(
                     !forbidden.iter().any(|word| lower.contains(word)),

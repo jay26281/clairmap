@@ -19,6 +19,8 @@ import {
   shownSegments,
   shownState,
   summaryPending,
+  notReadText,
+  ocrSkippedText,
   splitText,
   unpublishedText,
   waitAction,
@@ -64,7 +66,7 @@ describe("后台流水线的换算", () => {
     // 别的段还有活时照旧写处理中
     expect(overall({ ...status, unpublished }).active).toBe(true);
     const text = unpublishedText(unpublished);
-    for (const part of ["1 份按表格读的资料图谱放不下", "2 份资料没能更新到图谱", "另外 2 份资料"]) {
+    for (const part of ["其中 1 份是按表格读", "3 份资料没能更新到图谱", "另外 2 份资料"]) {
       expect(text).toContain(part);
     }
     expect(unpublishedText(undefined)).toBe("");
@@ -78,6 +80,25 @@ describe("后台流水线的换算", () => {
     expect(splitText(split)).toContain("每份大约 3,900 行以内");
     expect(splitText(split)).not.toContain("抽取完");
     expect(splitText({ ...split, estimated: true })).toContain("可能要再少一些");
+  });
+
+  it("活都做完但有资料没算风险或图片没识别时，不写已全部处理完，两种分开说", () => {
+    const segments = [seg({ segment: "graph", total: 3, done: 3, state: "idle" })];
+    const unpublished = { total: 3, tables: 0, not_analyzed: 2, not_analyzed_by_cause: [{ cause: "value_too_frequent", count: 1 }, { cause: "something_new", count: 1 }], waiting_risk: 0, documents: [] };
+    const ocr = { total: 4, documents: [], command: "clairmap parse run --ocr-pending --project prj_x" };
+    expect(overallMessage(overall({ caught_up: true, segments, unpublished }), false).key).toBe("pipeline.held");
+    expect(overallMessage(overall({ caught_up: true, segments, ocr_skipped: ocr }), false).key).toBe("pipeline.incomplete");
+    expect(overallMessage(overall({ caught_up: true, segments }), false).key).toBe("pipeline.caught_up");
+    expect(unpublishedText(unpublished)).toBe("有 2 份资料没有算风险：1 份里有一个值出现得太多，图谱放不下；1 份因为别的原因。1 份资料没能更新到图谱，它们的风险停在上一次。");
+    expect(ocrSkippedText(ocr)).toContain("4 份资料的图片没有识别");
+    const failed = { total: 3, awaiting_password: 2, unreadable: 1, unsupported: 5, command: "" };
+    expect(notReadText(failed)).toBe("有 3 份资料没读成，没有算风险：等口令 2 份、加密或分卷，读不了 1 份。加密或分卷的，先自己解开或合并，再导入。");
+    expect(notReadText({ total: 1, unreadable: 1, macros_only: 1, command: "" })).toContain("其中 1 份只读到了宏代码。");
+    expect(overallMessage(overall({ caught_up: true, segments, not_read: failed }), false).key).toBe("pipeline.incomplete");
+    // 只有还不支持的格式、别的都读成时，不算没读全；一份都没读成时算。
+    const unsupported = { total: 0, unsupported: 1, command: "" };
+    expect(overallMessage(overall({ caught_up: true, segments, not_read: unsupported }), false).key).toBe("pipeline.caught_up");
+    expect(overallMessage(overall({ caught_up: true, segments, not_read: { ...unsupported, nothing_read: true } }), false).key).toBe("pipeline.incomplete");
   });
 
   it("索引进度 = 已发布 /（已发布 + 待办 + 进行中），向下取整，追平或不适用时不提示", () => {

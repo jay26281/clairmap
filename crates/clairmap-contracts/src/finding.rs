@@ -249,6 +249,17 @@ structure!(FindingEvidence {
     pub retired: bool,
     #[serde(default)]
     pub unavailable: bool,
+    /// 这份资料里几处同值，其中有处置后新增的，但分不清是哪一处。此时不给首次出现时间。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
+});
+
+structure!(UnplacedEvidence {
+    pub document_id: String,
+    /// 处置后新增的处数。
+    pub new_count: u64,
+    /// 可能是新增的处数，都标了 `unplaced`。
+    pub candidate_count: u64,
 });
 
 codes!(EvidenceCategory {
@@ -368,15 +379,27 @@ structure!(FindingCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
+    /// 换版后头一次计算在后台完成、或手动重算中途出错时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub count_only: Vec<String>,
     /// 分析失败、等用户重试的待办数；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<u64>,
     /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_changed: Option<RiskRulesChanged>,
-    /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
+    /// 图谱没能更新、所以没有算风险或风险停在上一次的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<crate::pipeline::OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<crate::pipeline::PartlyReadHint>,
+    /// 没读成的资料与还不支持的格式；都没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<crate::pipeline::NotReadHint>,
     /// 抽取规则变过、要先重抽的资料数。不为空时先重抽（`extract run --stale`）再推进流水线，风险不必先算；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract_first: Option<u64>,
@@ -452,6 +475,12 @@ structure!(FindingList {
     pub next_cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<FindingCoverage>,
+    /// 按某份资料筛、而这份资料没有读到内容：没有匹配的不等于没有发现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_not_read: bool,
+    /// 按某份资料筛、而它或它里面的资料还在排队或正在处理：没有匹配的不等于没有发现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_processing: bool,
 });
 
 structure!(FindingStatsParams {
@@ -509,6 +538,9 @@ structure!(FindingShow {
     pub non_client_impact: Vec<ImpactItem>,
     pub evidence: Vec<FindingEvidence>,
     pub evidence_counts: Vec<EvidenceCount>,
+    /// 处置后有新增、但指不准是哪一处的资料。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced_evidence: Vec<UnplacedEvidence>,
     pub decisions: Vec<FindingDecisionHistory>,
     pub related: Vec<FindingItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -687,6 +719,18 @@ structure!(FindingExportResult {
     pub format: FindingExportFormat,
     pub rows: FindingExportRows,
     pub with_values: bool,
+    /// 同 `pipeline status` 的 `unpublished`：导出的内容不包括它们的最新结果。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<crate::pipeline::OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<crate::pipeline::PartlyReadHint>,
+    /// 没读成的资料与还不支持的格式；都没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<crate::pipeline::NotReadHint>,
 });
 
 structure!(FindingRunParams {
@@ -716,9 +760,21 @@ structure!(FindingRun {
     /// 同 `pipeline status` 的 `unpublished`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<crate::pipeline::OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<crate::pipeline::PartlyReadHint>,
+    /// 没读成的资料与还不支持的格式；都没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_read: Option<crate::pipeline::NotReadHint>,
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
+    /// 换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub count_only: Vec<String>,
     /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_changed: Option<RiskRulesChanged>,

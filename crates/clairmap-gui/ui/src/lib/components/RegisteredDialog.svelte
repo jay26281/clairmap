@@ -173,10 +173,12 @@
   {/each}
   {#if loss && loss.total > 0}
     <p>{t("registered.done", { count: loss.total })}</p>
+    {#if loss.entities.some((impact) => impact.impact !== "partial")}<p>{t("registered.retired.note")}</p>{/if}
     {#each loss.entities as impact, index (index)}
       <div class="box">
         <strong><SafeText value={impact.name ?? impact.entity_id} /></strong>
         <span class="tag warn">{t(`registered.was.${impact.impact === "partial" ? "partial" : "retired"}`)}</span>
+        <span class="tag">{label("graph.state", impact.state)}</span>
         <div class="muted small mono">{impact.entity_id}</div>
         {#if impact.lost?.length}<div>{t("registered.lost", { what: impact.lost.map((what) => label("registered.lost", what)).join("、") })}</div>{/if}
         {#each impact.next ?? [] as next, at (at)}

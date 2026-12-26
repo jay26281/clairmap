@@ -26,7 +26,10 @@ mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 #[cfg(test)]
 pub(crate) use limit::set_failure_for_tests;
-pub(crate) use limit::{OVER_LIMIT, Unpublished, may_exceed, over_limit, unpublished};
+pub(crate) use limit::{
+    EXTRACT_FAILED, LimitCause, OVER_LIMIT, Unpublished, limit_cause, limit_causes, may_exceed,
+    over_limit, unpublished,
+};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_generation, published_generations, published_risk_count, published_risk_inputs,
@@ -41,9 +44,9 @@ pub(crate) use maintenance::{
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, RiskReadError, degree, enrich_entity_list, incident_relations, list_degrees,
-    relation_detail, relation_page, relations_at_mention, relations_for_documents, risk_relations,
-    with_page_budget,
+    RelationFilter, RelationIdentity, RiskReadError, degree, enrich_entity_list,
+    incident_relations, list_degrees, relation_detail, relation_identities, relation_page,
+    relations_at_mention, relations_for_documents, risk_relations, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};

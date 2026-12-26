@@ -17,14 +17,16 @@
     type PipelineSource,
     type SegmentStatus,
     type WaitAction,
-    type WaitCount,
-  } from "../pipeline";
+    type WaitCount, notReadText, unsupportedText } from "../pipeline";
   import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract, startParse } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import ReextractBox from "./ReextractBox.svelte";
   import SafeText from "./SafeText.svelte";
+  import NotReadList from "./NotReadList.svelte";
+  import OcrSkippedBox from "./OcrSkippedBox.svelte";
+  import PartlyReadBox from "./PartlyReadBox.svelte";
   import UnpublishedBox from "./UnpublishedBox.svelte";
   import type { Failure } from "../graph-source";
 
@@ -179,8 +181,12 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
+{#if notReadText(status?.not_read) !== ""}<div class="box warn" role="status">{notReadText(status?.not_read)}<NotReadList hint={status?.not_read} /></div>{/if}
 <UnpublishedBox hint={status?.unpublished} />
 <ReextractBox />
+<OcrSkippedBox hint={status?.ocr_skipped} />
+<PartlyReadBox hint={status?.partly_read} />
+{#if unsupportedText(status?.not_read) !== ""}<div class="muted small">{unsupportedText(status?.not_read)}<NotReadList hint={status?.not_read} unsupported /></div>{/if}
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}
@@ -263,6 +269,7 @@
                 {/if}
                 <button type="button" class="link" onclick={() => openDoc(item.document_id)}>{t("pipeline.failures.open")}</button>
               </div>
+              {#if item.next_step}<div class="muted small">{t("pipeline.failures.next", { step: item.next_step })}</div>{/if}
             </div>
           {:else}
             {#if !loading}<div class="muted">{t("pipeline.failures.none")}</div>{/if}

@@ -27,19 +27,20 @@
           "type": "integer"
         },
         "reason": {
-          "description": "最近一次失败的原因；`unsupported`、`blocked` 为空。",
+          "description": "最近一次失败的原因；`unsupported`、`blocked` 为空。`done` 的是 `unreadable`（加密或分卷）或\n`unparsed_format`（还不支持的格式）。",
           "type": [
             "string",
             "null"
           ]
         },
         "state": {
-          "description": "任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）。",
+          "description": "任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）；做完了却没有读到内容的是 `done`。",
           "examples": [
             "failed",
             "unsupported",
             "blocked",
-            "held"
+            "held",
+            "done"
           ],
           "type": "string"
         }
@@ -178,7 +179,7 @@
           "type": "null"
         }
       ],
-      "description": "失败、暂不支持、被阻塞或已暂缓的文档清单（`--failed` 时才有）。"
+      "description": "失败、暂不支持、被阻塞、已暂缓，与做完了却没有读到内容的文档清单（`--failed` 时才有）。"
     },
     "failures": {
       "description": "最新一代有效 `failed` 任务按最近一次原因计数；没有失败任务为空。",

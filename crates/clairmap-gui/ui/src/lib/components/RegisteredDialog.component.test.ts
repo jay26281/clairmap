@@ -62,7 +62,7 @@ test("重新解析前列出人工处理过的实体；取消什么都不做，�
   const component = mount(RegisteredDialog, { target });
   await tick();
   expect(target.textContent).toContain("林知遥");
-  expect(target.textContent).toContain("多数会自动认回来");
+  expect(target.textContent).toContain("有的会自动认回来，有的要重新登记");
   buttons(target, "先不做")[0]!.click();
   expect(mocks.closeOverlay).toHaveBeenCalledOnce();
   expect(mocks.call).not.toHaveBeenCalled();
@@ -134,7 +134,7 @@ test("逐份确认带那一份自己的代号；做完一份，其余几份重�
   target = document.createElement("div");
   component = mount(RegisteredDialog, { target });
   await tick();
-  expect(target.textContent).toContain("多数会自动认回来");
+  expect(target.textContent).toContain("有的会自动认回来，有的要重新登记");
   buttons(target, "仍要重新解析这一份")[0]!.click();
   await tick();
   expect(mocks.call).toHaveBeenLastCalledWith("doc.reparse", { document: "doc_2", registered_confirmation: "code_new", project: "project" });
@@ -231,7 +231,7 @@ test("名单写明可能要重新登记；暂时没显示的、靠模型的各�
   const component = mount(RegisteredDialog, { target });
   await tick();
   const text = target.textContent ?? "";
-  for (const part of ["重新解析后可能要重新登记，多数会自动认回来", "重新解析后就找不回来了", "要等模型重跑完", "另有 1 个实体没有列出", "clairmap doc reparse doc_1 --list-registered --json --project project"]) {
+  for (const part of ["重新解析后，有的会自动认回来，有的要重新登记", "重新解析后就找不回来了", "要等模型重跑完", "另有 1 个实体没有列出", "clairmap doc reparse doc_1 --list-registered --json --project project"]) {
     expect(text).toContain(part);
   }
   expect(text.split("林知遥").length - 1).toBe(50);
@@ -282,4 +282,23 @@ test("名单上的做完都还在时写一句，不列成失效", async () => {
   expect(target.textContent).toContain("名单上的 3 个都还在");
   expect(target.textContent).not.toContain("失效了或少了证据");
   await unmount(component);
+});
+
+// REQ: EXT-010, NTE-003
+test("回执写明失效的原来是什么状态、以前的决定不跟过去；还在的不写这句", async () => {
+  const row = (entity_id: string, state: string, impact: string) => ({ entity_id, name: entity_id, state, impact, documents: ["doc_1"], next: [{ action: "register", document_id: "doc_1", mention_id: "men_1" }] });
+  const show = async (entities: unknown[]): Promise<string> => {
+    mocks.registeredView.loss = { total: entities.length, entities };
+    const target = document.createElement("div");
+    const component = mount(RegisteredDialog, { target });
+    await tick();
+    const text = target.textContent ?? "";
+    await unmount(component);
+    return text;
+  };
+  const gone = await show([row("ent_1", "confirmed", "retired"), row("ent_2", "rejected", "retired")]);
+  expect(gone).toContain("已确认");
+  expect(gone).toContain("已驳回");
+  expect(gone).toContain("以前的确认、合并、别名不会跟到重新登记的实体上");
+  expect(await show([row("ent_3", "confirmed", "partial")])).not.toContain("不会跟到重新登记的实体上");
 });

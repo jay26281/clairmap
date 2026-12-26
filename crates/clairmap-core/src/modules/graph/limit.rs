@@ -3,8 +3,9 @@
 use clairmap_contracts::read_as::{OverLimit, SplitTable};
 
 use super::maintenance::FAILED_PROJECTION;
-use crate::infra::db::{Query, SqlError};
-use crate::modules::{extract, parse};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_scan, meta_set};
+use crate::infra::jobs::{self, JobKind};
+use crate::modules::{extract, parse, resolve};
 
 /// 图谱放不下时登记的原因代码。
 pub(crate) const OVER_LIMIT: &str = "budget_exceeded";
@@ -222,24 +223,142 @@ impl Unpublished {
     }
 }
 
-/// 等着更新、而最近一次已经失败的资料；重排以后不在里面。
+/// 抽取失败的资料在 [`unpublished`] 里的原因代码。
+pub(crate) const EXTRACT_FAILED: &str = "extract_failed";
+
+/// 等着更新、而最近一次已经失败的资料；重排以后不在里面。抽取失败的不通知图谱，登记里可能没有它或还是旧的，
+/// 所以另按抽取任务查一遍，原因写 [`EXTRACT_FAILED`]。资料退出时任务一起撤下，这里不会有它们。
 pub(crate) fn unpublished(view: &Query<'_>) -> Result<Vec<Unpublished>, SqlError> {
     if !crate::infra::db::has_migration(view, "grf", 1)? {
         return Ok(Vec::new());
     }
-    view.query_all(
-        &format!(
-            "SELECT document_id,reason,published_input IS NOT NULL FROM grf_doc_projection
-             WHERE state='pending' AND reason IN ({FAILED_PROJECTION}) ORDER BY document_id"
-        ),
-        &[],
-        |row| {
-            Ok(Unpublished {
-                document: row.get_text(0)?,
-                reason: row.get_text(1)?,
-                published: row.get_i64(2)? != 0,
-            })
-        },
+    let mut rows: std::collections::BTreeMap<_, _> = view
+        .query_all(
+            &format!(
+                "SELECT document_id,reason,published_input IS NOT NULL FROM grf_doc_projection
+                 WHERE state='pending' AND reason IN ({FAILED_PROJECTION})"
+            ),
+            &[],
+            |row| {
+                Ok(Unpublished {
+                    document: row.get_text(0)?,
+                    reason: row.get_text(1)?,
+                    published: row.get_i64(2)? != 0,
+                })
+            },
+        )?
+        .into_iter()
+        .map(|row| (row.document.clone(), row))
+        .collect();
+    for failure in jobs::pipeline_failures(view, &[JobKind::Extract])? {
+        let published = published(view, &failure.document)?;
+        rows.insert(
+            failure.document.clone(),
+            Unpublished {
+                document: failure.document,
+                reason: EXTRACT_FAILED.into(),
+                published,
+            },
+        );
+    }
+    Ok(rows.into_values().collect())
+}
+
+/// 图谱放不下的细分原因。拒收时就判好记下，状态反复查时只汇总。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LimitCause {
+    /// 内容块或提及超过一份资料的上限。
+    TooLarge,
+    /// 提及没有存全。
+    MentionsDropped,
+    /// 这一份自己就有一个值超过上限，放到哪个项目都放不下。
+    ValueInDocument,
+    /// 几份加起来，有一个值超过上限。
+    ValueInProject,
+    /// 别的上限，例如关系太多。
+    Other,
+}
+
+impl LimitCause {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::TooLarge => "too_large",
+            Self::MentionsDropped => "mentions_dropped",
+            Self::ValueInDocument => "value_in_document",
+            Self::ValueInProject => "value_in_project",
+            Self::Other => "other",
+        }
+    }
+
+    fn parse(code: &str) -> Option<Self> {
+        [
+            Self::TooLarge,
+            Self::MentionsDropped,
+            Self::ValueInDocument,
+            Self::ValueInProject,
+            Self::Other,
+        ]
+        .into_iter()
+        .find(|cause| cause.code() == code)
+    }
+}
+
+/// 每份资料一个键，下一次再放不下时覆盖。只在登记的原因是 [`OVER_LIMIT`] 时有意义；旧版登记的没有。
+const LIMIT_CAUSE: &str = "grf_limit_cause_v1:";
+
+/// 与登记失败同一个写事务里记下细分原因。`frequent_value` 是图谱因为一个值的出处太多而拒收。
+pub(super) fn record_cause(
+    tx: &mut Tx<'_>,
+    document: &str,
+    frequent_value: bool,
+) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    let cause = match parse::current_ir(&view, document)? {
+        Some(head)
+            if head.blocks > extract::MAX_BLOCKS
+                || extract::mention_count(&view, document)? > extract::MAX_MENTIONS.into() =>
+        {
+            LimitCause::TooLarge
+        }
+        Some(head)
+            if extract::graph_input(&view, document, head.generation)?
+                .producers
+                .values()
+                .any(|producer| producer.storage_dropped != 0) =>
+        {
+            LimitCause::MentionsDropped
+        }
+        _ if frequent_value => {
+            if extract::most_repeated_value(&view, document)? > resolve::MAX_SUPPORTS.into() {
+                LimitCause::ValueInDocument
+            } else {
+                LimitCause::ValueInProject
+            }
+        }
+        _ => LimitCause::Other,
+    };
+    meta_set(tx, &format!("{LIMIT_CAUSE}{document}"), cause.code())?;
+    Ok(())
+}
+
+pub(crate) fn limit_cause(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<LimitCause>, SqlError> {
+    Ok(meta_get(view, &format!("{LIMIT_CAUSE}{document}"))?
+        .as_deref()
+        .and_then(LimitCause::parse))
+}
+
+/// 全部记过的细分原因，按资料编号。
+pub(crate) fn limit_causes(
+    view: &Query<'_>,
+) -> Result<std::collections::HashMap<String, LimitCause>, SqlError> {
+    Ok(
+        meta_scan(view, LIMIT_CAUSE, |code| Ok(LimitCause::parse(code)))?
+            .into_iter()
+            .map(|(key, cause)| (key[LIMIT_CAUSE.len()..].to_owned(), cause))
+            .collect(),
     )
 }
 

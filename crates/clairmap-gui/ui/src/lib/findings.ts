@@ -2,7 +2,7 @@
 // 类型、列表参数、处置与原因的配套。页面在 pages/Findings.svelte。
 
 import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
-import type { UnpublishedHint } from "./pipeline";
+import type { NotReadHint, OcrSkippedHint, PartlyReadHint, UnpublishedHint } from "./pipeline";
 
 export const FINDING_TYPES = [
   "plaintext_credential",
@@ -121,11 +121,19 @@ export interface FindingCoverage {
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
   stale_findings: number;
+  /** 后台算完、只核了处数的已处置发现；手动重算或重新处置后不再列出。 */
+  count_only?: string[];
   /** 分析失败、等用户重试的项数；没有时不给。 */
   failed?: number;
   rules_changed?: RiskRulesChanged;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
+  /** 图片没有识别文字的资料；没有时不报。 */
+  ocr_skipped?: OcrSkippedHint;
+  /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
+  partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
   /** 发布等待所涉及的资料数；没有时不给。 */
   waiting_upstream?: number;
   /** 抽取规则变过、要先重抽的资料数：这时只说重抽这一步。 */
@@ -144,6 +152,10 @@ export interface FindingList {
   items: FindingItem[];
   next_cursor?: string;
   coverage?: FindingCoverage;
+  /** 按某份资料筛、而这份资料没有读到内容。 */
+  document_not_read?: boolean;
+  /** 按某份资料筛、而它或它里面的资料还在排队或正在处理。 */
+  document_processing?: boolean;
 }
 
 export interface FindingCount<K extends string = string> {
@@ -178,6 +190,8 @@ export interface FindingEvidence {
   first_seen?: FindingTime;
   retired?: boolean;
   unavailable?: boolean;
+  /** 这份资料里几处同值，其中有新增的，但分不清是哪一处。 */
+  unplaced?: boolean;
 }
 
 export interface ImpactItem {
@@ -220,6 +234,7 @@ export interface FindingShow {
   non_client_impact: ImpactItem[];
   evidence: FindingEvidence[];
   evidence_counts: { document_id: string; category: string; count: number; low_confidence_count?: number }[];
+  unplaced_evidence?: { document_id: string; new_count: number; candidate_count: number }[];
   decisions: FindingDecisionHistory[];
   related: FindingItem[];
   requested_id?: string;
@@ -239,11 +254,19 @@ export interface FindingRunResult {
   failed: number;
   caught_up: boolean;
   unpublished?: UnpublishedHint;
+  /** 图片没有识别文字的资料；没有时不报。 */
+  ocr_skipped?: OcrSkippedHint;
+  /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
+  partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
   interrupted: boolean;
   /** 时间预算用完（界面不设预算，按契约留着）。 */
   budget_reached?: boolean;
   /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
   yielded?: boolean;
+  /** 换版后头一次计算只核了处数、没逐个核的已处置发现。 */
+  count_only?: string[];
   rules_changed?: RiskRulesChanged;
   /** 发布等待所涉及的资料数；没有时不给。 */
   waiting_upstream?: number;
@@ -385,6 +408,13 @@ export interface FindingExportResult {
   format: ExportFormat;
   rows: ExportRows;
   with_values: boolean;
+  /** 导出的内容不包括它们的最新结果。 */
+  unpublished?: UnpublishedHint;
+  ocr_skipped?: OcrSkippedHint;
+  /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
+  partly_read?: PartlyReadHint;
+  /** 没读成的资料与还不支持的格式；都没有时不报。 */
+  not_read?: NotReadHint;
 }
 
 /**

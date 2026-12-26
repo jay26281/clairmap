@@ -85,8 +85,17 @@ fn budget() -> SqlError {
     SqlError::invalid_input(BUDGET_EXCEEDED)
 }
 
+/// 同一个值的出处超过 [`MAX_SUPPORTS`]：和资料大小无关，单独认得出来。
+fn value_budget() -> SqlError {
+    SqlError::invalid_input("同一个值的出处超过上限")
+}
+
+pub(crate) fn value_budget_exceeded(error: &SqlError) -> bool {
+    *error == value_budget()
+}
+
 pub(crate) fn projection_budget_exceeded(error: &SqlError) -> bool {
-    *error == budget()
+    *error == budget() || value_budget_exceeded(error)
 }
 
 fn code<T: serde::Serialize>(value: &T) -> Result<String, SqlError> {
@@ -659,7 +668,7 @@ fn by_basis(view: &Query<'_>, id: &str) -> Result<Vec<Stored>, SqlError> {
         stored,
     )?;
     if rows.len() > MAX_SUPPORTS as usize {
-        return Err(budget());
+        return Err(value_budget());
     }
     Ok(rows)
 }
@@ -1335,7 +1344,7 @@ fn reaggregate(tx: &mut Tx<'_>, replay: Option<&Replay>, work: &mut Work) -> Res
             (members, supports)
         };
         if members.len() > MAX_SUPPORTS as usize || supports.len() > MAX_SUPPORTS as usize {
-            return Err(budget());
+            return Err(value_budget());
         }
         work.charge(members.len() + supports.len())?;
         let mut summary = Summary::default();

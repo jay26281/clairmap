@@ -7,6 +7,9 @@
   import Icon from "../lib/components/Icon.svelte";
   import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import NotReadList from "../lib/components/NotReadList.svelte";
+  import OcrSkippedBox from "../lib/components/OcrSkippedBox.svelte";
+  import PartlyReadBox from "../lib/components/PartlyReadBox.svelte";
   import UnpublishedBox from "../lib/components/UnpublishedBox.svelte";
   import type { DocDetail, DocLocate } from "../lib/commands";
   import { confidenceText } from "../lib/confidence";
@@ -72,8 +75,8 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
+  import { backgroundDoesRisk, notReadText, resultsIncomplete, unreadText, unsupportedText } from "../lib/pipeline";
   import { followRisk } from "../lib/follow-risk.svelte";
-  import { backgroundDoesRisk } from "../lib/pipeline";
   import { anyPaused, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
@@ -279,6 +282,11 @@
 
   // —— 详情 ——
   let detail = $state<FindingShow | null>(null);
+  function unplacedTitle(item: FindingEvidence): string {
+    const doc = "document_id" in item.reference ? item.reference.document_id : undefined;
+    const count = detail?.unplaced_evidence?.find((entry) => entry.document_id === doc)?.new_count ?? 1;
+    return t("findings.detail.evidence.unplaced.title", { count });
+  }
   let detailError = $state<Failure>(null);
   let detailSeq = 0;
   /** 有一次整份的详情读取没回来：用户点出来的，还是切回窗口的重读。 */
@@ -848,7 +856,8 @@
     }
     const data = outcome.data;
     if (outcome.ok && data) {
-      pushNotice(t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items }), { sticky: false });
+      const unread = unreadText(data);
+      pushNotice(`${t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items })}${unread}`, { sticky: unread !== "" });
       exportOpen = false;
     } else if (outcome.error && revision === exportRevision && scope === exportScope()) {
       const error = outcome.error;
@@ -998,6 +1007,11 @@
   {/if}
   {#if coverage}
     {@const rulesMode = rulesChangedMode(coverage)}
+    {#if coverage.count_only?.length}
+      <div class="box notice" role="status">
+        {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
+      </div>
+    {/if}
     {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
     {@const extracting = follow.extracting}
     {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null)}
@@ -1107,9 +1121,12 @@
         {#if runRetry && (step === "retry" || step === "wait" || step === "blocked")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
+    {#if notReadText(coverage.not_read) !== ""}<div class="box warn" role="status">{notReadText(coverage.not_read)}<NotReadList hint={coverage.not_read} /></div>{/if}
     <UnpublishedBox hint={coverage.unpublished} />
     <!-- 只是没用上模型词表的重抽可做可不做：前面没有别的步骤时才给。 -->
     {#if step === null || (step === "wait" && !coverage.failed)}<ReextractBox />{/if}
+    <OcrSkippedBox hint={coverage.ocr_skipped} />
+    <PartlyReadBox hint={coverage.partly_read} />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}
@@ -1150,7 +1167,7 @@
       <span class="evid-excerpt muted">{t("findings.detail.evidence.document")}</span>
     {/if}
     <span class="evid-meta">
-      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}
+      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}{#if item.unplaced} · <span title={unplacedTitle(item)}>{t("findings.detail.evidence.unplaced")}</span>{/if}
     </span>
   </button>
 {/snippet}
@@ -1281,7 +1298,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
+          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage && coverage.risk !== "current" ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">
@@ -1292,6 +1309,7 @@
         {/if}
       {/each}
     </div>
+    {#if unsupportedText(coverage?.not_read) !== ""}<div class="muted small">{unsupportedText(coverage?.not_read)}<NotReadList hint={coverage?.not_read} unsupported /></div>{/if}
     {#if list?.next_cursor || pageCursor}
       <div class="pager">
         <button type="button" class="sm" disabled={!pageCursor || listLoading} onclick={() => loadList()}>{t("findings.page.first")}</button>

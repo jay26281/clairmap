@@ -541,6 +541,10 @@ fn register(
     observed: Observed,
 ) -> Result<(), SqlError> {
     if let Some(next) = registration(old, observed) {
+        // 还没试就知道放不下的（提及没有存全）。试过才知道的由 `set_rejected` 再记一次。
+        if next.reason == Some(ProjectionReason::BudgetExceeded) {
+            super::limit::record_cause(tx, doc, false)?;
+        }
         if old.is_some() && crate::infra::db::has_migration(&tx.query_view(), "grf", 3)? {
             super::xref::invalidate(tx, doc)?;
         }
@@ -763,6 +767,8 @@ pub(crate) struct ProjectionChanges {
 
 pub(crate) enum ProjectionFailure {
     BudgetExceeded,
+    /// 同一个值的出处太多；登记的原因与上面相同，只是细分原因不同。
+    ValueBudgetExceeded,
     Integrity,
     Stale,
     InvalidInput,
@@ -780,7 +786,8 @@ impl From<SqlError> for ProjectionFailure {
 enum BatchFailure {
     Superseded,
     Interrupted,
-    Rejected(usize, ProjectionReason, &'static str),
+    /// 第几份、登记的原因、审计里的错误类，以及是不是因为一个值的出处太多。
+    Rejected(usize, ProjectionReason, &'static str, bool),
     Store(SqlError),
 }
 
@@ -795,7 +802,7 @@ impl OpError for BatchFailure {
         match self {
             Self::Superseded => "stale_input",
             Self::Interrupted => "interrupted",
-            Self::Rejected(_, _, class) => class,
+            Self::Rejected(_, _, class, _) => class,
             Self::Store(error) => error.error_class(),
         }
     }
@@ -1060,8 +1067,9 @@ fn apply_batch(
             return Err(BatchFailure::Interrupted);
         }
         let delta = publish(tx, &item.doc, &item.observed.input).map_err(|error| {
+            let frequent_value = matches!(error, ProjectionFailure::ValueBudgetExceeded);
             let (reason, class) = match error {
-                ProjectionFailure::BudgetExceeded => {
+                ProjectionFailure::BudgetExceeded | ProjectionFailure::ValueBudgetExceeded => {
                     (ProjectionReason::BudgetExceeded, "budget_exceeded")
                 }
                 ProjectionFailure::Integrity => (ProjectionReason::Failed, "integrity"),
@@ -1085,7 +1093,7 @@ fn apply_batch(
                     (ProjectionReason::Failed, error.error_class())
                 }
             };
-            BatchFailure::Rejected(index, reason, class)
+            BatchFailure::Rejected(index, reason, class, frequent_value)
         })?;
         changes.entities_changed = changes
             .entities_changed
@@ -1450,10 +1458,10 @@ fn consume(
                     }
                     continue;
                 }
-                Err(WriteError::Op(BatchFailure::Rejected(index, reason, _))) => {
+                Err(WriteError::Op(BatchFailure::Rejected(index, reason, _, frequent_value))) => {
                     // 整批已回滚。只给失败者记原因；其余文档下轮继续，不发布半份证据闭包。
                     let item = &ready[index];
-                    set_rejected(project, via, id, item, rules, reason)?;
+                    set_rejected(project, via, id, item, rules, reason, frequent_value)?;
                     result.failed += 1;
                     result.advanced = true;
                     retry_other(
@@ -1512,6 +1520,7 @@ fn set_rejected(
     item: &Work,
     rules: &ValidRules,
     reason: ProjectionReason,
+    frequent_value: bool,
 ) -> Result<(), DbError> {
     Ok(project.write(progress_spec(via, id), |tx| {
         let view = tx.query_view();
@@ -1528,6 +1537,9 @@ fn set_rejected(
                         ..observed
                     },
                 )?;
+                if reason == ProjectionReason::BudgetExceeded {
+                    super::limit::record_cause(tx, &item.doc, frequent_value)?;
+                }
             }
         }
         Ok::<_, SqlError>(())
@@ -1582,8 +1594,8 @@ fn retry_other(
                     .relations_changed
                     .saturating_add(changes.relations_changed);
             }
-            Err(WriteError::Op(BatchFailure::Rejected(_, reason, _))) => {
-                set_rejected(project, via, id, item, rules, reason)?;
+            Err(WriteError::Op(BatchFailure::Rejected(_, reason, _, frequent_value))) => {
+                set_rejected(project, via, id, item, rules, reason, frequent_value)?;
                 result.failed += 1;
             }
             Err(WriteError::Op(BatchFailure::Superseded | BatchFailure::Interrupted)) => {}

@@ -28,7 +28,7 @@ import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAc
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
-import { unpublishedText } from "./pipeline";
+import { unreadText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -557,7 +557,8 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
   registeredView.projectId = projectId;
   registeredView.seen = false;
   if (loss.total === 0 && loss.kept) {
-    pushNotice(t("registered.kept", { count: loss.kept }), { projectId });
+    // 后台每推进一轮都可能有一条：同一项目只留最新的，过一会儿自己消失。
+    pushNotice(t("registered.kept", { count: loss.kept }), { sticky: false, key: `registered-kept:${projectId ?? ""}`, projectId });
   }
   if (loss.held && !background) {
     openOverlay("registered");
@@ -567,6 +568,20 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
       projectId,
       action: { label: t("registered.view"), run: () => openOverlay("registered") },
     });
+  }
+}
+
+/**
+ * 一条命令回来以后显示它带的提示与回执（`name` 是给用户看的命令名或功能名）。显示时出错不往外抛：命令已经做完，结果照样要交回，后台循环也不能因此停；
+ * 但要说一声，不然用户以为什么都没发生。出错的原文只进控制台。
+ */
+function present(name: string, epoch: number, projectId: string | null, show: () => void): void {
+  try {
+    show();
+  } catch (error) {
+    console.error(name, error);
+    const text = t("notice.show_failed", { command: name.replace(".", " ") });
+    pushNotice(epoch === projectEpoch ? text : staleProjectText(projectId, text), { key: `show_failed:${name}:${projectId ?? ""}` });
   }
 }
 
@@ -772,9 +787,13 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch, projectId);
-  showRegistered(name, params, outcome, epoch, projectId, background);
-  done();
+  try {
+    // 分两次：前一个出错，后一个照样显示。失效回执核心只给一次，丢了就找不回来。
+    present(name, epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
+    present(name, epoch, projectId, () => showRegistered(name, params, outcome, epoch, projectId, background));
+  } finally {
+    done();
+  }
   return outcome;
 }
 
@@ -788,7 +807,7 @@ export async function withStreamNotices<T>(request: Promise<Outcome<T>>): Promis
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch, projectId);
+  present(t("nav.qa"), epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
   return outcome;
 }
 
@@ -803,9 +822,12 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch, projectId);
-  showRegistered(name, params, outcome, epoch, projectId, false);
-  done();
+  try {
+    present(name, epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
+    present(name, epoch, projectId, () => showRegistered(name, params, outcome, epoch, projectId, false));
+  } finally {
+    done();
+  }
   return outcome;
 }
 
@@ -1296,6 +1318,12 @@ export function findingRunning(): boolean {
  * 否则写明要点“继续风险分析”。
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  const ids = data.count_only ?? [];
+  const text = findingRunProgress(data, backgroundRisk);
+  return ids.length === 0 ? text : `${text}${t("findings.run.count_only", { count: ids.length, ids: ids.join("、") })}`;
+}
+
+function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): string {
   // 资料要先重抽：接着算也是 0 份，只说重抽。
   const lead = data.documents > 0 ? t("findings.run.saved", { documents: data.documents }) : "";
   if (data.reextracting) {
@@ -1318,14 +1346,14 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
     pending: data.pending,
   });
   if (data.caught_up) {
-    return done;
+    return `${done}${unreadText(data)}`;
   }
   // 这次该做的做完了，没追平另有原因：失败的、图谱放不下的、旧结果还没按新规则重算的，有几样写几样。
   if (data.pending === 0) {
     const rules = data.rules_changed && !data.rules_changed.recalculating ? data.rules_changed : null;
     const reasons = [
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
-      unpublishedText(data.unpublished),
+      unreadText(data),
       rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
       data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
       data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",

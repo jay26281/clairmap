@@ -89,6 +89,21 @@ pub(super) fn by_id(view: &Query<'_>, id: &str) -> Result<Option<Edge>, SqlError
     )
 }
 
+pub(super) fn by_ids(
+    view: &Query<'_>,
+    ids: &std::collections::BTreeSet<&str>,
+) -> Result<Vec<Edge>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!("SELECT {COLS} FROM json_each(?1) j CROSS JOIN grf_relation r ON r.id = j.value"),
+        &[ids.as_str().into()],
+        edge,
+    )
+}
+
 pub(super) fn risk_edges(view: &Query<'_>, documents: &[String]) -> Result<Vec<Edge>, SqlError> {
     let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(

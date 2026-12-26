@@ -741,6 +741,31 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: RESTORED_SEED,
         check: check_restored,
     },
+    FreezePoint {
+        // 汇总类逐个记下计入的值：`rsk` 加了第 10 步。
+        name: "counted_values",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_restored,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -1316,6 +1341,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nav", 1),
             ("cls", 1),
             ("rsk", 9),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
+        "counted_values",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
         ],
         0x0996_8e2a_aadc_3bc0,
     ),
@@ -3380,6 +3427,7 @@ fn legacy_project_pii(fixture_parent: Option<&Path>) {
                     first_seen: None,
                     retired: deleted,
                     unavailable: false,
+                    unplaced: false,
                 }).unwrap();
                 tx.execute("INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc,deleted)
                     VALUES (?1,?2,?3,?7,?4,?5,?4,?6)",
@@ -4225,6 +4273,125 @@ fn nfr_006_risk_v6_nonempty_upgrades_through_v7_and_v8() {
 #[test]
 fn nfr_006_upgrade_from_model_dictionary_sources_keeps_project_data() {
     run_point("model_dictionary_sources");
+}
+
+#[test]
+fn nfr_006_upgrade_from_counted_values_keeps_project_data() {
+    run_point("counted_values");
+}
+
+/// 第 8 版带处置与证据的风险结果，升级后原样留着，旧证据行标明还没认过。
+#[test]
+fn nfr_006_grf_008_upgrade_keeps_decided_findings_and_their_evidence() {
+    use clairmap_contracts::finding::{EvidenceRef, EvidenceRole, FindingEvidence};
+
+    const FINDING: &str = "fnd_72000000000000000000000000000000";
+    const DOC: &str = "doc_72000000000000000000000000000001";
+    fn evidence(retired: bool) -> String {
+        serde_json::to_string(&FindingEvidence {
+            role: EvidenceRole::Location,
+            reference: EvidenceRef::Document {
+                document_id: DOC.into(),
+            },
+            hidden: None,
+            block_kind: None,
+            subkind: None,
+            source: None,
+            origin: None,
+            band: None,
+            first_seen: None,
+            retired,
+            unavailable: false,
+            unplaced: false,
+        })
+        .unwrap()
+    }
+    let seed_old = |db: &Db,
+                    _: &crate::infra::crypto::keystore::ProjectKeys,
+                    _: &crate::infra::crypto::keystore::ClientIdentity,
+                    _: &str| {
+        db.write(OpSpec::new(AuditAction::RiskAnalyze, Via::Cli), |tx| {
+            let client = tx.client_id().to_owned();
+            tx.execute(
+                "INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,
+                   band,display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
+                 VALUES (?1,?1,'document',?2,'plaintext_credential','fixture',2,1.0,'high','fixed',1,0,
+                   'legacy','{}',30,?3,10)",
+                &[FINDING.into(), DOC.into(), client.as_str().into()],
+            )?;
+            for (key, first, updated, deleted) in [("old", 10, 30, true), ("new", 30, 30, false)] {
+                tx.execute(
+                    "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,
+                       created_by,created_hlc,updated_by,updated_hlc,deleted)
+                     VALUES (?1,?2,?3,?4,?5,?6,?5,?6,?7,?8)",
+                    &[
+                        FINDING.into(),
+                        key.into(),
+                        DOC.into(),
+                        evidence(deleted).as_str().into(),
+                        i64::from(first).into(),
+                        client.as_str().into(),
+                        i64::from(updated).into(),
+                        deleted.into(),
+                    ],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO rsk_decision VALUES ('dec_fixture',?1,?2,1,20,'{\"fixture\":true}')",
+                &[FINDING.into(), client.as_str().into()],
+            )?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+    };
+    let check = |upgraded: &Upgraded| {
+        upgraded
+            .session
+            .db
+            .read(|view| {
+                assert_eq!(
+                    view.query_all(
+                        "SELECT reference_key,payload,created_hlc,updated_hlc,deleted,absent IS NULL
+                         FROM rsk_finding_evidence ORDER BY created_hlc",
+                        &[],
+                        |row| Ok((
+                            row.get_text(0)?,
+                            row.get_text(1)?,
+                            row.get_i64(2)?,
+                            row.get_i64(3)?,
+                            row.get_i64(4)?,
+                            row.get_i64(5)?,
+                        ))
+                    )?,
+                    [
+                        ("old".to_owned(), evidence(true), 10, 30, 1, 1),
+                        ("new".to_owned(), evidence(false), 30, 30, 0, 1),
+                    ]
+                );
+                assert_eq!(
+                    view.query_row(
+                        "SELECT f.id||f.display_state||d.hlc||d.envelope
+                         FROM rsk_finding f JOIN rsk_decision d ON d.finding_id=f.id",
+                        &[],
+                        |row| row.get_text(0),
+                    )?,
+                    format!("{FINDING}fixed20{{\"fixture\":true}}")
+                );
+                assert_eq!(
+                    view.query_i64("SELECT count(*) FROM rsk_counted_value", &[])?,
+                    0
+                );
+                Ok(())
+            })
+            .unwrap();
+    };
+    run_point_with_legacy(
+        "model_dictionary_sources",
+        Some(seed_old),
+        Some(check),
+        None,
+        None,
+    );
 }
 
 /// 上一个冻结点没有资料：另写入旧资料与导入批次，再升级。

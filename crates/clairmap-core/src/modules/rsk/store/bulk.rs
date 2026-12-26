@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use clairmap_contracts::finding::FindingEvidence;
 use clairmap_rules::risk::FindingDraft;
 
 use super::{
-    Error, Payload, encode, enum_code, evidence_document, evidence_key, persist_fresh, subjects,
+    Error, Payload, carry::is_unplaced, encode, enum_code, evidence_document, evidence_key,
+    latest_subjects, retire,
 };
 use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
 
@@ -13,14 +15,15 @@ use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
 const PAGE: usize = 128;
 
 pub(in crate::modules::rsk) struct Updated {
-    pub created: bool,
     pub changed: bool,
     /// 有人工处置，显示状态要核对签名后逐条重算。
     pub decided: bool,
 }
 
-/// 同 `persist` 逐条写的结果相同，没变的证据与对象不重写。带别名、曾是或仍有别名、证据编号重复的不在返回值里，
-/// 由调用方逐条写。
+/// 同 `persist_known` 逐条写的结果相同，没变的证据只推最近时间，没变的对象不写。
+///
+/// 只收证据编号一条没变的已有发现，首次出现时间因此照旧。带别名或归属要拆分的、证据换过编号的、
+/// 旧版写的行还要认回的、有旧证据等着读回的，都不在返回值里，由调用方逐条写。
 pub(in crate::modules::rsk) fn persist_many<'a>(
     tx: &mut Tx<'_>,
     drafts: &[&'a FindingDraft],
@@ -62,7 +65,32 @@ struct Prior {
 struct Row<'a> {
     draft: &'a FindingDraft,
     payload: String,
+    items: BTreeMap<String, &'a FindingEvidence>,
     evidence: BTreeMap<String, String>,
+}
+
+/// 一条发现的旧证据行。
+#[derive(Default)]
+struct OldEvidence {
+    live: BTreeMap<String, String>,
+    /// 在用行与撤下行各自的最近时间。
+    last: BTreeSet<i64>,
+    gone: Vec<i64>,
+    /// 有旧版写的行。
+    legacy: bool,
+}
+
+impl OldEvidence {
+    /// 编号一条没变，也没有要认回或等着读回的旧行，首次出现时间就不用重新配。判断同 `persist_known`。
+    fn unchanged_keys<'k>(&self, current: impl ExactSizeIterator<Item = &'k String>) -> bool {
+        self.live.len() == current.len()
+            && self.live.keys().eq(current)
+            && !(self.legacy && !self.gone.is_empty())
+            && !self
+                .gone
+                .iter()
+                .any(|last| *last != 0 && self.last.contains(last))
+    }
 }
 
 fn persist_page<'a>(
@@ -89,13 +117,17 @@ fn persist_page<'a>(
     let mut rows = Vec::with_capacity(page.len());
     for draft in page.iter().filter(|draft| !grouped.contains(&draft.id)) {
         let mut evidence = BTreeMap::new();
+        let mut items = BTreeMap::new();
         for item in &draft.evidence {
-            evidence.insert(evidence_key(item)?, encode(item)?);
+            let key = evidence_key(item)?;
+            evidence.insert(key.clone(), encode(item)?);
+            items.insert(key, item);
         }
         if evidence.len() == draft.evidence.len() {
             rows.push(Row {
                 draft,
                 payload: encode(&Payload::from(*draft))?,
+                items,
                 evidence,
             });
         }
@@ -123,35 +155,55 @@ fn persist_page<'a>(
         )?
         .into_iter()
         .collect();
-    let (rows, fresh): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|row| prior.contains_key(&row.draft.id));
-    let fresh: Vec<_> = fresh.iter().map(|row| row.draft).collect();
-    persist_fresh(tx, &fresh, fingerprint)?;
-    for draft in fresh {
-        updated.insert(
-            &draft.id,
-            Updated {
-                created: true,
-                changed: false,
-                decided: false,
-            },
-        );
-    }
+    rows.retain(|row| prior.contains_key(&row.draft.id));
     if rows.is_empty() {
         return Ok(());
     }
     let ids = encode(&rows.iter().map(|row| &row.draft.id).collect::<Vec<_>>())?;
 
-    let mut old_evidence: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    for (id, key, payload) in tx.query_all(
-        "SELECT e.finding_id,e.reference_key,e.payload FROM json_each(?1) j
-         CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value WHERE e.deleted=0",
+    let mut old_evidence: BTreeMap<String, OldEvidence> = BTreeMap::new();
+    for (id, key, payload, last, legacy) in tx.query_all(
+        "SELECT e.finding_id,e.reference_key,CASE WHEN e.deleted=0 THEN e.payload END,e.last_seen,e.absent IS NULL
+         FROM json_each(?1) j CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value",
         &[ids.as_str().into()],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_text(2)?)),
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                row.get_text(1)?,
+                row.get_opt_text(2)?,
+                row.get_i64(3)?,
+                row.get_i64(4)? != 0,
+            ))
+        },
     )? {
-        old_evidence.entry(id).or_default().insert(key, payload);
+        let old = old_evidence.entry(id).or_default();
+        old.legacy |= legacy;
+        match payload {
+            Some(payload) => {
+                old.last.insert(last);
+                old.live.insert(key, payload);
+            }
+            None => old.gone.push(last),
+        }
     }
+    for row in &mut rows {
+        let old = old_evidence.entry(row.draft.id.clone()).or_default();
+        // 对不上位置的那几处，标记随证据一直留着。
+        for (key, payload) in &old.live {
+            if is_unplaced(payload)?
+                && let Some(item) = row.items.get(key)
+            {
+                let mut item = (*item).clone();
+                item.unplaced = true;
+                row.evidence.insert(key.clone(), encode(&item)?);
+            }
+        }
+    }
+    rows.retain(|row| old_evidence[&row.draft.id].unchanged_keys(row.evidence.keys()));
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids = encode(&rows.iter().map(|row| &row.draft.id).collect::<Vec<_>>())?;
     let mut old_subjects: BTreeMap<String, BTreeMap<(String, String), bool>> = BTreeMap::new();
     for (id, subject, asset) in tx.query_all(
         "SELECT s.finding_id,s.entity_id,s.role,s.client_asset FROM json_each(?1) j
@@ -171,7 +223,6 @@ fn persist_page<'a>(
     let mut findings = Vec::with_capacity(rows.len());
     let mut bodies = Vec::new();
     let mut evidence_rows = Vec::new();
-    let mut evidence_gone = Vec::new();
     let mut subject_rows = Vec::new();
     let mut subject_gone = Vec::new();
     for row in &rows {
@@ -193,32 +244,17 @@ fn persist_page<'a>(
             bodies.push((id, row.payload.as_str()));
         }
 
-        let old = old_evidence.remove(id).unwrap_or_default();
-        for item in &draft.evidence {
-            let key = evidence_key(item)?;
-            let payload = &row.evidence[&key];
-            if old.get(&key) != Some(payload) {
-                evidence_rows.push((
-                    id,
-                    key,
-                    evidence_document(&item.reference),
-                    payload.as_str(),
-                ));
+        let old = old_evidence.remove(id).unwrap_or_default().live;
+        for (key, payload) in &row.evidence {
+            if old.get(key) != Some(payload) {
+                let document = evidence_document(&row.items[key].reference);
+                evidence_rows.push((id, key, document, payload.as_str()));
             }
         }
         let evidence_changed = old != row.evidence;
-        evidence_gone.extend(
-            old.into_keys()
-                .filter(|key| !row.evidence.contains_key(key))
-                .map(|key| (id, key)),
-        );
 
         let old = old_subjects.remove(id).unwrap_or_default();
-        // 同一对象同一角色出现两次时以后一项为准，与按次序写入相同。
-        let current: BTreeMap<_, _> = subjects(draft)
-            .into_iter()
-            .map(|(entity, role, asset)| ((entity.to_owned(), role.to_owned()), asset))
-            .collect();
+        let current = latest_subjects(draft);
         subject_gone.extend(
             old.keys()
                 .filter(|key| !current.contains_key(*key))
@@ -233,7 +269,6 @@ fn persist_page<'a>(
         updated.insert(
             &draft.id,
             Updated {
-                created: false,
                 changed: !before.active
                     || before.fingerprint != fingerprint
                     || before.payload != row.payload
@@ -278,25 +313,21 @@ fn persist_page<'a>(
             client.as_str().into(),
         ],
     )?;
+    // 最近时间要跟着每次计算往前走，下次证据换编号时靠它认出上一次计入的是哪一批。
+    tx.execute(
+        "UPDATE rsk_finding_evidence SET last_seen=?2,updated_by=?3,updated_hlc=?2,absent=0
+         WHERE deleted=0 AND finding_id IN (SELECT value FROM json_each(?1))",
+        &[ids.as_str().into(), now.into(), client.as_str().into()],
+    )?;
     for page in evidence_rows.chunks(256) {
         let json = json(&page)?;
         tx.execute(
-            "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
-             SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),
-               json_extract(j.value,'$[3]'),?1,?2,?1 FROM json_each(?3) j WHERE 1
-             ON CONFLICT(finding_id,reference_key) DO UPDATE SET payload=excluded.payload,
-               document_id=excluded.document_id,last_seen=excluded.last_seen,
-               updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0",
-            &[now.into(), client.as_str().into(), json.as_str().into()],
-        )?;
-    }
-    for page in evidence_gone.chunks(1024) {
-        let json = json(&page)?;
-        tx.execute(
-            "UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
-             WHERE deleted=0 AND (finding_id,reference_key) IN (
-               SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]') FROM json_each(?1) j)",
-            &[json.as_str().into(), client.as_str().into(), now.into()],
+            "UPDATE rsk_finding_evidence AS e SET payload=n.payload,document_id=n.document
+             FROM (SELECT json_extract(j.value,'$[0]') id,json_extract(j.value,'$[1]') key,
+                 json_extract(j.value,'$[2]') document,json_extract(j.value,'$[3]') payload
+               FROM json_each(?1) j) n
+             WHERE e.finding_id=n.id AND e.reference_key=n.key",
+            &[json.as_str().into()],
         )?;
     }
     for page in subject_rows.chunks(1024) {
@@ -379,6 +410,22 @@ pub(in crate::modules::rsk) fn retire_many(
     let client = tx.client_id().to_owned();
     let mut gone = 0;
     for page in ids.iter().collect::<Vec<_>>().chunks(1024) {
+        // 旧版写的行要先认回，才能撤下。
+        let legacy: BTreeSet<String> = tx
+            .query_all(
+                "SELECT j.value FROM json_each(?1) j
+                 WHERE EXISTS(SELECT 1 FROM rsk_finding_evidence e WHERE e.finding_id=j.value AND e.deleted=0
+                     AND e.absent IS NULL)
+                   AND EXISTS(SELECT 1 FROM rsk_finding_evidence e WHERE e.finding_id=j.value AND e.deleted=1)",
+                &[json(&page)?.as_str().into()],
+                |row| row.get_text(0),
+            )?
+            .into_iter()
+            .collect();
+        for id in &legacy {
+            gone += i64::from(retire(tx, id)?);
+        }
+        let page: Vec<_> = page.iter().filter(|id| !legacy.contains(**id)).collect();
         let ids = json(&page)?;
         gone += tx.query_view().query_i64(
             "SELECT count(DISTINCT f.canonical_id) FROM json_each(?1) j CROSS JOIN rsk_finding f
