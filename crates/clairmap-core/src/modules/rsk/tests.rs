@@ -2902,6 +2902,80 @@ fn grf_008_fresh_batch_matches_individual_finding_writes() {
         .unwrap();
 }
 
+/// 旧版写在主表行里的明细分页搬到明细表：每页之后读到的都不变，搬完不再搬，早有明细的不被盖掉。
+#[test]
+fn grf_008_inline_payloads_move_page_by_page_without_changing_reads() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id);
+    let ids: Vec<_> = (0..300).map(|n| format!("fnd_{n:032x}")).collect();
+    session
+        .db
+        .write(spec(), |tx| {
+            for (n, id) in ids.iter().enumerate() {
+                let mut finding = draft();
+                finding.id.clone_from(id);
+                finding.title = format!("第 {n} 条");
+                store::persist(tx, &finding, "old")?;
+            }
+            // 其中一条明细表里已有新的，主表留着旧的；一条明细行已作废。
+            tx.execute(
+                "UPDATE rsk_finding SET payload=(SELECT payload FROM rsk_finding_body WHERE finding_id=id)",
+                &[],
+            )?;
+            tx.execute(
+                "DELETE FROM rsk_finding_body WHERE finding_id NOT IN (?1,?2)",
+                &[ids[7].as_str().into(), ids[8].as_str().into()],
+            )?;
+            tx.execute(
+                "UPDATE rsk_finding_body SET payload=json_set(payload,'$.title','已更新') WHERE finding_id=?1",
+                &[ids[7].as_str().into()],
+            )?;
+            tx.execute(
+                "UPDATE rsk_finding_body SET payload='{\"作废\":1}',deleted=1 WHERE finding_id=?1",
+                &[ids[8].as_str().into()],
+            )?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    let read = || {
+        session
+            .db
+            .read(|view| {
+                ids.iter()
+                    .map(|id| {
+                        let row = store::finding(view, id)?.unwrap();
+                        Ok((row.raw, row.fingerprint, row.active, row.first, row.last))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+    };
+    let before = read();
+    assert!(before[7].0.contains("已更新") && before[8].0.contains("第 8 条"));
+    let mut pages = 0;
+    while session
+        .db
+        .write(spec(), store::move_inline_payloads)
+        .unwrap()
+    {
+        pages += 1;
+        assert_eq!(read(), before);
+        assert!(session.db.read(store::inline_payloads_left).unwrap());
+    }
+    assert_eq!(pages, 3);
+    assert!(!session.db.read(store::inline_payloads_left).unwrap());
+    let inline = session
+        .db
+        .read(|view| view.query_i64("SELECT count(*) FROM rsk_finding WHERE payload<>'{}'", &[]))
+        .unwrap();
+    assert_eq!((inline, read()), (0, before));
+}
+
 /// 旧版把整份排除统计存在项目状态里。第一次写风险时清掉，发现、排除明细与读到的排除数都不变；
 /// 没写成的那次，旧统计原样还在。
 #[test]

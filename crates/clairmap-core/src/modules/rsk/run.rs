@@ -562,6 +562,24 @@ fn process(
     if !pipeline && !stopped(result) {
         graph::refresh_rule_proof(&session.db, global, session.via)?;
     }
+    // 旧版留在主表行里的明细先搬完再重算。一页一个短事务，每次至少搬一页，叫停、让位或到点就下次接着搬。
+    if session.db.read(store::inline_payloads_left)? {
+        while op.write(store::move_inline_payloads)? {
+            result.interrupted = interrupted();
+            result.yielded = !result.interrupted && (options.yield_now)();
+            result.budget_reached = !result.interrupted
+                && !result.yielded
+                && options
+                    .budget
+                    .is_some_and(|budget| begun.elapsed() >= budget);
+            if result.interrupted || result.yielded || result.budget_reached {
+                return Ok(ProcessOutcome {
+                    scan_advanced: true,
+                    ..ProcessOutcome::default()
+                });
+            }
+        }
+    }
     let batch_size = options.pipeline_batch_size.unwrap_or_else(|| {
         if options.budget.is_some() {
             BATCH_SIZE

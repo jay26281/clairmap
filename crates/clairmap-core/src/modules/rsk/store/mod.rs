@@ -2,7 +2,9 @@
 
 mod bulk;
 mod query;
-pub(super) use bulk::{Updated, persist_many, retire_many};
+pub(super) use bulk::{
+    Updated, inline_payloads_left, move_inline_payloads, persist_many, retire_many,
+};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
     identities, marks, page, related, since, stale, stale_documents, with_new_evidence,

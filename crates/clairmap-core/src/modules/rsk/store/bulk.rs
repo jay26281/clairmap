@@ -7,7 +7,7 @@ use clairmap_rules::risk::FindingDraft;
 use super::{
     Error, Payload, encode, enum_code, evidence_document, evidence_key, persist_fresh, subjects,
 };
-use crate::infra::db::{SqlError, Tx};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
 
 /// 一次处理多少条发现。旧证据要读进内存比对，按批读限住内存。
 const PAGE: usize = 128;
@@ -36,11 +36,13 @@ pub(in crate::modules::rsk) fn persist_many<'a>(
             skipped.insert(&draft.id);
         }
     }
-    let simple: Vec<_> = drafts
+    let mut simple: Vec<_> = drafts
         .iter()
         .copied()
         .filter(|draft| !skipped.contains(draft.id.as_str()))
         .collect();
+    // 按编号挨着写，同一页库页少换几次。
+    simple.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let mut updated = BTreeMap::new();
     for page in simple.chunks(PAGE) {
         persist_page(tx, page, fingerprint, &mut updated)?;
@@ -319,6 +321,53 @@ fn persist_page<'a>(
         )?;
     }
     Ok(())
+}
+
+const INLINE_CURSOR: &str = "rsk_inline_payload_v1";
+const INLINE_DONE: &str = "done";
+
+/// 旧版把明细存在主表行里，还没搬完时返回真。
+pub(in crate::modules::rsk) fn inline_payloads_left(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(meta_get(view, INLINE_CURSOR)?.as_deref() != Some(INLINE_DONE))
+}
+
+/// 把一页旧明细从主表行里搬到明细表，返回是否还有。读取一直是先看明细表、没有再看主表，搬到一半也读得对。
+///
+/// 主表按编号排成树，行里带着大段明细时每页只放得下三四行，查一条要读十几个大行。留到重算时边算边搬，
+/// 牵连几千条发现的那一次写入就要占写锁好几秒；先分成小事务搬完，重算仍是一个事务。
+pub(in crate::modules::rsk) fn move_inline_payloads(tx: &mut Tx<'_>) -> Result<bool, Error> {
+    let after = meta_get(&tx.query_view(), INLINE_CURSOR)?.unwrap_or_default();
+    if after == INLINE_DONE {
+        return Ok(false);
+    }
+    let page = tx.query_all(
+        "SELECT id,payload FROM rsk_finding WHERE id>?1 AND payload<>'{}' ORDER BY id LIMIT ?2",
+        &[after.as_str().into(), (PAGE as i64).into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )?;
+    let Some((last, _)) = page.last() else {
+        meta_set(tx, INLINE_CURSOR, INLINE_DONE)?;
+        return Ok(false);
+    };
+    let last = last.clone();
+    let now = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    let bodies = json(&page)?;
+    tx.execute(
+        "INSERT INTO rsk_finding_body(finding_id,payload,created_by,created_hlc)
+         SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),?1,?2 FROM json_each(?3) j WHERE 1
+         ON CONFLICT(finding_id) DO UPDATE SET payload=excluded.payload,
+           updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0
+         WHERE rsk_finding_body.deleted<>0",
+        &[client.as_str().into(), now.into(), bodies.as_str().into()],
+    )?;
+    let ids = json(&page.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
+    tx.execute(
+        "UPDATE rsk_finding SET payload='{}' WHERE id IN (SELECT value FROM json_each(?1))",
+        &[ids.as_str().into()],
+    )?;
+    meta_set(tx, INLINE_CURSOR, &last)?;
+    Ok(true)
 }
 
 /// 同 `retire` 逐条撤下的结果相同，返回真正由在用变为撤下的条数。
