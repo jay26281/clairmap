@@ -414,6 +414,9 @@ pub(super) fn upgrades_on_read(engine: &Engine) -> bool {
     engine.via != Via::Gui
 }
 
+/// 项目库被占着、版本又一直没动时，最多等这么久。打开一次自己会等 5 秒，这里不另外睡。
+const UPGRADE_WAIT: Duration = Duration::from_secs(30);
+
 /// 只读打开项目库。`upgrade` 为真而库只差升级时，先照正常打开升级一次（留备份、记审计），再重新只读打开。
 /// 库坏了、比程序新的不在这里处理，原样交给调用方核对。
 pub(super) fn open_upgraded<T>(
@@ -439,12 +442,30 @@ pub(super) fn open_upgraded<T>(
     // 升级可能要独占项目库，自己的只读连接先关掉。
     drop(opened);
     let runtime = engine.runtime()?;
-    if let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
-        let untouched = open()
+    let status = || {
+        open()
             .ok()
             .and_then(|again| db(&again).migration_status(&modules).ok())
-            .is_none_or(|now| now == before);
-        return Err(upgrade_error(error, untouched));
+    };
+    let mut seen = before.clone();
+    let mut since = Instant::now();
+    while let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
+        let now = status();
+        // 占着库的多半是另一个头一次打开它的命令，正在升级：它做完就直接用，还在往前走就接着等。
+        if matches!(error, ProjectError::Db(DbError::Busy { .. })) {
+            match now {
+                Some(now) if now.is_clean() => break,
+                Some(now) if now != seen => {
+                    seen = now;
+                    since = Instant::now();
+                    continue;
+                }
+                _ if since.elapsed() < UPGRADE_WAIT => continue,
+                _ => {}
+            }
+            return Err(upgrade_error(error, seen == before));
+        }
+        return Err(upgrade_error(error, now.is_none_or(|now| now == before)));
     }
     open()
 }
