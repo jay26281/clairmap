@@ -233,6 +233,21 @@ fn grf_002_plaintext_credential_positive_and_negative() {
 }
 
 #[test]
+fn grf_002_rejected_private_key_mention_stays_out_of_plaintext_findings() {
+    let mut mention = mention("m", "d", "x", E::PrivateKey);
+    mention.basis_entity = None;
+    mention.rejected = true;
+    none(
+        FindingType::PlaintextCredential,
+        Facts {
+            mentions: &[mention],
+            ..Default::default()
+        },
+        0,
+    );
+}
+
+#[test]
 fn grf_002_password_reuse_positive_and_negative() {
     let kind = FindingType::PasswordReuse;
     let entities = [

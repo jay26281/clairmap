@@ -545,6 +545,56 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(findings.len(), 1, "当前私钥提及应出一条明文凭据发现");
         assert_eq!(findings[0]["subject"]["kind"], "mention");
+
+        let export = project.env.root().join("private-key-findings.json");
+        engine
+            .run_command(
+                "finding.export",
+                json!({
+                    "out": export,
+                    "format": "json",
+                    "rows": "evidence",
+                    "without_values": true,
+                }),
+            )
+            .unwrap();
+        let exported = std::fs::read_to_string(export).unwrap();
+        assert!(!exported.contains("BEGIN RSA"));
+    }
+
+    #[test]
+    fn grf_002_private_key_pending_gate_keeps_competing_and_non_private_rows_out() {
+        let mut key = support("pending", "doc", "pending", "").row;
+        key.entity_type = EntityType::PrivateKey;
+        key.normalized = None;
+        key.canon_v = None;
+        key.attributes = vec![AttributePair {
+            name: "canon_pending".into(),
+            value: "worker".into(),
+        }];
+        let winners = BTreeSet::new();
+        assert!(eligible_mention(&key, false, &winners, &[]));
+
+        let winner_locations = vec![(
+            key.block_id.clone(),
+            Span {
+                start: key.span.start,
+                end: key.span.end + 1,
+            },
+        )];
+        assert!(!eligible_mention(
+            &key,
+            false,
+            &BTreeSet::from(["winner".into()]),
+            &winner_locations,
+        ));
+
+        let mut public_key = key;
+        public_key.entity_type = EntityType::PublicKey;
+        assert!(!eligible_mention(&public_key, false, &winners, &[]));
+        public_key.entity_type = EntityType::PrivateKey;
+        public_key.canon_v = Some(1);
+        assert!(!eligible_mention(&public_key, false, &winners, &[]));
     }
 }
 
@@ -555,7 +605,7 @@ use std::{
 };
 
 use clairmap_contracts::{
-    common::Hlc,
+    common::{Hlc, Span},
     finding::EvidenceBlock,
     ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin},
     location::EvidenceRevision,
@@ -837,6 +887,32 @@ fn block_kind(kind: &BlockKind) -> EvidenceBlock {
     }
 }
 
+fn pending_private_key(row: &GraphMention) -> bool {
+    row.entity_type == EntityType::PrivateKey
+        && row.canon_v.is_none()
+        && row
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "canon_pending" && attribute.value == "worker")
+        && !row.retired
+        && !row.partial
+        && !row.unbound
+}
+
+fn eligible_mention(
+    row: &GraphMention,
+    assigned: bool,
+    winners: &BTreeSet<String>,
+    winner_locations: &[(String, Span)],
+) -> bool {
+    assigned
+        || winners.contains(&row.id)
+        || pending_private_key(row)
+            && !winner_locations.iter().any(|(block, span)| {
+                block == &row.block_id && span.start < row.span.end && row.span.start < span.end
+            })
+}
+
 impl RiskSnapshot {
     pub fn load(
         view: &Query<'_>,
@@ -974,6 +1050,11 @@ impl RiskSnapshot {
                         .map(|id| (*id).clone()),
                 });
             }
+            let winner_locations: Vec<_> = rows
+                .iter()
+                .filter(|row| winners.contains(&row.id))
+                .map(|row| (row.block_id.clone(), row.span))
+                .collect();
             for mut row in rows {
                 if row.example && !row.attributes.iter().any(|a| a.name == "example") {
                     row.attributes.push(AttributePair {
@@ -996,7 +1077,8 @@ impl RiskSnapshot {
                 if assignment.is_none() {
                     unmatched.extend(natural.iter().cloned());
                 }
-                let eligible = assignment.is_some() || winners.contains(&row.id);
+                let eligible =
+                    eligible_mention(&row, assignment.is_some(), &winners, &winner_locations);
                 pending.push(PendingMention {
                     assignment: assignment.cloned(),
                     natural,
