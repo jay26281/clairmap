@@ -64,6 +64,7 @@ judge() {
 self_test_matrix() {
   python3 -I - "$(dirname -- "${BASH_SOURCE[0]}")/../workflows/ci.yml" <<'PY'
 from collections import Counter
+import ast
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,34 @@ import sys
 import tomllib
 
 workflow_path = Path(sys.argv[1]).resolve()
+scripts_dir = workflow_path.parent.parent / "scripts"
+
+
+def check_script(path, source=None):
+    source = path.read_text(encoding="utf-8") if source is None else source
+    if path.suffix == ".py":
+        try:
+            ast.parse(source, filename=str(path))
+        except SyntaxError:
+            return False
+        return True
+    result = subprocess.run(
+        ["bash", "-n", "-"], input=source, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    return result.returncode == 0
+
+
+script_files = sorted(scripts_dir.glob("*.py")) + sorted(scripts_dir.glob("*.sh"))
+failed_scripts = [path for path in script_files if not check_script(path)]
+if failed_scripts:
+    sys.exit(f"自测不符：脚本语法检查失败：{failed_scripts}")
+if check_script(scripts_dir / "syntax-negative.py", "def broken(:\n"):
+    sys.exit("自测不符：Python 语法反例没有失败")
+if check_script(scripts_dir / "syntax-negative.sh", "if then\n"):
+    sys.exit("自测不符：shell 语法反例没有失败")
+print(f"脚本语法自测通过（{sum(path.suffix == '.py' for path in script_files)} 个 Python、"
+      f"{sum(path.suffix == '.sh' for path in script_files)} 个 shell；反例均失败）")
 workflow = workflow_path.read_text(encoding="utf-8")
 jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S))
 test_job = jobs.get("test", "")

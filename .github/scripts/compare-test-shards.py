@@ -210,7 +210,7 @@ def main():
     temp, baseline_root = baseline_checkout(baseline_sha)
     try:
         if os_name != "ubuntu-22.04":
-        compare(os_name, False, 9 if os_name == "windows-2022" else 2, baseline_root, baseline_sha)
+            compare(os_name, False, 9 if os_name == "windows-2022" else 2, baseline_root, baseline_sha)
         compare(os_name, True, {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9}[os_name], baseline_root, baseline_sha)
     finally:
         temp.cleanup()
