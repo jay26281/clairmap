@@ -1913,6 +1913,7 @@ export const zhCN = {
   "findings.halt.idle": "后台刚试过一轮，没有进展，隔一会儿再试。",
   "findings.halt.error": "后台刚才没做成，隔一会儿再试。原因：",
   "findings.halt.unread": "最新的结果没读到，下面可能还是旧的。",
+  "findings.halt.unread.none": "结果没读到。",
   "findings.halt.resume": "恢复后台处理",
   "findings.halt.continue": "继续",
   "findings.halt.reread": "重新读取",

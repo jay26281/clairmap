@@ -43,6 +43,7 @@
     type ImpactItem,
     listParams,
     findingStep,
+    receiptHolds,
     resumeOffered,
     rulesChangedMode,
   } from "../lib/findings";
@@ -506,6 +507,10 @@
   }
   // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
   const follow = followRisk(() => reread(), () => listError !== null);
+  /** 有没有算出过发现。 */
+  const known = $derived(everFound(stats) || (list?.items.length ?? 0) > 0);
+  /** 一次只给一步，做完才出下一步；覆盖还没读到时为 null。回执与下面的说明都看它。 */
+  const step = $derived(coverage ? findingStep(coverage, known, follow.extracting, follow.left !== null, follow.halt?.why ?? null, follow.settling) : null);
   function onAway(): void {
     away = true;
   }
@@ -1000,8 +1005,7 @@
       {t("findings.run.running")}
       <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
     </div>
-  {:else if lastRun && !(lastRun.reextract && coverage && !coverage.reextract_first && !coverage.reextracting)}
-    <!-- “要先重抽”那句，重抽做完就过时了 -->
+  {:else if lastRun && receiptHolds(lastRun.reextract ?? false, step, follow.extracting)}
     <div class={lastRun.ok ? "muted small" : "box warn"} role={lastRun.ok ? "status" : "alert"}>
       {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
     </div>
@@ -1013,10 +1017,7 @@
         {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
       </div>
     {/if}
-    {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
     {@const extracting = follow.extracting}
-    {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null, follow.settling)}
-    <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
     {#if projectArchived()}
       <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
       {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
@@ -1151,6 +1152,12 @@
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}
+  {:else if listError}
+    <!-- 一次都没读到过：没有旧的可说，照样给重新读取 -->
+    <div class="box notice" role="status">
+      <div>{t("findings.halt.unread.none")}</div>
+      <div class="row"><button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
+    </div>
   {/if}
 {/snippet}
 
