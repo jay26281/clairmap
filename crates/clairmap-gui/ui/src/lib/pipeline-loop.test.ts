@@ -228,3 +228,43 @@ describe("取状态的时候情况变了", () => {
     expect(sends).toBe(0);
   });
 });
+
+describe("处理结果时抛错", () => {
+  // REQ: PLT-019
+  it.each(["run", "refresh", "turned"] as const)("%s 抛错：记下原因、退避，之后照样推进", async (where) => {
+    let stopped = false;
+    let broken = true;
+    const sleeps: number[] = [];
+    const turns: { next: string; message?: string }[] = [];
+    let sends = 0;
+    const fail = (at: string): void => {
+      if (broken && at === where) {
+        broken = false;
+        throw new TypeError("entities is not iterable");
+      }
+    };
+    await runLoop({
+      stopped: () => stopped,
+      ready: () => true,
+      refresh: async () => fail("refresh"),
+      hasWork: () => true,
+      run: async () => {
+        fail("run");
+        sends += 1;
+        stopped = sends >= 2;
+        return { ok: true, data: progressed(false) };
+      },
+      turned: (next, outcome) => {
+        fail("turned");
+        turns.push({ next, ...(outcome.error ? { message: outcome.error.message } : {}) });
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        stopped ||= sleeps.length > 20;
+      },
+    });
+    expect(sends, "出错以后还会接着推进").toBe(2);
+    expect(sleeps[0]).toBeGreaterThan(0);
+    expect(turns.some((turn) => turn.next === "backoff" && turn.message?.includes("界面处理后台结果时出错"))).toBe(true);
+  });
+});

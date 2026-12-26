@@ -283,3 +283,22 @@ test("名单上的做完都还在时写一句，不列成失效", async () => {
   expect(target.textContent).not.toContain("失效了或少了证据");
   await unmount(component);
 });
+
+// REQ: EXT-010, NTE-003
+test("回执写明失效的原来是什么状态、以前的决定不跟过去；还在的不写这句", async () => {
+  const row = (entity_id: string, state: string, impact: string) => ({ entity_id, name: entity_id, state, impact, documents: ["doc_1"], next: [{ action: "register", document_id: "doc_1", mention_id: "men_1" }] });
+  const show = async (entities: unknown[]): Promise<string> => {
+    mocks.registeredView.loss = { total: entities.length, entities };
+    const target = document.createElement("div");
+    const component = mount(RegisteredDialog, { target });
+    await tick();
+    const text = target.textContent ?? "";
+    await unmount(component);
+    return text;
+  };
+  const gone = await show([row("ent_1", "confirmed", "retired"), row("ent_2", "rejected", "retired")]);
+  expect(gone).toContain("已确认");
+  expect(gone).toContain("已驳回");
+  expect(gone).toContain("以前的确认、合并、别名不会跟到重新登记的实体上");
+  expect(await show([row("ent_3", "confirmed", "partial")])).not.toContain("不会跟到重新登记的实体上");
+});
