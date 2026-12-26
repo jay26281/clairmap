@@ -620,11 +620,19 @@ fn grf_008_model_evidence_deleted_by_an_old_version_before_calculation_recurs() 
     let name = "旧版注销、没算就升级";
     let doc = w.add(name);
     let id = draft().id;
+    let persist = || {
+        use clairmap_contracts::finding::{AnchorKind, FindingAnchor};
+        let anchor = FindingAnchor {
+            kind: AnchorKind::Document,
+            key: doc.clone(),
+        };
+        w.persist_model_at(&doc, anchor);
+    };
     w.parse(&doc, 1, &["说明", text.0]);
     w.publish();
     w.model_hosts(&doc, text, 1, &[1], extract::ModelPartition::Note);
     w.publish();
-    w.persist_model(&doc);
+    persist();
     assert_eq!(w.rows(&id).len(), 2, "资料与模型提及各一条");
     w.fix(&id);
 
@@ -639,7 +647,7 @@ fn grf_008_model_evidence_deleted_by_an_old_version_before_calculation_recurs() 
     w.publish();
     w.model_hosts(&doc, text, 2, &[1], extract::ModelPartition::Note);
     w.publish();
-    w.persist_model(&doc);
+    persist();
     assert_eq!(w.rows(&id).len(), 2);
     assert_eq!(w.state(&id), recurred(1));
 }
@@ -1120,6 +1128,11 @@ impl World {
 
     /// 按当前有效的模型提及重写这条发现，另带一条不变的资料证据。
     fn persist_model(&self, doc: &str) {
+        self.persist_model_at(doc, draft().anchor);
+    }
+
+    /// 同上，另指定挂在哪里。正式计算只撤下挂在资料、实体或目标上的，挂在项目上的另走一路。
+    fn persist_model_at(&self, doc: &str, anchor: clairmap_contracts::finding::FindingAnchor) {
         use clairmap_contracts::{
             common::Hlc,
             finding::{EvidenceRef, FindingType},
@@ -1134,6 +1147,7 @@ impl World {
                 |tx| {
                     let mut finding = draft();
                     finding.finding_type = FindingType::SensitiveHiddenContent;
+                    finding.anchor = anchor.clone();
                     finding.evidence.push(evidence(doc));
                     for item in extract::graph_mentions(&tx.query_view(), doc, 100)? {
                         if item.source != Source::Model {
