@@ -269,5 +269,6 @@ describe("处理结果时抛错", () => {
     expect(sleeps[0]).toBeGreaterThan(0);
     expect(turns.some((turn) => turn.next === "backoff" && turn.message?.includes("界面处理后台结果时出错"))).toBe(true);
     expect(told, "要告诉用户，不能一声不响").toHaveLength(1);
+    expect(told[0], "出错的原文只进控制台").not.toContain("iterable");
   });
 });

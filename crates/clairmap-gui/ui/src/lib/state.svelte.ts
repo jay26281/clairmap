@@ -557,7 +557,8 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
   registeredView.projectId = projectId;
   registeredView.seen = false;
   if (loss.total === 0 && loss.kept) {
-    pushNotice(t("registered.kept", { count: loss.kept }), { projectId });
+    // 后台每推进一轮都可能有一条：同一项目只留最新的，过一会儿自己消失。
+    pushNotice(t("registered.kept", { count: loss.kept }), { sticky: false, key: `registered-kept:${projectId ?? ""}`, projectId });
   }
   if (loss.held && !background) {
     openOverlay("registered");
@@ -786,11 +787,13 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   } catch {
     outcome = channelError<T>();
   }
-  present(name, epoch, projectId, () => {
-    pushCoreNotices(outcome, epoch, projectId);
-    showRegistered(name, params, outcome, epoch, projectId, background);
-  });
-  done();
+  try {
+    // 分两次：前一个出错，后一个照样显示。失效回执核心只给一次，丢了就找不回来。
+    present(name, epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
+    present(name, epoch, projectId, () => showRegistered(name, params, outcome, epoch, projectId, background));
+  } finally {
+    done();
+  }
   return outcome;
 }
 
@@ -819,11 +822,12 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  present(name, epoch, projectId, () => {
-    pushCoreNotices(outcome, epoch, projectId);
-    showRegistered(name, params, outcome, epoch, projectId, false);
-  });
-  done();
+  try {
+    present(name, epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
+    present(name, epoch, projectId, () => showRegistered(name, params, outcome, epoch, projectId, false));
+  } finally {
+    done();
+  }
   return outcome;
 }
 

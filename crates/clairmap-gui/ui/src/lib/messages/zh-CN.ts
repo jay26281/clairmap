@@ -622,7 +622,7 @@ export const zhCN = {
   "pipeline.failures.reason": "按原因筛",
   "pipeline.failures.all": "全部原因",
   "pipeline.failures.note": "随手记",
-  "pipeline.loop_error": "界面处理后台结果时出错，过一会儿自动再试：{message}",
+  "pipeline.loop_error": "界面处理后台结果时出错，过一会儿自动再试。",
   "pipeline.failures.attempts": "已试 {count} 次",
   "pipeline.failures.final": "重试没有用",
   "pipeline.failures.next": "能做的：{step}",

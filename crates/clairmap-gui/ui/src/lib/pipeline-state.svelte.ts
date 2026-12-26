@@ -159,8 +159,8 @@ export function watchPipeline(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   const tick = async (): Promise<void> => {
-    // 这一次出错也接着定时取，不然进度停在那里不再动；原因由调用处提示。
-    await refreshPipeline().catch(() => null);
+    // 这一次出错也接着定时取，不然进度停在那里不再动。
+    await refreshPipeline().catch((error: unknown) => console.error("pipeline.status", error));
     if (!stopped) {
       timer = setTimeout(() => void tick(), refreshInterval(app.overlay === "activity"));
     }

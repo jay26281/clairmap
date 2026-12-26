@@ -110,6 +110,30 @@ describe("重新解析的回执", () => {
     expect(state.registeredView.loss?.entities).toHaveLength(3);
   });
 
+  it("后台连着几轮都还在：提示只留一条，过一会儿自己消失", async () => {
+    vi.useFakeTimers();
+    try {
+      next = kept;
+      for (let round = 0; round < 3; round += 1) {
+        await state.callBackground("pipeline.run", {});
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(notices("名单上的 2 个都还在")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(notices("名单上的 2 个都还在")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("核心提示显示时出错，失效的回执照样显示", async () => {
+    next = { ...lost, notices: null } as typeof next;
+    await state.callBackground("pipeline.run", {});
+    expect(notices("没能显示出来")).toHaveLength(1);
+    expect(notices("有 3 个人工处理过的实体")).toHaveLength(1);
+    expect(state.registeredView.loss?.entities).toHaveLength(3);
+  });
+
   it("显示结果时出错：命令照样算做完，结果照样交回，并且说一声", async () => {
     const broken = {
       get registered_loss(): never {

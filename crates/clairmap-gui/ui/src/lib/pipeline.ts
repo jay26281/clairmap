@@ -818,10 +818,11 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       }
       // 还有待办（或被取消、改跟新项目）：不经过定时器，直接回到循环开头。
     } catch (error) {
-      // 处理结果时出错（界面自己的错）：不能让整个循环停在这里，不然后面的资料一直排着。记下原因给页面写，退避后接着推进。
+      // 处理结果时出错（界面自己的错）：不能让整个循环停在这里，不然后面的资料一直排着。给页面与提示各说一声，退避后接着推进；
+      // 出错的原文只进控制台。
       console.error(error);
       backoff = nextBackoff(backoff);
-      const message = t("pipeline.loop_error", { message: error instanceof Error ? error.message : String(error) });
+      const message = t("pipeline.loop_error");
       for (const tell of [() => deps.turned?.("backoff", { ok: false, error: { message } }), () => deps.failed?.(message)]) {
         try {
           tell();
