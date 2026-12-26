@@ -1023,11 +1023,25 @@ mod tests {
             );
         }
         assert!(workflow.contains("cargo xtask sandbox-matrix"));
-        // 两个一次性运行器上的任务已计入结果（gate 核对它们），不再 continue-on-error（PR #12）
-        assert!(
-            !workflow
-                .lines()
-                .any(|line| line.trim() == "continue-on-error: true")
+        // 一次性运行器上的任务已计入结果（gate 核对它们）。只有不影响 test 结论的估算步骤可以继续执行。
+        let lines: Vec<_> = workflow.lines().collect();
+        let estimate_start = lines
+            .iter()
+            .position(|line| line.trim() == "- name: 快档后的全档分片估算（仅 PR 第一片）")
+            .expect("找到分片估算步骤");
+        let estimate_end = lines[estimate_start + 1..]
+            .iter()
+            .position(|line| line.starts_with("      - name:"))
+            .map_or(lines.len(), |offset| estimate_start + 1 + offset);
+        let estimate_step = lines[estimate_start..estimate_end].join("\n");
+        assert!(estimate_step.contains("continue-on-error: true"));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.trim() == "continue-on-error: true")
+                .count(),
+            1,
+            "只有分片估算步骤可以 continue-on-error"
         );
         assert!(workflow.contains("workflow_dispatch"));
         // 不设置 RUSTFLAGS：它会整体取代 .cargo/config.toml 里 Windows 的 +crt-static（ADR-0026 补充）
