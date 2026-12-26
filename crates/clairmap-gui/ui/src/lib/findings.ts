@@ -303,7 +303,7 @@ export function findingStep(coverage: FindingCoverage, known: boolean, extractin
   if (working && step !== null && WORKING_COVERS.includes(step)) {
     return "working";
   }
-  if (halted === "unread" && step !== null && WORKING_COVERS.includes(step)) {
+  if (halted === "unread" && step !== null && (step === "reextract" || WORKING_COVERS.includes(step))) {
     // 新结果没读到，手里这一步是旧的
     return "halted";
   }

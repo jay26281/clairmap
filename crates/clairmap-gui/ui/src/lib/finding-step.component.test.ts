@@ -154,6 +154,14 @@ describe("重抽以后，或抽取规则没变", () => {
     });
   });
 
+  test("grf_008 重抽以后仍有算不成的：写有几份、给重试，不再叫人重抽", async () => {
+    await show({ risk: "pending", failed: 1, stale_findings: 2 }, 3, (text, buttons) => {
+      expect(text).toContain("1 项风险分析失败");
+      expect(text).not.toMatch(/先重抽|按新规则重抽|全部重算/u);
+      expect(buttons.map((button) => button.textContent?.trim())).toEqual([t("findings.run.retry")]);
+    });
+  });
+
   test("grf_008 在等图谱：不给按钮，不写 0 份", async () => {
     await show({ risk: "pending", waiting_upstream: 2 }, 3, (text, buttons) => {
       expect(text).toContain("2 份资料在等图谱");
@@ -564,6 +572,41 @@ describe("点了重抽以后", () => {
       }
     });
   }
+
+  test("grf_008 重抽结束后两次都没读到新结果：写没读到、给重新读取，不再叫人重抽", async () => {
+    vi.useFakeTimers();
+    const coverage: FindingCoverage = { ...base, risk: "backfill_required", stale_findings: 44, reextract_first: 15 };
+    let broken = false;
+    call.mockImplementation((name: string) =>
+      Promise.resolve(
+        broken
+          ? { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] }
+          : { ok: true, data: name === "finding.stats" ? stats(coverage, 44) : name === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] },
+      ),
+    );
+    app.job = { kind: "extract", projectId: "project" };
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(Findings, { target: root });
+    const settle = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await tick();
+    };
+    try {
+      await settle(50);
+      broken = true;
+      app.job = null;
+      await settle(50);
+      await settle(6000);
+      expect(root.textContent).toContain(t("findings.halt.unread"));
+      expect(root.textContent).toContain(t("findings.halt.reread"));
+      expect(root.textContent, "手里还是点之前的覆盖").not.toMatch(/先重抽|按新规则重抽/u);
+    } finally {
+      await unmount(view);
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
 
   test("grf_008 后台停着、暂停、只等用户的：不说正在做，照常给按钮", async () => {
     const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
