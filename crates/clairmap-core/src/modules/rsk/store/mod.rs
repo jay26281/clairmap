@@ -773,7 +773,7 @@ pub(super) fn documents_by_other_rules(
     Ok(documents)
 }
 
-/// 已不在用、却还留着旧版记录或旧规则发现的资料，已有待办的除外。
+/// 已不在用、却还留着旧版记录或旧规则发现的资料，已在排队的除外。上次没算成的算在内，再点一次就重来。
 pub(super) fn left_behind(view: &Query<'_>, fingerprint: &str) -> Result<Vec<String>, SqlError> {
     let mut documents = documents_by_other_rules(view, fingerprint, 0)?;
     documents.extend(view.query_all(
@@ -787,7 +787,7 @@ pub(super) fn left_behind(view: &Query<'_>, fingerprint: &str) -> Result<Vec<Str
     for document in documents {
         if !crate::modules::ingest::search_document(view, &document)?
             && view.query_i64(
-                "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='document' AND scope_id=?1)",
+                "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='document' AND scope_id=?1 AND error_class IS NULL)",
                 &[document.as_str().into()],
             )? == 0
         {
