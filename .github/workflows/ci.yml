@@ -274,6 +274,7 @@ jobs:
       - name: 快档后的全档分片估算（仅 PR 第一片）
         if: github.event_name == 'pull_request' && matrix.k == 1
         shell: bash
+        timeout-minutes: 5
         run: |
           set +e
           estimate_output="$(python -I .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
