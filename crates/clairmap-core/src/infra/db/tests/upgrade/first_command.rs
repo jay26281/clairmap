@@ -296,7 +296,7 @@ fn nfr_006_a_missing_index_is_still_reported() {
                 old.project.to_vec(),
                 "rsk_finding_evidence_document",
             ),
-            ("升级过的库", latest(), "rsk_doc_profile_indexed"),
+            ("升级过的库", latest(), "rsk_doc_profile_rules"),
         ] {
             let copy = pristine(env);
             let db = open_at(&copy, project, &versions);
