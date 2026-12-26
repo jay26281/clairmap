@@ -3,33 +3,43 @@
 
 [filters]
 
-# Windows 分 5 片，按 2026-12-24 的两轮 CI 日志重分（主线全档一轮、PR 快档一轮，共 4400 条），
-# 逐例用时由日志里的完成时刻按 libtest 名字顺序、四线程推算。
-# 改前分 4 片：主线全档第一片满 120 分钟被取消，逐例合计约每片 82 分钟，4 片排不进 80 分钟。
-# 改后估算：全档每片约 74–75 分钟，快档约 55–60 分钟。第一片带共用检查（全档开测前约 37 分钟），少分测试。
-# modules::resolve 那一片还会增长，不要再往里加大项；新的大项先放最后一片以外最轻的一片。
+# Windows 仍分 9 片，依据 51986524740 的整轮真跑和同轮日志重放。
+# 第 1 片只移出 modules::project，按日志事件用时加固定开销重算为约 20 分钟工作区测试，另加 34 分钟共用检查，表头合计约 54 分钟。
+# 第 9 片把 infra、commands、bridge、modules::project 和两条已知慢测移到第 8 片，剩余片估 60 分钟，新增测试继续落在末片。
+# modules::rsk::tests::counted 留在第 7 片，按同一算法约 59 分钟。第 8 片含迁移项和原有 modules::search，按 65 分钟保守估算。其他片沿用 51986524740 真跑的慢值。
+# 每片都用同一算法：取 logs-r4 的测试事件墙时加固定开销，固定开销包含检出、装环境、编译、链接和尾部步骤；首片另列共用检查。
 windows = [
   [
-    "modules::rsk", "modules::project", "modules::search", "modules::parse",
-    "runtime::tests::", "commands::key_tests::", "commands::project_tests::",
+    "modules::parse",
+    "commands::key_tests::", "commands::project_tests::",
   ],
   [
-    "modules::llm", "commands::parse::",
+    "modules::llm", "modules::rsk::tests::reparse", "commands::parse::",
+  ],
+  [
+    "modules::resolve::same_payload_tests", "modules::ingest",
+  ],
+  [
+    "modules::resolve::split_successor_tests", "modules::extract",
+    "commands::tests::", "commands::log_tests::", "commands::config_tests::",
+    "doctor::tests", "modules::note::", "commands::ingest_tests::", "commands::extract_tests::",
+  ],
+  ["modules::graph"],
+  [
+    "slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset",
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
+  ["modules::rsk", "modules::resolve", "runtime::tests::"],
   [
-    "modules::resolve", "modules::ingest",
-    "slow_ci_grf_002_grf_008_account_risk_agrees",
-  ],
-  [
-    "modules::graph", "modules::extract", "commands::tests::", "commands::log_tests::",
-    "commands::config_tests::", "doctor::tests", "modules::note::",
-    "commands::ingest_tests::", "commands::extract_tests::",
+    "commands::dict_tests::", "modules::search", "infra::", "commands::", "bridge::tests",
+    "slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema",
+    "mcp_006_stdio_unknown_dictionary_revocation_is_scoped",
+    "modules::project",
   ],
 ]
 
-# Ubuntu 快档原来第二片偏重。把下面几组交给第一片，
-# 以旧快档任务时间及全档同名测试速率估算约 39 / 43 分钟。
+
+# Ubuntu 快档保持原来的两片过滤器。
 linux_two = [
   [
     "modules::ingest", "modules::extract", "doctor::tests", "modules::project",
@@ -38,11 +48,9 @@ linux_two = [
   ],
 ]
 
-# Ubuntu 22.04 最新实测为 54.2 / 15.6 / 34.0 / 52.6 分钟。
-# 第一片保留风险评测和独立 worker 测试，把搜索和 Schema 移到第二片，
-# 日志组移到第三片。第四片的命令、随手记等重组也移到第二、三片。
-# 按历史逐例权重估算迁移，第一片固定开销按 43 分钟做保守估计。
-# 22.04 估算 44 / 33 / 38 / 40 分钟，24.04 复用这组分法。
+# Ubuntu 全档改为 6 片，依据 51945836525 的 Ubuntu 22.04 真跑和 51986524740 的 24.04 真跑。
+# 将 llm、rsk、resolve 分开，graph 与 rsk 同片，基础设施和命令组与 resolve 分片，末片接收其余测试。
+# 22.04 原四片为 45.0 / 68.5 / 111.7 / 81.7 分钟。新表头按整任务保守估为 49 / 69 / 55 / 68 / 57 / 58 分钟。
 linux_full = [
   [
     "modules::project", "doctor::tests", "commands::rule_tests",
@@ -55,86 +63,437 @@ linux_full = [
     "tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes",
   ],
   [
-    "infra::sandbox", "modules::graph", "modules::llm", "modules::rsk",
-    "commands::log_tests::", "runtime::tests::", "commands::config_tests::",
+    "modules::llm",
+  ],
+  [
+    "modules::rsk", "modules::graph",
+  ],
+  [
+    "modules::resolve", "infra::sandbox", "runtime::tests::",
+    "commands::log_tests::", "commands::config_tests::",
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
 ]
 
-# 逐例用时来自历史全档日志重放，单位为秒。键由源文件及文件内的模块和函数名构成。
-# gate 只用这些记录判断是否已有逐例用时，filters 中的子串只用于定片。
+[estimates]
+# estimate-test-shards.py 直接读取这组表头，先列举清单确认片不为空，再逐片输出同一组数。
+windows_full_minutes = [20.0, 52.0, 48.0, 65.0, 47.0, 30.0, 59.0, 65.0, 60.0]
+linux_full_minutes = [15.0, 69.0, 55.0, 68.0, 57.0, 58.0]
+first_shared_minutes = 34.0
+
+# 逐例用时来自 51986524740 的 logs-r4 和 51945836525 的 logs-main，单位为秒。
+# Windows 第 1、8、9 片按迁移后的重放取整，Linux 按 22.04 的四片真跑拆分并用 24.04 真跑作上界。
+# 首片共用检查预算取 51986524740 第 1 片进入工作区测试前的 34 分钟。表头均为整个任务的保守估算。
+# 键由源文件及文件内的模块和函数名构成。gate 只用这些记录判断是否已有逐例用时，filters 中的子串只用于定片。
+
+[measured_tests."crates/clairmap-cli/src/advice.rs"]
+"tests::grf_005_totals_advice_only_suggests_a_command_that_helps" = 0.1
+"tests::plt_019_running_reextraction_is_continued_not_restarted" = 0.1
+
 [measured_tests."crates/clairmap-cli/src/main.rs"]
-"tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes" = 158.5
-"tests::plt_018_progress_advances_monotonically_while_a_larger_import_runs" = 100.4
+"tests::plt_018_progress_advances_monotonically_while_a_larger_import_runs" = 84.4
+"tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes" = 166.1
+
+[measured_tests."crates/clairmap-cli/src/render.rs"]
+"tests::llm_006_documents_that_would_lose_their_judgement_are_not_sent_to_a_bulk_extract" = 0.1
+
+[measured_tests."crates/clairmap-cli/src/render_finding.rs"]
+"tests::grf_008_coverage_always_ends_with_a_step_that_works" = 0.1
+"tests::grf_008_every_wait_is_followed_by_a_step" = 0.1
+"tests::grf_008_only_reextraction_is_named_while_documents_wait_for_it" = 0.1
+"tests::grf_008_running_reextraction_still_hides_the_risk_step" = 0.1
+
+[measured_tests."crates/clairmap-cli/src/render_pipeline.rs"]
+"tests::plt_019_risk_says_reextraction_once_and_nothing_else" = 0.1
+"tests::plt_019_run_says_what_is_left_and_how_to_go_on" = 0.1
+"tests::plt_019_upstream_wait_names_a_step_that_moves_it" = 0.1
+
+[measured_tests."crates/clairmap-cli/src/render_registered.rs"]
+"tests::ext_010_commands_are_only_given_when_they_would_work" = 0.1
+"tests::ext_010_long_lists_give_the_count_and_a_command_for_the_rest" = 0.1
+"tests::ext_010_loss_text_separates_retired_partial_and_held" = 0.1
 
 [measured_tests."crates/clairmap-cli/src/tests/config.rs"]
-sec_012_masking_help_matches_output_fields_when_the_setting_changes = 83.3
+"sec_012_masking_help_matches_output_fields_when_the_setting_changes" = 67.5
 
-[measured_tests."crates/clairmap-cli/tests/parse_e2e.rs"]
-slow_ci_plt_019_one_import_catches_up_all_five_segments = 583.1
+[measured_tests."crates/clairmap-cli/src/tests/llm.rs"]
+"llm_009_partial_failed_and_stopped_receipts_say_what_took_effect" = 0.1
 
-[measured_tests."crates/clairmap-cli/tests/schema_e2e.rs"]
-slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema = 259.1
-
-[measured_tests."crates/clairmap-core/src/commands/mod.rs"]
-"tests::slow_ci_log_001_every_write_command_adds_audit_events" = 1340.6
-"tests::slow_ci_plt_005_only_commands_declaring_needs_state_create_state" = 1387.7
-
-[measured_tests."crates/clairmap-core/src/modules/graph/limit.rs"]
-"tests::ing_001_grf_001_the_mention_limit_told_is_the_limit_enforced" = 336.7
-"tests::ing_001_a_table_cut_by_the_told_rows_fits_in_every_part" = 794.9
-
-[measured_tests."crates/clairmap-core/src/modules/llm/tests/judge_context.rs"]
-llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared = 525.7
-llm_006_a_full_batch_is_listed_and_the_next_one_follows = 580.8
-
-[measured_tests."crates/clairmap-core/src/modules/rsk/tests.rs"]
-plt_019_grf_008_half_published_queue_reports_shared_upstream_waits = 251.5
-plt_019_grf_008_parallel_relation_limit_does_not_stall_risk_queue = 505.7
-
-[measured_tests."crates/clairmap-core/src/modules/resolve/same_payload_tests.rs"]
-ers_005_account_split_from_the_header_mention_keeps_its_slot = 414.5
-ers_005_account_split_from_the_dictionary_mention_keeps_its_slot = 442.7
+[measured_tests."crates/clairmap-cli/src/tests/note_versions.rs"]
+"nte_003_sec_012_same_body_notes_print_their_own_origin" = 32.4
 
 [measured_tests."crates/clairmap-cli/tests/finding_e2e.rs"]
-slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset = 348.6
+"slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset" = 549.8
 
-[measured_tests."crates/clairmap-core/src/modules/ingest/tests/multiprocess.rs"]
-slow_ci_nfr_005_four_processes_importing_into_one_project_all_succeed = 346.1
+[measured_tests."crates/clairmap-cli/tests/keep_category_e2e.rs"]
+"ing_017_a_document_registered_again_keeps_its_category" = 21.7
+"ing_017_container_members_count_in_the_receipt" = 9.8
+"ing_017_importing_again_keeps_every_human_category_and_says_so" = 13.8
+"ing_017_members_expanded_after_a_second_import_are_counted_and_changed" = 16.4
+"ing_017_only_kept_is_refused_with_anything_else" = 6.2
+"ing_017_reminded_duplicates_say_the_category_was_not_used" = 9.0
+"ing_017_the_same_category_or_a_later_choice_is_not_a_conflict" = 9.9
+"ing_017_unclassified_members_of_an_archive_are_mentioned" = 6.9
+"nte_002_a_note_receipt_says_duplicates_restoring_and_category_together" = 5.6
+"nte_002_a_note_with_the_same_text_keeps_the_category" = 6.4
 
-[measured_tests."crates/clairmap-core/src/modules/extract/keep_terms_tests.rs"]
-llm_006_reextract_keeps_dictionary_people_without_a_usable_model = 329.1
+[measured_tests."crates/clairmap-cli/tests/mcp_e2e/registered.rs"]
+"mcp_005_held_reading_changes_give_ids_and_counts_but_no_names" = 14.5
 
-[measured_tests."crates/clairmap-core/src/modules/resolve/split_successor_tests/new_id.rs"]
-ers_005_split_new_id_stays_when_the_other_side_is_split_out = 220.5
-ers_005_split_new_id_needs_confirmation_after_part_of_it_is_split_again = 225.1
-ers_005_split_new_id_is_usable_without_confirmation = 309.3
-ers_005_split_new_id_is_replaced_when_its_support_is_split_out_again = 313.2
-
-[measured_tests."crates/clairmap-core/src/modules/graph/tests/xref.rs"]
-grf_009_cross_document_still_drops_deleted_documents_after_rule_changes = 233.2
-grf_009_cross_document_survives_rule_changes_until_reextraction = 310.4
-
-[measured_tests."crates/clairmap-core/src/modules/graph/tests/stale_dict.rs"]
-plt_019_llm_006_results_of_a_replaced_dictionary_are_no_longer_valid = 273.6
-plt_019_pipeline_ends_while_rules_keep_changing = 305.6
-plt_019_interrupted_backfill_restarts_when_rules_change = 306.0
-plt_019_llm_006_pipeline_alone_finishes_an_unfinished_dictionary_project = 308.9
-
-[measured_tests."crates/clairmap-core/src/modules/ingest/tests/fault.rs"]
-ing_012_in_process_fault_at_each_step_then_resume_equals_clean_run = 232.5
+[measured_tests."crates/clairmap-cli/tests/parse_e2e.rs"]
+"slow_ci_plt_019_one_import_catches_up_all_five_segments" = 332.0
 
 [measured_tests."crates/clairmap-cli/tests/read_as_table_e2e.rs"]
-ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts = 223.5
+"ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts" = 312.2
 
-[measured_tests."crates/clairmap-core/src/modules/resolve/split_successor_tests.rs"]
-ers_005_retired_id_error_precedes_the_class_document_budget = 212.7
+[measured_tests."crates/clairmap-cli/tests/reparse_registered_e2e.rs"]
+"ext_010_an_encrypted_document_waiting_again_says_to_give_the_password_first" = 30.2
+"ext_010_done_one_by_one_whoever_is_lost_was_on_both_lists" = 40.3
+"ext_010_done_together_the_person_on_both_documents_is_listed_as_lost" = 27.1
+"ext_010_more_than_fifty_lost_still_tell_how_to_register_the_listed_ones" = 57.4
+"ext_010_reparse_asks_first_and_tells_how_to_register_again" = 38.1
+"ing_001_too_large_and_registered_are_told_side_by_side" = 101.0
+"nte_003_editing_a_note_is_not_held_and_the_new_version_can_be_registered" = 26.4
+"nte_003_reparsing_one_of_two_documents_separates_partial_from_retired" = 30.6
+"prs_008_changing_the_reading_keeps_registered_documents_until_confirmed" = 50.2
+"prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence" = 21.4
+"prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed" = 51.0
+
+[measured_tests."crates/clairmap-cli/tests/schema_e2e.rs"]
+"slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema" = 282.3
+
+[measured_tests."crates/clairmap-cli/tests/unread_documents_e2e.rs"]
+"fnd_001_a_project_with_only_programs_never_claims_no_findings" = 27.3
+"fnd_001_a_text_file_cut_at_the_output_limit_says_its_risk_was_not_analyzed" = 21.6
+"fnd_001_an_encrypted_word_file_with_macros_says_only_the_macros_were_read" = 38.6
+"fnd_001_an_image_imported_without_ocr_says_so_with_the_command_to_catch_up" = 15.3
+"fnd_001_encrypted_archives_waiting_for_a_password_are_counted" = 13.0
+"fnd_001_unread_files_are_named_and_never_reported_as_no_findings" = 12.5
+
+[measured_tests."crates/clairmap-contracts/src/registered.rs"]
+"tests::ext_010_registered_impact_debug_hides_the_name" = 0.1
+
+[measured_tests."crates/clairmap-core/src/commands/lifecycle.rs"]
+"tests::ing_006_first_source_and_time_come_from_the_same_live_origin" = 24.6
+"tests::nte_002_duplicate_reply_caps_the_list_and_reports_the_total" = 65.0
+"tests::nte_002_duplicate_reply_lists_every_existing_note" = 19.5
+"tests::nte_002_restored_note_does_not_list_the_retired_one" = 20.6
+"tests::nte_003_a_search_hit_represents_all_notes_with_the_same_body" = 21.3
+"tests::nte_003_every_note_of_a_document_carries_its_own_origin" = 30.1
+"tests::nte_003_sec_011_delete_prompt_names_the_note_and_stops_when_it_changed" = 29.7
+"tests::sch_004_source_filter_matches_every_live_origin_like_the_facet" = 34.0
 
 [measured_tests."crates/clairmap-core/src/commands/log_tests.rs"]
-slow_ci_log_007_ordering_and_pagination_within_one_chain_and_across_chains = 210.7
+"slow_ci_log_007_ordering_and_pagination_within_one_chain_and_across_chains" = 211.0
+
+[measured_tests."crates/clairmap-core/src/commands/mod.rs"]
+"tests::slow_ci_log_001_every_write_command_adds_audit_events" = 886.8
+"tests::slow_ci_plt_005_only_commands_declaring_needs_state_create_state" = 1471.3
+
+[measured_tests."crates/clairmap-core/src/commands/pipeline_tests.rs"]
+"plt_019_stalled_graph_slices_are_counted_again_after_any_progress" = 0.1
+
+[measured_tests."crates/clairmap-core/src/infra/db/engine.rs"]
+"tests::grf_005_repeating_statements_do_not_reprepare_warm_ones" = 0.1
+
+[measured_tests."crates/clairmap-core/src/infra/db/tests/upgrade.rs"]
+"nfr_006_grf_008_upgrade_keeps_decided_findings_and_their_evidence" = 14.0
+"nfr_006_upgrade_from_counted_values_keeps_project_data" = 18.4
+
+[measured_tests."crates/clairmap-core/src/modules/extract/keep_terms_tests.rs"]
+"llm_006_reextract_keeps_dictionary_people_without_a_usable_model" = 267.9
+
+[measured_tests."crates/clairmap-core/src/modules/graph/limit.rs"]
+"tests::ing_001_a_table_cut_by_the_told_rows_fits_in_every_part" = 562.0
+"tests::ing_001_grf_001_the_mention_limit_told_is_the_limit_enforced" = 222.8
+
+[measured_tests."crates/clairmap-core/src/modules/graph/tests/overview.rs"]
+"grf_005_large_totals_wait_until_changes_settle" = 53.1
+"grf_005_totals_advance_across_short_runs" = 76.5
+"grf_005_totals_advice_tells_pending_from_unavailable" = 26.5
+"grf_005_totals_changed_halfway_are_counted_again" = 127.8
+"grf_005_totals_do_not_audit_every_slice" = 49.3
+"grf_005_totals_in_many_slices_match_a_single_pass" = 45.7
+"grf_005_totals_keep_progress_when_the_database_is_busy" = 54.7
+"grf_005_totals_recheck_documents_before_publishing" = 50.9
+
+[measured_tests."crates/clairmap-core/src/modules/graph/tests/stale_dict.rs"]
+"plt_019_interrupted_backfill_restarts_when_rules_change" = 130.8
+"plt_019_llm_006_pipeline_alone_finishes_an_unfinished_dictionary_project" = 137.7
+"plt_019_llm_006_reextract_hint_warns_when_old_judgements_cannot_be_redone" = 28.0
+"plt_019_llm_006_results_of_a_replaced_dictionary_are_no_longer_valid" = 202.1
+"plt_019_pipeline_ends_while_rules_keep_changing" = 166.0
+"plt_019_queued_classification_is_not_reextraction" = 20.5
+"plt_019_queued_reextraction_is_still_the_step_and_failures_are_named" = 35.4
+"plt_019_upstream_failure_waits_until_nothing_is_moving" = 29.2
+
+[measured_tests."crates/clairmap-core/src/modules/graph/tests/xref.rs"]
+"grf_009_cross_document_still_drops_deleted_documents_after_rule_changes" = 171.4
+"grf_009_cross_document_survives_rule_changes_until_reextraction" = 242.4
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/children.rs"]
+"ing_017_a_choice_made_between_two_expansions_is_not_reported_as_kept" = 22.2
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/fault.rs"]
+"ing_012_in_process_fault_at_each_step_then_resume_equals_clean_run" = 245.7
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/kept_category.rs"]
+"ing_017_a_resumed_import_keeps_the_same_documents_as_a_clean_run" = 46.6
+"ing_017_the_order_holds_when_the_clock_goes_backwards" = 23.6
+"ing_017_the_order_holds_within_one_millisecond" = 23.7
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/multiprocess.rs"]
+"slow_ci_nfr_005_four_processes_importing_into_one_project_all_succeed" = 412.4
 
 [measured_tests."crates/clairmap-core/src/modules/ingest/tests/pipeline.rs"]
-slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds = 210.4
+"slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds" = 260.0
+
+[measured_tests."crates/clairmap-core/src/modules/ingest/tests/read_as.rs"]
+"fnd_001_a_table_whose_extraction_failed_does_not_change_caught_up" = 13.9
+
+[measured_tests."crates/clairmap-core/src/modules/llm/gaps.rs"]
+"tests::llm_009_judgements_also_say_what_to_fix" = 0.1
+"tests::llm_009_lanes_that_fail_together_do_not_stop_the_queue_by_themselves" = 0.1
+"tests::llm_009_outage_counts_across_jobs_and_any_answer_resets_it" = 0.1
+"tests::llm_009_rejections_stop_only_when_nothing_was_ever_answered" = 0.1
+"tests::llm_009_two_timeouts_or_one_refusal_are_enough" = 0.1
+
+[measured_tests."crates/clairmap-core/src/modules/llm/qa_tests/scope.rs"]
+"llm_007_qa_no_request_carries_invalid_source_asked_about_it" = 120.4
+"llm_007_qa_no_request_carries_invalid_source_asked_about_it_then_about_another" = 128.1
+"llm_007_qa_no_request_carries_invalid_source_only_read_by_a_tool" = 119.1
+"llm_007_qa_no_request_carries_invalid_source_only_read_by_a_tool_then_about_another" = 124.7
+"llm_007_qa_no_request_carries_invalid_source_searched_with_another" = 120.7
+"llm_007_qa_no_request_carries_invalid_source_searched_with_another_then_about_one" = 136.4
 
 [measured_tests."crates/clairmap-core/src/modules/llm/tests.rs"]
-plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locally = 203.7
+"plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locally" = 123.9
+
+[measured_tests."crates/clairmap-core/src/modules/llm/tests/gaps.rs"]
+"llm_003_a_higher_model_without_structured_output_is_asked_in_plain_form" = 14.8
+"llm_006_deleted_documents_are_not_counted_as_partly_judged" = 20.6
+"llm_006_escalated_false_reaches_the_score_and_the_cache" = 40.1
+"llm_006_escalated_true_reaches_the_score_and_the_cache" = 37.7
+"llm_006_good_judgements_survive_a_bad_group_and_only_it_is_asked_again" = 23.1
+"llm_006_judgements_made_before_the_service_stopped_are_kept" = 29.5
+"llm_006_nobody_is_told_to_give_up_while_other_hits_were_not_answered" = 20.3
+"llm_006_partial_judgements_are_dropped_when_the_document_is_reparsed_midway" = 10.1
+"llm_009_a_block_that_keeps_failing_costs_only_itself" = 137.1
+"llm_009_a_document_that_always_times_out_does_not_starve_the_others" = 24.0
+"llm_009_a_higher_model_that_is_down_is_not_blamed_on_the_answer" = 13.0
+"llm_009_a_service_that_takes_nothing_is_stopped_early" = 9.9
+"llm_009_after_background_stops_with_one_failure_a_manual_run_clears_it" = 32.1
+"llm_009_an_unusable_service_stops_the_whole_queue" = 165.7
+"llm_009_background_says_what_to_fix_when_the_service_refuses" = 11.9
+"llm_009_background_stops_with_one_failure_and_still_says_so_the_next_day" = 19.1
+"llm_009_background_stops_with_one_failure_and_waits_until_the_service_answers" = 18.9
+"llm_009_background_waits_out_a_rate_limit_instead_of_starting_over" = 22.1
+"llm_009_header_maps_report_the_failed_table" = 4.8
+"llm_009_one_failed_call_is_asked_again" = 94.8
+"llm_009_pausing_takes_effect_while_waiting_to_retry" = 2.7
+"llm_009_retry_after_is_followed_up_to_a_minute" = 0.1
+"llm_009_the_count_runs_across_documents" = 11.3
+"llm_010_an_evaluation_fails_when_the_service_did_not_answer" = 24.8
+
+[measured_tests."crates/clairmap-core/src/modules/llm/tests/judge_context.rs"]
+"llm_002_judgements_never_escalate_to_an_online_model" = 38.2
+"llm_006_a_failed_extraction_does_not_withhold_the_whole_project_commands" = 43.9
+"llm_006_a_full_batch_is_listed_and_the_next_one_follows" = 380.7
+"llm_006_an_upgraded_project_is_settled_by_the_higher_tier" = 52.6
+"llm_006_an_upgraded_project_keeps_only_the_unanswered_hit_in_the_notice" = 81.3
+"llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared" = 343.8
+"llm_006_table_cells_and_key_values_go_through_the_whole_flow" = 34.5
+
+[measured_tests."crates/clairmap-core/src/modules/parse/store/tests.rs"]
+"fnd_001_every_result_without_content_has_a_stated_outcome" = 0.1
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/same_payload_tests.rs"]
+"ers_005_account_split_from_the_dictionary_mention_keeps_its_slot" = 795.7
+"ers_005_account_split_from_the_header_mention_keeps_its_slot" = 727.2
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/same_payload_tests/forecast.rs"]
+"ext_010_a_person_whose_registration_is_already_gone_is_still_listed" = 40.9
+"ext_010_a_registration_whose_place_changed_its_text_still_tells_how_to_recover" = 50.2
+"ext_010_changing_the_reading_loses_a_person_merged_with_a_recognized_one" = 46.7
+"ext_010_ers_005_a_place_recognized_again_cannot_be_registered_away" = 49.9
+"ext_010_ers_005_no_split_that_the_queued_reparse_would_lose" = 74.9
+"ext_010_listing_is_refused_when_reparsing_would_be" = 30.0
+"ext_010_model_recognized_person_is_gone_until_the_model_reruns" = 64.0
+"ext_010_nte_003_a_deleted_document_does_not_hold_a_person" = 60.5
+"ext_010_nte_003_a_reextracted_document_does_not_hold_a_person" = 83.0
+"ext_010_nte_003_an_edited_note_does_not_hold_a_person" = 72.9
+"ext_010_nte_003_deleting_the_last_other_document_names_who_will_be_lost" = 53.3
+"ext_010_nte_003_whoever_is_lost_was_listed_before" = 441.9
+"ext_010_ocr_turned_off_loses_a_person_recognized_from_a_picture" = 68.9
+"ext_010_prs_008_reading_is_compared_with_the_one_in_use" = 59.0
+"ext_010_same_reading_brings_a_recognized_person_back" = 67.1
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/same_payload_tests/forecast/listed.rs"]
+"ext_010_ers_005_a_first_split_waits_for_the_queued_document" = 51.0
+"ext_010_ers_005_no_alias_is_taken_from_a_queued_document" = 31.7
+"ext_010_ers_005_no_first_decision_slips_onto_a_queued_document" = 39.1
+"ext_010_ers_005_no_selection_without_an_entity_on_a_queued_document" = 37.6
+"ext_010_ers_005_nobody_is_merged_into_a_queued_document" = 65.6
+"ext_010_more_than_fifty_people_are_all_in_the_list" = 202.1
+"ext_010_nte_003_a_confirmed_person_is_listed" = 42.8
+"ext_010_nte_003_a_loss_is_told_once_while_the_graph_is_behind" = 109.8
+"ext_010_nte_003_a_person_who_stays_is_told_to_be_still_there" = 138.8
+"ext_010_nte_003_a_person_with_a_selected_candidate_is_listed" = 65.4
+"ext_010_nte_003_a_person_with_an_added_alias_is_listed" = 60.6
+"ext_010_nte_003_a_registration_not_shown_for_now_is_listed" = 72.6
+"ext_010_nte_003_a_registration_not_shown_is_not_told_again_and_again" = 36.9
+"ext_010_nte_003_a_rejected_person_is_listed" = 43.6
+"ext_010_nte_003_a_selection_without_an_entity_is_listed_and_told" = 40.2
+"ext_010_nte_003_a_split_party_already_told_gone_may_still_come_back" = 192.5
+"ext_010_nte_003_an_alias_from_elsewhere_lists_its_owner_while_it_stands" = 41.9
+"ext_010_nte_003_an_alias_taken_from_the_document_is_listed_and_told" = 49.0
+"ext_010_nte_003_both_registrations_lost_at_once_are_told" = 54.8
+"ext_010_nte_003_both_sides_of_a_cannot_link_are_listed" = 47.0
+"ext_010_nte_003_both_sides_of_a_split_are_listed" = 44.9
+"ext_010_nte_003_confirmed_and_rejected_accounts_are_listed_whatever_the_reading" = 41.5
+"ext_010_nte_003_decisions_lost_on_a_surviving_person_are_told" = 61.3
+"ext_010_nte_003_recognized_people_merged_by_hand_are_listed" = 37.4
+"ext_010_prs_009_the_batch_code_covers_only_what_the_command_catches_up" = 32.1
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/same_payload_tests/reregister.rs"]
+"ers_005_decision_on_a_recoverable_entity_points_at_reextraction" = 66.8
+"ers_005_decisions_name_the_step_that_waiting_cannot_replace" = 164.6
+"ers_005_decisions_on_a_retired_entity_are_refused_and_leave_no_record" = 72.2
+"ers_005_mention_that_went_away_and_came_back_can_be_registered_again" = 137.6
+"ers_005_new_registration_and_later_reextract_leave_one_person" = 137.0
+"ers_005_repeated_registration_names_the_entity_and_the_next_step" = 47.1
+"ers_005_retired_split_side_shows_how_to_register_again" = 59.1
+"ext_010_a_name_already_written_elsewhere_is_not_where_it_moved" = 128.9
+"ext_010_an_unsupported_reparse_is_not_requeued_without_asking" = 52.1
+"ext_010_ers_005_reparsed_mention_can_be_registered_again" = 230.9
+"ext_010_registration_after_the_confirmation_is_never_lost" = 62.0
+"ext_010_registration_names_what_the_pending_reparse_waits_for" = 40.7
+"ext_010_retrying_a_failed_reparse_asks_first" = 93.3
+"prs_008_an_unsupported_reparse_without_registrations_is_requeued" = 50.2
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/split_successor_tests.rs"]
+"ers_005_retired_id_error_precedes_the_class_document_budget" = 386.0
+
+[measured_tests."crates/clairmap-core/src/modules/resolve/split_successor_tests/new_id.rs"]
+"ers_005_split_new_id_is_replaced_when_its_support_is_split_out_again" = 620.9
+"ers_005_split_new_id_is_usable_without_confirmation" = 569.4
+"ers_005_split_new_id_needs_confirmation_after_part_of_it_is_split_again" = 347.2
+"ers_005_split_new_id_stays_when_the_other_side_is_split_out" = 220.5
+
+[measured_tests."crates/clairmap-core/src/modules/rsk/store/carry.rs"]
+"tests::grf_008_mention_that_already_existed_never_takes_an_old_time" = 0.1
+"tests::grf_008_pairs_by_place_before_count_and_marks_what_cannot_be_placed" = 0.1
+"tests::grf_008_relations_and_external_references_are_recognised_after_renumbering" = 0.1
+"tests::grf_008_returning_occurrence_is_recognised_by_place_only" = 0.1
+"tests::grf_008_twenty_thousand_occurrences_pair_without_quadratic_work" = 0.1
+"tests::grf_008_withdrawn_successor_takes_the_old_one_first" = 0.1
+
+[measured_tests."crates/clairmap-core/src/modules/rsk/tests.rs"]
+"grf_008_dictionary_removed_halfway_stops_later_slices_from_using_it" = 82.8
+"grf_008_loaded_rules_are_reused_only_while_nothing_changed" = 26.9
+"grf_008_shared_work_without_documents_is_reported" = 42.6
+"plt_019_grf_008_expired_slices_pass_waiting_documents_and_stop" = 86.8
+"plt_019_grf_008_half_published_queue_reports_shared_upstream_waits" = 187.5
+"plt_019_grf_008_one_run_catches_up_when_every_slice_is_already_over" = 142.2
+"plt_019_grf_008_one_waiting_document_does_not_reduce_every_slice_to_one" = 146.9
+"plt_019_grf_008_parallel_relation_limit_does_not_stall_risk_queue" = 844.1
+"plt_019_grf_008_run_out_of_budget_keeps_finished_batches_and_goes_on_next_time" = 64.0
+"plt_019_grf_008_run_stops_and_reports_the_rest_when_risk_cannot_write" = 51.6
+
+[measured_tests."crates/clairmap-core/src/modules/rsk/tests/counted.rs"]
+"grf_007_bulk_finding_recurs_by_counted_values_wherever_the_new_one_ranks" = 542.9
+"grf_007_bulk_finding_that_only_shrinks_never_recurs" = 128.5
+"grf_007_confirming_and_rejecting_values_never_makes_a_fixed_summary_recur" = 1714.9
+"grf_007_document_deleted_and_imported_again_is_newly_counted" = 83.7
+"grf_007_missing_old_samples_do_not_hide_new_values_after_upgrade" = 62.4
+"grf_007_only_the_document_that_left_makes_a_project_summary_recur" = 110.4
+"grf_007_personal_information_recurs_by_counted_values_in_document_and_project" = 82.7
+"grf_007_value_merged_and_separated_again_is_still_new" = 73.8
+"grf_007_value_moved_to_another_category_is_not_new" = 45.1
+"grf_007_value_that_becomes_another_entity_is_new" = 46.9
+"grf_008_background_calculation_leaves_a_notice_until_the_user_sees_it" = 80.5
+"grf_008_bulk_findings_keep_disposition_when_reparsed_and_count_real_additions" = 75.4
+"grf_008_count_only_notice_survives_a_failed_manual_calculation" = 67.1
+"grf_008_credential_store_returned_before_the_first_calculation_recurs" = 139.3
+"grf_008_document_deleted_by_an_old_version_before_calculation_makes_the_project_summary_recur" = 182.1
+"grf_008_document_deleted_right_after_upgrade_and_imported_again" = 158.8
+"grf_008_document_unread_during_the_first_calculation_after_upgrade" = 61.2
+"grf_008_document_without_counted_values_is_checked_against_old_results_once" = 67.4
+"grf_008_first_calculation_after_upgrade_has_no_record_yet" = 236.1
+"grf_008_first_calculation_after_upgrade_keeps_categories_apart" = 59.0
+"grf_008_large_old_result_unread_during_the_first_calculation_after_upgrade" = 182.9
+"grf_008_newly_listed_sample_keeps_its_first_seen" = 45.3
+"grf_008_old_result_with_its_details_still_on_the_finding_row_is_checked_by_count" = 46.8
+"grf_008_partly_unread_first_calculation_after_upgrade" = 85.8
+"grf_008_password_reuse_returned_before_the_first_calculation_recurs" = 141.3
+"grf_008_personal_information_deleted_by_an_old_version_and_imported_after_upgrade" = 64.2
+"grf_008_personal_information_returned_before_the_first_calculation_recurs" = 435.3
+"grf_008_personal_information_unread_during_the_first_calculation_after_upgrade" = 73.7
+"grf_008_plaintext_credential_returned_before_the_first_calculation_recurs" = 128.5
+"grf_008_small_old_result_is_checked_value_by_value" = 54.0
+
+[measured_tests."crates/clairmap-core/src/modules/rsk/tests/reparse.rs"]
+"grf_008_archive_deleted_and_imported_again_treats_members_like_single_files" = 164.4
+"grf_008_calculation_killed_halfway_continues_with_the_same_result" = 62.0
+"grf_008_document_deleted_and_imported_again_recurs_when_renumbered" = 392.5
+"grf_008_document_deleted_by_an_old_version_and_imported_after_upgrade" = 159.2
+"grf_008_document_deleted_right_after_upgrade_recurs_when_it_returns" = 74.9
+"grf_008_export_marks_evidence_like_the_detail_view" = 59.0
+"grf_008_finding_gone_during_a_bad_parse_comes_back_unchanged" = 61.5
+"grf_008_losing_one_of_two_origins_keeps_every_disposition" = 184.4
+"grf_008_many_occurrences_renumber_cleanly_and_one_more_counts_once" = 202.4
+"grf_008_merged_then_separated_findings_keep_their_dispositions" = 76.5
+"grf_008_model_evidence_deleted_by_an_old_version_before_calculation_recurs" = 57.4
+"grf_008_model_evidence_survives_when_only_the_note_is_deleted" = 105.3
+"grf_008_model_occurrence_waits_for_the_model_to_run_again" = 60.3
+"grf_008_note_edited_away_and_back_recurs_when_renumbered" = 51.0
+"grf_008_occurrence_skipped_by_one_parse_is_not_new_when_the_same_one_returns" = 96.6
+"grf_008_occurrence_withdrawn_after_renumbering_still_leaves_the_new_one_new" = 58.2
+"grf_008_old_skipped_scan_that_lost_one_of_two_origins_reminds_once" = 78.3
+"grf_008_one_more_occurrence_in_the_same_document_counts_once" = 72.7
+"grf_008_real_evidence_still_recurs_while_old_evidence_is_renumbered" = 91.1
+"grf_008_rejected_value_confirmed_after_a_reparse_counts_as_new" = 57.3
+"grf_008_renumbered_credential_reuse_stays_fixed" = 68.2
+"grf_008_renumbered_evidence_keeps_every_disposition_and_first_seen" = 107.8
+"grf_008_reparse_right_after_upgrade_recovers_and_keeps_the_disposition" = 74.3
+"grf_008_returning_occurrence_that_cannot_be_recognised_counts_as_new" = 67.8
+"grf_008_revoked_header_column_never_lends_its_time_to_a_new_one" = 182.4
+"grf_008_rows_of_an_old_version_are_recovered_only_once" = 52.9
+"grf_008_rule_update_does_not_undo_a_correct_recurrence" = 67.6
+"grf_008_scan_deleted_while_recognition_was_skipped_recurs_when_it_returns" = 138.1
+"grf_008_scan_left_without_recognition_by_an_old_version_returns_after_upgrade" = 128.7
+"grf_008_scanned_occurrence_returns_by_count_only_when_recognition_was_skipped" = 115.5
+"grf_008_skipped_recognition_returns_after_another_document_was_calculated" = 63.0
+"grf_008_split_before_calculation_then_merged_back_reminds_once_more" = 56.8
+"grf_008_upgrade_does_not_recover_from_an_occurrence_the_user_split_off" = 54.0
+"grf_008_upgrade_recovers_findings_that_an_old_version_marked_recurred" = 55.3
+"grf_008_withdrawn_occurrence_never_lends_its_time_to_a_new_one" = 59.1
+
+[measured_tests."crates/clairmap-core/src/modules/rsk/tests/unread.rs"]
+"fnd_001_a_container_whose_members_are_queued_is_still_processing" = 16.9
+"fnd_001_a_document_over_a_lowered_mention_limit_is_listed_as_not_analyzed" = 82.8
+"fnd_001_a_document_whose_extraction_failed_is_listed_as_not_analyzed" = 26.8
+"fnd_001_a_document_with_one_value_too_often_is_listed_as_not_analyzed" = 259.6
+"fnd_001_a_failed_ocr_catch_up_says_to_retry_first" = 37.0
+"fnd_001_a_failed_reparse_of_a_read_document_is_not_counted_as_never_read" = 37.2
+"fnd_001_a_failure_recorded_by_an_older_version_gets_its_cause_after_a_retry" = 82.9
+"fnd_001_a_project_or_document_with_nothing_read_never_claims_no_findings" = 62.3
+"fnd_001_a_published_document_whose_new_extraction_failed_does_not_hold_others" = 49.3
+"fnd_001_a_truncated_document_never_published_is_listed_as_not_analyzed" = 84.3
+"fnd_001_an_encrypted_word_file_with_macros_is_still_unread" = 68.0
+"fnd_001_containers_do_not_count_as_read_by_themselves" = 184.9
+"fnd_001_documents_still_waiting_after_wrong_passwords_stay_counted" = 63.7
+"fnd_001_documents_that_were_never_read_are_counted_by_kind" = 105.2
+"fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_was_read" = 81.0
+"fnd_001_every_unpublished_reason_has_a_stated_cause" = 82.9
+"fnd_001_following_the_advice_for_a_value_shared_between_documents_works" = 82.9
+"fnd_001_fully_read_projects_carry_no_unread_notes" = 84.4
+"fnd_001_images_without_ocr_are_counted_apart_from_unanalyzed_documents" = 82.9
+"fnd_001_results_without_any_content_fall_back_to_unsupported" = 82.9
+"fnd_001_unread_documents_are_named_up_to_a_limit_and_all_listed_by_the_command" = 82.9
+
+[measured_tests."crates/clairmap-gui/src/bridge.rs"]
+"tests::ing_017_gui_changes_the_kept_categories_through_the_bridge" = 38.4
+
+[measured_tests."crates/clairmap-rules/src/dict/index.rs"]
+"tests::ext_013_ordered_maps_find_the_same_entries_as_sorted_arrays" = 0.1
