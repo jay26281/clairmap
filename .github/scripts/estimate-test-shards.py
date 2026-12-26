@@ -130,15 +130,31 @@ def measured_seconds(name, path=None):
     return matches[0]
 
 
-def estimate_shard_minutes(base_minutes, entries, new_unknown_counts):
-    historical_unknown = 0
+def shard_for_name(name, filter_groups):
+    for index, words in enumerate(filter_groups, 1):
+        if any(word in name for word in words):
+            return index
+    return len(filter_groups) + 1
+
+
+def new_unknown_by_shard(added, filter_groups):
+    shards = [[] for _ in range(len(filter_groups) + 1)]
+    for path, name in sorted(added):
+        if measured_seconds(name, path) is None:
+            shards[shard_for_name(name, filter_groups) - 1].append((path, name))
+    return shards
+
+
+def estimate_shard_minutes(base_minutes, entries, new_unknown_tests):
+    new_names = Counter(name for _, name in new_unknown_tests)
     new_unknown = 0
     for _, name in entries:
-        if new_unknown_counts[name] and new_unknown_counts[name] > 0:
-            new_unknown_counts[name] -= 1
+        if new_names[name] > 0:
+            new_names[name] -= 1
             new_unknown += 1
-        elif measured_seconds(name) is None:
-            historical_unknown += 1
+    historical_unknown = max(
+        0, sum(measured_seconds(name) is None for _, name in entries) - new_unknown
+    )
     # 表头已按历史未定份量每条 10 秒计入。先拆出这部分，再按同一规则重算，
     # 这样新增未定份量测试可以明确按每条 60 秒叠加而不重复计算历史项。
     measured_base = base_minutes - historical_unknown * DEFAULT_OLD_SECONDS / 60
@@ -204,28 +220,49 @@ def self_test():
         """
     ) == {"first::same", "second::same"}
     old_entries = [("target", "old::test")]
-    old_minutes, old_unknown, old_new = estimate_shard_minutes(60.0, old_entries, Counter())
+    old_minutes, old_unknown, old_new = estimate_shard_minutes(60.0, old_entries, [])
     assert (old_minutes, old_unknown, old_new) == (60.0, 1, 0)
     for count in (1, 5, 270):
         added = {("target", f"new::{index}") for index in range(count)}
-        added_names = Counter(name for _, name in added)
-        with_added, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), added_names.copy())
+        with_added, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), list(added))
         assert with_added - old_minutes == count
     added = {("target", f"new::{index}") for index in range(31)}
     high, _, _ = estimate_shard_minutes(
-        60.0, old_entries + list(added), Counter(name for _, name in added)
+        60.0, old_entries + list(added), list(added)
     )
     assert high > 90
     first_entries = [("target", f"new::{index}") for index in range(8)]
     first_test_minutes, _, _ = estimate_shard_minutes(
-        46.0, first_entries, Counter(name for _, name in first_entries)
+        46.0, first_entries, first_entries
     )
     assert first_test_minutes == 54.0
     same_name = [("target-a", "same::test"), ("target-b", "same::test")]
     same_minutes, same_unknown, same_new = estimate_shard_minutes(
-        60.0, same_name, Counter({"same::test": 1})
+        60.0, same_name, [same_name[0]]
     )
     assert (same_minutes, same_unknown, same_new) == (61.0, 1, 1)
+    split_same_name = {
+        ("path/a.rs", "modules::one::same"),
+        ("path/b.rs", "modules::two::same"),
+    }
+    split = new_unknown_by_shard(
+        split_same_name, [["modules::one"], ["modules::two"]]
+    )
+    assert split == [
+        [("path/a.rs", "modules::one::same")],
+        [("path/b.rs", "modules::two::same")],
+        [],
+    ]
+    split_entries = [
+        ("target-a", "modules::one::same"),
+        ("target-b", "modules::two::same"),
+        ("target-c", "modules::three::old"),
+    ]
+    split_minutes = [
+        estimate_shard_minutes(60.0, split_entries, shard)[0]
+        for shard in split
+    ]
+    assert split_minutes == [61.0, 61.0, 60.0]
     assert shard_total_minutes(first_test_minutes, 1, FIRST_SHARED_MINUTES) == 91.0
     assert shard_total_minutes(first_test_minutes, 2, FIRST_SHARED_MINUTES) == 54.0
     assert WINDOWS_ESTIMATES == [46.0, 49.0, 69.0, 56.0, 25.0, 15.0, 33.0, 10.0, 70.0]
@@ -248,20 +285,19 @@ def main():
         parser.error("需要 --os")
     total = 9 if args.os == "windows-2022" else 4
     added = new_test_names(args.base)
-    new_unknown_counts = Counter(
-        name for path, name in added if measured_seconds(name, path) is None
-    )
     shard_totals = []
     unknown_new = 0
     unknown_old = 0
     estimates = WINDOWS_ESTIMATES if args.os == "windows-2022" else LINUX_ESTIMATES
+    filter_groups = TABLE["filters"]["windows" if args.os == "windows-2022" else "linux_full"]
+    new_unknown_shards = new_unknown_by_shard(added, filter_groups)
     if len(estimates) != total:
         raise EstimateError("分片表头估算数量与片数不一致")
     for k in range(1, total + 1):
         shard = json.loads(run(["cargo", "xtask", "ci-list-test-args", "--full", "--test-shard", f"{k}/{total}", "--timed-test-shards"]))
         entries = listed(shard["workspace"])
         test_minutes, historical_unknown, new_unknown = estimate_shard_minutes(
-            float(estimates[k - 1]), entries, new_unknown_counts
+            float(estimates[k - 1]), entries, new_unknown_shards[k - 1]
         )
         shared_minutes = FIRST_SHARED_MINUTES if k == 1 else 0.0
         total_minutes = shard_total_minutes(test_minutes, k, FIRST_SHARED_MINUTES)
