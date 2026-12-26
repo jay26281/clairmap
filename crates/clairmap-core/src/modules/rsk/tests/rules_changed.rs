@@ -833,11 +833,8 @@ fn stage_upgraded(engine: &crate::Engine, session: &project::ProjectSession) -> 
         .read(|view| {
             gone.iter()
                 .map(|doc| {
-                    view.query_row(
-                        "SELECT note_id FROM nte_note_version WHERE document_id=?1",
-                        &[doc.as_str().into()],
-                        |row| row.get_text(0),
-                    )
+                    let version = crate::modules::note::search_version(view, doc, None)?;
+                    Ok(version.expect("资料来自随手记").note_id)
                 })
                 .collect()
         })
