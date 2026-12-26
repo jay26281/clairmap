@@ -142,15 +142,6 @@ fn checked_dir(env: &ProjectEnv<'_>, project_id: &str) -> Result<PathBuf, Projec
     Ok(project_dir(env.data_dir, project_id))
 }
 
-fn open_db_with_keys(
-    env: &ProjectEnv<'_>,
-    dir: &Path,
-    keys: &ProjectKeys,
-    project_id: &str,
-) -> Result<Db, ProjectError> {
-    open_db_with_timeout(env, dir, keys, project_id, None)
-}
-
 thread_local! {
     static UPGRADE_ADVICE: RefCell<Option<Vec<CommandAdvice>>> = const { RefCell::new(None) };
 }
@@ -168,11 +159,13 @@ pub(crate) fn capture_upgrade_advice<T>(operation: impl FnOnce() -> T) -> (T, Ve
     (result, UPGRADE_ADVICE.take().unwrap_or_default())
 }
 
-fn open_db_with_timeout(
+/// `existing` 为假只用在新建项目时；登记过的项目，库文件没了、空了都是坏了。
+fn open_db_with_keys(
     env: &ProjectEnv<'_>,
     dir: &Path,
     keys: &ProjectKeys,
     project_id: &str,
+    existing: bool,
     busy_timeout: Option<std::time::Duration>,
 ) -> Result<Db, ProjectError> {
     let kind = DbKind::Project {
@@ -180,7 +173,9 @@ fn open_db_with_timeout(
     };
     let modules = project_db_modules(&kind);
     let key = keys.db_key();
-    let mut options = OpenOptions::new(kind, env.client_id).via(env.via);
+    let mut options = OpenOptions::new(kind, env.client_id)
+        .via(env.via)
+        .existing(existing);
     if let Some(timeout) = busy_timeout {
         options = options.busy_timeout(timeout);
     }
@@ -264,7 +259,7 @@ pub(super) fn open_project_parts_with_busy_timeout(
 ) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
     let dir = checked_dir(env, project_id)?;
     let keys = open_project_keys(env.master, &dir, project_id)?;
-    let db = open_db_with_timeout(env, &dir, &keys, project_id, Some(busy_timeout))?;
+    let db = open_db_with_keys(env, &dir, &keys, project_id, true, Some(busy_timeout))?;
     Ok((dir, keys, db))
 }
 
@@ -325,6 +320,7 @@ pub(super) fn open_search_parts(
         &keys.db_key(),
         OpenOptions::new(kind, env.client_id)
             .via(env.via)
+            .existing(true)
             .for_search_maintenance(),
         Arc::new(SqlAuditor::new()),
         &modules,
@@ -339,7 +335,7 @@ pub(super) fn open_project_parts(
 ) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
     let dir = checked_dir(env, project_id)?;
     let keys = open_project_keys(env.master, &dir, project_id)?;
-    let db = open_db_with_keys(env, &dir, &keys, project_id)?;
+    let db = open_db_with_keys(env, &dir, &keys, project_id, true, None)?;
     Ok((dir, keys, db))
 }
 
@@ -493,7 +489,7 @@ fn build_project_files(
     is_default: bool,
 ) -> Result<(), ProjectError> {
     let keys = create_project_keys(env.master, dir, project_id)?;
-    let db = open_db_with_keys(env, dir, &keys, project_id)?;
+    let db = open_db_with_keys(env, dir, &keys, project_id, false, None)?;
     db.write(
         OpSpec::new(AuditAction::ProjectCreate, env.via)
             .target(project_id)

@@ -637,6 +637,9 @@ fn llm_error(error: LlmError) -> CommandError {
                 "llm.test_quick",
                 "确认模型服务已启动且地址与模型名正确，再做快速测试。",
             )),
+        LlmError::Sql(error) if error.is_integrity() => {
+            super::project::command_error(project::ProjectError::Sql(error))
+        }
         LlmError::Sql(error) => {
             CommandError::new(ErrorCode::Internal, format!("数据库操作失败：{error}"))
         }

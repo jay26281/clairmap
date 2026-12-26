@@ -429,6 +429,14 @@ pub(super) fn fixed_read_target(
     }
     let (master, registry) =
         crate::runtime::open_search_registry(locations).map_err(registry_error)?;
+    let status = registry
+        .migration_status(&project::global_db_modules())
+        .map_err(fixed_error)?;
+    if let Some(problem) = version_problem(&status, "全局库", || {
+        "重新运行一次，全局库会先升级".to_owned()
+    }) {
+        return Err(problem);
+    }
     Ok(ReadTarget {
         locations: locations.clone(),
         master,

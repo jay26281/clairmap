@@ -39,6 +39,35 @@ fn recheck(tools: &Tools, evidence: &[Evidence]) -> Result<bool, CommandError> {
     ReadDeadline::Unbounded.with(|| tools.recheck(evidence, Instant::now(), cancel()))
 }
 
+/// 问答工具每次自己只读打开全局库：比程序新的、版本记录坏了的，照统一的说法停下，不接着读。
+#[test]
+fn nfr_006_qa_tools_refuse_a_newer_or_damaged_global_database() {
+    for (sql, code, advice) in [
+        (
+            "UPDATE sys_migration SET version=99 WHERE module='aud'
+             AND version=(SELECT max(version) FROM sys_migration WHERE module='aud')",
+            ErrorCode::Conflict,
+            crate::runtime::DB_NEWER,
+        ),
+        (
+            "UPDATE sys_migration SET checksum=printf('%064d', 0) WHERE module='prj' AND version=1",
+            ErrorCode::Integrity,
+            crate::runtime::DB_DAMAGED,
+        ),
+    ] {
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        Tools::new(&engine, &project.project_id).unwrap();
+        let (_, _, global) = project.env.open_parts();
+        global.tamper_for_tests(sql).unwrap();
+        let Err(error) = Tools::new(&engine, &project.project_id) else {
+            panic!("{advice}：不能照常打开");
+        };
+        assert_eq!(error.code, code, "{error:?}");
+        assert_eq!(error.advice.unwrap().code, advice);
+    }
+}
+
 #[test]
 fn llm_005_qa_tool_input_cannot_write_or_switch_project() {
     let project = TestProject::new();

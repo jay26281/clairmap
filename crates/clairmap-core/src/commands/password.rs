@@ -176,9 +176,7 @@ fn password_error(error: PasswordError) -> CommandError {
         .with_hint(
             "运行 clairmap password list 查看全部条目，clairmap password remove <序号> 删除",
         ),
-        PasswordError::Sql(error) => {
-            CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
-        }
+        PasswordError::Sql(error) => read_error(error.into()),
     }
 }
 
@@ -195,6 +193,11 @@ fn write_error(error: WriteError<PasswordError>) -> CommandError {
 
 /// 只读查询的数据库失败。
 fn read_error(error: DbError) -> CommandError {
+    if let DbError::Sql(sql) = &error
+        && let Some(damaged) = crate::runtime::damaged_page(sql, "项目库")
+    {
+        return damaged;
+    }
     CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
 }
 

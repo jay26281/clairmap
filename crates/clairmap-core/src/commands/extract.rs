@@ -514,6 +514,9 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
                 CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
             )
         }
+        DbError::Sql(error) if error.is_integrity() => {
+            super::project::command_error(crate::modules::project::ProjectError::Sql(error))
+        }
         DbError::Sql(error) if error.message() == Some(extract::MODEL_DICTIONARY_BROKEN) => {
             CommandError::new(
                 ErrorCode::Integrity,

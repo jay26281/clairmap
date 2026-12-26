@@ -158,6 +158,10 @@ pub(super) fn error(error: Error) -> CommandError {
         Error::ListCursorStalled => (ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE),
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
         Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
+        Error::Damaged => (
+            ErrorCode::Integrity,
+            "项目库的完整性检查失败，运行 clairmap doctor 查看详情",
+        ),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
         Error::RelationLimit => (ErrorCode::Conflict, "风险证据的平行关系超过读取上限"),
         Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),

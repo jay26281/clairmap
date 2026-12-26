@@ -106,6 +106,8 @@ pub(crate) enum Error {
     ListCursorStalled,
     NotFound,
     Integrity,
+    /// 项目库本身坏了：读到坏页，或该有的表、索引不在。
+    Damaged,
     Busy,
     RelationLimit,
     Internal,
@@ -119,7 +121,7 @@ impl OpError for Error {
         match self {
             Self::Usage | Self::InvalidListCursor => "usage",
             Self::NotFound => "not_found",
-            Self::Integrity => "integrity",
+            Self::Integrity | Self::Damaged => "integrity",
             Self::Busy => "busy",
             Self::RelationLimit => "relation_limit",
             Self::Internal | Self::ListCursorStalled => "internal",
@@ -131,6 +133,7 @@ impl From<SqlError> for Error {
     fn from(error: SqlError) -> Self {
         match error.kind() {
             SqlErrorKind::Busy => Self::Busy,
+            _ if error.is_structural_damage() => Self::Damaged,
             _ => Self::Internal,
         }
     }
@@ -141,6 +144,7 @@ impl From<DbError> for Error {
         match error {
             DbError::Busy { .. } | DbError::OpConflict => Self::Busy,
             DbError::Sql(error) => error.into(),
+            DbError::Integrity { .. } => Self::Damaged,
             _ => Self::Internal,
         }
     }

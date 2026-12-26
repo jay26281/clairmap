@@ -287,6 +287,8 @@ pub(crate) enum MigrationError {
     UnknownModule { module: String },
     /// 库里该有的记录、表或索引缺了，和版本记录对不上：不当成新库，也不往上迁移。`missing` 只含程序自己的名字。
     Incomplete { missing: String },
+    /// 早就建好的库里什么都没有：文件没了、被清空、截短，或只剩一个空壳。不当成新库从头建。
+    Empty,
     /// 已应用的迁移与程序内嵌的内容不一致（已发布的迁移被改动）。
     ChecksumMismatch { module: String, version: u32 },
     /// 迁移步骤执行失败，该步骤已回滚。
@@ -334,6 +336,9 @@ impl fmt::Display for MigrationError {
             }
             Self::Incomplete { missing } => {
                 write!(f, "数据库不完整：缺{missing}，和版本记录对不上")
+            }
+            Self::Empty => {
+                f.write_str("数据库是空的，原来的内容没有了：文件被清空、截短，或没有拷全")
             }
             Self::ChecksumMismatch { module, version } => write!(
                 f,

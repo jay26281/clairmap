@@ -3,8 +3,8 @@
 //! - 每个模块、每个库文件各自一条版本线，版本从 1 连续；迁移 SQL 用 `include_str!` 嵌入程序。
 //! - `sys_migration(module, version, checksum, …)` 记录已应用的迁移与 SHA-256 校验和（换行统一为 LF 后计算）。
 //!   已应用迁移的校验和变了、库内版本高于程序、库里有程序不认识的模块，都拒绝打开。
-//! - 有待迁移项且库里已有数据时，依次：核对该有的记录、表与索引都在（[`check_structure`]），逐页核对校验值
-//!   （[`check_pages`]），确认备份留得成（[`ensure_backup_possible`]）。任何一项不过就停，主库文件与日志原样不动。
+//! - 有待迁移项且库里已有数据时，依次：确认备份留得成（[`ensure_backup_possible`]），核对该有的记录、表与索引都在
+//!   （[`check_structure`]），逐页核对校验值（[`check_pages`]）。任何一项不过就停，主库文件与日志原样不动。
 //! - 然后把密文库文件复制一份备份（命名见 docs/specs/storage.md）：检查点必须完成（别的连接
 //!   暂时占着时重试到 `busy_timeout`）、复制期间持有写锁、先写临时文件再改名，同一状态已有备份时不重复生成
 //!   （见 `backup_before_migration`）。另一个打开者在本次读取版本后已经推进迁移时，跳过备份。
@@ -406,7 +406,11 @@ fn check_identity(core: &Core) -> Result<bool, DbError> {
         Ok(Some((recorded, kind, project)))
     })?;
     let Some((recorded, kind, project)) = meta else {
-        return Ok(false); // 新库
+        return if core.existing {
+            Err(MigrationError::Empty.into())
+        } else {
+            Ok(false) // 新库
+        };
     };
     if !recorded {
         return Err(incomplete("版本记录").into());
@@ -521,25 +525,26 @@ fn sanitize_object(object: &str) -> String {
 
 /// 逐页核对密文的校验值：坏页要在留备份、写迁移记录之前查出来，不能升到一半才碰上，也不能把坏库备份了当好的。
 ///
-/// 核对时直接读文件。别的进程恰好在把日志并进主库，会读到写了一半的页，所以查出坏页再核对两遍，都坏才算。
-fn check_pages(core: &Core) -> Result<(), DbError> {
+/// `bad` 查一遍并返回坏页。核对时直接读文件，别的进程恰好在把日志并进主库，会读到写了一半的页，所以查出坏页再核对两遍，
+/// 都坏才算。
+pub(super) fn check_pages(
+    path: &Path,
+    bad: impl Fn() -> Result<Vec<String>, DbError>,
+) -> Result<(), DbError> {
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        let bad = {
-            let guard = core.lock_writer();
-            super::open::pragma_rows(&guard.conn, "PRAGMA cipher_integrity_check")
-                .map_err(|err| core.db_error(err.into()))?
-        };
-        if bad.is_empty() {
+        if bad()?.is_empty() {
             return Ok(());
         }
     }
     Err(DbError::Integrity {
-        path: core.path.clone(),
+        path: path.to_path_buf(),
     })
 }
+
+pub(super) const CHECK_PAGES: &str = "PRAGMA cipher_integrity_check";
 
 /// 本库要执行的全部模块：`sys` 在最前，其余按调用方给的顺序。
 ///
@@ -622,9 +627,13 @@ pub(super) fn run(
     #[cfg(test)]
     pause_at(PausePoint::BeforeBackup);
     if existing {
-        check_structure(core, &all)?;
-        check_pages(core)?;
         ensure_backup_possible(core, &backup)?;
+        check_structure(core, &all)?;
+        check_pages(&core.path, || {
+            let guard = core.lock_writer();
+            super::open::pragma_rows(&guard.conn, CHECK_PAGES)
+                .map_err(|err| core.db_error(err.into()))
+        })?;
     }
     // 到这里才动主库文件与日志。
     core.keep_files(false)?;
@@ -978,6 +987,8 @@ fn free_space(dir: &Path) -> io::Result<u64> {
 thread_local! {
     /// 测试：假装备份所在的盘只剩这么多字节。
     pub(in crate::infra::db) static TEST_FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// 测试：下一次复制备份写到最后才失败。
+    pub(in crate::infra::db) static TEST_COPY_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// 迁移前备份：把 WAL 并入主文件后复制密文文件，不产生明文（NFR-006）。
@@ -1096,6 +1107,10 @@ fn publish_backup(
     }
     publish_with(dir, file_name, stamp, version_tag, |destination| {
         with_database_file(source, |input| io::copy(input, destination))?;
+        #[cfg(test)]
+        if TEST_COPY_FAILS.take() {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         #[cfg(test)]
         pause_at(PausePoint::BackupUnpublished);
         Ok(())

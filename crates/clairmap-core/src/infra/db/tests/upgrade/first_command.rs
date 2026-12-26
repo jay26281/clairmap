@@ -46,7 +46,7 @@ fn half_published(
 
 /// 一份没升级过的旧数据目录，只拿来复制。
 struct Old {
-    _parent: tempfile::TempDir,
+    _parent: Option<tempfile::TempDir>,
     root: PathBuf,
     project: String,
 }
@@ -65,9 +65,16 @@ impl Old {
             .expect("旧数据目录")
             .unwrap()
             .path();
+        Self {
+            _parent: Some(parent),
+            ..Self::opened(root)
+        }
+    }
+
+    fn opened(root: PathBuf) -> Self {
         let project = fs::read_to_string(root.join("project-id.txt")).unwrap();
         Self {
-            _parent: parent,
+            _parent: None,
             root,
             project: project.trim().to_owned(),
         }
@@ -146,6 +153,36 @@ impl Data {
 
     fn global_file(&self) -> PathBuf {
         self.env.data_dir().join(crate::runtime::GLOBAL_DB_FILE)
+    }
+
+    /// 整个数据目录里每个文件的内容。只读打开也可能在库旁留下空的日志与共享内存文件，里面没有内容，不算；
+    /// 每条命令都写的运行日志（`logs`）也不算。
+    fn everything(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let (path, name) = (entry.path(), entry.file_name());
+                let name = name.to_string_lossy();
+                if entry.file_type().unwrap().is_dir() {
+                    if name != "logs" {
+                        walk(&path, found);
+                    }
+                } else if !name.ends_with("-shm") {
+                    let bytes = fs::read(&path).unwrap();
+                    if !(name.ends_with("-wal") && bytes.is_empty()) {
+                        found.insert(path, bytes);
+                    }
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        walk(&self.env.data_dir(), &mut found);
+        found
+    }
+
+    /// 备份目录里连临时文件也没有。
+    fn no_backup_files(&self, dir: &Path) -> bool {
+        fs::read_dir(dir.join("backups")).map_or(true, |mut entries| entries.next().is_none())
     }
 
     fn global_backups(&self) -> Vec<String> {
@@ -405,7 +442,8 @@ fn contents(db: &ReadOnlyDb, columns: Option<&BTreeMap<String, String>>) -> Cont
             Some(columns) => columns.clone(),
             None => view
                 .query_all(
-                    "SELECT m.name, group_concat('quote(' || c.name || ')', '||'',''||')
+                    "SELECT m.name, group_concat('CASE WHEN length(' || c.name || ')>1000000 THEN length('
+                         || c.name || ') ELSE quote(' || c.name || ') END', '||'',''||')
                      FROM sqlite_master m, pragma_table_info(m.name) c
                      WHERE m.type='table' AND m.name NOT GLOB 'sqlite_*' AND m.name NOT GLOB 'sys_*'
                      GROUP BY m.name",
@@ -460,10 +498,8 @@ fn check_first_read(old: &Old, before: &Contents, name: &str, how: FirstRead) {
         FirstRead::NeverWrites(params) => (params, Some(false)),
         FirstRead::NoProject(params) => (params, None),
     };
-    let files = (
-        data.files(&data.project_file()),
-        data.files(&data.global_file()),
-    );
+    let files = (upgrades == Some(false)).then(|| data.everything());
+    let project_file = data.files(&data.project_file());
     let result = if upgrades == Some(true) {
         data.run_on(&engine, name, params)
     } else {
@@ -496,45 +532,157 @@ fn check_first_read(old: &Old, before: &Contents, name: &str, how: FirstRead) {
         assert_upgraded_once(&data, &engine, name);
     } else {
         assert!(
-            data.files(&data.project_file()) == files.0,
+            data.files(&data.project_file()) == project_file,
             "{name}：项目库变了"
         );
         assert!(data.backups(&data.project).is_empty(), "{name}");
     }
     if upgrades == Some(false) {
-        assert!(
-            data.files(&data.global_file()) == files.1,
-            "{name}：全局库变了"
-        );
-        assert!(data.global_backups().is_empty(), "{name}");
+        let (before, after) = (files.unwrap(), data.everything());
+        let changed: Vec<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        assert!(changed.is_empty(), "{name}：全程只读，却动了 {changed:?}");
     }
     before.assert_kept(&data.read_only(), name);
 }
 
-/// 登记的每一条只读命令都当头一条跑：要么先升级再答，要么全程只读也答得对；旧库里的内容前后逐项相同。
+/// 每次都跑的：全程只读的一条不少，见 [`nfr_006_read_only_commands_work_first_on_an_old_project`]；先升级再答的各种打开方式，
+/// 与读全局库的，至少有这些。
+const FIRST_READS: [&str; 12] = [
+    "pipeline.status",
+    "project.stats",
+    "doc.list",
+    "finding.list",
+    "entity.list",
+    "extract.status",
+    "search.query",
+    "doc.show",
+    "finding.show",
+    "qa.list",
+    "project.show",
+    "project.list",
+];
+
+/// 登记的只读命令都要写明碰到旧库怎么办，漏了就红；[`FIRST_READS`] 与全程只读的各当头一条跑一遍，其余在慢档里跑。
 #[test]
-fn nfr_006_every_read_only_command_works_first_on_an_old_project() {
-    let old = Old::half_published();
-    let before = contents(&old.copy().read_only(), None);
-    let queue = std::sync::Mutex::new(every_read_only_command());
-    let failed = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                loop {
-                    let Some((name, how)) = queue.lock().unwrap().pop() else {
-                        break;
-                    };
-                    let check = || check_first_read(&old, &before, name, how);
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err() {
-                        failed.lock().unwrap().push(name);
-                    }
-                }
-            });
-        }
+fn nfr_006_read_only_commands_work_first_on_an_old_project() {
+    let mut commands = every_read_only_command();
+    for name in FIRST_READS {
+        assert!(commands.iter().any(|(known, _)| *known == name), "{name}");
+    }
+    commands.retain(|(name, how)| {
+        matches!(how, FirstRead::NeverWrites(_)) || FIRST_READS.contains(name)
     });
-    let failed = failed.into_inner().unwrap();
+    check_first_reads(commands);
+}
+
+#[test]
+fn slow_ci_nfr_006_every_read_only_command_works_first_on_an_old_project() {
+    check_first_reads(every_read_only_command());
+}
+
+const FIRST_READS_ROOT: &str = "CLAIRMAP_TEST_FIRST_READS_ROOT";
+const FIRST_READS_NAMES: &str = "CLAIRMAP_TEST_FIRST_READS_NAMES";
+
+/// 每一条都当头一条跑：要么先升级再答，要么全程只读也答得对；旧库里的内容前后逐项相同。
+///
+/// 分给几个进程：SQLCipher 在一个进程里共用一把锁，几条线程同时升级比排着队还慢。
+fn check_first_reads(commands: Vec<(&'static str, FirstRead)>) {
+    const PROCESSES: usize = 4;
+    let old = Old::half_published();
+    let children: Vec<_> = (0..PROCESSES)
+        .map(|index| {
+            let names: Vec<_> = commands
+                .iter()
+                .skip(index)
+                .step_by(PROCESSES)
+                .map(|(name, _)| *name)
+                .collect();
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "infra::db::tests::upgrade::first_command::first_reads_child_entry",
+                ])
+                .env(FIRST_READS_ROOT, &old.root)
+                .env(FIRST_READS_NAMES, names.join(","))
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let outputs: Vec<_> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    for output in outputs {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+/// [`check_first_reads`] 起的子进程，单独跑时什么也不做。
+#[test]
+fn first_reads_child_entry() {
+    let Some(root) = std::env::var_os(FIRST_READS_ROOT) else {
+        return;
+    };
+    let old = Old::opened(root.into());
+    let before = contents(&old.copy().read_only(), None);
+    let names = std::env::var(FIRST_READS_NAMES).unwrap();
+    let mut failed = Vec::new();
+    for name in names.split(',') {
+        let how = first_read(name).unwrap();
+        let check = || check_first_read(&old, &before, name, how);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err() {
+            failed.push(name);
+        }
+    }
     assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// 主密钥、客户端记录丢了或坏了，查审计照实说，不借着“重新初始化”升级旧库。
+#[test]
+fn nfr_006_log_never_writes_even_when_the_identity_is_broken() {
+    let old = Old::half_published();
+    for (what, broken) in [
+        ("主密钥丢了", None),
+        ("主密钥坏了", Some("乱写的")),
+        ("客户端记录丢了", None),
+        ("客户端记录坏了", Some("乱写的")),
+    ] {
+        let data = old.copy();
+        let master = what.starts_with("主密钥");
+        let file = if master {
+            data.env.key_dir().join("master.key")
+        } else {
+            data.env.data_dir().join("client.json")
+        };
+        match broken {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        let before = data.everything();
+        for (name, params) in [
+            ("log.verify", json!({})),
+            ("log.query", json!({"global": true})),
+        ] {
+            let result = data.env.engine().run_command(name, params);
+            // 查事件用不着客户端记录。
+            assert_eq!(
+                result.is_err(),
+                master || name == "log.verify",
+                "{what} {name}：{:?}",
+                result.err()
+            );
+            assert!(data.everything() == before, "{what} {name}：全程只读");
+        }
+    }
 }
 
 #[test]
@@ -798,11 +946,155 @@ fn nfr_006_an_impossible_upgrade_explains_itself_and_changes_nothing() {
             data.files(&data.project_file()) == before,
             "{how} {name}：主库与日志都要原样"
         );
-        assert!(data.backups(&data.project).is_empty(), "{how} {name}");
+        assert!(
+            data.no_backup_files(&data.dir(&data.project)),
+            "{how} {name}"
+        );
         let again = data.copy_with_log();
         drop(again.open_at(&again.project, old()));
         data.run(name)
             .unwrap_or_else(|error| panic!("{how} {name} 重来：{error:?}"));
+    }
+}
+
+/// 预先看过留得下，真复制时还是写不下（别的程序恰好把盘占满）：日志这时已经并进主库，内容逐条不变，没有升级，
+/// 半份备份不留，旧版照常打开。
+#[test]
+fn nfr_006_a_backup_that_fails_while_copying_leaves_the_old_content() {
+    let data = with_unmerged_log();
+    let before = contents(&data.read_only(), None);
+    let steps = |data: &Data| {
+        data.read_only()
+            .read(|view| {
+                view.query_opt(
+                    "SELECT group_concat(module || version) FROM sys_migration",
+                    &[],
+                    |row| row.get_text(0),
+                )
+            })
+            .unwrap()
+    };
+    let versions = steps(&data);
+    crate::infra::db::migrate::TEST_COPY_FAILS.set(true);
+    let error = data.run("project.stats").unwrap_err();
+    assert!(
+        !crate::infra::db::migrate::TEST_COPY_FAILS.take(),
+        "走到了复制那一步"
+    );
+    assert_eq!(error.advice.unwrap().code, DB_BACKUP_FAILED);
+    assert!(data.no_backup_files(&data.dir(&data.project)));
+    before.assert_kept(&data.read_only(), "复制失败以后");
+    assert_eq!(steps(&data), versions, "一步也没有升");
+    let again = data.copy_with_log();
+    drop(again.open_at(&again.project, old()));
+    data.run("project.stats").unwrap();
+}
+
+/// 普通的大项目，四五千份资料就到这个大小：备份是完整的，退回去旧版打得开，升级后内容逐条不变。
+#[test]
+#[ignore = "占 3 GB 多的盘、跑几分钟，动了迁移与备份时手工跑"]
+fn nfr_006_a_database_over_one_gigabyte_upgrades_with_a_whole_backup() {
+    let data = Old::half_published().copy();
+    let db = data.open_at(&data.project, old());
+    // SQLite 的文件锁占着 1 GB 处的几百个字节，超过它才试得出来。
+    for part in 0..20 {
+        db.tamper_for_tests(&format!(
+            "INSERT INTO prs_ocr_cache VALUES ('{NOTE_DOC}', randomblob(32), 'filler-{part}',
+             printf('%.*c', 64000000, 'x'), 0, 1);
+             PRAGMA wal_checkpoint(TRUNCATE);"
+        ))
+        .unwrap();
+    }
+    drop(db);
+    let size = fs::metadata(data.project_file()).unwrap().len();
+    assert!(size > 1200 << 20, "{size}");
+    let old_file = fs::read(data.project_file()).unwrap();
+    let before = contents(&data.read_only(), None);
+    let started = std::time::Instant::now();
+    let engine = data.env.engine();
+    data.run_on(&engine, "pipeline.status", json!({})).unwrap();
+    println!("{} MB 的库升级用了 {:?}", size >> 20, started.elapsed());
+    assert_upgraded_once(&data, &engine, "pipeline.status");
+    before.assert_kept(&data.read_only(), "升级后");
+    let backup = data
+        .dir(&data.project)
+        .join("backups")
+        .join(&data.backups(&data.project)[0]);
+    assert!(
+        fs::read(&backup).unwrap() == old_file,
+        "备份逐字节是升级前的库"
+    );
+    drop(old_file);
+    fs::rename(&backup, data.project_file()).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", data.project_file().display()));
+    }
+    drop(data.open_at(&data.project, old()));
+    before.assert_kept(&data.read_only(), "退回旧版");
+}
+
+/// 登记过的项目，库文件没了、空了、只剩空壳，都是坏了：不能当成新库从头建，用户看到的会是一个空项目。
+#[test]
+fn nfr_006_an_emptied_project_database_is_not_taken_for_a_new_one() {
+    let source = Old::half_published();
+    for what in ["文件没了", "文件空了", "只剩空壳"] {
+        let data = source.copy();
+        let file = data.project_file();
+        fs::remove_file(&file).unwrap();
+        match what {
+            "文件空了" => fs::write(&file, []).unwrap(),
+            "只剩空壳" => {
+                let (master, client, _) = data.env.open_parts();
+                let keys = crate::infra::crypto::keystore::open_project_keys(
+                    &master,
+                    &data.dir(&data.project),
+                    &data.project,
+                )
+                .unwrap();
+                let opts = OpenOptions::new(DbKind::Global, client.client_id());
+                drop(
+                    crate::infra::db::open::open_writer(
+                        &file,
+                        &keys.db_key(),
+                        false,
+                        opts.busy_timeout,
+                        false,
+                        false,
+                    )
+                    .unwrap(),
+                );
+                assert!(fs::metadata(&file).unwrap().len() > 0);
+            }
+            _ => {}
+        }
+        let before = fs::read(&file).ok();
+        for name in [
+            "project.stats",
+            "doc.list",
+            "pipeline.status",
+            "pipeline.run",
+        ] {
+            let error = data.run(name).err();
+            let error = error.unwrap_or_else(|| panic!("{what}：{name} 不能当作空项目"));
+            if matches!(name, "project.stats" | "doc.list") {
+                assert_eq!(error.code, ErrorCode::Integrity, "{what} {name}：{error:?}");
+                assert_eq!(error.advice.unwrap().code, DB_DAMAGED, "{what} {name}");
+            }
+            assert!(fs::read(&file).ok() == before, "{what} {name}：没有重建");
+        }
+    }
+}
+
+/// 全局库空了而项目还在：是登记表丢了，说清楚，不往空文件里建新的。
+#[test]
+fn nfr_006_an_emptied_global_database_is_not_taken_for_a_new_one() {
+    let data = Old::half_published().copy();
+    let file = data.global_file();
+    fs::write(&file, []).unwrap();
+    for name in ["project.list", "pipeline.status", "log.verify"] {
+        let error = data.env.engine().run_command(name, json!({})).unwrap_err();
+        assert_ne!(error.code, ErrorCode::Conflict, "{name}：{error:?}");
+        assert!(fs::read(&file).unwrap().is_empty(), "{name}：没有重建");
     }
 }
 
@@ -822,6 +1114,7 @@ fn nfr_006_an_impossible_global_upgrade_explains_itself() {
         assert_eq!(advice.code, DB_BACKUP_FAILED, "{how}");
         assert!(advice.message.contains("没有改动"), "{how}：{advice:?}");
         assert!(data.files(&data.global_file()) == before, "{how}");
+        assert!(data.no_backup_files(&data.env.data_dir()), "{how}");
 
         let engine = data.env.engine();
         data.run_on(&engine, name, json!({})).unwrap();
@@ -854,6 +1147,7 @@ fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
         return;
     }
     let data = Old::at("first_commit", None).copy();
+    let old_file = fs::read(data.global_file()).unwrap();
     let children: Vec<_> = (0..2)
         .map(|_| {
             Command::new(std::env::current_exe().unwrap())
@@ -876,19 +1170,20 @@ fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
             String::from_utf8_lossy(&output.stdout)
         );
     }
+    // 完整的备份恰好一份，就是升级前的那个文件；后到的进程至多另留一份标着半成品的。
     let start = FREEZE_POINTS
         .iter()
         .find(|point| point.name == "first_commit")
         .unwrap()
         .global;
     let found = data.global_backups();
-    assert!(
-        found
-            .iter()
-            .any(|name| name.contains(&format!(".v{}.pre", version_text(start)))),
-        "要有升级前的那份：{found:?}"
-    );
-    assert!(found.len() <= 2, "每个进程至多留一份：{found:?}");
+    let (partial, whole): (Vec<_>, Vec<_>) =
+        found.iter().partition(|name| name.contains("-partial."));
+    assert_eq!(whole.len(), 1, "{found:?}");
+    assert!(partial.len() <= 1, "{found:?}");
+    assert!(whole[0].contains(&format!(".v{}.pre", version_text(start))));
+    let backup = data.env.data_dir().join("backups").join(whole[0]);
+    assert!(fs::read(backup).unwrap() == old_file, "逐字节是升级前的库");
     let (_, _, global) = data.env.open_parts();
     let steps = migrations(&global);
     let distinct: BTreeSet<_> = steps.iter().map(|step| (&step.0, step.2)).collect();
@@ -986,8 +1281,8 @@ fn nfr_006_a_newer_database_asks_for_a_newer_program() {
     assert!(data.files(&data.global_file()) == before);
 }
 
-/// 照旧报完整性失败。`untouched`：升级之前就查得出来的，没有留备份、没写迁移记录与审计，文件原样。
-fn assert_reported_as_damaged(data: &Data, what: &str, untouched: bool) {
+/// 升级之前就查得出来的坏库：照旧报完整性失败，没有留备份、没写迁移记录与审计，文件原样。
+fn assert_reported_as_damaged(data: &Data, what: &str) {
     let before = data.files(&data.project_file());
     for name in [
         "pipeline.status",
@@ -995,14 +1290,8 @@ fn assert_reported_as_damaged(data: &Data, what: &str, untouched: bool) {
         "finding.list",
         "project.stats",
     ] {
-        // 升级过的库坏了一处，用不着它的命令照样能答。
-        let result = data.run(name);
-        if !untouched && matches!(name, "finding.list" | "project.stats") {
-            continue;
-        }
-        let error = result
-            .err()
-            .unwrap_or_else(|| panic!("{what}：{name} 不能当作正常"));
+        let error = data.run(name).err();
+        let error = error.unwrap_or_else(|| panic!("{what}：{name} 不能当作正常"));
         assert_eq!(
             error.code,
             ErrorCode::Integrity,
@@ -1012,38 +1301,87 @@ fn assert_reported_as_damaged(data: &Data, what: &str, untouched: bool) {
             assert_eq!(error.advice.unwrap().code, DB_DAMAGED, "{what}：桌面分得清");
         }
     }
-    if untouched {
-        assert!(
-            data.files(&data.project_file()) == before,
-            "{what}：文件变了"
-        );
-        assert!(data.backups(&data.project).is_empty(), "{what}：不备份坏库");
+    assert!(
+        data.files(&data.project_file()) == before,
+        "{what}：文件变了"
+    );
+    assert!(
+        data.no_backup_files(&data.dir(&data.project)),
+        "{what}：不备份坏库"
+    );
+}
+
+/// 把一张表连同它的索引占的头几页改坏。
+fn damage(data: &Data, versions: &[(&str, u32)], table: &str) {
+    let db = data.open_at(&data.project, versions);
+    let pages = db
+        .read(|view| {
+            view.query_all(
+                &format!(
+                    "SELECT rootpage FROM sqlite_schema WHERE tbl_name='{table}' AND rootpage>0"
+                ),
+                &[],
+                |row| row.get_i64(0),
+            )
+        })
+        .unwrap();
+    drop(db);
+    assert!(!pages.is_empty(), "{table}");
+    let mut bytes = fs::read(data.project_file()).unwrap();
+    for page in pages {
+        let start = usize::try_from(page - 1).unwrap() * PAGE_SIZE;
+        for byte in &mut bytes[start + 64..start + 128] {
+            *byte ^= 0x5a;
+        }
     }
+    fs::write(data.project_file(), bytes).unwrap();
+}
+
+/// 自检报得出这个项目的库坏了。桌面一进设置页就自检，不逐页核对。
+fn assert_doctor_reports_damage(data: &Data, what: &str) {
+    let found = |via| {
+        let report = data.env.engine().with_via(via).doctor().unwrap();
+        report.findings.iter().any(|finding| {
+            finding.code == crate::doctor::codes::PROJECT_DB_INTEGRITY
+                && finding.message.contains(&data.project)
+        })
+    };
+    assert!(found(Via::Cli), "{what}：自检要报出来");
+    assert!(!found(Via::Gui), "{what}：桌面的自检不逐页核对");
 }
 
 #[test]
 fn nfr_006_a_damaged_page_is_still_reported() {
     let source = Old::half_published();
-    for (what, versions) in [("旧库", old()), ("升级过的库", latest())] {
-        let data = source.copy();
-        let db = data.open_at(&data.project, versions);
-        let page = db
-            .read(|view| {
-                view.query_i64(
-                    "SELECT rootpage FROM sqlite_schema WHERE name='grf_doc_projection'",
-                    &[],
-                )
-            })
-            .unwrap();
-        drop(db);
-        let mut bytes = fs::read(data.project_file()).unwrap();
-        let start = usize::try_from(page - 1).unwrap() * PAGE_SIZE;
-        for byte in &mut bytes[start + 64..start + 128] {
-            *byte ^= 0x5a;
+    let data = source.copy();
+    damage(&data, old(), "grf_doc_projection");
+    assert_doctor_reports_damage(&data, "旧库");
+    assert_reported_as_damaged(&data, "旧库");
+    // 不用升级的库平时不逐页核对：碰到坏的那一处，要报坏，不能答成“没有”。
+    let mut wrong = Vec::new();
+    let upgraded = source.copy();
+    drop(upgraded.open_at(&upgraded.project, latest()));
+    for (name, table) in [
+        ("pipeline.status", "grf_doc_projection"),
+        ("pipeline.run", "grf_doc_projection"),
+        ("finding.list", "rsk_finding"),
+        ("project.stats", "ing_document"),
+        ("doc.list", "ing_document"),
+        ("extract.status", "ext_doc_state"),
+        ("entity.list", "grf_projection_state"),
+        ("qa.list", "qa_conversation"),
+    ] {
+        let data = upgraded.copy_with_log();
+        damage(&data, latest(), table);
+        let error = data.run(name).err();
+        if error.as_ref().map(|error| error.code) != Some(ErrorCode::Integrity) {
+            wrong.push(format!("{name}（{table} 坏了）：{error:?}"));
         }
-        fs::write(data.project_file(), bytes).unwrap();
-        assert_reported_as_damaged(&data, what, versions == old());
     }
+    let data = upgraded.copy_with_log();
+    damage(&data, latest(), "ing_document");
+    assert_doctor_reports_damage(&data, "已是当前版本的库");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// SQLCipher 的缺省页大小，项目库没有另设。
@@ -1053,42 +1391,36 @@ const PAGE_SIZE: usize = 4096;
 #[test]
 fn nfr_006_missing_records_or_structure_are_still_reported() {
     let source = Old::half_published();
-    for (what, versions, sql) in [
-        (
-            "旧库缺索引",
-            old(),
-            "DROP INDEX rsk_finding_evidence_document",
-        ),
-        ("旧库缺表", old(), "DROP TABLE qa_turn"),
-        ("旧库没有版本记录", old(), "DELETE FROM sys_migration"),
-        ("旧库没有版本记录的表", old(), "DROP TABLE sys_migration"),
-        (
-            "旧库掉了一个模块的记录",
-            old(),
-            "DELETE FROM sys_migration WHERE module='ing'",
-        ),
-        (
-            "旧库掉了最后一步的记录",
-            old(),
-            "DELETE FROM sys_migration WHERE module='grf' AND version=3",
-        ),
-        (
-            "旧库没有身份",
-            old(),
-            "DELETE FROM sys_meta WHERE key='kind'",
-        ),
-        ("旧库没有身份的表", old(), "DROP TABLE sys_meta"),
-        (
-            "升级过的库缺索引",
-            latest(),
-            "DROP INDEX rsk_doc_profile_rules",
-        ),
-    ] {
+    let tampered = |versions, sql| {
         let data = source.copy();
         let db = data.open_at(&data.project, versions);
         db.tamper_for_tests(sql).unwrap();
         drop(db);
-        assert_reported_as_damaged(&data, what, versions == old());
+        data
+    };
+    for (what, sql) in [
+        ("缺索引", "DROP INDEX rsk_finding_evidence_document"),
+        ("缺表", "DROP TABLE qa_turn"),
+        ("没有版本记录", "DELETE FROM sys_migration"),
+        ("没有版本记录的表", "DROP TABLE sys_migration"),
+        (
+            "掉了一个模块的记录",
+            "DELETE FROM sys_migration WHERE module='ing'",
+        ),
+        (
+            "掉了最后一步的记录",
+            "DELETE FROM sys_migration WHERE module='grf' AND version=3",
+        ),
+        ("没有身份", "DELETE FROM sys_meta WHERE key='kind'"),
+        ("没有身份的表", "DROP TABLE sys_meta"),
+    ] {
+        assert_reported_as_damaged(&tampered(old(), sql), what);
+    }
+    // 不用升级的库平时不核对有没有缺索引，用到它的命令报坏。
+    let data = tampered(latest(), "DROP INDEX rsk_doc_profile_rules");
+    for name in ["pipeline.status", "pipeline.run"] {
+        let error = data.run(name).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Integrity, "{name}：{error:?}");
     }
 }
 

@@ -141,6 +141,10 @@ impl Db {
     ) -> Result<Db, DbError> {
         validate_options(&opts)?;
         open::choose_memory_protection(path, &opts.kind);
+        // 打开空文件就会写进文件头，所以要在打开之前看。
+        if opts.existing && std::fs::metadata(path).map_or(true, |meta| meta.len() == 0) {
+            return Err(MigrationError::Empty.into());
+        }
         // 测试：从写连接打开的那一刻起计数（迁移与启动恢复期间也算开着），打开失败时随之减去。
         #[cfg(test)]
         let live = live::LiveHandle::enter(&opts.kind);
@@ -149,7 +153,7 @@ impl Db {
             key,
             opts.secure_delete,
             opts.busy_timeout,
-            opts.search_maintenance,
+            opts.search_maintenance || opts.existing,
             false,
         )?;
         #[cfg(test)]
@@ -169,6 +173,7 @@ impl Db {
             busy_timeout: opts.busy_timeout,
             statement_cache: engine::DEFAULT_STATEMENT_CACHE.into(),
             keep_files: false.into(),
+            existing: opts.existing,
             writer: Mutex::new(Writer {
                 conn: writer_conn,
                 clock,

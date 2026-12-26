@@ -237,6 +237,14 @@ impl ReadOnlyDb {
         result
     }
 
+    /// 逐页核对整个库文件，库越大越久（几百 MB 要几秒），只给自检用。
+    pub(crate) fn check_pages(&self) -> Result<(), DbError> {
+        super::migrate::check_pages(&self.path, || {
+            super::open::pragma_rows(&self.conn, super::migrate::CHECK_PAGES)
+                .map_err(|error| SqlError::from(error).into())
+        })
+    }
+
     fn check_identity(&self) -> Result<(), DbError> {
         let meta = self.read(|view| {
             let exists = view
@@ -316,8 +324,10 @@ impl ReadOnlyDb {
             .collect();
         let recorded = |module: &str| applied.iter().any(|(name, _, _)| name == module);
         let mut status = MigrationStatus {
-            // 建库的头一步同时写下表、版本记录与身份，不会只有一样。
-            incomplete: (!tables.is_empty() && !tables.iter().any(|name| name == "sys_meta"))
+            // 建库的头一步同时写下表、版本记录与身份，不会只有一样。建好以后才会有人来读项目库，一张表都没有的是坏了；
+            // 全局库可能正在初始化。
+            incomplete: (tables.is_empty() && matches!(self.kind, DbKind::Project { .. }))
+                || (!tables.is_empty() && !tables.iter().any(|name| name == "sys_meta"))
                 || known.iter().any(|module| {
                     let prefix = format!("{}_", module.module);
                     !recorded(module.module) && tables.iter().any(|name| name.starts_with(&prefix))

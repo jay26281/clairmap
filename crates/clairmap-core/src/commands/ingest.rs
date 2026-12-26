@@ -918,6 +918,9 @@ pub(super) fn ingest_error(error: IngestError) -> CommandError {
         }
         // 数据库层的其他失败沿用项目命令的映射（完整性问题为 INTEGRITY，其余为内部错误）。
         IngestError::Db(db) => return project_command_error(ProjectError::Db(db)),
+        IngestError::Sql(sql) if sql.is_integrity() => {
+            return project_command_error(ProjectError::Sql(sql));
+        }
         IngestError::Sql(_)
         | IngestError::Audit(_)
         | IngestError::Id(_)
@@ -1450,9 +1453,7 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
     detail.hints = session
         .db
         .read(|view| parse::document_hints(view, document))
-        .map_err(|error| {
-            CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
-        })?;
+        .map_err(|error| project_command_error(ProjectError::Db(error)))?;
     detail.read_as = session
         .db
         .read(|view| ingest::read_as_report::document(view, &session.id, document))

@@ -413,6 +413,7 @@ fn note_error(error: NoteError) -> CommandError {
         NoteError::Db(db) => project_command_error(ProjectError::Db(db)),
         NoteError::Integrity { .. } => CommandError::new(ErrorCode::Integrity, error.to_string())
             .with_hint("运行 clairmap doctor 查看详情与修复建议"),
+        NoteError::Sql(sql) if sql.is_integrity() => project_command_error(ProjectError::Sql(sql)),
         NoteError::Sql(_) | NoteError::Audit(_) | NoteError::Id(_) => {
             CommandError::new(ErrorCode::Internal, error.to_string())
                 .with_hint("运行 clairmap doctor 查看详情与修复建议")

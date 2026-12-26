@@ -460,6 +460,11 @@ pub(super) fn command_error(error: ProjectError) -> CommandError {
     if let ProjectError::Db(error) = &error {
         return crate::runtime::database_error(error, "项目库");
     }
+    if let ProjectError::Sql(error) = &error
+        && let Some(damaged) = crate::runtime::damaged_page(error, "项目库")
+    {
+        return damaged;
+    }
     let hint = match &error {
         ProjectError::Duplicate { .. } => {
             "同一公司可以建多个项目，请用 --project-name 指定不同的项目名称；已有项目的内容用 clairmap project show --project <ID> 查看"

@@ -330,6 +330,7 @@ fn nfr_006_a_kill_before_the_first_commit_leaves_the_old_database_and_no_half_ba
         ("crash-before-commit", 1),
     ] {
         let (env, frozen) = old_database();
+        let file = fs::read(env.path("project.db")).unwrap();
         let status = spawn_child(&env, role).wait().unwrap();
         assert_eq!(status.code(), Some(CRASH_EXIT), "{role}");
         let left: Vec<PathBuf> = fs::read_dir(env.path("backups")).map_or_else(
@@ -358,6 +359,8 @@ fn nfr_006_a_kill_before_the_first_commit_leaves_the_old_database_and_no_half_ba
             .read(migration_records)
             .unwrap();
         assert_eq!(old, frozen, "{role}：库还是升级前的");
+        // 旧库关好了才升级，没有日志要并；第一步连同它的审计在一个事务里，没提交就都不在主库文件里。
+        assert!(fs::read(env.path("project.db")).unwrap() == file, "{role}");
 
         let db = upgrade(env.dir.path(), OTHER_CLIENT);
         assert_one_old_backup(&env, &frozen);
@@ -456,6 +459,7 @@ fn doctor(env: &Env) -> DoctorReport {
             crash_dump_config: &Vec::new,
             sandbox: None,
             ocr: None,
+            database_pages: true,
         },
     )
 }

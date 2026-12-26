@@ -18,7 +18,7 @@ use crate::infra::crypto::keystore::{
 use crate::infra::db::{DbError, DbKind, MigrationStatus, ModuleVersion, ReadOnlyDb};
 use crate::infra::ids::is_uuid_v7;
 use crate::modules::project::{
-    self, PROJECT_DB_FILE, PROJECTS_DIR, ProjectState, RegistryEntry, project_dir,
+    self, PROJECT_DB_FILE, PROJECTS_DIR, ProjectError, ProjectState, RegistryEntry, project_dir,
 };
 use crate::paths::Locations;
 use crate::runtime::{GLOBAL_DB_FILE, KeyDirScope, data_present, exists};
@@ -113,10 +113,11 @@ fn finding(
 
 /// 检查主密钥之后的全部状态。`master_key_present` 为真（`master.key` 是普通的非空文件）时才调用；
 /// `key_dir_has_errors` 表示密钥目录的权限检查已有错误级发现（这时不去读密钥，只加一条说明）。
-/// 当前项目的 OCR 缓存统计取得到时写进 `cache`（报告的 `ocr_cache`）。
+/// `pages`：逐页核对全局库与各项目库的文件。当前项目的 OCR 缓存统计取得到时写进 `cache`（报告的 `ocr_cache`）。
 pub(super) fn check(
     locations: &Locations,
     key_dir_has_errors: bool,
+    pages: bool,
     out: &mut Vec<DoctorFinding>,
     cache: &mut Option<DoctorOcrCache>,
 ) -> Option<MasterKey> {
@@ -210,7 +211,7 @@ pub(super) fn check(
         }
         return Some(master);
     }
-    check_global_db(locations, &master, &global_path, out, cache);
+    check_global_db(locations, &master, &global_path, pages, out, cache);
     Some(master)
 }
 
@@ -282,6 +283,7 @@ fn check_global_db(
     locations: &Locations,
     master: &crate::infra::crypto::keystore::MasterKey,
     global_path: &Path,
+    pages: bool,
     out: &mut Vec<DoctorFinding>,
     cache: &mut Option<DoctorOcrCache>,
 ) {
@@ -301,6 +303,17 @@ fn check_global_db(
             return;
         }
     };
+
+    if pages && let Err(error @ DbError::Integrity { .. }) = db.check_pages() {
+        let (code, fix) = open_failure_advice(&error);
+        out.push(finding(
+            code,
+            FindingLevel::Error,
+            "全局库的文件里有读不出的页：用得着那一处的命令会报完整性检查失败".to_owned(),
+            fix,
+            Some(global_path),
+        ));
+    }
 
     // 迁移：库里的版本与程序内嵌的版本对照。
     let modules = project::global_db_modules();
@@ -341,7 +354,7 @@ fn check_global_db(
             } else {
                 check_orphans(data_dir, &entries, &on_disk, out);
             }
-            check_projects(data_dir, &entries, out);
+            check_projects(master, data_dir, &entries, pages, out);
             if let Some(stats) =
                 current_project(&db, &entries).and_then(|id| ocr_cache_stats(master, data_dir, id))
             {
@@ -572,7 +585,43 @@ fn llm_findings(db: &ReadOnlyDb) -> Vec<DoctorFinding> {
         .collect()
 }
 
-fn check_projects(data_dir: &Path, entries: &[RegistryEntry], out: &mut Vec<DoctorFinding>) {
+/// 一个项目库坏在哪；没坏、或只是正被占用、读不了的返回 `None`（那些情形用它的命令自己会说清）。
+fn project_db_damage(
+    master: &MasterKey,
+    data_dir: &Path,
+    project_id: &str,
+    pages: bool,
+) -> Option<String> {
+    let db = match project::open_project_db_inspect(master, data_dir, project_id) {
+        Ok(db) => db,
+        Err(ProjectError::Db(error @ DbError::Integrity { .. })) => {
+            return Some(format!("打不开：{error}"));
+        }
+        Err(_) => return None,
+    };
+    let modules = crate::modules::project_db_modules(&DbKind::Project {
+        project_id: project_id.to_owned(),
+    });
+    match db.migration_status(&modules) {
+        Ok(status) if status.damaged() => {
+            return Some("版本记录缺了或被改动，和库里的表对不上，或者库是空的".to_owned());
+        }
+        Err(DbError::Sql(error)) if error.is_structural_damage() => {
+            return Some("版本记录读不出来".to_owned());
+        }
+        _ => {}
+    }
+    (pages && matches!(db.check_pages(), Err(DbError::Integrity { .. })))
+        .then(|| "文件里有读不出的页，用得着那一处的命令会报完整性检查失败".to_owned())
+}
+
+fn check_projects(
+    master: &MasterKey,
+    data_dir: &Path,
+    entries: &[RegistryEntry],
+    pages: bool,
+    out: &mut Vec<DoctorFinding>,
+) {
     for entry in entries {
         if !is_uuid_v7(&entry.id) {
             out.push(finding(
@@ -645,6 +694,16 @@ fn check_projects(data_dir: &Path, entries: &[RegistryEntry], out: &mut Vec<Doct
                         FindingLevel::Error,
                         format!("项目 {} 已登记，但项目库 project.db 不存在", entry.id),
                         "从备份恢复该项目的 project.db；没有备份时需要重新导入该项目的资料",
+                        Some(&db),
+                    ));
+                } else if exists(&key)
+                    && let Some(damage) = project_db_damage(master, data_dir, &entry.id, pages)
+                {
+                    out.push(finding(
+                        codes::PROJECT_DB_INTEGRITY,
+                        FindingLevel::Error,
+                        format!("项目 {} 的项目库{damage}", entry.id),
+                        "先别删这个项目的文件夹：用自己的备份，或旁边 backups 目录里升级前的备份恢复 project.db；没有备份时需要重新导入该项目的资料",
                         Some(&db),
                     ));
                 }

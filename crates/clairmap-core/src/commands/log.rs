@@ -52,7 +52,8 @@ use crate::modules::audit::{
     self, BreakReason, DeviceKey, EventFilter, EventSummary, PageSpec, SignedVerdict,
 };
 use crate::modules::project::{self, ProjectError, ProjectState};
-use crate::runtime::RuntimeError;
+use crate::paths::Locations;
+use crate::runtime::{RuntimeError, identity_error};
 
 /// 命令组。
 pub(super) const GROUPS: &[Group] = &[Group {
@@ -208,42 +209,39 @@ fn local_chains(source: &Source) -> Result<Vec<ChainRef>, CommandError> {
         .collect())
 }
 
-/// 查审计要的几样：主密钥、数据目录与只读打开的全局库。不加载运行时，那会迁移旧的全局库、做启动恢复。
+/// 查审计要的几样：主密钥、数据目录与只读打开的全局库。已有全局库时不加载运行时，那会迁移旧的全局库、做启动恢复。
 struct Source {
+    locations: Locations,
     master: MasterKey,
-    data_dir: std::path::PathBuf,
     global: ReadOnlyDb,
 }
 
 impl Source {
     fn open(engine: &Engine) -> Result<Self, CommandError> {
         let locations = engine.locations()?;
-        let data_dir = locations.data_dir.path.clone();
-        let open = || crate::runtime::open_search_registry(&locations);
-        let opened = if data_dir.join(crate::runtime::GLOBAL_DB_FILE).exists() {
-            match open() {
-                // 密钥的问题由加载运行时的那一步说清（丢了、坏了各有办法）；它在碰全局库之前就停。
-                Err(RuntimeError::Key(_)) => {
-                    engine.runtime()?;
-                    open()
-                }
-                opened => opened,
-            }
-        } else {
-            // 全新环境照常自动初始化。
+        if !locations
+            .data_dir
+            .path
+            .join(crate::runtime::GLOBAL_DB_FILE)
+            .exists()
+        {
+            // 全新环境照常自动初始化；项目还在而全局库丢了的，这一步会拒绝并说清。
             engine.runtime()?;
-            open()
-        };
-        let (master, global) = opened?;
+        }
+        let (master, global) =
+            crate::runtime::open_search_registry(&locations).map_err(|error| match error {
+                RuntimeError::Key(error) => identity_error(&locations, error),
+                other => other,
+            })?;
         Ok(Self {
+            locations,
             master,
-            data_dir,
             global,
         })
     }
 
     fn project(&self, id: &str) -> Result<ReadOnlyDb, ProjectError> {
-        project::open_project_db_inspect(&self.master, &self.data_dir, id)
+        project::open_project_db_inspect(&self.master, &self.locations.data_dir.path, id)
     }
 }
 
@@ -843,12 +841,8 @@ fn unreadable(scope: String, issue: ChainIssue) -> ChainVerification {
 
 fn verify(engine: &Engine) -> Result<Reply<LogVerifyReport>, CommandError> {
     let source = Source::open(engine)?;
-    // 客户端记录丢了、坏了，同样由加载运行时的那一步说清，它在碰全局库之前就停。
-    let load = || load_client(&source.data_dir, &source.master);
-    let client = load().or_else(|_| {
-        engine.runtime()?;
-        load().map_err(|error| CommandError::from(RuntimeError::from(error)))
-    })?;
+    let client = load_client(&source.locations.data_dir.path, &source.master)
+        .map_err(|error| identity_error(&source.locations, error))?;
     let public_key = client.signing_public_key();
     let device = DeviceKey {
         key_id: client.fingerprint(),

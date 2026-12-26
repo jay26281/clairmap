@@ -61,6 +61,8 @@ pub(super) struct Core {
     pub(super) writer: Mutex<Writer>,
     /// 关闭时不动库文件，见 [`Core::keep_files`]。
     pub(super) keep_files: std::sync::atomic::AtomicBool,
+    /// 见 [`OpenOptions::existing`](super::OpenOptions::existing)。
+    pub(super) existing: bool,
 }
 
 /// 事务提交时要追加的事件。
