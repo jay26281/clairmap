@@ -31,6 +31,7 @@
     type DecideAction,
     type ExportFormat,
     type ExportRows,
+    exportCaveat,
     type FindingExportResult,
     type FindingDecideResult,
     type FindingEvidence,
@@ -75,9 +76,9 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
-  import { backgroundDoesRisk, notReadText, resultsIncomplete, unreadText, unsupportedText } from "../lib/pipeline";
+  import { backgroundDoesRisk, notReadText, resultsIncomplete, unfinishedLeft, unreadText, unsupportedText } from "../lib/pipeline";
   import { followRisk } from "../lib/follow-risk.svelte";
-  import { anyPaused, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStall, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
   import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
@@ -857,7 +858,7 @@
     const data = outcome.data;
     if (outcome.ok && data) {
       const unread = unreadText(data);
-      pushNotice(`${t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items })}${unread}`, { sticky: unread !== "" });
+      pushNotice(`${t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items })}${exportCaveat(data)}${unread}`, { sticky: unread !== "" || exportCaveat(data) !== "" });
       exportOpen = false;
     } else if (outcome.error && revision === exportRevision && scope === exportScope()) {
       const error = outcome.error;
@@ -1019,6 +1020,22 @@
     {#if projectArchived()}
       <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
       {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
+    {:else if step === "unfinished"}
+      <!-- 份数随后台变，状态里的比这一页读到的新 -->
+      {@const left = unfinishedLeft(currentStatus()) ?? coverage.unfinished ?? 0}
+      {@const stall = anyPaused() ? null : currentStall()}
+      <div class="box notice" role="status">
+        <div>
+          {#if anyPaused()}
+            {t("findings.coverage.unprocessed.paused", { count: left.toLocaleString() })}{t("findings.halt.paused")}
+          {:else}
+            {left > 0 ? t("findings.coverage.unprocessed", { count: left.toLocaleString() }) : t("findings.coverage.unprocessed.now")}
+            {#if stall}{t(`findings.halt.${stall.why}`)}{#if stall.message}<SafeText value={stall.message} mode="content" />{/if}{/if}
+          {/if}
+          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+        </div>
+        {#if anyPaused()}<div class="row"><button type="button" onclick={() => setAllPaused(false)}>{t("findings.halt.resume")}</button></div>{:else if stall}<div class="row"><button type="button" onclick={nudgeRunner}>{t("findings.halt.continue")}</button></div>{/if}
+      </div>
     {:else if step === "working"}
       <div class="box notice" role="status">
         <div>
@@ -1298,7 +1315,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage && coverage.risk !== "current" ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
+          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage?.unfinished ? t("findings.empty.unfinished") : coverage && coverage.risk !== "current" ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">

@@ -112,6 +112,39 @@ fn waiting_graph(out: &mut String, count: u64, failed: Option<&UpstreamFailed>) 
     );
 }
 
+/// 还有资料没处理完：没有匹配的不等于没有。
+fn unfinished(out: &mut String, count: u64) {
+    let _ = writeln!(
+        out,
+        "  还有 {count} 份资料没处理完，现在还不能下结论，没在跑的话接着做 · clairmap pipeline run"
+    );
+}
+
+/// 一条都没列出来时怎么说：没处理完、处理完了但有没读成的、都读了真没有，分开写。
+struct Nothing {
+    unfinished: Option<u64>,
+    /// 风险没算完、没算过，或还是旧规则的结果。
+    behind: bool,
+    nothing_read: bool,
+    unread: bool,
+}
+
+impl Nothing {
+    fn text(&self) -> String {
+        if let Some(count) = self.unfinished {
+            format!("还有 {count} 份资料没处理完，现在还不能下结论\n")
+        } else if self.nothing_read {
+            "一份资料都没读成，说不上有没有发现\n".into()
+        } else if self.behind {
+            "风险分析还没做完，说不上有没有发现\n".into()
+        } else if self.unread {
+            "读到的资料里没有匹配的风险发现\n".into()
+        } else {
+            "没有匹配的风险发现\n".into()
+        }
+    }
+}
+
 /// 没有资料待办，剩下的是账号、口令这类跨资料的发现。
 fn shared_pending(out: &mut String) {
     out.push_str("  跨资料的发现还没算完，接着做 · clairmap finding run\n");
@@ -179,7 +212,16 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
     }
     out.push('\n');
     count_only(out, &item.count_only);
-    if let Some(count) = item.waiting_upstream {
+    // 排着的都在这个数里，不再分开说等图谱、等算风险；上游有失败的不会自己好，照旧另说。
+    let queued = item.unfinished.filter(|_| {
+        item.risk == RiskCoverage::Pending
+            && item.rules_changed.is_none()
+            && item.upstream_failed.is_none()
+    });
+    if let Some(count) = queued {
+        unfinished(out, count);
+    }
+    if let Some(count) = item.waiting_upstream.filter(|_| queued.is_none()) {
         waiting_graph(out, count, item.upstream_failed.as_ref());
     }
     if item.shared_pending {
@@ -191,7 +233,9 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
             Some(change) => !change.recalculating,
             None => item.risk == RiskCoverage::BackfillRequired,
         };
-    if graph_first {
+    if queued.is_some() {
+        // 上面那一句已经给了同一条命令。
+    } else if graph_first {
         if item.waiting_upstream.is_none() {
             out.push_str("  图谱还没整理完，先整理再算风险 · clairmap pipeline run\n");
         }
@@ -245,16 +289,19 @@ fn list(value: &Value) -> Option<String> {
             .as_ref()
             .and_then(|item| item.not_read.as_ref())
             .is_some_and(|hint| hint.nothing_read);
+        let nothing = Nothing {
+            unfinished: value.coverage.as_ref().and_then(|item| item.unfinished),
+            behind: false,
+            nothing_read,
+            unread,
+        }
+        .text();
         out.push_str(if value.document_processing {
             "这份资料还在处理，说不上有没有发现\n"
         } else if value.document_not_read {
             "这份资料没有读到内容，说不上有没有发现\n"
-        } else if nothing_read {
-            "一份资料都没读成，说不上有没有发现\n"
-        } else if unread {
-            "读到的资料里没有匹配的风险发现\n"
         } else {
-            "没有匹配的风险发现\n"
+            nothing.as_str()
         });
     }
     if let Some(item) = &value.coverage {
@@ -459,6 +506,26 @@ fn export(value: &Value) -> Option<String> {
         value.format,
         if value.with_values { "含" } else { "省略" }
     );
+    if value.items == 0 {
+        // 空文件本身看不出是哪一种，在回执里写明。
+        let nothing = Nothing {
+            unfinished: value.unfinished,
+            behind: value.risk.is_some_and(|risk| risk != RiskCoverage::Current),
+            nothing_read: value
+                .not_read
+                .as_ref()
+                .is_some_and(|hint| hint.nothing_read),
+            unread: value.unpublished.is_some()
+                || value.ocr_skipped.is_some()
+                || value.partly_read.is_some()
+                || value.not_read.as_ref().is_some_and(NotReadHint::incomplete),
+        };
+        out.push_str(&nothing.text());
+    } else if let Some(count) = value.unfinished {
+        let _ = writeln!(out, "还有 {count} 份资料没处理完，导出的不包括它们的结果");
+    } else if value.risk.is_some_and(|risk| risk != RiskCoverage::Current) {
+        out.push_str("风险分析还没做完，导出的可能不全\n");
+    }
     super::pipeline::unread(
         &mut out,
         value.unpublished.as_ref(),
@@ -525,7 +592,13 @@ fn run(value: &Value) -> Option<String> {
         );
         return Some(out);
     }
-    if let Some(count) = value.waiting_upstream {
+    let queued = value
+        .unfinished
+        .filter(|_| value.rules_changed.is_none() && value.upstream_failed.is_none());
+    if let Some(count) = queued {
+        unfinished(&mut out, count);
+    }
+    if let Some(count) = value.waiting_upstream.filter(|_| queued.is_none()) {
         waiting_graph(&mut out, count, value.upstream_failed.as_ref());
     }
     if value.shared_pending {
@@ -609,6 +682,60 @@ mod tests {
         .unwrap();
         assert!(text.contains("正在重抽，还差 7 份"), "{text}");
         assert!(!text.contains("finding run"), "{text}");
+    }
+
+    // REQ: GRF-008
+    #[test]
+    fn grf_008_three_kinds_of_nothing_are_told_apart() {
+        let current = |extra: Value| {
+            let mut value = json!({"projection": "current", "risk": "current",
+                "pending_documents": 0, "stale_findings": 0});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value
+        };
+        let queued = current(json!({"risk": "pending", "unfinished": 8}));
+        let text = list(&json!({"items": [], "coverage": queued})).unwrap();
+        assert!(
+            text.starts_with("还有 8 份资料没处理完，现在还不能下结论\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("风险没算完") && text.contains("clairmap pipeline run"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("没有匹配") && !text.contains("风险最新"),
+            "{text}"
+        );
+        let text = list(&json!({"items": [], "coverage": current(json!({}))})).unwrap();
+        assert!(text.starts_with("没有匹配的风险发现\n"), "{text}");
+
+        let exported = |extra: Value| {
+            let mut value = json!({"items": 0, "format": "csv", "rows": "finding",
+                "with_values": false, "risk": "current"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            export(&value).unwrap()
+        };
+        assert!(
+            exported(json!({"risk": "pending", "unfinished": 8}))
+                .contains("还有 8 份资料没处理完，现在还不能下结论")
+        );
+        assert!(exported(json!({"risk": "backfill_required"})).contains("说不上有没有发现"));
+        assert!(exported(json!({})).contains("没有匹配的风险发现"));
+        let some = exported(json!({"items": 3, "risk": "pending", "unfinished": 8}));
+        assert!(some.contains("导出的不包括它们的结果"), "{some}");
+
+        let text = run(&run_result(json!({"unfinished": 8}))).unwrap();
+        assert!(text.contains("还有 8 份资料没处理完"), "{text}");
+        // 等图谱、等算风险的都在这个数里，同一条命令不说两遍。
+        let text = run(&run_result(json!({"unfinished": 8, "waiting_upstream": 2}))).unwrap();
+        assert_eq!(text.matches("clairmap pipeline run").count(), 1, "{text}");
     }
 
     // REQ: GRF-008

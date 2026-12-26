@@ -121,6 +121,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             .unpublished
             .as_ref()
             .is_some_and(UnpublishedHint::unsettled);
+        let unfinished = super::pipeline::unfinished(view, work.ready_documents)?;
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
@@ -135,7 +136,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 RiskCoverage::BackfillRequired
             } else if rules_changed.is_some() {
                 RiskCoverage::RulesChanged
-            } else if oversized {
+            } else if oversized || unfinished.is_some() {
                 RiskCoverage::Pending
             } else {
                 RiskCoverage::Current
@@ -146,6 +147,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             projection,
             risk,
             pending_documents: work.ready_documents,
+            unfinished,
             waiting_upstream: (upstream != 0 && !archived).then_some(upstream),
             stale_findings,
             count_only: store::count_only_notice(view)?.into_keys().collect(),

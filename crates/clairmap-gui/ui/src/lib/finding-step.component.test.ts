@@ -4,7 +4,7 @@ import { mount, tick, unmount } from "svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import Findings from "../pages/Findings.svelte";
 import Overview from "../pages/Overview.svelte";
-import { type FindingCoverage, findingStep, type FindingStats } from "./findings";
+import { exportCaveat, type FindingCoverage, findingStep, type FindingStats } from "./findings";
 import { t } from "./i18n";
 import { overviewFindingsText } from "./overview-findings";
 import { chainLeft, type PipelineStatus, riskProgress } from "./pipeline";
@@ -193,6 +193,89 @@ describe("重抽以后，或抽取规则没变", () => {
         }
       }
     }
+  });
+});
+
+describe("资料还没处理完", () => {
+  const queued = { risk: "pending", unfinished: 8 } as const;
+  const segment = (id: string, pending: number) => ({ segment: id, state: pending > 0 ? "queued" : "idle", total: 9, done: 0, running: 0, pending, failed: 0 });
+  const status = (parse: number, extract: number, graph: number, risk: number) => ({
+    caught_up: parse + extract + graph + risk === 0,
+    segments: [segment("parse", parse), segment("extract", extract), segment("graph", graph), segment("risk", risk)],
+  });
+
+  test("grf_008 刚导入、都在排队：写还有几份，不说没有，也不叫人开始分析", async () => {
+    await show(queued, 0, (text, buttons) => {
+      expect(text).toContain("还有 8 份资料没处理完，现在还不能下结论");
+      expect(text).not.toMatch(/没有符合条件|没做过风险分析/u);
+      expect(buttons).toHaveLength(0);
+    });
+    for (const high of [0, 3]) {
+      const view = overviewFindingsText(stats({ ...base, ...queued }, high));
+      const text = view.key ? t(view.key, view.vars) : "";
+      expect(text).toContain("还有 8 份资料没处理完，现在还不能下结论");
+      expect(view.counts, "已经算出来的照列").toBe(high > 0);
+    }
+  });
+
+  test("grf_008 暂停着：写明已暂停，给恢复", async () => {
+    paused.on = true;
+    await show(queued, 0, (text, buttons) => {
+      expect(text).toContain("后台处理已暂停");
+      expect(buttons.map((button) => button.textContent?.trim())).toEqual([t("findings.halt.resume")]);
+      buttons[0]?.click();
+      expect(setAllPaused).toHaveBeenCalledWith(false);
+    });
+    const view = overviewFindingsText(stats({ ...base, ...queued }, 0), { paused: true });
+    expect(t(view.key!, view.vars)).toContain("后台处理已暂停");
+  });
+
+  test("grf_008 份数跟着后台往下减，做完自己换成最后的说法", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    for (const page of [Findings, Overview]) {
+      let coverage: FindingCoverage = { ...base, ...queued };
+      call.mockImplementation((name: string) =>
+        Promise.resolve({ ok: true, data: name === "finding.stats" ? stats(coverage, 0) : name === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] }),
+      );
+      setStatus(status(8, 0, 0, 0));
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(page, { target: root });
+      const settle = async (): Promise<void> => {
+        for (let turn = 0; turn < 12; turn += 1) {
+          await Promise.resolve();
+          await tick();
+        }
+      };
+      try {
+        await settle();
+        expect(root.textContent).toContain("还有 8 份资料没处理完");
+        // 前面几段一起往下做：排着解析的也算，不会先写 2 份、再变多
+        for (const [parse, extract, graph, risk] of [[5, 2, 0, 0], [1, 3, 1, 1], [0, 0, 1, 2]] as const) {
+          setStatus(status(parse, extract, graph, risk));
+          await settle();
+          expect(root.textContent).toContain(`还有 ${parse + extract + graph + risk} 份资料没处理完`);
+          expect(root.textContent).not.toMatch(/没有发现。|没有符合条件的发现/u);
+        }
+        coverage = { ...base };
+        setStatus(status(0, 0, 0, 0));
+        await settle();
+        expect(root.textContent).not.toContain("没处理完");
+        expect(root.textContent).toMatch(/没有发现。|没有符合条件的发现/u);
+      } finally {
+        await unmount(view);
+        root.remove();
+        setStatus(null);
+      }
+    }
+  });
+
+  test("grf_008 导出回执分得清是哪一种空", () => {
+    expect(exportCaveat({ items: 0, risk: "pending", unfinished: 8 })).toContain("还有 8 份资料没处理完");
+    expect(exportCaveat({ items: 0, risk: "backfill_required" })).toContain("还没做完");
+    expect(exportCaveat({ items: 0, risk: "current" })).toContain("没有符合条件");
+    expect(exportCaveat({ items: 3, risk: "current" })).toBe("");
+    expect(exportCaveat({ items: 0 })).toBe("");
   });
 });
 

@@ -1722,6 +1722,14 @@ pub(crate) struct PipelineCounts {
     pub(crate) failed: Vec<clairmap_contracts::parse_cmd::ReasonCount>,
 }
 
+/// 抽取做完、等着发布到图谱的资料数。项目还没补建图谱时要等用户同意，不算。
+pub(crate) fn queued_documents(view: &Query<'_>) -> Result<u64, SqlError> {
+    if checkpoint(view)?.phase == ProjectionState::BackfillRequired {
+        return Ok(0);
+    }
+    Ok(queued_and_failed(view)?.0)
+}
+
 pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlError> {
     let projection = store::coverage(view)?.1;
     let count = |sql| -> Result<u64, SqlError> {

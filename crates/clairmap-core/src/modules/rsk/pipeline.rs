@@ -10,7 +10,7 @@ use super::store;
 use crate::{
     infra::{
         db::{Query, SqlError, Tx},
-        jobs::FailureRow,
+        jobs::{self, FailureRow},
     },
     modules::graph,
     risk_read::RiskRules,
@@ -105,6 +105,15 @@ pub(super) fn status_with_fingerprint(
     status.runnable = work.runnable();
     status.rules_changed = OtherRules::load(view, approved, fingerprint, &old)?.changed(&work);
     Ok(status)
+}
+
+/// 还没处理完的资料数。`ready` 是可以推进的风险待办；等上游的那些已经数在前面几段里。
+///
+/// 刚登记、还没解析的资料既没有风险待办，也没有发布过，只看这两样会把排着队的项目当成算完了。
+pub(super) fn unfinished(view: &Query<'_>, ready: u64) -> Result<Option<u64>, SqlError> {
+    let count =
+        jobs::unfinished_documents(view)?.len() as u64 + graph::queued_documents(view)? + ready;
+    Ok((count != 0).then_some(count))
 }
 
 #[derive(Default)]

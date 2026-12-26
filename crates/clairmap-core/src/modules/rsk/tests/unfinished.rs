@@ -1,0 +1,90 @@
+//! 资料还没处理完时，清单、统计、运行与导出的回执都不说“算完了”。
+// REQ: GRF-008
+
+use serde_json::{Value, json};
+
+use super::{command, queue_risk_document};
+use crate::{modules::project, runtime::test_support::Env};
+
+fn session(engine: &crate::Engine) -> project::ProjectSession {
+    let runtime = engine.runtime().unwrap();
+    project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id).unwrap()
+}
+
+/// 四处报的还没处理完的份数，要一致。没有时为 0，这时风险须已追平。
+fn unfinished(env: &Env, engine: &crate::Engine) -> u64 {
+    let list = command(engine, "finding.list", json!({}))["coverage"].clone();
+    let count = list["unfinished"].as_u64().unwrap_or(0);
+    let stats = command(engine, "finding.stats", json!({}))["coverage"].clone();
+    let out = env.root().join(format!("out-{}.csv", uuid::Uuid::now_v7()));
+    let args = json!({"out":out,"without_values":true});
+    let export = command(engine, "finding.export", args);
+    for (name, item) in [("清单", &list), ("统计", &stats), ("导出", &export)] {
+        assert_eq!(item["unfinished"].as_u64().unwrap_or(0), count, "{name}：{item}");
+        assert_eq!(item["risk"] == "current", count == 0, "{name}：{item}");
+    }
+    count
+}
+
+/// 流水线状态里解析、抽取、图谱、风险几段还没做的份数。
+fn left(engine: &crate::Engine) -> u64 {
+    command(engine, "pipeline.status", json!({}))["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            ["parse", "extract", "graph", "risk"].contains(&row["segment"].as_str().unwrap())
+        })
+        .map(|row| row["pending"].as_u64().unwrap() + row["running"].as_u64().unwrap())
+        .sum()
+}
+
+fn segment(engine: &crate::Engine, name: &str) -> Value {
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        command(engine, "pipeline.run", json!({"segment":[name]}))
+    })
+}
+
+#[test]
+fn grf_008_registered_documents_are_not_reported_as_analyzed() {
+    let env = Env::new();
+    let engine = env.engine();
+    // 只登记、没解析，也没有后台：一直排着。
+    for text in ["甲", "乙", "丙"] {
+        command(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    }
+    assert_eq!(unfinished(&env, &engine), 3);
+    assert_eq!(left(&engine), 3);
+    let run = command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(run["caught_up"], false);
+    assert_eq!(run["unfinished"], 3);
+}
+
+#[test]
+fn grf_008_unfinished_count_matches_the_pipeline_and_only_falls() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    assert_eq!(unfinished(&env, &engine), 0, "没有资料的项目就是算完了");
+    for n in [10, 13] {
+        queue_risk_document(&engine, &session, n);
+    }
+    let mut before = u64::MAX;
+    for name in ["", "extract", "graph", "risk"] {
+        if !name.is_empty() {
+            segment(&engine, name);
+        }
+        let count = unfinished(&env, &engine);
+        assert_eq!(count, left(&engine), "做完 {name} 以后");
+        assert!(count <= before, "只减不增：{before} → {count}");
+        before = count;
+    }
+    assert_eq!(before, 0);
+    let known = command(&engine, "finding.list", json!({}))["items"].clone();
+    assert!(!known.as_array().unwrap().is_empty());
+
+    // 算过以后又来一份在排队的：已经算出来的照列，但不说最新。
+    command(&engine, "note.add", json!({"text":"又一份","no_parse":true}));
+    assert_eq!(unfinished(&env, &engine), 1);
+    assert_eq!(command(&engine, "finding.list", json!({}))["items"], known);
+}

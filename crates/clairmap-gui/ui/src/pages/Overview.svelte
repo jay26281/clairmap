@@ -17,6 +17,8 @@
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
   import { followRisk } from "../lib/follow-risk.svelte";
+  import { unfinishedLeft } from "../lib/pipeline";
+  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
   import {
     app,
@@ -113,7 +115,7 @@
   const follow = followRisk(async () => {
     await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
   }, () => findingsFailed);
-  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, settling: follow.settling, left: follow.left, halted: follow.halt?.why ?? null, archived }));
+  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, settling: follow.settling, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {

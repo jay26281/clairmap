@@ -358,6 +358,18 @@ export function chainLeft(
 }
 
 /**
+ * 解析、抽取、图谱、风险几段还没做完的资料数，与核心覆盖里的 `unfinished` 同一套数。状态还没取到时为 null。
+ * 覆盖不跟着每一批重读，页面上的份数用这个，跟着后台往下减。
+ */
+export function unfinishedLeft(status: PipelineStatus | null): number | null {
+  return (
+    status?.segments
+      .filter((segment) => isRisk(segment) || segment.segment === "parse" || segment.segment === "extract" || segment.segment === "graph")
+      .reduce((sum, segment) => sum + remainingOf(segment), 0) ?? null
+  );
+}
+
+/**
  * 风险结果可能变了没有：发现页与概览据此重读，不用离开再回来。还有没有资料等重抽、整条追平没有、风险段在不在做、
  * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做、还有没有按旧规则没排进来的，不跟着每一批重读。状态还没取到时为 null。
  * `runs` 是后台做过几次风险（`pipeline.riskRuns`）：在两次刷新之间就做完、份数又没变的，靠它看出来。

@@ -43,10 +43,14 @@ export interface OverviewNow {
   halted?: HaltReason | null;
   /** 归档项目什么都不能做，不叫人点。 */
   archived?: boolean;
+  /** 还没处理完的份数，流水线状态里现在的（`unfinishedLeft`）；没取到时用覆盖里的。 */
+  unfinished?: number | null;
+  /** 后台处理暂停着。 */
+  paused?: boolean;
 }
 
 /** `stats` 为 null 表示还没取到（写“统计中”）。 */
-export function overviewFindingsText(stats: FindingStats | null, { extracting = false, settling = false, left = null, halted = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
+export function overviewFindingsText(stats: FindingStats | null, { extracting = false, settling = false, left = null, halted = null, archived = false, unfinished = null, paused = false }: OverviewNow = {}): OverviewFindingsText {
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -62,6 +66,12 @@ export function overviewFindingsText(stats: FindingStats | null, { extracting = 
   const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted, settling);
   if (archived && step !== null) {
     return { counts, key: counts ? "overview.findings.partial.archived" : "overview.findings.archived", vars: {} };
+  }
+  if (step === "unfinished") {
+    const count = unfinished ?? coverage.unfinished ?? 0;
+    const tail = paused ? ".paused" : count === 0 ? ".now" : "";
+    const lead = counts ? "overview.findings.partial.unfinished" : "overview.findings.unfinished";
+    return { counts, key: `${lead}${tail}` as MessageKey, vars: { count: count.toLocaleString() } };
   }
   if (step === "halted") {
     return { counts, key: counts ? "overview.findings.partial.halted" : "overview.findings.halted", vars: {} };

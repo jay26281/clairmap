@@ -375,6 +375,10 @@ structure!(FindingCoverage {
     pub risk: RiskCoverage,
     /// 当前可推进的资料待办。
     pub pending_documents: u64,
+    /// 还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的，与 `pipeline status` 各段的待办对得上。
+    /// 不为空时没有匹配的不等于没有发现；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
     /// 发布等待所涉及的资料数，按资料去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
@@ -719,6 +723,13 @@ structure!(FindingExportResult {
     pub format: FindingExportFormat,
     pub rows: FindingExportRows,
     pub with_values: bool,
+    /// 风险算到哪了，同 `finding list` 的 `coverage.risk`：不是 `current` 时导出的可能不全。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<RiskCoverage>,
+    /// 还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的，与 `pipeline status` 各段的待办对得上。
+    /// 不为空时没有匹配的不等于没有发现；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
     /// 同 `pipeline status` 的 `unpublished`：导出的内容不包括它们的最新结果。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
@@ -752,6 +763,10 @@ structure!(FindingRun {
     pub findings_gone: u64,
     /// 当前可推进的资料待办。
     pub pending: u64,
+    /// 还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的，与 `pipeline status` 各段的待办对得上。
+    /// 不为空时没有匹配的不等于没有发现；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
     /// 发布等待所涉及的资料数，按资料去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,

@@ -1,6 +1,7 @@
 // 风险发现（gui.md 第 6.9 节，ADR-0053 D186、D190；契约 crates/clairmap-contracts/src/finding.rs，命令见 command-api.md 第 19 节）：
 // 类型、列表参数、处置与原因的配套。页面在 pages/Findings.svelte。
 
+import { t } from "./i18n";
 import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
 import type { NotReadHint, OcrSkippedHint, PartlyReadHint, UnpublishedHint } from "./pipeline";
 
@@ -120,6 +121,8 @@ export interface FindingCoverage {
   projection: ProjectionStatus["state"];
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
+  /** 还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的；没有时不给。 */
+  unfinished?: number;
   stale_findings: number;
   /** 后台算完、只核了处数的已处置发现；手动重算或重新处置后不再列出。 */
   count_only?: string[];
@@ -284,9 +287,10 @@ export interface FindingRunResult {
  * 发现页现在给用户哪一步（一次只给一步，做完才出下一步）。要重抽的那些资料，先算风险一份也不会做。
  * - `reextracting`：正在重抽，等它做完；`working`：后台正在往下做，等它做完；`halted`：活没做完而后台停着，写原因、给继续；`reextract`：先重抽；`all`：全部重算；`first`：从没分析过，开始分析；`outdated`：旧版算过，按新规则重算；
  * - `resume`：接着做；`retry`：重试失败的；`wait`：在等图谱，没有用户要做的；
+ * - `unfinished`：还有资料没处理完，写份数，不下结论；
  * - `blocked`：在等的资料里上游有失败的，不会自己好，去看原因与重试；null：不用做什么。
  */
-export type FindingStep = "reextracting" | "working" | "halted" | "reextract" | "blocked" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | null;
+export type FindingStep = "reextracting" | "working" | "halted" | "reextract" | "blocked" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | "unfinished" | null;
 
 /**
  * `known` 为真表示这个项目有算出过的发现（含已消失的）。`extracting` 为真表示本窗口正在重抽：资料一排进队，
@@ -299,6 +303,10 @@ export function findingStep(coverage: FindingCoverage, known: boolean, extractin
   const step = stoppedStep(coverage, known, extracting);
   if (settling && step === "reextract") {
     return "working";
+  }
+  if (coverage.unfinished && (step === null || step === "resume" || step === "wait") && (halted === null || halted === "paused")) {
+    // 排在前面的解析也算进来，份数一路只减不增；暂停的在同一句里说
+    return "unfinished";
   }
   if (working && step !== null && WORKING_COVERS.includes(step)) {
     return "working";
@@ -409,6 +417,10 @@ export type ExportRows = "finding" | "evidence";
 
 export interface FindingExportResult {
   items: number;
+  /** 风险算到哪了；旧核心不给。 */
+  risk?: FindingCoverage["risk"];
+  /** 还没处理完的资料数；没有时不给。 */
+  unfinished?: number;
   format: ExportFormat;
   rows: ExportRows;
   with_values: boolean;
@@ -419,6 +431,17 @@ export interface FindingExportResult {
   partly_read?: PartlyReadHint;
   /** 没读成的资料与还不支持的格式；都没有时不报。 */
   not_read?: NotReadHint;
+}
+
+/** 导出回执里另说的一句：没处理完、没算完，或导出 0 条而确实没有；都不是时为空。 */
+export function exportCaveat(data: Pick<FindingExportResult, "items" | "risk" | "unfinished">): string {
+  if (data.unfinished) {
+    return t("findings.export.done.unfinished", { count: data.unfinished.toLocaleString() });
+  }
+  if (data.risk && data.risk !== "current") {
+    return t("findings.export.done.behind");
+  }
+  return data.items === 0 && data.risk ? t("findings.export.done.none") : "";
 }
 
 /**

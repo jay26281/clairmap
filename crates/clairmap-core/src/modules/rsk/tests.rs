@@ -2,6 +2,7 @@ mod bench;
 mod counted;
 mod reparse;
 mod rules_changed;
+mod unfinished;
 mod unread;
 
 use clairmap_contracts::{
