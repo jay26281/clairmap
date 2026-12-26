@@ -213,7 +213,10 @@ fn upgrade_notices(engine: &crate::Engine) -> Vec<CommandAdvice> {
 
 /// 提示写明后果，并指这次升级前的那份完整备份。
 fn assert_names_old_backup(what: &str, message: &str) {
-    assert!(message.contains("旧版程序以后打不开"), "{what}：{message}");
+    assert!(
+        message.contains("旧版程序以后打不开") && message.contains("旧版窗口还开着的话，请关掉"),
+        "{what}：{message}"
+    );
     assert!(
         message.contains(&format!(".v{}.pre", version_text(old()))),
         "{what}：{message}"

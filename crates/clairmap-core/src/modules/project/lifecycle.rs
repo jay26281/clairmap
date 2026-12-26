@@ -241,7 +241,7 @@ fn upgrade_receipt(
     CommandAdvice::new(
         "project.upgraded",
         format!(
-            "项目库已升级，旧版程序以后打不开这个项目。要退回旧版，就用升级前的这份备份：{place}"
+            "项目库已升级，旧版程序以后打不开这个项目。旧版窗口还开着的话，请关掉，换新版再打开。要退回旧版，就用升级前的这份备份：{place}"
         ),
     )
     .with_param("project", project_id)
