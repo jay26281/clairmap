@@ -702,11 +702,13 @@ mod tests {
                 .k,
             9
         );
-        assert!(super::TestShard::parse(&["--test-shard".into(), "1/6".into()])
-            .unwrap()
-            .unwrap()
-            .ensure_supported(super::sandbox_matrix::Os::Linux)
-            .is_err());
+        assert!(
+            super::TestShard::parse(&["--test-shard".into(), "1/6".into()])
+                .unwrap()
+                .unwrap()
+                .ensure_supported(super::sandbox_matrix::Os::Linux)
+                .is_err()
+        );
         assert!(super::TestShard::parse(&["--timed-test-shards".into()]).is_err());
         assert!(
             super::TestShard::parse(&["--test-shard".into(), "1/2".into(), "--test-shard".into()])
