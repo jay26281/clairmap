@@ -92,6 +92,14 @@ impl MigrationStatus {
             && self.unknown_modules.is_empty()
             && self.checksum_mismatch.is_empty()
     }
+
+    /// 只差升级：旧程序留下的库，以读写方式打开一次就好。版本更新的、内容对不上的不算。
+    pub(crate) fn only_behind(&self) -> bool {
+        !self.pending.is_empty()
+            && self.too_new.is_empty()
+            && self.unknown_modules.is_empty()
+            && self.checksum_mismatch.is_empty()
+    }
 }
 
 /// 以只读方式打开的库。

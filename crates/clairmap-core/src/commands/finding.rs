@@ -316,9 +316,16 @@ fn read_project<T, Prepared>(
         .map_err(super::project::command_error)?
         .id;
     engine.check_mcp_project(explicit, &project)?;
-    let (db, keys) =
-        project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
-            .map_err(super::project::command_error)?;
+    let (db, keys) = super::search::open_upgraded(
+        engine,
+        &project,
+        super::search::upgrades_on_read(engine),
+        || {
+            project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
+                .map_err(super::project::command_error)
+        },
+        |(db, _)| db,
+    )?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });

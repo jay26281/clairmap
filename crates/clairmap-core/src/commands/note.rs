@@ -278,7 +278,7 @@ fn history(engine: &Engine, params: NoteHistoryParams) -> Result<Reply<NoteHisto
         return Err(CommandError::usage("笔记历史游标无效"));
     }
     let mut target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, super::search::upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let ids = HmacIds::new(target.keys()?.id_key());
     let writing = target.live_operation();
@@ -327,7 +327,7 @@ fn show(engine: &Engine, params: NoteShowParams) -> Result<Reply<NoteVersion>, C
         return Err(CommandError::usage("原文字节偏移超出笔记大小上限"));
     }
     let target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, super::search::upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let keys = target.keys()?;
     let dir = target.dir();

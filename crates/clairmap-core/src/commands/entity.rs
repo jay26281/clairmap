@@ -859,7 +859,7 @@ fn selection(
 ) -> Result<Reply<EntitySelection>, CommandError> {
     check_id(&p.mention, "men_")?;
     check_operation(p.operation.as_deref())?;
-    // 结果不含原值，因而不受实体和关系原值读命令的入口限制。仍只读打开已有库，不迁移或回填。
+    // 结果不含原值，因而不受实体和关系原值读命令的入口限制。不回填；旧库先升级。
     let (loc, master, global) = inspect_registry(engine)?;
     let ReadTarget {
         mut db,
@@ -867,7 +867,7 @@ fn selection(
         ids,
         global,
         ..
-    } = inspect_target(&loc, &master, global, p.project.as_deref())?;
+    } = inspect_target(engine, &loc, &master, global, p.project.as_deref())?;
     let signer =
         load_client(&loc.data_dir.path, &master).map_err(|e| decision_project_error(e.into()))?;
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1060,8 +1060,7 @@ fn open_read_with_registry(
         ));
     }
     let (loc, master, global) = inspect_registry(engine)?;
-    let target = inspect_target(&loc, &master, global, explicit)?;
-    engine.check_mcp_project(explicit, &target.project)?;
+    let target = inspect_target(engine, &loc, &master, global, explicit)?;
     Ok((target, loc, master))
 }
 
@@ -1078,6 +1077,7 @@ fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb
 }
 
 fn inspect_target(
+    engine: &Engine,
     loc: &Locations,
     master: &MasterKey,
     global: ReadOnlyDb,
@@ -1086,8 +1086,18 @@ fn inspect_target(
     let project = project::search_current(&global, explicit)
         .map_err(project_error)?
         .id;
-    let db = project::open_project_db_inspect(master, &loc.data_dir.path, &project)
-        .map_err(project_error)?;
+    // 打开时可能升级，先核对这个入口能不能碰这个项目。
+    engine.check_mcp_project(explicit, &project)?;
+    let db = super::search::open_upgraded(
+        engine,
+        &project,
+        super::search::upgrades_on_read(engine),
+        || {
+            project::open_project_db_inspect(master, &loc.data_dir.path, &project)
+                .map_err(project_error)
+        },
+        |db| db,
+    )?;
     let dir = project::project_dir(&loc.data_dir.path, &project);
     let keys = open_project_keys(master, &dir, &project).map_err(|e| project_error(e.into()))?;
     let modules = modules::project_db_modules(&DbKind::Project {

@@ -353,7 +353,11 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    let (project, snapshot) = snapshot(engine, params.project.as_deref())?;
+    let (project, snapshot) = snapshot(
+        engine,
+        params.project.as_deref(),
+        search::upgrades_on_read(engine),
+    )?;
     if let Some(hint) = &snapshot.status.reextract {
         advise_reextract(engine, &project, hint);
     }
@@ -363,9 +367,12 @@ pub(super) fn status(
 pub(super) fn snapshot(
     engine: &Engine,
     project: Option<&str>,
+    upgrade: bool,
 ) -> Result<(String, Snapshot), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
-    let db = target.open()?;
+    // 各段的查询都按这一版的表结构写，先核版本：旧库照直查会缺表缺列，和真的坏了分不清。
+    let db = target.open_current(engine, upgrade)?;
+    target.check_migrations(&db)?;
     let archived = target.state == Some(ProjectState::Archived);
     let local = crate::config::resolve(
         &target.locations.data_dir.path,

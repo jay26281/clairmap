@@ -2663,17 +2663,6 @@ fn run_point_with_legacy(
         if let Some(legacy) = legacy {
             legacy(&project_db, &keys, &client, &project_id);
         }
-        if point.name == "slice_10b_lifecycle" {
-            let engine = env.engine();
-            let status = engine
-                .run_command(
-                    "pipeline.status",
-                    serde_json::json!({"project": project_id}),
-                )
-                .expect("流水线状态只读兼容待办计数迁移之前的项目");
-            assert!(status.error.is_none());
-            assert_eq!(status.data["segments"][0]["segment"], "parse");
-        }
         if point.name == "pipeline_failure" {
             project_db
                 .read(|view| {
@@ -2720,7 +2709,8 @@ fn run_point_with_legacy(
     }
 
     if name == "m2_llm_adaptation" {
-        let engine = env.engine();
+        // 桌面上只读命令不升级，旧库照样能搜。
+        let engine = env.engine().with_via(Via::Gui);
         let lookup = engine
             .run_command(
                 "search.text",
@@ -3608,15 +3598,14 @@ fn nfr_006_grf_008_risk_v1_read_error_explains_how_to_upgrade() {
             let cli = env.engine();
             let expected =
                 format!("运行 clairmap project stats --project {project} 升级项目库，再重试。");
-            for engine in [&cli, &gui] {
-                for command in ["finding.list", "finding.stats"] {
-                    let error = engine.run_command(command, params.clone()).unwrap_err();
-                    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
-                    assert_eq!(error.hint.as_deref(), Some(expected.as_str()));
-                }
+            for command in ["finding.list", "finding.stats"] {
+                let error = gui.run_command(command, params.clone()).unwrap_err();
+                assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+                assert_eq!(error.hint.as_deref(), Some(expected.as_str()));
             }
 
-            gui.run_command("project.stats", params.clone()).unwrap();
+            // 命令行自己先升级，不叫用户多跑一条。
+            cli.run_command("finding.list", params.clone()).unwrap();
             gui.run_command("finding.list", params).unwrap();
         }),
     );

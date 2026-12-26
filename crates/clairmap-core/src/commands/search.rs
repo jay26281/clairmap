@@ -353,7 +353,53 @@ pub(super) fn fixed_read_target(
     })
 }
 
+/// 只读命令遇到旧程序留下的项目库，要不要自己先升级。桌面打开项目时有单独的升级一步，会写明进度，
+/// 靠这些命令报版本冲突来触发，所以桌面上不升级。
+pub(super) fn upgrades_on_read(engine: &Engine) -> bool {
+    engine.via != Via::Gui
+}
+
+/// 只读打开项目库。`upgrade` 为真而库只差升级时，先照正常打开升级一次（留备份、记审计），再重新只读打开。
+/// 库坏了、比程序新的不在这里处理，原样交给调用方核对。
+pub(super) fn open_upgraded<T>(
+    engine: &Engine,
+    project: &str,
+    upgrade: bool,
+    open: impl Fn() -> Result<T, CommandError>,
+    db: impl Fn(&T) -> &ReadOnlyDb,
+) -> Result<T, CommandError> {
+    let opened = open()?;
+    if !upgrade {
+        return Ok(opened);
+    }
+    let modules = crate::modules::project_db_modules(&DbKind::Project {
+        project_id: project.to_owned(),
+    });
+    if !db(&opened)
+        .migration_status(&modules)
+        .map_err(fixed_error)?
+        .only_behind()
+    {
+        return Ok(opened);
+    }
+    // 升级可能要独占项目库，自己的只读连接先关掉。
+    drop(opened);
+    let runtime = engine.runtime()?;
+    project::open_session_for_read(&runtime.project_env(), project)
+        .map_err(super::project::command_error)?;
+    open()
+}
+
 impl ReadTarget {
+    /// 旧库先升级再打开，见 [`open_upgraded`]。
+    pub(super) fn open_current(
+        &self,
+        engine: &Engine,
+        upgrade: bool,
+    ) -> Result<ReadOnlyDb, CommandError> {
+        open_upgraded(engine, &self.project, upgrade, || self.open(), |db| db)
+    }
+
     pub(super) fn open(&self) -> Result<ReadOnlyDb, CommandError> {
         project::open_project_db_inspect(&self.master, &self.locations.data_dir.path, &self.project)
             .map_err(project_error)
@@ -383,10 +429,18 @@ impl ReadTarget {
             return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
         }
         if !status.is_clean() {
-            return Err(CommandError::new(
+            let conflict = CommandError::new(
                 ErrorCode::Conflict,
                 "项目库版本不匹配；只读查询不升级数据库",
-            ));
+            );
+            return Err(if status.only_behind() {
+                conflict.with_hint(format!(
+                    "运行 clairmap project stats --project {} 升级项目库，再重试。",
+                    self.project
+                ))
+            } else {
+                conflict
+            });
         }
         Ok(())
     }
@@ -425,7 +479,7 @@ fn index_status(
     params: IndexStatusParams,
 ) -> Result<Reply<IndexStatus>, CommandError> {
     let target = read_target(engine, params.project.as_deref())?;
-    let db = target.open()?;
+    let db = target.open_current(engine, upgrades_on_read(engine))?;
     Ok(Reply::ok(db.read(search::status).map_err(fixed_error)?))
 }
 
@@ -506,7 +560,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     )
     .map_err(|_| CommandError::new(ErrorCode::Integrity, "无法确认项目遮挡设置"))?;
     let masked = params.mask || config.config.display.mask_secrets;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     // 预算从打开项目库之后才计：初始化、迁移与解锁不占检索的时间。
     let deadline = search::WorkBudget::index_deadline();
     let mut work = search::WorkBudget::new(deadline);
@@ -588,7 +642,7 @@ fn project_text_command(
     }
     project_text::validate(&params).map_err(structured_error)?;
     let target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let ids = HmacIds::new(target.keys()?.id_key());
     let result = target.registry.read(|global| {
@@ -647,7 +701,7 @@ fn structured_query(
     local_reader(engine)?;
     let selectors = structured::validate_query(&params).map_err(structured_error)?;
     let mut target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let ids = HmacIds::new(target.keys()?.id_key());
     let writing = target.live_operation();
@@ -731,7 +785,7 @@ fn filter_search(
         });
     }
     let mut target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     if query.is_none()
         || !params.entity_type.is_empty()
         || params.entity_state.is_some()

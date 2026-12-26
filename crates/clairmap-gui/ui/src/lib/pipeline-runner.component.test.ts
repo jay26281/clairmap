@@ -1,7 +1,7 @@
 // 后台推进：项目还在升级时不发，放出来以后接上。
 // REQ: PRJ-004、PLT-019
 import { expect, test, vi } from "vitest";
-import { currentStall, pipeline, setPaused, startRunner } from "./pipeline-state.svelte";
+import { currentStall, pipeline, setPaused, startRunner, watchPipeline } from "./pipeline-state.svelte";
 
 const { app, sent, answer, core } = vi.hoisted(() => {
   const sent: string[] = [];
@@ -42,6 +42,25 @@ test("prj_004 升级期间不发后台推进，放出来以后接上", async () 
     app.opening = null;
     await vi.advanceTimersByTimeAsync(6_000);
     expect(sent).toContain("pipeline.run");
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+test("prj_004 升级期间定时取状态也不发，放出来以后接上", async () => {
+  vi.useFakeTimers();
+  sent.length = 0;
+  app.opening = { projectId: "乙", phase: "checking", error: null };
+  const stop = watchPipeline();
+  try {
+    await vi.advanceTimersByTimeAsync(20_000);
+    app.opening = { projectId: "乙", phase: "upgrading", error: null };
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent).toEqual([]);
+    app.opening = null;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(sent).toContain("pipeline.status");
   } finally {
     stop();
     vi.useRealTimers();

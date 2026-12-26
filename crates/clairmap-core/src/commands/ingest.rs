@@ -1702,7 +1702,7 @@ fn doc_locate(engine: &Engine, params: DocLocateParams) -> Result<Reply<DocLocat
     }
     let request = location::validate(&params).map_err(locate_read_error)?;
     let mut target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, super::search::upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     if params.block.is_some()
         && params.start.is_none()
