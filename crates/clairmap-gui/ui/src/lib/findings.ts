@@ -293,11 +293,11 @@ export type FindingStep = "reextracting" | "working" | "halted" | "reextract" | 
  * 核心报的“规则变过”份数就少了，上一次读到的覆盖也可能是点之前的，所以以正在跑的为准。
  * `working` 为真表示抽取、图谱、风险还有哪一段在往下做（`chainLeft`）：覆盖是上一次读的，做着的时候不能据它
  * 叫用户再点一次。要先重抽的、上游失败的后台做不了，照常说。
- * `settling` 为真表示重抽刚结束、新结果还没读到：手里的覆盖是点之前或重抽当中的，“先重抽”“正在重抽”都不能再说。
+ * `settling` 为真表示重抽刚结束、新结果还没读到：手里的覆盖是点之前或重抽当中的，它说的哪一步都不能照着写。
  */
 export function findingStep(coverage: FindingCoverage, known: boolean, extracting = false, working = false, halted: HaltReason | null = null, settling = false): FindingStep {
   const step = stoppedStep(coverage, known, extracting);
-  if (settling && !extracting && (step === "reextract" || step === "reextracting")) {
+  if (settling && !extracting) {
     return "working";
   }
   if (working && step !== null && WORKING_COVERS.includes(step)) {
@@ -309,6 +309,14 @@ export function findingStep(coverage: FindingCoverage, known: boolean, extractin
   }
   // 要用户同意的几步自己有按钮，照常给；接着做、等图谱、覆盖还没看出来的，改写后台为什么停着
   return halted && (step === null || step === "resume" || step === "wait") ? "halted" : step;
+}
+
+/**
+ * 上一次风险分析的回执还说不说。说“要先重抽”的那种，只在这一页确实还停在重抽这一步时说：
+ * 用户已经点了重抽、重抽做完了，或新结果没读到时，它说的是点之前的事。
+ */
+export function receiptHolds(reextract: boolean, step: FindingStep, extracting: boolean): boolean {
+  return !reextract || (!extracting && (step === "reextract" || step === "reextracting"));
 }
 
 /** 活没做完而后台停着的原因：暂停、别的程序占着、没有进展、出错，或新结果没读到。 */

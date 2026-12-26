@@ -578,6 +578,8 @@ describe("点了重抽以后", () => {
     test(`grf_008 重抽结束后两次都没读到新结果（手里是${held}）：写没读到、给重新读取，不照旧的说`, async () => {
       vi.useFakeTimers();
       let coverage: FindingCoverage = { ...base, risk: "failed" in before ? "pending" : "backfill_required", stale_findings: 44, ...before };
+      // 点重抽之前先算过一次风险，回执说的也是“要先重抽”
+      app.findingRun = { projectId: "project", ok: true, text: t("findings.run.reextract", { count: "15" }), stamp: 1, reextract: true };
       let broken = false;
       call.mockImplementation((name: string) =>
         Promise.resolve(
@@ -599,6 +601,9 @@ describe("点了重抽以后", () => {
         broken = true;
         app.job = null;
         await settle(50);
+        // 头一次没读到，隔几秒自动再试：这段时间只说后台正在做
+        expect(root.textContent).toContain(t("findings.coverage.working.now"));
+        expect(root.textContent, "还在读新结果").not.toMatch(/先重抽|按新规则重抽|正在重抽|重试失败的|没读到/u);
         await settle(6000);
         expect(root.textContent).toContain(t("findings.halt.unread"));
         expect(root.textContent).toContain(t("findings.halt.reread"));
@@ -615,6 +620,39 @@ describe("点了重抽以后", () => {
       }
     });
   }
+
+  test("grf_008 打开就没读到、手里什么都没有：不说回执里的旧步骤，给重新读取，读到了换成新的", async () => {
+    app.findingRun = { projectId: "project", ok: true, text: t("findings.run.reextract", { count: "15" }), stamp: 1, reextract: true };
+    let broken = true;
+    call.mockImplementation((name: string) =>
+      Promise.resolve(
+        broken
+          ? { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] }
+          : { ok: true, data: name === "finding.stats" ? stats(base, 0) : name === "finding.list" ? { items: [], coverage: base } : null, notices: [], suggestions: [] },
+      ),
+    );
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(Findings, { target: root });
+    const settle = async (): Promise<void> => {
+      for (let turn = 0; turn < 12; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+    };
+    try {
+      await settle();
+      expect(root.textContent).toContain(t("findings.halt.unread.none"));
+      expect(root.textContent).not.toMatch(/先重抽|正在重抽/u);
+      broken = false;
+      elements(root).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === t("findings.halt.reread"))?.click();
+      await settle();
+      expect(root.textContent).not.toMatch(/没读到|重抽/u);
+    } finally {
+      await unmount(view);
+      root.remove();
+    }
+  });
 
   test("grf_008 后台停着、暂停、只等用户的：不说正在做，照常给按钮", async () => {
     const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
