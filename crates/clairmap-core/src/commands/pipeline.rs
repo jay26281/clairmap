@@ -528,6 +528,12 @@ fn run_project(
         }
         Err(error) => return Err(super::project::command_error(error)),
     };
+    // 大项目光打开就要半秒多，打开以后再问一次。
+    if engine.pipeline_should_yield() {
+        let mut result = result_of(initial.status);
+        result.yielded = true;
+        return Ok((project_id, result));
+    }
     let follow = Followup {
         until: PipelineUntil::Index,
         trigger: prs::Trigger::Manual,
@@ -1207,6 +1213,7 @@ fn drive(
     let mut unworkable = None;
     let mut skipped = BTreeSet::new();
     let mut warned = false;
+    let mut may_lose = false;
     let max_parse_batch = if bounded { 4 } else { 64 };
     let mut parse_batch_limit = max_parse_batch;
 
@@ -1301,6 +1308,9 @@ fn drive(
                 slice_end,
                 &stop,
             )?;
+            // 人工决定只在资料换代时才会失效，索引与风险不换代。中途碰到锁的可能已经发布过几份，也算。
+            may_lose |= !matches!(segment, PipelineSegment::Index | PipelineSegment::Risk)
+                && !matches!(work, Batch::Empty | Batch::Waiting | Batch::Preparing);
             // 模型段可以跑很久，不算在内。
             others |= segment != PipelineSegment::Llm
                 && !matches!(
@@ -1540,7 +1550,11 @@ fn drive(
             row.blocked = unworkable;
         }
     }
-    let mut registered_loss = before.loss(runtime, session).map_err(db_error)?;
+    let mut registered_loss = if may_lose {
+        before.loss(runtime, session).map_err(db_error)?
+    } else {
+        None
+    };
     if let Some(loss) = &mut registered_loss {
         super::registered::redact(engine, loss);
     }
