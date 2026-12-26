@@ -14,7 +14,7 @@ use super::{
 };
 use crate::infra::db::{
     AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, SqlErrorKind, Tx, WriteError,
-    meta_get, meta_set, parse_enum,
+    meta_get, meta_get_each, meta_set, parse_enum,
 };
 use crate::infra::ids::is_uuid_v7;
 use crate::infra::jobs::{self, JobKind, TaskState};
@@ -615,16 +615,22 @@ pub(crate) fn invalidate_source_change(tx: &mut Tx<'_>, doc: &str) -> Result<(),
     register(tx, doc, old.as_ref(), observed)
 }
 
+const HISTORY_PREFIX: &str = "grf_history_only_v1:";
+
 fn history_key(doc: &str) -> String {
-    format!("grf_history_only_v1:{doc}")
+    format!("{HISTORY_PREFIX}{doc}")
+}
+
+fn is_history(value: &str) -> Result<bool, SqlError> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(SqlError::row_shape(0)),
+    }
 }
 
 pub(super) fn history_only(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
-    match meta_get(view, &history_key(doc))?.as_deref() {
-        None | Some("0") => Ok(false),
-        Some("1") => Ok(true),
-        _ => Err(SqlError::row_shape(0)),
-    }
+    meta_get(view, &history_key(doc))?.map_or(Ok(false), |value| is_history(&value))
 }
 
 /// 10b：拥有方确认没有其他活出处后，在保留笔记旧版本的同一事务调用。只退役活动图，不丢历史。
@@ -1898,15 +1904,17 @@ fn current_risk_sources(
     view: &Query<'_>,
     candidates: Vec<String>,
 ) -> Result<Vec<String>, SqlError> {
-    let mut waiting = Vec::new();
-    for doc in candidates {
-        if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)
-            && !history_only(view, &doc)?
-        {
-            waiting.push(doc);
+    // 重抽以后全部资料都在等发布，状态、发现清单和流水线的每一批都要查一遍，所以成批查。
+    let mut current = ingest::current_documents(view, &candidates)?;
+    for (doc, value) in meta_get_each(view, HISTORY_PREFIX, &candidates)? {
+        if current.contains(&doc) && is_history(&value)? {
+            current.remove(&doc);
         }
     }
-    Ok(waiting)
+    Ok(candidates
+        .into_iter()
+        .filter(|doc| current.contains(doc))
+        .collect())
 }
 
 pub(crate) fn published_risk_count(view: &Query<'_>) -> Result<u64, SqlError> {
@@ -1996,6 +2004,53 @@ mod tests {
             .as_str()
             .expect("文档 ID")
             .to_owned()
+    }
+
+    #[test]
+    fn grf_008_plt_019_sources_checked_together_match_checking_them_one_by_one() {
+        use ingest::DocumentVisibility::{Current, Deleted, History};
+        let project = TestProject::new();
+        let docs: Vec<_> = (0..7)
+            .map(|n| insert_document(&project, &format!("测试样本·虚拟数据 {n}")))
+            .collect();
+        write_tx(&project.session, |tx| {
+            for (doc, visibility) in docs.iter().zip([Current, History, Deleted]) {
+                ingest::visibility_fixture(tx, doc, visibility)?;
+            }
+            meta_set(tx, &history_key(&docs[3]), "1")?;
+            meta_set(tx, &history_key(&docs[4]), "0")?;
+            meta_set(tx, &history_key(&docs[1]), "1").map(drop)
+        });
+        let missing = "doc_00000000000000000000000000000000".to_owned();
+        // 次序与重复照原样留着，调用方自己去重。
+        let mut candidates: Vec<_> = docs.iter().rev().cloned().collect();
+        candidates.extend([missing, docs[5].clone()]);
+        project
+            .session
+            .db
+            .read(|view| {
+                let mut expected = Vec::new();
+                for doc in &candidates {
+                    if ingest::document_visibility(view, doc)? == Some(Current)
+                        && !history_only(view, doc)?
+                    {
+                        expected.push(doc.clone());
+                    }
+                }
+                assert_eq!(expected.len(), 5, "要有留下的也有去掉的");
+                assert_eq!(current_risk_sources(view, candidates.clone())?, expected);
+                assert!(current_risk_sources(view, Vec::new())?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        write_tx(&project.session, |tx| {
+            meta_set(tx, &history_key(&docs[0]), "坏值").map(drop)
+        });
+        let broken = project
+            .session
+            .db
+            .read(|view| current_risk_sources(view, docs.clone()));
+        assert!(broken.is_err(), "标记读不懂时照旧报错，不当成现行");
     }
 
     /// 只认这一个指纹时的发布代次。
