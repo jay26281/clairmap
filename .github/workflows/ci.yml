@@ -175,21 +175,24 @@ jobs:
         # Ubuntu 22.04 兼容性检查只在推送 main 时运行。手动触发走最后一行。
         include: ${{ fromJSON(github.event_name == 'pull_request'
           && '[{"os":"ubuntu-24.04","k":1,"n":2},{"os":"ubuntu-24.04","k":2,"n":2},
-               {"os":"windows-2022","k":1,"n":5},{"os":"windows-2022","k":2,"n":5},
-               {"os":"windows-2022","k":3,"n":5},{"os":"windows-2022","k":4,"n":5},{"os":"windows-2022","k":5,"n":5}]'
+               {"os":"windows-2022","k":1,"n":6},{"os":"windows-2022","k":2,"n":6},
+               {"os":"windows-2022","k":3,"n":6},{"os":"windows-2022","k":4,"n":6},
+               {"os":"windows-2022","k":5,"n":6},{"os":"windows-2022","k":6,"n":6}]'
           || github.event_name == 'push'
           && '[{"os":"ubuntu-22.04","k":1,"n":4},{"os":"ubuntu-22.04","k":2,"n":4},
                {"os":"ubuntu-22.04","k":3,"n":4},{"os":"ubuntu-22.04","k":4,"n":4},
                {"os":"ubuntu-24.04","k":1,"n":4},{"os":"ubuntu-24.04","k":2,"n":4},
                {"os":"ubuntu-24.04","k":3,"n":4},{"os":"ubuntu-24.04","k":4,"n":4},
-               {"os":"windows-2022","k":1,"n":5},{"os":"windows-2022","k":2,"n":5},
-               {"os":"windows-2022","k":3,"n":5},{"os":"windows-2022","k":4,"n":5},{"os":"windows-2022","k":5,"n":5}]'
+               {"os":"windows-2022","k":1,"n":6},{"os":"windows-2022","k":2,"n":6},
+               {"os":"windows-2022","k":3,"n":6},{"os":"windows-2022","k":4,"n":6},
+               {"os":"windows-2022","k":5,"n":6},{"os":"windows-2022","k":6,"n":6}]'
           || '[{"os":"ubuntu-24.04","k":1,"n":4},{"os":"ubuntu-24.04","k":2,"n":4},
                {"os":"ubuntu-24.04","k":3,"n":4},{"os":"ubuntu-24.04","k":4,"n":4},
-               {"os":"windows-2022","k":1,"n":5},{"os":"windows-2022","k":2,"n":5},
-               {"os":"windows-2022","k":3,"n":5},{"os":"windows-2022","k":4,"n":5},{"os":"windows-2022","k":5,"n":5}]') }}
+               {"os":"windows-2022","k":1,"n":6},{"os":"windows-2022","k":2,"n":6},
+               {"os":"windows-2022","k":3,"n":6},{"os":"windows-2022","k":4,"n":6},
+               {"os":"windows-2022","k":5,"n":6},{"os":"windows-2022","k":6,"n":6}]') }}
     runs-on: ${{ matrix.os }}
-    # 近期 push 全档实测每片用时：Linux 约 20–43 分钟，Windows 约 47–73 分钟。
+    # 近期 push 全档实测每片测试用时：Linux 约 20–43 分钟，Windows 约 29–94 分钟。重分后 Windows 估算约 29–76 分钟，第一片含约 37 分钟共用检查。
     timeout-minutes: 120
     # 试验：调试信息只留行号表（CARGO_PROFILE_DEV_DEBUG），缩小编译、链接与缓存的体积。改变了 test 的构建输出，
     # 所以第一轮的缓存是冷的，比较时不能拿第一轮比。结果见 PR 描述。不要在这里设 RUSTFLAGS（会取代 +crt-static）。

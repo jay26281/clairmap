@@ -104,7 +104,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
                         eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
-                        --test-shard 按名称拆为 2 到 5 片（5 片只有 Windows 的分片表），合起来等于不分片；快档共用检查由第一片负责
+                        --test-shard 按名称拆为 2 到 6 片（5、6 片只有 Windows 的分片表），合起来等于不分片；快档共用检查由第一片负责
                         两片时默认沿用旧过滤条件，--timed-test-shards 改用按历史用时分配的表
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
 
@@ -265,7 +265,7 @@ const SLOW_TEST_PREFIX: &str = "slow_ci_";
 impl TestShard {
     /// 缺省不分片，出现分片参数时必须给出有效的片号与总片数。
     fn parse(args: &[String]) -> Result<Option<Self>> {
-        const USAGE: &str = "用法：--test-shard k/n，n 为 2 到 5，k 为 1 到 n";
+        const USAGE: &str = "用法：--test-shard k/n，n 为 2 到 6，k 为 1 到 n";
         let timed = has_flag(args, "--timed-test-shards");
         let mut flags = args
             .iter()
@@ -280,7 +280,7 @@ impl TestShard {
         let (k, n) = value.split_once('/').context(USAGE)?;
         let k = k.parse::<usize>().context(USAGE)?;
         let n = n.parse::<usize>().context(USAGE)?;
-        anyhow::ensure!((2..=5).contains(&n) && (1..=n).contains(&k), "{USAGE}");
+        anyhow::ensure!((2..=6).contains(&n) && (1..=n).contains(&k), "{USAGE}");
         Ok(Some(Self { k, n, timed }))
     }
 
@@ -434,25 +434,27 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
     let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
     let first_or_unsharded = shard.is_none_or(|shard| shard.k == 1);
-    let shared_checks = full || first_or_unsharded;
+    let shared_checks = first_or_unsharded;
     if full {
         println!("CI 全档：运行含 {SLOW_TEST_PREFIX} 标记的慢测试");
     } else {
         println!("CI 快档：跳过 {SLOW_TEST_PREFIX} 标记的慢测试，libtest 计为 filtered out");
     }
     if !shared_checks {
-        println!("CI 快档：clippy、抽取与风险评测及其他共用检查由第一片运行");
+        println!("CI 分片：clippy、抽取与风险评测及其他共用检查由第一片运行");
     }
     check_host_toolchain()?;
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
     // 缺了要到编译 OpenSSL 时才报错（ADR-0029 第 5 条）
     openssl_perl::check(root)?;
-    quick_checks(root)?;
+    if shared_checks {
+        quick_checks(root)?;
+    }
     // 真模型的 OCR 测试读 CLAIRMAP_OCR_MODELS：设了就先核对模型（ADR-0037 D73）
     ocr_models::check_env()?;
     // 桌面界面的前端（ADR-0040）：Windows 与 macOS 上先安装依赖、类型检查、跑单元测试并打包，后面编进 clairmap-gui 的才是
     // 当前的页面；Linux 上没有桌面界面（clairmap-gui 是空壳），不需要 Node.js
-    if gui_ui::required_on_this_platform() {
+    if shared_checks && gui_ui::required_on_this_platform() {
         gui_ui::run(root)?;
     }
     let locked = std::env::var_os("CI").is_some();
@@ -744,9 +746,16 @@ mod tests {
             for full in [false, true] {
                 let mut unsharded = Vec::new();
                 super::append_test_filters(&mut unsharded, full, os, None);
-                for (n, timed) in [(2, false), (2, true), (3, true), (4, true), (5, true)] {
+                for (n, timed) in [
+                    (2, false),
+                    (2, true),
+                    (3, true),
+                    (4, true),
+                    (5, true),
+                    (6, true),
+                ] {
                     // Linux 的分片表只有 4 片。
-                    if n == 5 && os != Os::Windows {
+                    if n > 4 && os != Os::Windows {
                         continue;
                     }
                     let shards: Vec<_> =
