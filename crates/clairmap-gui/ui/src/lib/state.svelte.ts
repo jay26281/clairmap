@@ -571,10 +571,10 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
 }
 
 /**
- * 一条命令回来以后显示它带的提示与回执。显示时出错不往外抛：命令已经做完，结果照样要交回，后台循环也不能因此停；
+ * 一条命令回来以后显示它带的提示与回执（`name` 是给用户看的命令名或功能名）。显示时出错不往外抛：命令已经做完，结果照样要交回，后台循环也不能因此停；
  * 但要说一声，不然用户以为什么都没发生。出错的原文只进控制台。
  */
-function present(name: CommandName, epoch: number, projectId: string | null, show: () => void): void {
+function present(name: string, epoch: number, projectId: string | null, show: () => void): void {
   try {
     show();
   } catch (error) {
@@ -804,7 +804,7 @@ export async function withStreamNotices<T>(request: Promise<Outcome<T>>): Promis
   } catch {
     outcome = channelError<T>();
   }
-  present("qa.ask", epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
+  present(t("nav.qa"), epoch, projectId, () => pushCoreNotices(outcome, epoch, projectId));
   return outcome;
 }
 
