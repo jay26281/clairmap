@@ -746,6 +746,7 @@ fn process(
         }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
+        let selection = select(&ready, &prepared, stale)?;
         let wide = prepared.prior_findings.len() > WIDE_FINDINGS;
         if wide {
             session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
@@ -775,8 +776,8 @@ fn process(
                     signer,
                     &ready,
                     &prepared,
+                    selection,
                     &rules.fingerprint,
-                    stale,
                     &mut count_only,
                 )?;
                 store::add_count_only_notice(tx, &count_only)?;
@@ -1145,9 +1146,10 @@ pub(super) fn update_known<'a>(
     project: &str,
     signer: &ClientIdentity,
     drafts: &[&'a FindingDraft],
+    encoded: BTreeMap<&'a str, store::Encoded>,
     fp: &str,
 ) -> Result<BTreeMap<&'a str, store::Updated>, Error> {
-    let updated = store::persist_many(tx, drafts, fp)?;
+    let updated = store::persist_many(tx, drafts, encoded, fp)?;
     // 没有人工处置的都显示为“新”，一次写完；有处置的要核对签名，逐条重算。
     let undecided = updated
         .iter()
@@ -1161,17 +1163,18 @@ pub(super) fn update_known<'a>(
     Ok(updated)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply(
-    tx: &mut Tx<'_>,
-    session: &ProjectSession,
-    signer: &ClientIdentity,
+/// 这一批要写或撤下的发现，在拿写锁之前选好、编码好。
+struct Selection<'a> {
+    affected: BTreeSet<String>,
+    drafts: Vec<&'a FindingDraft>,
+    encoded: BTreeMap<&'a str, store::Encoded>,
+}
+
+fn select<'a>(
     ready: &[store::Pending],
-    prepared: &Prepared,
-    fp: &str,
+    prepared: &'a Prepared,
     stale: bool,
-    count_only: &mut BTreeSet<String>,
-) -> Result<(u64, u64, u64), Error> {
+) -> Result<Selection<'a>, Error> {
     let docs: BTreeSet<_> = ready
         .iter()
         .filter(|s| s.kind == "document")
@@ -1182,7 +1185,7 @@ fn apply(
         .iter()
         .filter_map(|key| key.strip_prefix("e:"))
         .collect();
-    let mut affected: BTreeSet<_> = prepared.prior_findings.iter().cloned().collect();
+    let affected: BTreeSet<_> = prepared.prior_findings.iter().cloned().collect();
     let mut selected: BTreeSet<_> = affected
         .iter()
         .filter_map(|id| prepared.by_id.get(id).copied())
@@ -1236,9 +1239,38 @@ fn apply(
                 }),
         );
     }
-    let selected: Vec<_> = selected
+    let drafts: Vec<_> = selected
         .into_iter()
         .map(|index| &prepared.detection.findings[index])
+        .collect();
+    let encoded = store::encode_drafts(&drafts)?;
+    Ok(Selection {
+        affected,
+        drafts,
+        encoded,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    tx: &mut Tx<'_>,
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    ready: &[store::Pending],
+    prepared: &Prepared,
+    selection: Selection<'_>,
+    fp: &str,
+    count_only: &mut BTreeSet<String>,
+) -> Result<(u64, u64, u64), Error> {
+    let Selection {
+        mut affected,
+        drafts: selected,
+        encoded,
+    } = selection;
+    let docs: BTreeSet<_> = ready
+        .iter()
+        .filter(|s| s.kind == "document")
+        .map(|s| s.id.as_str())
         .collect();
     // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
     let counted: BTreeSet<_> = ready
@@ -1272,10 +1304,6 @@ fn apply(
         written.insert(draft.id.clone());
         written.extend(draft.aliases.iter().cloned());
     }
-    let history = store::History::load(
-        &tx.query_view(),
-        &written.iter().map(String::as_str).collect(),
-    )?;
     let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
     let fresh_drafts: Vec<_> = selected
         .iter()
@@ -1289,7 +1317,15 @@ fn apply(
         .copied()
         .filter(|draft| !fresh.contains(draft.id.as_str()))
         .collect();
-    let updated = update_known(tx, &session.id, signer, &known, fp)?;
+    let updated = update_known(tx, &session.id, signer, &known, encoded, fp)?;
+    // 只剩逐条写的要看旧证据的来历。成批写的不碰它们，这时取与动手之前取相同。
+    let single: BTreeSet<_> = known
+        .iter()
+        .filter(|draft| !updated.contains_key(draft.id.as_str()))
+        .flat_map(|draft| std::iter::once(&draft.id).chain(&draft.aliases))
+        .map(String::as_str)
+        .collect();
+    let history = store::History::load(&tx.query_view(), &single)?;
     for draft in selected {
         affected.remove(&draft.id);
         if fresh.contains(draft.id.as_str()) {

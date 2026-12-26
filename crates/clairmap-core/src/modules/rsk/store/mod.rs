@@ -5,7 +5,8 @@ mod carry;
 mod counted;
 mod query;
 pub(super) use bulk::{
-    Updated, inline_payloads_left, move_inline_payloads, persist_many, retire_many,
+    Encoded, Updated, encode_drafts, inline_payloads_left, move_inline_payloads, persist_many,
+    retire_many,
 };
 pub(super) use carry::{History, mark_absent};
 pub(super) use counted::{count_document, count_project, forget_document};

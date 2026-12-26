@@ -3318,7 +3318,14 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
         let stopped = session.db.write(spec(), |tx| {
             let mut counts = (0, 0);
             let updated = if bulk {
-                super::run::update_known(tx, &session.id, &runtime.client, &drafts, "new")?
+                super::run::update_known(
+                    tx,
+                    &session.id,
+                    &runtime.client,
+                    &drafts,
+                    store::encode_drafts(&drafts)?,
+                    "new",
+                )?
             } else {
                 Default::default()
             };

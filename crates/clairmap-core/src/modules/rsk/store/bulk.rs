@@ -27,6 +27,7 @@ pub(in crate::modules::rsk) struct Updated {
 pub(in crate::modules::rsk) fn persist_many<'a>(
     tx: &mut Tx<'_>,
     drafts: &[&'a FindingDraft],
+    mut encoded: BTreeMap<&'a str, Encoded>,
     fingerprint: &str,
 ) -> Result<BTreeMap<&'a str, Updated>, Error> {
     let mut seen = BTreeSet::new();
@@ -48,7 +49,7 @@ pub(in crate::modules::rsk) fn persist_many<'a>(
     simple.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let mut updated = BTreeMap::new();
     for page in simple.chunks(PAGE) {
-        persist_page(tx, page, fingerprint, &mut updated)?;
+        persist_page(tx, page, &mut encoded, fingerprint, &mut updated)?;
     }
     Ok(updated)
 }
@@ -60,6 +61,61 @@ struct Prior {
     /// 明细已在明细表里。升级前的写在主表行内，重写主表前要先搬过去。
     stored: bool,
     decided: bool,
+    class: Class,
+}
+
+/// 主表里的分类各列，都带着索引，只改真变了的。
+#[derive(PartialEq, serde::Serialize)]
+struct Class {
+    anchor_kind: String,
+    anchor_key: String,
+    finding_type: String,
+    rule: String,
+    severity: i64,
+    score: f64,
+    band: String,
+    model_only: i64,
+}
+
+impl Class {
+    fn of(draft: &FindingDraft) -> Result<Self, SqlError> {
+        Ok(Self {
+            anchor_kind: draft.anchor.kind.as_str().into(),
+            anchor_key: draft.anchor.key.clone(),
+            finding_type: draft.finding_type.as_str().into(),
+            rule: draft.rule.clone(),
+            severity: draft.severity.level as i64,
+            score: f64::from(draft.score.score),
+            band: enum_code(&draft.confidence.band)?,
+            model_only: draft.model_only.into(),
+        })
+    }
+}
+
+/// 一条发现写库要用的内容。编码几千条要一秒左右，在拿写锁之前先做好。
+pub(in crate::modules::rsk) struct Encoded {
+    payload: String,
+    evidence: BTreeMap<String, String>,
+}
+
+pub(in crate::modules::rsk) fn encode_drafts<'a>(
+    drafts: &[&'a FindingDraft],
+) -> Result<BTreeMap<&'a str, Encoded>, Error> {
+    let mut output = BTreeMap::new();
+    for draft in drafts {
+        let mut evidence = BTreeMap::new();
+        for item in &draft.evidence {
+            evidence.insert(evidence_key(item)?, encode(item)?);
+        }
+        output.insert(
+            draft.id.as_str(),
+            Encoded {
+                payload: encode(&Payload::from(*draft))?,
+                evidence,
+            },
+        );
+    }
+    Ok(output)
 }
 
 struct Row<'a> {
@@ -96,6 +152,7 @@ impl OldEvidence {
 fn persist_page<'a>(
     tx: &mut Tx<'_>,
     page: &[&'a FindingDraft],
+    encoded: &mut BTreeMap<&'a str, Encoded>,
     fingerprint: &str,
     updated: &mut BTreeMap<&'a str, Updated>,
 ) -> Result<(), Error> {
@@ -116,17 +173,16 @@ fn persist_page<'a>(
         .collect();
     let mut rows = Vec::with_capacity(page.len());
     for draft in page.iter().filter(|draft| !grouped.contains(&draft.id)) {
-        let mut evidence = BTreeMap::new();
-        let mut items = BTreeMap::new();
-        for item in &draft.evidence {
-            let key = evidence_key(item)?;
-            evidence.insert(key.clone(), encode(item)?);
-            items.insert(key, item);
-        }
+        let Encoded { payload, evidence } =
+            encoded.remove(draft.id.as_str()).ok_or(Error::Integrity)?;
         if evidence.len() == draft.evidence.len() {
+            let mut items = BTreeMap::new();
+            for item in &draft.evidence {
+                items.insert(evidence_key(item)?, item);
+            }
             rows.push(Row {
                 draft,
-                payload: encode(&Payload::from(*draft))?,
+                payload,
                 items,
                 evidence,
             });
@@ -136,7 +192,8 @@ fn persist_page<'a>(
     let prior: BTreeMap<String, Prior> = tx
         .query_all(
             "SELECT f.id,f.active,f.fingerprint,coalesce(b.payload,f.payload),b.finding_id IS NOT NULL,
-               EXISTS(SELECT 1 FROM rsk_decision d WHERE d.finding_id=f.id)
+               EXISTS(SELECT 1 FROM rsk_decision d WHERE d.finding_id=f.id),
+               f.anchor_kind,f.anchor_key,f.finding_type,f.rule,f.severity,f.score,f.band,f.model_only
              FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value
              LEFT JOIN rsk_finding_body b ON b.finding_id=f.id AND b.deleted=0",
             &[ids.as_str().into()],
@@ -149,6 +206,16 @@ fn persist_page<'a>(
                         payload: row.get_text(3)?,
                         stored: row.get_i64(4)? != 0,
                         decided: row.get_i64(5)? != 0,
+                        class: Class {
+                            anchor_kind: row.get_text(6)?,
+                            anchor_key: row.get_text(7)?,
+                            finding_type: row.get_text(8)?,
+                            rule: row.get_text(9)?,
+                            severity: row.get_i64(10)?,
+                            score: row.get_f64(11)?,
+                            band: row.get_text(12)?,
+                            model_only: row.get_i64(13)?,
+                        },
                     },
                 ))
             },
@@ -220,7 +287,7 @@ fn persist_page<'a>(
         old_subjects.entry(id).or_default().insert(subject, asset);
     }
 
-    let mut findings = Vec::with_capacity(rows.len());
+    let mut findings = Vec::new();
     let mut bodies = Vec::new();
     let mut evidence_rows = Vec::new();
     let mut subject_rows = Vec::new();
@@ -229,17 +296,10 @@ fn persist_page<'a>(
         let draft = row.draft;
         let id = draft.id.as_str();
         let before = prior.get(id).ok_or(Error::Integrity)?;
-        findings.push((
-            id,
-            draft.anchor.kind.as_str(),
-            draft.anchor.key.as_str(),
-            draft.finding_type.as_str(),
-            draft.rule.as_str(),
-            draft.severity.level as i64,
-            f64::from(draft.score.score),
-            enum_code(&draft.confidence.band)?,
-            i64::from(draft.model_only),
-        ));
+        let class = Class::of(draft)?;
+        if class != before.class {
+            findings.push((id, class));
+        }
         if !before.stored || before.payload != row.payload {
             bodies.push((id, row.payload.as_str()));
         }
@@ -288,21 +348,21 @@ fn persist_page<'a>(
             &[client.as_str().into(), now.into(), json.as_str().into()],
         )?;
     }
-    // 分类各列都带索引，只改真变了的行。
-    let findings = json(&findings)?;
-    tx.execute(
-        "UPDATE rsk_finding AS f SET anchor_kind=n.anchor_kind,anchor_key=n.anchor_key,finding_type=n.finding_type,
-           rule=n.rule,severity=n.severity,score=n.score,band=n.band,model_only=n.model_only
-         FROM (SELECT json_extract(j.value,'$[0]') id,json_extract(j.value,'$[1]') anchor_kind,
-             json_extract(j.value,'$[2]') anchor_key,json_extract(j.value,'$[3]') finding_type,
-             json_extract(j.value,'$[4]') rule,json_extract(j.value,'$[5]') severity,
-             json_extract(j.value,'$[6]') score,json_extract(j.value,'$[7]') band,
-             json_extract(j.value,'$[8]') model_only FROM json_each(?1) j) n
-         WHERE f.id=n.id AND (f.anchor_kind<>n.anchor_kind OR f.anchor_key<>n.anchor_key
-           OR f.finding_type<>n.finding_type OR f.rule<>n.rule OR f.severity<>n.severity OR f.score<>n.score
-           OR f.band<>n.band OR f.model_only<>n.model_only)",
-        &[findings.as_str().into()],
-    )?;
+    if !findings.is_empty() {
+        let findings = json(&findings)?;
+        tx.execute(
+            "UPDATE rsk_finding AS f SET anchor_kind=n.anchor_kind,anchor_key=n.anchor_key,finding_type=n.finding_type,
+               rule=n.rule,severity=n.severity,score=n.score,band=n.band,model_only=n.model_only
+             FROM (SELECT json_extract(j.value,'$[0]') id,json_extract(j.value,'$[1].anchor_kind') anchor_kind,
+                 json_extract(j.value,'$[1].anchor_key') anchor_key,
+                 json_extract(j.value,'$[1].finding_type') finding_type,json_extract(j.value,'$[1].rule') rule,
+                 json_extract(j.value,'$[1].severity') severity,json_extract(j.value,'$[1].score') score,
+                 json_extract(j.value,'$[1].band') band,json_extract(j.value,'$[1].model_only') model_only
+               FROM json_each(?1) j) n
+             WHERE f.id=n.id",
+            &[findings.as_str().into()],
+        )?;
+    }
     tx.execute(
         "UPDATE rsk_finding SET active=1,fingerprint=?2,payload='{}',last_seen=?3,updated_by=?4,updated_hlc=?3
          WHERE id IN (SELECT value FROM json_each(?1))",
