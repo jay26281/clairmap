@@ -908,6 +908,15 @@
       },
       "type": "array"
     },
+    "unfinished": {
+      "description": "在排队或正在解析、抽取、整理图谱、算风险的资料数，与发现覆盖里的同名字段是同一个数。没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "unpublished": {
       "anyOf": [
         {
