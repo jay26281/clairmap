@@ -82,6 +82,8 @@ pub(crate) struct MigrationStatus {
     pub(crate) unknown_modules: Vec<String>,
     /// 已应用的迁移与程序内嵌的内容不一致（模块键，版本）。
     pub(crate) checksum_mismatch: Vec<(String, u32)>,
+    /// 有表却没有对应的版本记录，或没有库的身份：记录丢了，不是旧库，更不是新库。
+    pub(crate) incomplete: bool,
 }
 
 impl MigrationStatus {
@@ -90,7 +92,7 @@ impl MigrationStatus {
         self.pending.is_empty()
             && self.too_new.is_empty()
             && self.unknown_modules.is_empty()
-            && self.checksum_mismatch.is_empty()
+            && !self.damaged()
     }
 
     /// 只差升级：旧程序留下的库，以读写方式打开一次就好。版本更新的、内容对不上的不算。
@@ -98,7 +100,12 @@ impl MigrationStatus {
         !self.pending.is_empty()
             && self.too_new.is_empty()
             && self.unknown_modules.is_empty()
-            && self.checksum_mismatch.is_empty()
+            && !self.damaged()
+    }
+
+    /// 版本记录缺了或被改动：不能照着它升级，也不能当作版本新旧的问题。
+    pub(crate) fn damaged(&self) -> bool {
+        self.incomplete || !self.checksum_mismatch.is_empty()
     }
 }
 
@@ -273,7 +280,12 @@ impl ReadOnlyDb {
         &self,
         modules: &[&ModuleMigrations],
     ) -> Result<MigrationStatus, DbError> {
-        let applied = self.read(|view| {
+        let (applied, tables) = self.read(|view| {
+            let tables = view.query_all(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'",
+                &[],
+                |row| row.get_text(0),
+            )?;
             let exists = view
                 .query_opt(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
@@ -296,13 +308,22 @@ impl ReadOnlyDb {
                     },
                 )?;
             }
-            Ok(rows)
+            Ok((rows, tables))
         })?;
 
         let known: Vec<&ModuleMigrations> = std::iter::once(&SYS)
             .chain(modules.iter().copied())
             .collect();
-        let mut status = MigrationStatus::default();
+        let recorded = |module: &str| applied.iter().any(|(name, _, _)| name == module);
+        let mut status = MigrationStatus {
+            // 建库的头一步同时写下表、版本记录与身份，不会只有一样。
+            incomplete: (!tables.is_empty() && !tables.iter().any(|name| name == "sys_meta"))
+                || known.iter().any(|module| {
+                    let prefix = format!("{}_", module.module);
+                    !recorded(module.module) && tables.iter().any(|name| name.starts_with(&prefix))
+                }),
+            ..MigrationStatus::default()
+        };
         for module in &known {
             let known_version = u32::try_from(module.steps.len()).unwrap_or(u32::MAX);
             let db_version = applied

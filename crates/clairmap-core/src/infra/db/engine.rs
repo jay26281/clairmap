@@ -59,6 +59,8 @@ pub(super) struct Core {
     /// 两个连接现在各留多少条编译好的语句。
     pub(super) statement_cache: std::sync::atomic::AtomicUsize,
     pub(super) writer: Mutex<Writer>,
+    /// 关闭时不动库文件，见 [`Core::keep_files`]。
+    pub(super) keep_files: std::sync::atomic::AtomicBool,
 }
 
 /// 事务提交时要追加的事件。
@@ -198,6 +200,9 @@ impl Drop for Core {
     /// 这里显式做一次，别的连接还开着时也尽量截断。这样 `-wal` 里不会留下已删除内容的旧页，
     /// 只复制主库文件也得到完整的库。失败（有别的连接占用）不是错误：不 panic，不报告，也不含任何内容。
     fn drop(&mut self) {
+        if self.keep_files.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let writer = self
             .writer
             .get_mut()
@@ -241,6 +246,18 @@ impl Core {
     pub(super) fn statement_cache(&self) -> usize {
         self.statement_cache
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 打开一个已有的库，在确认升级做得成之前，主库文件与日志都原样留着：升不成时旧版程序照样能用。
+    /// 最后一个连接关闭时 SQLite 自己也会把日志并进主库，所以要在连接上关掉。确认之后再放开。
+    pub(super) fn keep_files(&self, keep: bool) -> Result<(), DbError> {
+        self.lock_writer()
+            .conn
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keep)
+            .map_err(SqlError::from)?;
+        self.keep_files
+            .store(keep, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     pub(super) fn lock_writer(&self) -> MutexGuard<'_, Writer> {
@@ -290,6 +307,18 @@ impl Core {
     ) -> Result<R, DbError> {
         let guard = self.lock_writer();
         f(&Query::on_writer(&guard.conn)).map_err(|err| self.db_error(err))
+    }
+
+    /// 同 [`Core::inspect`]，但几条查询在同一个快照里：别的进程正在迁移时，版本记录与表结构不会一前一后。
+    pub(super) fn inspect_snapshot<R>(
+        &self,
+        f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
+    ) -> Result<R, DbError> {
+        let guard = self.lock_writer();
+        let snapshot = TxGuard::begin_read(&guard.conn).map_err(|err| self.db_error(err))?;
+        let result = f(&Query::on_writer(&guard.conn));
+        snapshot.rollback();
+        result.map_err(|err| self.db_error(err))
     }
 
     /// 执行一个写事务；失败且带事件计划时另开事务记失败事件。

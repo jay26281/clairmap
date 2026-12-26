@@ -39,6 +39,8 @@ const CRASH_EXIT: i32 = 42;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PausePoint {
     BeforeBackup,
+    /// 备份已经写进临时文件，还没有改成正式名字。
+    BackupUnpublished,
     BetweenSteps,
     BeforeCommit,
     ModelSourcesBackfilled,
@@ -230,6 +232,15 @@ fn migration_backup_child_entry() {
             });
             panic!("应在第一步提交后直接退出");
         }
+        "crash-before-backup" | "crash-in-backup" | "crash-before-commit" => {
+            let point = match role.as_str() {
+                "crash-before-backup" => PausePoint::BeforeBackup,
+                "crash-in-backup" => PausePoint::BackupUnpublished,
+                _ => PausePoint::BeforeCommit,
+            };
+            upgrade_paused(&dir, CLIENT, point, || std::process::exit(CRASH_EXIT));
+            panic!("应在 {role} 处直接退出");
+        }
         "late" => drop(upgrade(&dir, OTHER_CLIENT)),
         _ => panic!("未知的迁移测试子进程角色"),
     }
@@ -308,6 +319,50 @@ fn nfr_006_reopen_after_migration_crash_backs_up_and_resumes() {
     assert!(backups.contains(&frozen));
     assert!(backups.contains(&partial));
     assert_two_steps_once(&db, true);
+}
+
+/// 备份前、备份写到一半、写审计与提交之前被杀：库还是升级前的，半份备份不算备份；再打开接着升完，残留清掉。
+#[test]
+fn nfr_006_a_kill_before_the_first_commit_leaves_the_old_database_and_no_half_backup() {
+    for (role, published) in [
+        ("crash-before-backup", 0),
+        ("crash-in-backup", 0),
+        ("crash-before-commit", 1),
+    ] {
+        let (env, frozen) = old_database();
+        let status = spawn_child(&env, role).wait().unwrap();
+        assert_eq!(status.code(), Some(CRASH_EXIT), "{role}");
+        let left: Vec<PathBuf> = fs::read_dir(env.path("backups")).map_or_else(
+            |_| Vec::new(),
+            |entries| entries.map(|entry| entry.unwrap().path()).collect(),
+        );
+        let is = |path: &PathBuf, suffix: &str| path.to_string_lossy().ends_with(suffix);
+        assert_eq!(
+            left.iter()
+                .filter(|path| is(path, ".pre-migrate.bak"))
+                .count(),
+            published,
+            "{role}：{left:?}"
+        );
+        if role == "crash-in-backup" {
+            let half = left
+                .iter()
+                .find(|path| is(path, ".pre-migrate.tmp"))
+                .expect("写到一半的只有临时名字");
+            // 停在更早的地方：只写了一半。
+            let file = fs::OpenOptions::new().write(true).open(half).unwrap();
+            file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+        }
+        let old = ReadOnlyDb::open(&env.path("project.db"), &KEY, Env::project_kind())
+            .unwrap()
+            .read(migration_records)
+            .unwrap();
+        assert_eq!(old, frozen, "{role}：库还是升级前的");
+
+        let db = upgrade(env.dir.path(), OTHER_CLIENT);
+        assert_one_old_backup(&env, &frozen);
+        assert_two_steps_once(&db, true);
+    }
 }
 
 #[test]

@@ -1104,11 +1104,8 @@ fn inspect_target(
         project_id: project.clone(),
     });
     let migration = db.migration_status(&modules).map_err(fixed_error)?;
-    if !migration.checksum_mismatch.is_empty() {
-        return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
-    }
-    if !migration.is_clean() {
-        return Err(super::search::version_conflict(&migration, &project));
+    if let Some(problem) = super::search::project_version_problem(&migration, &project) {
+        return Err(problem);
     }
     Ok(ReadTarget {
         db,

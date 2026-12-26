@@ -330,11 +330,8 @@ fn read_project<T, Prepared>(
         project_id: project.clone(),
     });
     let status = db.migration_status(&modules).map_err(|e| error(e.into()))?;
-    if !status.checksum_mismatch.is_empty() {
-        return Err(error(Error::Integrity));
-    }
-    if !status.is_clean() {
-        return Err(super::search::version_conflict(&status, &project));
+    if let Some(problem) = super::search::project_version_problem(&status, &project) {
+        return Err(problem);
     }
     let prepared = prepare(&keys, &master, &loc.data_dir.path)?;
     let result = global

@@ -9,7 +9,7 @@
 //! - `log verify` 校验本机全部审计链（全局链加全部状态为正常或已归档的项目），没有范围选项：它只读哈希与签名、只输出各链的结论，
 //!   不读事件内容。任何一条链不完整或打不开，命令以 `INTEGRITY`（退出码 6）失败，结果数据照常给全。
 //!
-//! 两者都只读、不记审计事件：全局链读运行时里已打开的全局库，项目链**只读打开**（不迁移、不做启动恢复、不写任何事件）。
+//! 两者都只读、不记审计事件：全局库与项目库都**只读打开**（不迁移、不做启动恢复、不写任何事件），旧库照样能查。
 //! 枚举本机全部审计链的 [`local_chains`] 两者共用。
 //!
 //! # 时间
@@ -43,15 +43,16 @@ use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
 };
 use crate::Engine;
+use crate::infra::crypto::keystore::{MasterKey, load_client};
 use crate::infra::db::{
-    Db, DbError, Query, ReadOnlyDb, SqlError, SqlErrorKind, enum_text, now_unix_ms, parse_enum,
+    DbError, Query, ReadOnlyDb, SqlError, SqlErrorKind, enum_text, now_unix_ms, parse_enum,
     rfc3339_utc_ms,
 };
 use crate::modules::audit::{
     self, BreakReason, DeviceKey, EventFilter, EventSummary, PageSpec, SignedVerdict,
 };
 use crate::modules::project::{self, ProjectError, ProjectState};
-use crate::runtime::Runtime;
+use crate::runtime::RuntimeError;
 
 /// 命令组。
 pub(super) const GROUPS: &[Group] = &[Group {
@@ -191,8 +192,8 @@ impl ChainRef {
 
 /// 枚举本机全部审计链：全局链在前，随后是注册表里状态为正常或已归档的项目，按项目 ID 排序。
 /// 创建中与删除中的项目是两阶段操作的中间状态，不在其列。`log query --all` 与 `log verify` 共用。
-pub(super) fn local_chains(runtime: &Runtime) -> Result<Vec<ChainRef>, CommandError> {
-    let entries = runtime
+fn local_chains(source: &Source) -> Result<Vec<ChainRef>, CommandError> {
+    let entries = source
         .global
         .read(|view| Ok(project::registry_entries(view)?.unwrap_or_default()))
         .map_err(|error| project_command_error(ProjectError::Db(error)))?;
@@ -207,9 +208,48 @@ pub(super) fn local_chains(runtime: &Runtime) -> Result<Vec<ChainRef>, CommandEr
         .collect())
 }
 
-/// 一条链的读取端：全局链用运行时里已打开的全局库，项目链只读打开（不迁移、不恢复、不记事件）。
+/// 查审计要的几样：主密钥、数据目录与只读打开的全局库。不加载运行时，那会迁移旧的全局库、做启动恢复。
+struct Source {
+    master: MasterKey,
+    data_dir: std::path::PathBuf,
+    global: ReadOnlyDb,
+}
+
+impl Source {
+    fn open(engine: &Engine) -> Result<Self, CommandError> {
+        let locations = engine.locations()?;
+        let data_dir = locations.data_dir.path.clone();
+        let open = || crate::runtime::open_search_registry(&locations);
+        let opened = if data_dir.join(crate::runtime::GLOBAL_DB_FILE).exists() {
+            match open() {
+                // 密钥的问题由加载运行时的那一步说清（丢了、坏了各有办法）；它在碰全局库之前就停。
+                Err(RuntimeError::Key(_)) => {
+                    engine.runtime()?;
+                    open()
+                }
+                opened => opened,
+            }
+        } else {
+            // 全新环境照常自动初始化。
+            engine.runtime()?;
+            open()
+        };
+        let (master, global) = opened?;
+        Ok(Self {
+            master,
+            data_dir,
+            global,
+        })
+    }
+
+    fn project(&self, id: &str) -> Result<ReadOnlyDb, ProjectError> {
+        project::open_project_db_inspect(&self.master, &self.data_dir, id)
+    }
+}
+
+/// 一条链的读取端。
 enum ChainReader<'a> {
-    Global(&'a Db),
+    Global(&'a ReadOnlyDb),
     Project(ReadOnlyDb),
 }
 
@@ -223,22 +263,20 @@ impl ChainReader<'_> {
 }
 
 /// 打开一条链的读取端。
-fn open_chain<'a>(runtime: &'a Runtime, chain: &ChainRef) -> Result<ChainReader<'a>, ProjectError> {
+fn open_chain<'a>(source: &'a Source, chain: &ChainRef) -> Result<ChainReader<'a>, ProjectError> {
     match chain {
-        ChainRef::Global => Ok(ChainReader::Global(&runtime.global)),
-        ChainRef::Project(id) => {
-            project::open_project_db_read_only(&runtime.project_env(), id).map(ChainReader::Project)
-        }
+        ChainRef::Global => Ok(ChainReader::Global(&source.global)),
+        ChainRef::Project(id) => source.project(id).map(ChainReader::Project),
     }
 }
 
-/// 读一条链：全局链用运行时里已打开的全局库；项目链临时只读打开，读完就关（不迁移、不恢复、不记事件）。
+/// 读一条链：项目链临时只读打开，读完就关。
 /// 打不开或读不了都归成原因类别（`log query --all` 把这条链列进 `skipped`）。
 ///
 /// `log query --all` 的归并每次取页都经这里：项目再多也只同时开着一个项目库，不会在 Unix 上耗尽文件描述符、
 /// 把多出来的链误报成打不开（键集分页本来就支持跨快照续读）。
 fn read_chain<R>(
-    runtime: &Runtime,
+    source: &Source,
     chain: &ChainRef,
     f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
 ) -> Result<R, ChainIssue> {
@@ -247,10 +285,9 @@ fn read_chain<R>(
         return Err(ChainIssue::Integrity);
     }
     match chain {
-        ChainRef::Global => runtime.global.read(f).map_err(|error| issue_of_db(&error)),
+        ChainRef::Global => source.global.read(f).map_err(|error| issue_of_db(&error)),
         ChainRef::Project(id) => {
-            let db = project::open_project_db_read_only(&runtime.project_env(), id)
-                .map_err(|error| issue_of(&error))?;
+            let db = source.project(id).map_err(|error| issue_of(&error))?;
             db.read(f).map_err(|error| issue_of_db(&error))
         }
     }
@@ -552,7 +589,7 @@ fn db_failure(error: DbError) -> CommandError {
 
 fn query(engine: &Engine, params: LogQueryParams) -> Result<LogQueryResult, CommandError> {
     let (range, plan) = plan_of(&params, now_unix_ms())?;
-    let runtime = engine.runtime()?;
+    let source = Source::open(engine)?;
     let filter = plan.filter();
     let mut skipped = Vec::new();
     let mut project_id = None;
@@ -562,12 +599,12 @@ fn query(engine: &Engine, params: LogQueryParams) -> Result<LogQueryResult, Comm
             let chain = if range == LogRange::Global {
                 ChainRef::Global
             } else {
-                let current = project::current(&runtime.global, params.project.as_deref())
+                let (id, _) = project::readable_current(&source.global, params.project.as_deref())
                     .map_err(project_command_error)?;
-                project_id = Some(current.record.id.clone());
-                ChainRef::Project(current.record.id)
+                project_id = Some(id.clone());
+                ChainRef::Project(id)
             };
-            let reader = open_chain(&runtime, &chain).map_err(project_command_error)?;
+            let reader = open_chain(&source, &chain).map_err(project_command_error)?;
             // 一条链：计数与本页在同一个快照里，分页直接下推
             let page = PageSpec {
                 newest_first: plan.newest_first,
@@ -590,8 +627,8 @@ fn query(engine: &Engine, params: LogQueryParams) -> Result<LogQueryResult, Comm
         LogRange::All => {
             let mut total = 0;
             let mut cursors = Vec::new();
-            for chain in local_chains(&runtime)? {
-                match read_chain(&runtime, &chain, |view| audit::count_events(view, &filter)) {
+            for chain in local_chains(&source)? {
+                match read_chain(&source, &chain, |view| audit::count_events(view, &filter)) {
                     Ok(count) => {
                         total += count;
                         cursors.push(Cursor::new(chain, count));
@@ -605,7 +642,7 @@ fn query(engine: &Engine, params: LogQueryParams) -> Result<LogQueryResult, Comm
             // 归并途中某条链读失败：把它移出归并、列进 skipped、从 total 里减去它的计数，然后从头重新归并其余的链，
             // 这一页里就不会混进那条链的事件。
             let events = loop {
-                match merge_page(&runtime, &mut cursors, &filter, &plan) {
+                match merge_page(&source, &mut cursors, &filter, &plan) {
                     Ok(events) => break events,
                     Err((index, reason)) => {
                         let failed = cursors.remove(index);
@@ -670,7 +707,7 @@ impl Cursor {
     /// 缓冲空了就再取一页。
     fn refill(
         &mut self,
-        runtime: &Runtime,
+        source: &Source,
         filter: &EventFilter<'_>,
         newest_first: bool,
         chunk: u32,
@@ -684,7 +721,7 @@ impl Cursor {
             limit: chunk,
             offset: 0,
         };
-        let rows = read_chain(runtime, &self.chain, |view| {
+        let rows = read_chain(source, &self.chain, |view| {
             audit::page_events(view, filter, &page)
         })?;
         if rows.len() < chunk as usize {
@@ -711,7 +748,7 @@ fn order(a: (&str, &str, u64), b: (&str, &str, u64), newest_first: bool) -> Orde
 /// 跨链的一页：每条链按同一个键排序，逐条取最前的那个，先跳过 `offset` 条，再收 `limit` 条。
 /// 某条链取页失败时返回（它在 `cursors` 里的下标，原因），由调用方把它移出归并后重来。
 fn merge_page(
-    runtime: &Runtime,
+    source: &Source,
     cursors: &mut [Cursor],
     filter: &EventFilter<'_>,
     plan: &QueryPlan,
@@ -723,7 +760,7 @@ fn merge_page(
     while out.len() < plan.limit as usize {
         for (index, cursor) in cursors.iter_mut().enumerate() {
             cursor
-                .refill(runtime, filter, plan.newest_first, chunk)
+                .refill(source, filter, plan.newest_first, chunk)
                 .map_err(|reason| (index, reason))?;
         }
         let best = cursors
@@ -805,17 +842,23 @@ fn unreadable(scope: String, issue: ChainIssue) -> ChainVerification {
 }
 
 fn verify(engine: &Engine) -> Result<Reply<LogVerifyReport>, CommandError> {
-    let runtime = engine.runtime()?;
-    let public_key = runtime.client.signing_public_key();
+    let source = Source::open(engine)?;
+    // 客户端记录丢了、坏了，同样由加载运行时的那一步说清，它在碰全局库之前就停。
+    let load = || load_client(&source.data_dir, &source.master);
+    let client = load().or_else(|_| {
+        engine.runtime()?;
+        load().map_err(|error| CommandError::from(RuntimeError::from(error)))
+    })?;
+    let public_key = client.signing_public_key();
     let device = DeviceKey {
-        key_id: runtime.client.fingerprint(),
+        key_id: client.fingerprint(),
         public_key: &public_key,
     };
     let mut chains = Vec::new();
     // 一条一条打开、校验、关闭：项目再多也只同时开着一个项目库
-    for chain in local_chains(&runtime)? {
+    for chain in local_chains(&source)? {
         let scope = chain.scope();
-        let result = match open_chain(&runtime, &chain) {
+        let result = match open_chain(&source, &chain) {
             Err(error) => unreadable(scope, issue_of(&error)),
             Ok(reader) => match reader.read(|view| audit::verify_signed(view, &scope, &device)) {
                 Ok(verdict) => verified(scope, verdict),
@@ -841,7 +884,7 @@ fn verify(engine: &Engine) -> Result<Reply<LogVerifyReport>, CommandError> {
         }
     }
     let report = LogVerifyReport {
-        device_key_id: runtime.client.fingerprint().to_string(),
+        device_key_id: client.fingerprint().to_string(),
         chains,
         summary,
     };

@@ -285,6 +285,8 @@ pub(crate) enum MigrationError {
     },
     /// 库里有本程序不认识的模块。
     UnknownModule { module: String },
+    /// 库里该有的记录、表或索引缺了，和版本记录对不上：不当成新库，也不往上迁移。`missing` 只含程序自己的名字。
+    Incomplete { missing: String },
     /// 已应用的迁移与程序内嵌的内容不一致（已发布的迁移被改动）。
     ChecksumMismatch { module: String, version: u32 },
     /// 迁移步骤执行失败，该步骤已回滚。
@@ -329,6 +331,9 @@ impl fmt::Display for MigrationError {
             ),
             Self::UnknownModule { module } => {
                 write!(f, "数据库中有本程序不认识的模块 {module}，请升级程序")
+            }
+            Self::Incomplete { missing } => {
+                write!(f, "数据库不完整：缺{missing}，和版本记录对不上")
             }
             Self::ChecksumMismatch { module, version } => write!(
                 f,
@@ -382,6 +387,12 @@ pub(crate) enum DbError {
     WrongDatabase { path: PathBuf },
     /// 迁移失败。
     Migration(MigrationError),
+    /// 升级前的备份没有留成，升级因此没有开始。`needed` 是备份大约要占的字节数。
+    BackupFailed {
+        dir: PathBuf,
+        needed: u64,
+        source: io::Error,
+    },
     /// SQL 失败。
     Sql(SqlError),
     /// 审计写入失败。
@@ -438,6 +449,9 @@ impl fmt::Display for DbError {
                 write!(f, "数据库 {} 的类别或项目与打开参数不符", path.display())
             }
             Self::Migration(err) => write!(f, "{err}"),
+            Self::BackupFailed { dir, source, .. } => {
+                write!(f, "升级前的备份没有留成（{}）：{source}", dir.display())
+            }
             Self::Sql(err) => write!(f, "{err}"),
             Self::Audit(err) => write!(f, "{err}"),
             Self::Hlc(err) => write!(f, "{err}"),

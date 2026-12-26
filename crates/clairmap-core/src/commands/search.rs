@@ -7,7 +7,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::search::*;
 use clairmap_contracts::search_filter::{SearchFilter, SearchFilterParams};
 use clairmap_contracts::search_query::{SearchQuery, SearchQueryParams};
@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::Engine;
 use crate::infra::crypto::keystore::{MasterKey, ProjectKeys, open_project_keys};
 use crate::infra::db::{
-    DbError, DbKind, MigrationError, MigrationStatus, ReadOnlyDb, SqlError, SqlErrorKind,
+    DbError, DbKind, MigrationError, MigrationStatus, ReadOnlyDb, SqlErrorKind,
 };
 use crate::infra::ids::HmacIds;
 use crate::modules::search::{
@@ -275,81 +275,57 @@ pub(super) fn fixed_error(error: DbError) -> CommandError {
     }
 }
 
-/// 只读命令先升级旧库，没升成时的说明。`untouched`：一步都没提交，库还是原样。
-fn upgrade_error(error: ProjectError, untouched: bool) -> CommandError {
-    let state = if untouched {
-        "项目库没有改动，资料没有损坏"
-    } else {
-        "升级做了一部分，再运行会接着做，资料没有损坏"
-    };
-    if upgrade_blocked(&error) {
-        return CommandError::new(
-            ErrorCode::Conflict,
-            "这个项目要先升级，没有升级成：别的程序正在写项目库",
-        )
-        .with_hint(format!(
-            "{state}。等它做完，或关掉占着项目库的程序（另一个 clairmap、备份或杀毒软件），再运行一次。"
-        ));
-    }
-    let sql = migration_sql(&error);
-    if matches!(
-        error,
-        ProjectError::Db(
-            DbError::Io { .. }
-                | DbError::CannotOpen { .. }
-                | DbError::Storage { .. }
-                | DbError::OpenEngine { .. }
-        )
-    ) || sql.is_some_and(SqlError::is_environment)
-    {
-        return CommandError::new(
-            ErrorCode::Internal,
-            format!("这个项目要先升级，没有升级成：{error}"),
-        )
-        .with_hint(format!(
-            "{state}。升级前要在项目目录的 backups 里留一份备份：腾出和项目库一样大的空间，确认目录可以写，再运行一次。"
-        ));
-    }
-    if sql.is_some_and(SqlError::is_structural_damage) {
-        return CommandError::new(
-            ErrorCode::Integrity,
-            format!("项目库的完整性检查失败，不能升级：{error}"),
-        )
-        .with_hint("运行 clairmap doctor 查看详情，可以用项目目录 backups 里的备份恢复。");
-    }
-    super::project::command_error(error)
-}
-
-/// 升级时 SQL 自己的失败，包括迁移某一步的。
-fn migration_sql(error: &ProjectError) -> Option<&SqlError> {
-    match error {
-        ProjectError::Db(
-            DbError::Sql(sql) | DbError::Migration(MigrationError::StepFailed { source: sql, .. }),
-        ) => Some(sql),
-        _ => None,
-    }
-}
-
 /// 别的进程占着项目库，等不到锁。
 fn upgrade_blocked(error: &ProjectError) -> bool {
-    matches!(
-        error,
-        ProjectError::Db(DbError::Busy { .. } | DbError::OpConflict)
-    ) || migration_sql(error).is_some_and(|sql| sql.kind() == SqlErrorKind::Busy)
+    match error {
+        ProjectError::Db(DbError::Busy { .. } | DbError::OpConflict) => true,
+        ProjectError::Db(DbError::Migration(MigrationError::StepFailed { source, .. })) => {
+            source.kind() == SqlErrorKind::Busy
+        }
+        _ => false,
+    }
 }
 
-/// 只读打开后版本对不上：旧的写明怎么升级，比程序新的请用户升级程序。桌面按有没有建议区分这两种。
-pub(super) fn version_conflict(status: &MigrationStatus, project: &str) -> CommandError {
-    if status.only_behind() {
-        CommandError::new(ErrorCode::Conflict, "项目库版本不匹配，请先升级项目库").with_hint(
-            format!("运行 clairmap project stats --project {project} 升级项目库，再重试。"),
+/// 只读打开后版本对不上的说明：记录坏了的、比程序新的、还没升级的。桌面按提示代码区分。`what` 是“全局库”或“项目库”。
+pub(super) fn version_problem(
+    status: &MigrationStatus,
+    what: &str,
+    upgrade: impl FnOnce() -> String,
+) -> Option<CommandError> {
+    if status.is_clean() {
+        None
+    } else if status.damaged() {
+        Some(
+            CommandError::new(
+                ErrorCode::Integrity,
+                format!("{what}的版本记录缺了或被改动，和库里的表对不上"),
+            )
+            .with_advice(CommandAdvice::new(
+                crate::runtime::DB_DAMAGED,
+                "运行 clairmap doctor 查看详情与修复建议",
+            )),
+        )
+    } else if status.only_behind() {
+        Some(
+            CommandError::new(
+                ErrorCode::Conflict,
+                format!("{what}版本不匹配，请先升级{what}"),
+            )
+            .with_advice(CommandAdvice::new(crate::runtime::DB_BEHIND, upgrade())),
         )
     } else {
-        CommandError::new(
-            ErrorCode::Conflict,
-            "这个项目由更新版本的程序打开过，请升级程序再用；资料没有损坏",
-        )
+        Some(crate::runtime::newer_database(what))
     }
+}
+
+/// 同 [`version_problem`]，项目库的。
+pub(super) fn project_version_problem(
+    status: &MigrationStatus,
+    project: &str,
+) -> Option<CommandError> {
+    version_problem(status, "项目库", || {
+        format!("运行 clairmap project stats --project {project} 升级项目库，再重试。")
+    })
 }
 
 fn index_space_error() -> CommandError {
@@ -420,18 +396,21 @@ pub(super) fn open_registry(
     failed: impl Fn(RuntimeError) -> CommandError,
 ) -> Result<(MasterKey, ReadOnlyDb), CommandError> {
     let open = || crate::runtime::open_search_registry(locations).map_err(&failed);
-    let opened = open()?;
-    let behind = opened
+    let opened = wait_while_busy(engine, open)?;
+    let status = opened
         .1
         .migration_status(&project::global_db_modules())
-        .map_err(|error| failed(error.into()))?
-        .only_behind();
-    if !behind {
+        .map_err(|error| failed(error.into()))?;
+    if status.is_clean() {
         return Ok(opened);
     }
+    if !status.only_behind() {
+        // 不认识的库上不接着干。
+        return version_problem(&status, "全局库", String::new).map_or(Ok(opened), Err);
+    }
     drop(opened);
-    engine.runtime()?;
-    open()
+    wait_while_busy(engine, || engine.runtime())?;
+    wait_while_busy(engine, open)
 }
 
 pub(super) fn registry_error(error: RuntimeError) -> CommandError {
@@ -469,6 +448,34 @@ pub(super) fn upgrades_on_read(engine: &Engine) -> bool {
 /// 项目库被占着、版本又一直没动时，最多等这么久。打开一次自己会等 5 秒，这里不另外睡。
 const UPGRADE_WAIT: Duration = Duration::from_secs(30);
 
+fn interrupted(engine: &Engine) -> bool {
+    engine
+        .interrupt()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+/// 别的命令正在升级时独占那个库，这一刻只读也打不开：等它放开。
+fn wait_while_busy<T>(
+    engine: &Engine,
+    open: impl Fn() -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    let since = Instant::now();
+    loop {
+        match open() {
+            Err(error)
+                // 带提示代码的是另一回事（库比程序新），等也没用。
+                if error.code == ErrorCode::Conflict
+                    && error.advice.is_none()
+                    && since.elapsed() < UPGRADE_WAIT
+                    && !interrupted(engine) =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            opened => return opened,
+        }
+    }
+}
+
 /// 只读打开项目库。`upgrade` 为真而库只差升级时，先照正常打开升级一次（留备份、记审计），再重新只读打开。
 /// 库坏了、比程序新的不在这里处理，原样交给调用方核对。
 pub(super) fn open_upgraded<T>(
@@ -478,10 +485,11 @@ pub(super) fn open_upgraded<T>(
     open: impl Fn() -> Result<T, CommandError>,
     db: impl Fn(&T) -> &ReadOnlyDb,
 ) -> Result<T, CommandError> {
-    let opened = open()?;
     if !upgrade {
-        return Ok(opened);
+        return open();
     }
+    let open_when_free = || wait_while_busy(engine, &open);
+    let opened = open_when_free()?;
     let modules = crate::modules::project_db_modules(&DbKind::Project {
         project_id: project.to_owned(),
     });
@@ -499,16 +507,13 @@ pub(super) fn open_upgraded<T>(
             .ok()
             .and_then(|again| db(&again).migration_status(&modules).ok())
     };
-    let interrupted = || {
-        engine
-            .interrupt()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-    };
     let mut seen = before.clone();
     let mut since = Instant::now();
     while let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
-        let now = status().unwrap_or_else(|| seen.clone());
-        if upgrade_blocked(&error) && !interrupted() {
+        let read = status();
+        let untouched = read.as_ref() == Some(&before);
+        let now = read.unwrap_or_else(|| seen.clone());
+        if upgrade_blocked(&error) && !interrupted(engine) {
             // 占着库的多半是另一个头一次打开它的命令，正在升级：它做完就直接用，还在往前走就接着等。
             if now.is_clean() {
                 break;
@@ -522,19 +527,46 @@ pub(super) fn open_upgraded<T>(
                 continue;
             }
         }
-        return Err(upgrade_error(error, now == before));
+        if upgrade_blocked(&error) {
+            let state = if untouched {
+                "项目库没有改动，"
+            } else {
+                "升级还没有做完，"
+            };
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "这个项目要先升级，没有升级成：别的程序正在写项目库",
+            )
+            .with_hint(format!(
+                "{state}资料没有损坏。等它做完，或关掉占着项目库的程序（另一个 clairmap、备份或杀毒软件），再运行一次。"
+            )));
+        }
+        return Err(super::project::command_error(error));
     }
-    open()
+    open_when_free()
 }
 
 impl ReadTarget {
-    /// 旧库先升级再打开，见 [`open_upgraded`]。
+    /// 旧库先升级再打开，见 [`open_upgraded`]。库坏了、比程序新的，这里就停；不升级（桌面）的旧库照样打开，要新表结构的调用方
+    /// 自己再核一次（[`Self::check_migrations`]）。
     pub(super) fn open_current(
         &self,
         engine: &Engine,
         upgrade: bool,
     ) -> Result<ReadOnlyDb, CommandError> {
-        open_upgraded(engine, &self.project, upgrade, || self.open(), |db| db)
+        let db = open_upgraded(engine, &self.project, upgrade, || self.open(), |db| db)?;
+        let status = self.migration_status(&db)?;
+        if !upgrade && status.only_behind() {
+            return Ok(db);
+        }
+        project_version_problem(&status, &self.project).map_or(Ok(db), Err)
+    }
+
+    fn migration_status(&self, db: &ReadOnlyDb) -> Result<MigrationStatus, CommandError> {
+        let modules = crate::modules::project_db_modules(&DbKind::Project {
+            project_id: self.project.clone(),
+        });
+        db.migration_status(&modules).map_err(fixed_error)
     }
 
     pub(super) fn open(&self) -> Result<ReadOnlyDb, CommandError> {
@@ -558,17 +590,7 @@ impl ReadTarget {
     }
 
     pub(super) fn check_migrations(&self, db: &ReadOnlyDb) -> Result<(), CommandError> {
-        let modules = crate::modules::project_db_modules(&DbKind::Project {
-            project_id: self.project.clone(),
-        });
-        let status = db.migration_status(&modules).map_err(fixed_error)?;
-        if !status.checksum_mismatch.is_empty() {
-            return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
-        }
-        if !status.is_clean() {
-            return Err(version_conflict(&status, &self.project));
-        }
-        Ok(())
+        project_version_problem(&self.migration_status(db)?, &self.project).map_or(Ok(()), Err)
     }
 
     pub(super) fn live_operation(&self) -> bool {
@@ -605,7 +627,7 @@ fn index_status(
     params: IndexStatusParams,
 ) -> Result<Reply<IndexStatus>, CommandError> {
     let target = read_target(engine, params.project.as_deref())?;
-    let db = target.open()?;
+    let db = target.open_current(engine, upgrades_on_read(engine))?;
     Ok(Reply::ok(db.read(search::status).map_err(fixed_error)?))
 }
 
@@ -686,7 +708,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     )
     .map_err(|_| CommandError::new(ErrorCode::Integrity, "无法确认项目遮挡设置"))?;
     let masked = params.mask || config.config.display.mask_secrets;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     // 预算从打开项目库之后才计：初始化、迁移与解锁不占检索的时间。
     let deadline = search::WorkBudget::index_deadline();
     let mut work = search::WorkBudget::new(deadline);
@@ -916,7 +938,7 @@ fn filter_search(
         || params.entity_state.is_some()
         || params.category.is_some()
         || !params.parse_state.is_empty();
-    let mut db = target.open_current(engine, current && upgrades_on_read(engine))?;
+    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     if current {
         target.check_migrations(&db)?;
     }

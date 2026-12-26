@@ -30,7 +30,7 @@ use super::{
 };
 use crate::Engine;
 use crate::config::{self, KeyInfo, MASK_SECRETS_KEY};
-use crate::infra::db::{AuditDetail, DbError, rfc3339_utc_ms};
+use crate::infra::db::{AuditDetail, rfc3339_utc_ms};
 use crate::modules::project::{
     self, CurrentSource, DestroyedRecord, LifecycleLock, NewProject, ProjectError, ProjectPatch,
     ProjectRecord, ProjectState,
@@ -457,6 +457,9 @@ const DOCTOR_HINT: &str = "运行 clairmap doctor 查看详情与修复建议";
 
 /// 项目错误转为命令错误：错误码决定退出码，附上下一步该做什么。
 pub(super) fn command_error(error: ProjectError) -> CommandError {
+    if let ProjectError::Db(error) = &error {
+        return crate::runtime::database_error(error, "项目库");
+    }
     let hint = match &error {
         ProjectError::Duplicate { .. } => {
             "同一公司可以建多个项目，请用 --project-name 指定不同的项目名称；已有项目的内容用 clairmap project show --project <ID> 查看"
@@ -478,11 +481,6 @@ pub(super) fn command_error(error: ProjectError) -> CommandError {
             "运行 clairmap <命令> -h 查看用法与示例"
         }
         ProjectError::LockTimeout { .. } => "等另一个正在创建或删除项目的命令结束后重试",
-        // 项目库被别的进程占着、等不到写锁：占用不是损坏，运行 doctor 帮不上忙，稍后重试即可
-        ProjectError::Db(DbError::Busy { .. }) => {
-            "另一个进程正在写项目库（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试；没有任何内容被判定为损坏"
-        }
-        ProjectError::Db(DbError::OpConflict) => "等检索索引维护结束后重试",
         ProjectError::ImportRunning { .. } => {
             "等导入结束后重试，或确认导入进程已退出（运行 clairmap batch list 看批次是否仍在运行）"
         }

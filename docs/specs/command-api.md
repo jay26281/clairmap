@@ -129,6 +129,8 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完，`graph.totals_unavailable` 这一版图谱数不出总数（跑流水线也没用，文本不写命令）。后两条只在 CLI 给出。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
 | 项目库 | `project.upgraded`：这次打开升级了旧版留下的项目库，写明旧版程序以后打不开这个项目、旧版窗口还开着的要关掉换新版再打开、退回去要用哪份备份（MCP 不给本机路径），带 `params.project`。升级那一次给出，之后不再提。 |
+| 全局库 | `data.upgraded`：这次打开升级了旧版留下的全局库，写明旧版程序以后打不开整个数据目录、退回去要用哪份备份（MCP 不给本机路径）。升级那一次给出。 |
+| 打不开库 | 错误里的 `advice`，全局库与项目库同一套：`database.newer`（`CONFLICT`，库比程序新，请升级程序，资料没有损坏）、`database.backup_failed`（`INTERNAL`，升级前的备份没有留成，库没有升级也没有改动，写明备份放在哪、约需多大）、`database.damaged`（`INTEGRITY`，坏页、缺表、版本记录或身份缺了、已应用的迁移被改动）、`database.behind`（`CONFLICT`，桌面上只读命令碰到还没升级的项目库，写明怎么升级）。界面按代码区分，不看说明文字；MCP 带同样的代码，说明换成不含本机路径的固定文字。 |
 | 项目问答 | `qa.citation_out_of_scope`（`params.segments`）、`qa.scope_insufficient`、`qa.history_retired`（`params.turns`）、`qa.history_trimmed`（`params.turns`、`params.records`）、`qa.not_searched`，含义见第 17 节。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding stats`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`、`reextracting`、`judgements_at_risk`（为真时文本先叫人配好模型并测过；不想配的，用 `extract status --outdated-judgements` 看是哪几份，其余的逐份 `extract run --doc`，因为 `--stale` 没有排除几份的办法），文本另写先 `extract run --stale`、再 `pipeline run` 两条命令。资料已经在重抽时改用 `extract.reextracting`，只叫人用 `pipeline run` 接着做。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
@@ -970,7 +972,7 @@ clairmap doc gc --dry-run --limit 100
 
 - 两者都需要全局状态（全新环境会自动初始化），都**不记审计事件**。
 - 两者的缺省范围不同：`log query` 只查当前项目，`log verify` 校验全部链。帮助与输出里都写明了范围。
-- 项目链一律**只读打开**：不迁移、不做启动恢复、不写任何事件。全局链读运行时里已打开的全局库。
+- 全局库与项目库一律**只读打开**：不迁移、不做启动恢复、不写任何事件，旧版留下的库照样能查。只有数据目录还没有全局库时，照常自动初始化一次。
 - 枚举本机全部审计链的函数（`commands::log::local_chains`）两者共用：全局链在前，随后是状态为正常或已归档的项目，按项目 ID 排序；创建中与删除中的项目不在其列。
 
 ### 13.2 `log query`
@@ -1530,10 +1532,11 @@ clairmap pipeline retry --segment parse --all
 ### 18.3 `pipeline status` 与 `pipeline failures`
 
 - **旧版留下的项目库**：只读命令要按这一版的表结构查时，先照正常打开升级这一个项目（留备份、记审计、给出 `project.upgraded`），再重新只读打开来查；`doc list` 这类命令一直如此，流水线、发现、实体与关系、按条件检索、原文定位、笔记历史、问答历史也一样，MCP 相同。
-  - 升级不了（留不下备份、不能写、别的程序占着）就停下，说明原因与库有没有改动，不报成完整性检查失败；库比程序新的报 `CONFLICT`；版本齐全却缺表、缺索引、有坏页的照旧报 `INTEGRITY`。
-  - 项目登记和项目层配置在全局库里。全局库也是旧版的，先照正常打开升级它再读登记；`doctor` 不升级，只报告。
-  - 不为它升级的：`doctor`、`log query`、`log verify` 始终只读；`search text`、`search index-status`、`doc facets` 不靠新的表结构，旧库上直接查。
-  - 桌面打开项目时有单独的升级一步（gui.md 第 6.2 节），上面这些只读命令在桌面上不升级，报 `CONFLICT` 并给出升级办法。
+  - 升级不了就停下，按第 4 节“打不开库”的几种说法分开报。备份留不下时主库与日志两个文件一个字节不动，旧版程序照常能打开；别的程序正在写时报 `CONFLICT`，说明稍后重试，只是开着、没在写的不耽误升级。占着库的是另一条头一次打开它的命令时，等它升级完再答；版本一直没动，最多等 30 秒。升到一半被打断、再接着升的，会留两份备份，提示指最初那份完整的，不指文件名带 `-partial` 的那份。
+  - 缺表、缺索引、有坏页、版本记录或身份缺了的旧库，在留备份、动文件之前就查出来（storage.md 第 6.2 节），报 `INTEGRITY`，不当成空库或新库。
+  - 项目登记和项目层配置在全局库里。全局库也是旧版的，先照正常打开升级它再读登记，给出 `data.upgraded`；全局库比程序新、坏了、升不成时，同样照“打不开库”的说法报。
+  - 全程只读、两个库都不升级的只有 `doctor`、`log query`、`log verify`：旧库上照样答得对。其余只读命令要看项目库的都先升级，登记新的只读命令时要写明属于哪一种，漏了测试不过。
+  - 桌面打开项目时有单独的升级一步（gui.md 第 6.2 节），只读命令在桌面上不自己升级项目库：要新表结构的报 `CONFLICT`（`database.behind`），`search text`、`search index-status`、`doc facets` 直接查。
 
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。

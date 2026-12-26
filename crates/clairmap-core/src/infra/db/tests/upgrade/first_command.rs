@@ -3,10 +3,13 @@
 //! 起点是一份没升级过的旧数据目录：图谱没发布完，又有风险待办在等。每条命令用它的一份拷贝，互不影响。
 
 use super::*;
-use crate::commands::{CommandError, CommandReply};
+use crate::commands::{CommandError, CommandReply, Effect};
+use crate::runtime::{DB_BACKUP_FAILED, DB_DAMAGED, DB_NEWER};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::process::Command;
 
 /// 发布过的旧版里，风险模块刚有第一步迁移的那一版。
 const OLD: &str = "graph_xref";
@@ -89,7 +92,7 @@ fn copy_dir(from: &Path, to: &Path) {
         let target = to.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
             copy_dir(&entry.path(), &target);
-        } else {
+        } else if !entry.file_name().to_string_lossy().ends_with("-shm") {
             fs::copy(entry.path(), target).unwrap();
         }
     }
@@ -115,6 +118,43 @@ impl Data {
     ) -> Result<CommandReply, CommandError> {
         params["project"] = json!(self.project);
         engine.run_command(name, params)
+    }
+
+    /// 连同还没并回主库的日志一起再拷一份：`db` 开着时日志不会被并掉。共享内存文件不拷，打开时会重建。
+    fn copy_with_log(&self) -> Self {
+        let env = Env::new();
+        copy_dir(&self.env.data_dir(), &env.data_dir());
+        copy_dir(&self.env.key_dir(), &env.key_dir());
+        Self {
+            env,
+            project: self.project.clone(),
+        }
+    }
+
+    /// 主库与日志两个文件的内容。
+    fn files(&self, database: &Path) -> (Vec<u8>, Vec<u8>) {
+        let log = PathBuf::from(format!("{}-wal", database.display()));
+        (
+            fs::read(database).unwrap(),
+            fs::read(log).unwrap_or_default(),
+        )
+    }
+
+    fn project_file(&self) -> PathBuf {
+        self.dir(&self.project).join(project::PROJECT_DB_FILE)
+    }
+
+    fn global_file(&self) -> PathBuf {
+        self.env.data_dir().join(crate::runtime::GLOBAL_DB_FILE)
+    }
+
+    fn global_backups(&self) -> Vec<String> {
+        backups(&self.env.data_dir(), crate::runtime::GLOBAL_DB_FILE)
+    }
+
+    fn read_only(&self) -> ReadOnlyDb {
+        let master = crate::infra::crypto::keystore::load_master_key(&self.env.key_dir()).unwrap();
+        project::open_project_db_inspect(&master, &self.env.data_dir(), &self.project).unwrap()
     }
 
     fn dir(&self, project: &str) -> PathBuf {
@@ -223,41 +263,278 @@ fn assert_names_old_backup(what: &str, message: &str) {
     );
 }
 
-/// 三个只读入口（流水线与检索、发现、实体与关系）、直接打开项目库的，各有命令在内。
+/// 会写的命令当头一条：先升级再做自己的事。
 #[test]
-fn nfr_006_any_first_command_upgrades_an_old_project_first() {
+fn nfr_006_a_first_writing_command_upgrades_an_old_project_first() {
     let old = Old::half_published();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("new.txt");
+    fs::write(&file, "测试样本·虚拟数据").unwrap();
     for (name, params) in [
-        ("pipeline.status", json!({})),
         ("pipeline.run", json!({})),
-        ("pipeline.failures", json!({"segment": "graph"})),
         ("finding.run", json!({})),
-        ("finding.list", json!({})),
         ("extract.run", json!({"stale": true})),
-        ("doc.list", json!({})),
-        ("entity.list", json!({})),
-        ("search.project-text", json!({"query": "报告"})),
+        ("parse.run", json!({})),
+        ("import", json!({"paths": [file]})),
     ] {
         let data = old.copy();
         let engine = data.env.engine();
         let reply = data
             .run_on(&engine, name, params)
             .unwrap_or_else(|error| panic!("头一条就跑 {name}：{error:?}"));
-        assert!(reply.error.is_none(), "{name}：{:?}", reply.error);
-        assert_eq!(
-            data.backups(&data.project).len(),
-            1,
-            "{name}：走正常的升级，留一份备份"
+        // 测试环境没有沙箱 worker，解析做不了是另一回事。
+        assert!(
+            reply
+                .error
+                .as_ref()
+                .is_none_or(|error| error.code == ErrorCode::SandboxUnavailable),
+            "{name}：{:?}",
+            reply.error
         );
-        let notices = upgrade_notices(&engine);
-        assert_eq!(notices.len(), 1, "{name}：升级说一次：{notices:?}");
-        assert_names_old_backup(name, &notices[0].message);
-        assert_eq!(notices[0].params["project"], data.project);
-        if name == "pipeline.status" {
-            data.run_on(&engine, name, json!({})).unwrap();
-            assert!(upgrade_notices(&engine).is_empty(), "不再说第二次");
+        assert_upgraded_once(&data, &engine, name);
+    }
+}
+
+fn assert_upgraded_once(data: &Data, engine: &crate::Engine, name: &str) {
+    assert_eq!(
+        data.backups(&data.project).len(),
+        1,
+        "{name}：走正常的升级，留一份备份"
+    );
+    let notices = upgrade_notices(engine);
+    assert_eq!(notices.len(), 1, "{name}：升级说一次：{notices:?}");
+    assert_names_old_backup(name, &notices[0].message);
+    assert_eq!(notices[0].params["project"], data.project);
+}
+
+/// 只读命令碰到旧库怎么办。
+enum FirstRead {
+    /// 先升级再答。
+    Upgrades(Value),
+    /// 全程只读，旧库上也答得对。
+    NeverWrites(Value),
+    /// 不看项目库。
+    NoProject(Value),
+}
+
+/// 每条只读命令当头一条时怎么跑。新加的只读命令要在这里登记，漏了 [`every_read_only_command`] 就失败。
+/// 要参数的用种子里的编号；种子里没有的（实体、关系、发现、问答）给一个不存在的。
+fn first_read(name: &str) -> Option<FirstRead> {
+    use FirstRead::{NeverWrites, NoProject, Upgrades};
+    Some(match name {
+        "doctor" | "log.query" | "log.verify" => NeverWrites(json!({})),
+        "version" | "key.path" | "config.list" | "client.info" | "project.list" | "rule.list"
+        | "llm.config-list" | "llm.hw" | "project.show" | "class.list" => NoProject(json!({})),
+        "config.get" => NoProject(json!({"key": "display.mask_secrets"})),
+        "rule.show" => NoProject(json!({"target": "clairmap.network"})),
+        "rule.test" => NoProject(json!({"target": "clairmap.network", "text": "192.0.2.10"})),
+        "rule.check" => NoProject(json!({"path": RULE_PACK})),
+        "llm.config-show" => NoProject(json!({"name": "没有这个"})),
+        "batch.list"
+        | "dict.list"
+        | "doc.facets"
+        | "doc.list"
+        | "entity.list"
+        | "entity.stats"
+        | "extract.status"
+        | "finding.list"
+        | "finding.stats"
+        | "graph.summary"
+        | "llm.dictionary-list"
+        | "llm.queue"
+        | "mention.list"
+        | "parse.status"
+        | "password.list"
+        | "pipeline.status"
+        | "project.stats"
+        | "relation.list"
+        | "search.index-status"
+        | "qa.list" => Upgrades(json!({})),
+        "pipeline.failures" => Upgrades(json!({"segment": "graph"})),
+        "finding.marks" => Upgrades(json!({"doc": [NOTE_DOC]})),
+        "search.text" | "search.project-text" | "search.filter" => {
+            Upgrades(json!({"query": "报告"}))
+        }
+        "search.query" => Upgrades(json!({"entity_type": "ip", "normalized": "192.0.2.10"})),
+        "doc.locate" => Upgrades(
+            json!({"document": NOTE_DOC, "mention": "men_66666666666666666666666666666666"}),
+        ),
+        "doc.show" | "doc.provenance" | "llm.candidates" | "extract.relaxed-list" => {
+            Upgrades(json!({"document": NOTE_DOC}))
+        }
+        "llm.template-preview" => Upgrades(json!({"document": NOTE_DOC, "candidate": NO_ID})),
+        "note.show" | "note.history" => Upgrades(json!({"note": NO_ID})),
+        "batch.show" => Upgrades(json!({"batch": NO_ID})),
+        "qa.show" => Upgrades(json!({"conversation_id": NO_ID})),
+        "qa.cite" => Upgrades(json!({"turn_id": NO_ID, "citation_id": "没有这条"})),
+        "mention.show" => Upgrades(json!({"id": "men_66666666666666666666666666666666"})),
+        "entity.selection" => Upgrades(json!({"mention": "men_66666666666666666666666666666666"})),
+        "entity.show" => Upgrades(json!({"id": "ent_66666666666666666666666666666666"})),
+        "graph.neighbors" => Upgrades(json!({"entity": ["ent_66666666666666666666666666666666"]})),
+        "relation.show" => Upgrades(json!({"id": "rel_66666666666666666666666666666666"})),
+        "finding.show" => Upgrades(json!({"id": "fnd_66666666666666666666666666666666"})),
+        _ => return None,
+    })
+}
+
+const NO_ID: &str = "0190aaaa-0000-7000-8000-00000000ffff";
+const RULE_PACK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../clairmap-rules/data/dict/clairmap.exclusion.dict.toml"
+);
+
+/// 登记的全部只读命令。
+fn every_read_only_command() -> Vec<(&'static str, FirstRead)> {
+    let (mut listed, mut missing) = (Vec::new(), Vec::new());
+    for spec in crate::commands::registry() {
+        if spec.is_engine() && spec.effect == Effect::ReadOnly {
+            match first_read(spec.name) {
+                Some(how) => listed.push((spec.name, how)),
+                None => missing.push(spec.name),
+            }
         }
     }
+    assert!(missing.is_empty(), "没有登记碰到旧库怎么办：{missing:?}");
+    listed
+}
+
+/// 旧库里各表的内容，按旧版有的列取。库的记账（迁移记录、时钟）不算；审计只会多不会少，另比。
+fn contents(db: &ReadOnlyDb, columns: Option<&BTreeMap<String, String>>) -> Contents {
+    db.read(|view| {
+        let columns = match columns {
+            Some(columns) => columns.clone(),
+            None => view
+                .query_all(
+                    "SELECT m.name, group_concat('quote(' || c.name || ')', '||'',''||')
+                     FROM sqlite_master m, pragma_table_info(m.name) c
+                     WHERE m.type='table' AND m.name NOT GLOB 'sqlite_*' AND m.name NOT GLOB 'sys_*'
+                     GROUP BY m.name",
+                    &[],
+                    |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+                )?
+                .into_iter()
+                .collect(),
+        };
+        let mut rows = BTreeMap::new();
+        for (table, select) in &columns {
+            let mut found =
+                view.query_all(&format!("SELECT {select} FROM {table}"), &[], |row| {
+                    row.get_text(0)
+                })?;
+            found.sort();
+            rows.insert(table.clone(), found);
+        }
+        Ok(Contents { columns, rows })
+    })
+    .unwrap()
+}
+
+struct Contents {
+    columns: BTreeMap<String, String>,
+    rows: BTreeMap<String, Vec<String>>,
+}
+
+impl Contents {
+    fn assert_kept(&self, db: &ReadOnlyDb, what: &str) {
+        let now = contents(db, Some(&self.columns));
+        for (table, before) in &self.rows {
+            let after = &now.rows[table];
+            if table.starts_with("aud_") {
+                let lost = before.iter().find(|row| !after.contains(row));
+                assert!(
+                    table == "aud_head" || lost.is_none(),
+                    "{what}：{table} 少了 {lost:?}"
+                );
+            } else {
+                assert_eq!(before, after, "{what}：{table} 变了");
+            }
+        }
+    }
+}
+
+fn check_first_read(old: &Old, before: &Contents, name: &str, how: FirstRead) {
+    let data = old.copy();
+    let engine = data.env.engine();
+    let (params, upgrades) = match how {
+        FirstRead::Upgrades(params) => (params, Some(true)),
+        FirstRead::NeverWrites(params) => (params, Some(false)),
+        FirstRead::NoProject(params) => (params, None),
+    };
+    let files = (
+        data.files(&data.project_file()),
+        data.files(&data.global_file()),
+    );
+    let result = if upgrades == Some(true) {
+        data.run_on(&engine, name, params)
+    } else {
+        engine.run_command(name, params)
+    };
+    match result {
+        // 种子不是一份完好的数据目录，自检报出问题是对的。
+        Ok(reply) => assert!(
+            reply.error.as_ref().is_none_or(|error| match name {
+                "doctor" => error.code == ErrorCode::CheckFailed,
+                // 种子里另一个项目没有密钥，它的链打不开；别的链都要核得过。
+                "log.verify" => error.message.contains("0 条链有断点，1 条链打不开"),
+                _ => false,
+            }),
+            "{name}：{:?}",
+            reply.error
+        ),
+        // 种子里没有实体、关系、发现与问答，查一个不存在的编号，答“没有”就对；表头候选不存在时说的是冲突。
+        Err(error) => assert_eq!(
+            error.code,
+            if name == "llm.template-preview" {
+                ErrorCode::Conflict
+            } else {
+                ErrorCode::NotFound
+            },
+            "{name}：{error:?}"
+        ),
+    }
+    if upgrades == Some(true) {
+        assert_upgraded_once(&data, &engine, name);
+    } else {
+        assert!(
+            data.files(&data.project_file()) == files.0,
+            "{name}：项目库变了"
+        );
+        assert!(data.backups(&data.project).is_empty(), "{name}");
+    }
+    if upgrades == Some(false) {
+        assert!(
+            data.files(&data.global_file()) == files.1,
+            "{name}：全局库变了"
+        );
+        assert!(data.global_backups().is_empty(), "{name}");
+    }
+    before.assert_kept(&data.read_only(), name);
+}
+
+/// 登记的每一条只读命令都当头一条跑：要么先升级再答，要么全程只读也答得对；旧库里的内容前后逐项相同。
+#[test]
+fn nfr_006_every_read_only_command_works_first_on_an_old_project() {
+    let old = Old::half_published();
+    let before = contents(&old.copy().read_only(), None);
+    let queue = std::sync::Mutex::new(every_read_only_command());
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let Some((name, how)) = queue.lock().unwrap().pop() else {
+                        break;
+                    };
+                    let check = || check_first_read(&old, &before, name, how);
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).is_err() {
+                        failed.lock().unwrap().push(name);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]
@@ -278,36 +555,25 @@ fn nfr_006_gui_reads_leave_the_upgrade_to_the_opening_step() {
     data.run_on(&gui, "pipeline.status", json!({})).unwrap();
 }
 
-/// 自检、审计查询始终只读；不靠新表结构的检索在旧库上照样能用，也不为它升级。
+/// 自检与审计查询在最早的旧库上也全程只读：全局库的登记表还不全，照样查得出来，两个库都不动。
 #[test]
-fn nfr_006_log_and_doctor_and_plain_search_never_upgrade() {
-    let data = Old::half_published().copy();
-    let project = json!(data.project);
-    // 自检看的是当前项目。
-    data.env
-        .engine()
-        .run_command("project.use", json!({"project": project}))
-        .unwrap();
-    let before = data.database(&data.project);
-    for (name, params) in [
-        ("doctor", json!({})),
-        ("log.query", json!({"project": project})),
-        ("log.verify", json!({})),
-        ("search.text", json!({"project": project, "query": "报告"})),
-        ("search.index-status", json!({"project": project})),
-        ("doc.facets", json!({"project": project})),
-    ] {
-        let engine = data.env.engine();
-        engine
-            .run_command(name, params)
-            .unwrap_or_else(|error| panic!("{name}：{error:?}"));
-        assert!(
-            data.database(&data.project) == before,
-            "{name} 不能改项目库"
-        );
-        assert!(data.backups(&data.project).is_empty(), "{name}");
-        assert!(upgrade_notices(&engine).is_empty(), "{name}");
+fn nfr_006_log_and_doctor_never_write_to_the_oldest_data() {
+    let old = Old::at("slice_1b", None);
+    let before = contents(&old.copy().read_only(), None);
+    for name in ["doctor", "log.query", "log.verify"] {
+        check_first_read(&old, &before, name, first_read(name).unwrap());
     }
+}
+
+/// 桌面上检索不升级项目库，旧库照样能搜。
+#[test]
+fn nfr_006_gui_search_reads_an_old_project_as_it_is() {
+    let data = Old::half_published().copy();
+    let before = data.files(&data.project_file());
+    let gui = data.env.engine().with_via(Via::Gui);
+    data.run_on(&gui, "search.text", json!({"query": "报告"}))
+        .unwrap();
+    assert!(data.files(&data.project_file()) == before);
 }
 
 /// 经 MCP 与 `doc.list` 一样升级；提示交给这次请求，不带本机路径。没授权的项目碰不到。
@@ -379,14 +645,14 @@ fn nfr_006_only_the_requested_project_is_upgraded() {
 /// 上次升级做到一半被杀：接着做完。退回旧版要用最初那份完整的备份，不是半路留的。
 #[test]
 fn nfr_006_first_command_finishes_an_interrupted_upgrade() {
-    let old = Old::half_published();
+    let source = Old::half_published();
     for (steps, name) in [
         (1, "pipeline.status"),
         (4, "pipeline.run"),
         (8, "finding.list"),
         (12, "entity.list"),
     ] {
-        let data = old.copy();
+        let data = source.copy();
         let db = data.open_at(&data.project, &halfway(steps));
         // 目标记的是这一版，步骤只做了一部分。
         db.write(OpSpec::new(AuditAction::DbMigrate, Via::Cli), |tx| {
@@ -401,7 +667,22 @@ fn nfr_006_first_command_finishes_an_interrupted_upgrade() {
         let engine = data.env.engine();
         data.run_on(&engine, name, json!({}))
             .unwrap_or_else(|error| panic!("做了 {steps} 步后跑 {name}：{error:?}"));
-        assert_names_old_backup(name, &upgrade_notices(&engine)[0].message);
+        let notice = upgrade_notices(&engine).remove(0).message;
+        assert_names_old_backup(name, &notice);
+        // 留了两份：最初的完整一份，接着做之前的半成品一份。提示指前一份，旧版真能打开它。
+        let backups = data.backups(&data.project);
+        let (partial, whole): (Vec<_>, Vec<_>) =
+            backups.iter().partition(|file| file.contains("-partial."));
+        assert_eq!((partial.len(), whole.len()), (1, 1), "{name}：{backups:?}");
+        assert!(notice.contains(whole[0].as_str()), "{name}：{notice}");
+        assert!(!notice.contains("-partial."), "{name}：{notice}");
+        let restored = data.copy_with_log();
+        let dir = restored.dir(&restored.project);
+        for suffix in ["", "-wal"] {
+            let _ = fs::remove_file(dir.join(format!("{}{suffix}", project::PROJECT_DB_FILE)));
+        }
+        fs::copy(dir.join("backups").join(whole[0]), restored.project_file()).unwrap();
+        drop(restored.open_at(&restored.project, old()));
     }
 }
 
@@ -460,28 +741,162 @@ fn nfr_006_a_busy_old_project_is_reported_as_busy() {
     data.run("pipeline.status").unwrap();
 }
 
-/// 留不下备份（盘满、不能写）就停下说清，库一个字节不动；腾出地方再跑就好。
+/// 旧库带着一份没并回主库的日志：最近的写入只在日志里。
+fn with_unmerged_log() -> Data {
+    let data = Old::half_published().copy();
+    let db = data.open_at(&data.project, old());
+    db.write(OpSpec::new(AuditAction::Import, Via::Cli), |tx| {
+        tx.execute("UPDATE rsk_pending SET reason='evidence'", &[])
+    })
+    .unwrap();
+    let copy = data.copy_with_log();
+    drop(db);
+    assert!(!copy.files(&copy.project_file()).1.is_empty(), "要有日志");
+    copy
+}
+
+/// 备份留不成的几种办法：目录建不出，盘上放不下。返回撤掉它的办法。
+fn block_backup(dir: &Path, how: &str) -> Box<dyn FnOnce()> {
+    let full = &crate::infra::db::migrate::TEST_FREE_SPACE;
+    if how == "盘满" {
+        full.set(Some(1024));
+        return Box::new(|| full.set(None));
+    }
+    let blocker = dir.join("backups");
+    fs::write(&blocker, "占住备份目录的名字").unwrap();
+    Box::new(move || fs::remove_file(blocker).unwrap())
+}
+
+/// 留不下备份就停下说清：主库与日志一个字节不动，旧版照常打开；腾出地方再跑就好。
 #[test]
 fn nfr_006_an_impossible_upgrade_explains_itself_and_changes_nothing() {
-    let old = Old::half_published();
-    for name in ["pipeline.status", "finding.list", "entity.list"] {
-        let data = old.copy();
-        let before = data.database(&data.project);
-        let blocker = data.dir(&data.project).join("backups");
-        fs::write(&blocker, "占住备份目录的名字").unwrap();
+    let source = with_unmerged_log();
+    for (how, name) in [
+        ("目录", "pipeline.status"),
+        ("盘满", "finding.list"),
+        ("目录", "entity.list"),
+        // 桌面升级项目库走的是这一条。
+        ("盘满", "project.stats"),
+    ] {
+        let data = source.copy_with_log();
+        let before = data.files(&data.project_file());
+        assert!(!before.1.is_empty());
+        let unblock = block_backup(&data.dir(&data.project), how);
         let error = data.run(name).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Internal, "{name}：{error:?}");
-        assert!(!error.message.contains("完整性"), "{name}：{error:?}");
-        let hint = error.hint.unwrap();
+        unblock();
+        assert_eq!(error.code, ErrorCode::Internal, "{how} {name}：{error:?}");
+        assert!(!error.message.contains("完整性"), "{how} {name}：{error:?}");
+        let advice = error.advice.as_ref().unwrap();
+        assert_eq!(advice.code, DB_BACKUP_FAILED, "{how} {name}");
         assert!(
-            hint.contains("项目库没有改动") && hint.contains("备份"),
-            "{name}：{hint}"
+            advice.message.contains("没有改动")
+                && advice.message.contains("backups")
+                && advice.message.contains("MB"),
+            "{how} {name}：{advice:?}"
         );
-        assert!(data.database(&data.project) == before, "{name}");
-        fs::remove_file(&blocker).unwrap();
+        assert!(
+            data.files(&data.project_file()) == before,
+            "{how} {name}：主库与日志都要原样"
+        );
+        assert!(data.backups(&data.project).is_empty(), "{how} {name}");
+        let again = data.copy_with_log();
+        drop(again.open_at(&again.project, old()));
         data.run(name)
-            .unwrap_or_else(|error| panic!("{name} 重来：{error:?}"));
+            .unwrap_or_else(|error| panic!("{how} {name} 重来：{error:?}"));
     }
+}
+
+/// 全局库旧而留不下备份：说的是全局库，两个文件都原样。
+#[test]
+fn nfr_006_an_impossible_global_upgrade_explains_itself() {
+    let source = Old::at("first_commit", None);
+    for (how, name) in [("目录", "pipeline.status"), ("盘满", "project.stats")] {
+        let data = source.copy();
+        let before = data.files(&data.global_file());
+        let unblock = block_backup(&data.env.data_dir(), how);
+        let error = data.run(name).unwrap_err();
+        unblock();
+        assert_eq!(error.code, ErrorCode::Internal, "{how}：{error:?}");
+        assert!(error.message.contains("全局库"), "{how}：{error:?}");
+        let advice = error.advice.as_ref().unwrap();
+        assert_eq!(advice.code, DB_BACKUP_FAILED, "{how}");
+        assert!(advice.message.contains("没有改动"), "{how}：{advice:?}");
+        assert!(data.files(&data.global_file()) == before, "{how}");
+
+        let engine = data.env.engine();
+        data.run_on(&engine, name, json!({})).unwrap();
+        let notice = engine
+            .take_advice()
+            .into_iter()
+            .find(|advice| advice.code == "data.upgraded")
+            .expect("全局库升级了也说一句");
+        assert!(notice.message.contains("旧版程序以后打不开"));
+        assert!(notice.message.contains(&data.global_backups()[0]));
+    }
+}
+
+/// 两个进程同时头一次打开旧的全局库：都成功，步骤只做一遍，留得下升级前的那份备份。
+#[test]
+fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
+    const HOME: &str = "CLAIRMAP_TEST_FIRST_OPEN";
+    const PROJECT: &str = "CLAIRMAP_TEST_FIRST_PROJECT";
+    if let Some(root) = std::env::var_os(HOME) {
+        let root = PathBuf::from(root);
+        let engine = crate::Engine::with_overrides(crate::paths::PathOverrides {
+            key_dir: Some(root.join("keys")),
+            data_dir: Some(root.join("data")),
+        })
+        .with_env(EnvSource::fixed([]));
+        let project = std::env::var(PROJECT).unwrap();
+        engine
+            .run_command("pipeline.status", json!({"project": project}))
+            .unwrap();
+        return;
+    }
+    let data = Old::at("first_commit", None).copy();
+    let children: Vec<_> = (0..2)
+        .map(|_| {
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "infra::db::tests::upgrade::first_command::nfr_006_two_processes_can_open_an_old_global_database_at_once",
+                ])
+                .env(HOME, data.env.root())
+                .env(PROJECT, &data.project)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    let start = FREEZE_POINTS
+        .iter()
+        .find(|point| point.name == "first_commit")
+        .unwrap()
+        .global;
+    let found = data.global_backups();
+    assert!(
+        found
+            .iter()
+            .any(|name| name.contains(&format!(".v{}.pre", version_text(start)))),
+        "要有升级前的那份：{found:?}"
+    );
+    assert!(found.len() <= 2, "每个进程至多留一份：{found:?}");
+    let (_, _, global) = data.env.open_parts();
+    let steps = migrations(&global);
+    let distinct: BTreeSet<_> = steps.iter().map(|step| (&step.0, step.2)).collect();
+    assert_eq!(steps.len(), distinct.len(), "每一步只做一遍：{steps:?}");
+    assert!(matches!(
+        verify_chain(&global).unwrap(),
+        ChainVerdict::Intact { .. }
+    ));
 }
 
 #[cfg(unix)]
@@ -509,36 +924,83 @@ fn nfr_006_a_read_only_project_directory_is_not_called_damage() {
     assert!(data.database(&data.project) == before);
 }
 
-/// 库比程序新：请用户升级程序，不叫他去升级项目库，库不动。
+/// 把某个模块的版本记成比程序新。
+const NEWER: &str = "UPDATE sys_migration SET version=99 WHERE module='aud'
+    AND version=(SELECT max(version) FROM sys_migration WHERE module='aud')";
+
+fn assert_newer(result: Result<CommandReply, CommandError>, what: &str, name: &str) {
+    let error = result
+        .err()
+        .unwrap_or_else(|| panic!("{what}：{name} 不能照常答"));
+    assert_eq!(error.code, ErrorCode::Conflict, "{name}：{error:?}");
+    assert!(
+        error.message.starts_with(what) && error.message.contains("升级程序"),
+        "{name}：{error:?}"
+    );
+    assert_eq!(error.advice.unwrap().code, DB_NEWER, "{name}");
+}
+
+/// 库比程序新：请用户升级程序，不叫他去升级项目库，库不动。项目库与全局库一样。
 #[test]
-fn nfr_006_a_newer_project_asks_for_a_newer_program() {
-    let data = Old::half_published().copy();
-    let db = data.open_at(&data.project, latest());
-    db.tamper_for_tests(
-        "UPDATE sys_migration SET version=99 WHERE module='rsk'
-         AND version=(SELECT max(version) FROM sys_migration WHERE module='rsk')",
-    )
-    .unwrap();
-    drop(db);
-    let before = data.database(&data.project);
-    for name in [
+fn nfr_006_a_newer_database_asks_for_a_newer_program() {
+    let names = [
         "pipeline.status",
         "pipeline.run",
         "finding.list",
         "entity.list",
-    ] {
-        let error = data.run(name).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Conflict, "{name}：{error:?}");
-        assert!(error.message.contains("升级程序"), "{name}：{error:?}");
-        assert!(error.hint.is_none(), "{name}：{error:?}");
+        "search.text",
+        "project.stats",
+        "doc.list",
+    ];
+    let source = Old::half_published();
+    let params = |name| match name {
+        "search.text" => json!({"query": "报告"}),
+        _ => json!({}),
+    };
+    let data = source.copy();
+    let db = data.open_at(&data.project, latest());
+    db.tamper_for_tests(NEWER).unwrap();
+    drop(db);
+    let before = data.files(&data.project_file());
+    for name in names {
+        assert_newer(
+            data.run_on(&data.env.engine(), name, params(name)),
+            "项目库",
+            name,
+        );
     }
-    assert!(data.database(&data.project) == before);
+    assert!(data.files(&data.project_file()) == before);
+
+    let data = source.copy();
+    let (_, _, global) = data.env.open_parts();
+    global.tamper_for_tests(NEWER).unwrap();
+    drop(global);
+    let before = data.files(&data.global_file());
+    for name in names {
+        assert_newer(
+            data.run_on(&data.env.engine(), name, params(name)),
+            "全局库",
+            name,
+        );
+    }
+    assert!(data.files(&data.global_file()) == before);
 }
 
-fn assert_reported_as_damaged(data: &Data, what: &str) {
-    for name in ["pipeline.status", "pipeline.run"] {
-        let error = data
-            .run(name)
+/// 照旧报完整性失败。`untouched`：升级之前就查得出来的，没有留备份、没写迁移记录与审计，文件原样。
+fn assert_reported_as_damaged(data: &Data, what: &str, untouched: bool) {
+    let before = data.files(&data.project_file());
+    for name in [
+        "pipeline.status",
+        "pipeline.run",
+        "finding.list",
+        "project.stats",
+    ] {
+        // 升级过的库坏了一处，用不着它的命令照样能答。
+        let result = data.run(name);
+        if !untouched && matches!(name, "finding.list" | "project.stats") {
+            continue;
+        }
+        let error = result
             .err()
             .unwrap_or_else(|| panic!("{what}：{name} 不能当作正常"));
         assert_eq!(
@@ -546,6 +1008,16 @@ fn assert_reported_as_damaged(data: &Data, what: &str) {
             ErrorCode::Integrity,
             "{what}：{name}：{error:?}"
         );
+        if name == "project.stats" {
+            assert_eq!(error.advice.unwrap().code, DB_DAMAGED, "{what}：桌面分得清");
+        }
+    }
+    if untouched {
+        assert!(
+            data.files(&data.project_file()) == before,
+            "{what}：文件变了"
+        );
+        assert!(data.backups(&data.project).is_empty(), "{what}：不备份坏库");
     }
 }
 
@@ -564,33 +1036,59 @@ fn nfr_006_a_damaged_page_is_still_reported() {
             })
             .unwrap();
         drop(db);
-        let path = data.dir(&data.project).join(project::PROJECT_DB_FILE);
-        let mut bytes = fs::read(&path).unwrap();
+        let mut bytes = fs::read(data.project_file()).unwrap();
         let start = usize::try_from(page - 1).unwrap() * PAGE_SIZE;
         for byte in &mut bytes[start + 64..start + 128] {
             *byte ^= 0x5a;
         }
-        fs::write(&path, bytes).unwrap();
-        assert_reported_as_damaged(&data, what);
+        fs::write(data.project_file(), bytes).unwrap();
+        assert_reported_as_damaged(&data, what, versions == old());
     }
 }
 
 /// SQLCipher 的缺省页大小，项目库没有另设。
 const PAGE_SIZE: usize = 4096;
 
+/// 缺表、缺索引，或版本记录、身份掉了：是库坏了，不能当成新库从头建，也不能照着残缺的记录往上迁移。
 #[test]
-fn nfr_006_a_missing_index_is_still_reported() {
+fn nfr_006_missing_records_or_structure_are_still_reported() {
     let source = Old::half_published();
-    for (what, versions, index) in [
-        // 升级途中有一步要先删掉这个索引再重建。
-        ("旧库", old(), "rsk_finding_evidence_document"),
-        ("升级过的库", latest(), "rsk_doc_profile_rules"),
+    for (what, versions, sql) in [
+        (
+            "旧库缺索引",
+            old(),
+            "DROP INDEX rsk_finding_evidence_document",
+        ),
+        ("旧库缺表", old(), "DROP TABLE qa_turn"),
+        ("旧库没有版本记录", old(), "DELETE FROM sys_migration"),
+        ("旧库没有版本记录的表", old(), "DROP TABLE sys_migration"),
+        (
+            "旧库掉了一个模块的记录",
+            old(),
+            "DELETE FROM sys_migration WHERE module='ing'",
+        ),
+        (
+            "旧库掉了最后一步的记录",
+            old(),
+            "DELETE FROM sys_migration WHERE module='grf' AND version=3",
+        ),
+        (
+            "旧库没有身份",
+            old(),
+            "DELETE FROM sys_meta WHERE key='kind'",
+        ),
+        ("旧库没有身份的表", old(), "DROP TABLE sys_meta"),
+        (
+            "升级过的库缺索引",
+            latest(),
+            "DROP INDEX rsk_doc_profile_rules",
+        ),
     ] {
         let data = source.copy();
         let db = data.open_at(&data.project, versions);
-        db.tamper_for_tests(&format!("DROP INDEX {index}")).unwrap();
+        db.tamper_for_tests(sql).unwrap();
         drop(db);
-        assert_reported_as_damaged(&data, what);
+        assert_reported_as_damaged(&data, what, versions == old());
     }
 }
 
@@ -603,21 +1101,89 @@ fn assert_works_from(point: &str, commands: &[&str]) {
     }
 }
 
-/// 几种旧法各取一版：项目登记的表还不全、全局库还没有规则与模型的表、全局库的模型表旧、任务表旧。
+/// 旧版本的几种形态：头一条命令走的路不一样的才分开。每一版归进第一个对得上的；每种有一版在每次都跑的这一档。
+type Shape = (&'static str, fn(&FreezePoint) -> bool, &'static str);
+const SHAPES: &[Shape] = &[
+    (
+        "全局库的项目登记表不齐",
+        |p| version_in(p.global, "prj") < 4,
+        "slice_1b",
+    ),
+    (
+        "全局库没有规则的表",
+        |p| version_in(p.global, "ext") == 0,
+        "slice_7",
+    ),
+    (
+        "全局库没有模型的表",
+        |p| version_in(p.global, "llm") == 0,
+        "slice_8",
+    ),
+    (
+        "全局库的模型表旧",
+        |p| version_in(p.global, "llm") < 3,
+        "slice_10b_lifecycle",
+    ),
+    (
+        "项目库没有风险的表",
+        |p| version_in(p.project, "rsk") == 0,
+        "pipeline_current",
+    ),
+    (
+        "风险停在第一步",
+        |p| version_in(p.project, "rsk") == 1,
+        "graph_xref",
+    ),
+    (
+        "风险升到一半",
+        |p| version_in(p.project, "rsk") < version_in(latest(), "rsk"),
+        "risk_2",
+    ),
+    (
+        "最新一版，不用升级",
+        |p| p.project == latest(),
+        "counted_values",
+    ),
+];
+
+fn shape_of(point: &FreezePoint) -> &'static str {
+    SHAPES
+        .iter()
+        .find(|(_, matches, _)| matches(point))
+        .unwrap_or_else(|| panic!("{} 不属于任何一种形态：在 SHAPES 里补一种", point.name))
+        .0
+}
+
+#[test]
+fn nfr_006_every_frozen_version_has_a_shape_with_a_representative() {
+    for point in FREEZE_POINTS {
+        shape_of(point);
+    }
+    for (shape, _, representative) in SHAPES {
+        let point = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == *representative)
+            .unwrap();
+        assert_eq!(shape_of(point), *shape, "{representative} 代表不了它");
+    }
+}
+
+const ENTRANCES: [&str; 3] = ["pipeline.status", "finding.list", "entity.list"];
+
+/// 每种形态取一版。三个只读入口各自打开全局库，最旧的那版三个都跑，其余轮着来。
 #[test]
 fn nfr_006_the_first_command_works_from_older_versions() {
-    assert_works_from(
-        "first_commit",
-        &["pipeline.status", "finding.list", "entity.list"],
-    );
-    for point in ["slice_7", "m2_llm", "slice_10b_lifecycle"] {
-        assert_works_from(point, &["pipeline.status"]);
+    for (index, (_, _, representative)) in SHAPES.iter().enumerate() {
+        match index {
+            0 => assert_works_from(representative, &ENTRANCES),
+            _ => assert_works_from(representative, &[ENTRANCES[index % 3]]),
+        }
     }
 }
 
 #[test]
 fn slow_ci_nfr_006_the_first_command_works_from_every_frozen_version() {
-    for point in FREEZE_POINTS {
-        assert_works_from(point.name, &["pipeline.status"]);
+    for (index, point) in FREEZE_POINTS.iter().enumerate() {
+        assert_works_from(point.name, &[ENTRANCES[index % 3]]);
     }
 }

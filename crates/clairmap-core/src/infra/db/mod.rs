@@ -168,11 +168,14 @@ impl Db {
             backup_dir: opts.backup_dir,
             busy_timeout: opts.busy_timeout,
             statement_cache: engine::DEFAULT_STATEMENT_CACHE.into(),
+            keep_files: false.into(),
             writer: Mutex::new(Writer {
                 conn: writer_conn,
                 clock,
             }),
         };
+
+        core.keep_files(true)?;
 
         // 用新的独占连接挡住仍打开的旧程序，保留到密文备份与迁移审计提交后。
         // 关闭普通 writer 本身后才可抢独占锁；另一个迁移进程抢先完成时 run 会复核版本。
@@ -186,6 +189,7 @@ impl Db {
             drop(std::mem::replace(&mut writer.conn, placeholder()?));
             writer.conn =
                 open::open_writer(path, key, opts.secure_delete, opts.busy_timeout, true, true)?;
+            core.keep_files(true)?;
             let applied = migrate::run(&core, migrations)?;
             let writer = core
                 .writer
@@ -204,6 +208,7 @@ impl Db {
         } else {
             migrate::run(&core, migrations)?
         };
+        core.keep_files(false)?;
         let ready = {
             let guard = core.lock_writer();
             core.auditor.ready(&Query::on_writer(&guard.conn))?

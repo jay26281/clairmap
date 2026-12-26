@@ -467,6 +467,15 @@ fn report_migrations(
             Some(global_path),
         ));
     }
+    if status.incomplete {
+        out.push(finding(
+            codes::DB_MIGRATION_MISMATCH,
+            FindingLevel::Error,
+            "全局库里有表，却缺了对应的版本记录或库的身份：库不完整，程序不会升级它，也不会当成新库".to_owned(),
+            "从备份恢复 global.db",
+            Some(global_path),
+        ));
+    }
     if !status.pending.is_empty() {
         out.push(finding(
             codes::MIGRATIONS_PENDING,
@@ -482,7 +491,7 @@ fn report_migrations(
         .any(|entry| entry.module == project::GLOBAL_MIGRATIONS.module);
     status.too_new.is_empty()
         && status.unknown_modules.is_empty()
-        && status.checksum_mismatch.is_empty()
+        && !status.damaged()
         && !prj_pending
 }
 
@@ -721,13 +730,18 @@ mod tests {
             too_new: vec![version("prj", 3, 1)],
             unknown_modules: vec!["zzz".to_string()],
             checksum_mismatch: vec![("aud".to_string(), 1)],
+            incomplete: true,
             ..MigrationStatus::default()
         };
         assert!(!report_migrations(&status, Path::new("g.db"), &mut out));
         let codes_found: Vec<&str> = out.iter().map(|f| f.code.as_str()).collect();
         assert_eq!(
             codes_found,
-            [codes::DB_TOO_NEW, codes::DB_MIGRATION_MISMATCH]
+            [
+                codes::DB_TOO_NEW,
+                codes::DB_MIGRATION_MISMATCH,
+                codes::DB_MIGRATION_MISMATCH
+            ]
         );
         assert!(
             out.iter()
