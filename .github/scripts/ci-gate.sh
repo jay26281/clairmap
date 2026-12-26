@@ -148,7 +148,7 @@ middle = {"os": "windows-2022", "k": 3, "n": 6}
 missing = [row for row in pr if row != middle]
 duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 6}]
 for label, trial, trial_needs in [
-    ("少了中间一片", {**rows, "pull_request": missing}, needs),
+    ("六片少了一片", {**rows, "pull_request": missing}, needs),
     ("有重复片", {**rows, "pull_request": duplicate}, needs),
     ("gate.needs 缺少 test", rows, needs - {"test"}),
 ]:

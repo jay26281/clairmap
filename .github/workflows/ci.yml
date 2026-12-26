@@ -256,6 +256,12 @@ jobs:
       - name: 构建与测试（cargo xtask ci）
         run: cargo xtask ci ${{ github.event_name != 'pull_request' && '--full' || '' }} --test-shard ${{ format('{0}/{1}', matrix.k, matrix.n) }} --timed-test-shards
 
+      # PR 快档完成后，在同一片上列举已构建的测试程序，按全档过滤表估算所有片。只提醒，不改变任务结论。
+      - name: 快档后的全档分片估算（仅 PR 第一片）
+        if: github.event_name == 'pull_request' && matrix.k == 1
+        shell: bash
+        run: python -I .github/scripts/estimate-test-shards.py --os ${{ matrix.os }} --base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
+
       # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
       - name: M1 断网冒烟、网络观察与明文扫描（Linux）
         if: runner.os == 'Linux' && matrix.k == matrix.n

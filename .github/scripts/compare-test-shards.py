@@ -66,21 +66,35 @@ def filtered_args(args):
 
 def inspect_partition(baseline, pieces, label):
     combined = sum(pieces, Counter())
-    duplicates = sum(count - 1 for count in combined.values() if count > 1)
+    duplicates = Counter({entry: count - 1 for entry, count in combined.items() if count > 1})
     missing = baseline - combined
     added = combined - baseline
     print(
         f"{label} 无分片 {baseline.total()}，各片 {[part.total() for part in pieces]}，"
-        f"重复 {duplicates}，缺失 {missing.total()}，新增 {added.total()}",
+        f"重复 {sum(duplicates.values())}，缺失 {missing.total()}，新增 {added.total()}",
         flush=True,
     )
+    print("差异原文：")
+    if duplicates:
+        for entry, count in sorted(duplicates.items()):
+            print(f"  重复 {count} 次：{entry[0]}::{entry[1]}")
+    if missing:
+        for entry, count in sorted(missing.items()):
+            print(f"  缺失 {count} 次：{entry[0]}::{entry[1]}")
+    if added:
+        for entry, count in sorted(added.items()):
+            print(f"  多出 {count} 次：{entry[0]}::{entry[1]}")
+    if not duplicates and not missing and not added:
+        print("  无")
     if duplicates or missing or added:
-        sys.exit(f"缺失 {sorted(missing.items())[:10]}，新增 {sorted(added.items())[:10]}")
+        sys.exit("逐名比对失败")
 
 
 def compare(os_name, full, total):
     mode = "全档" if full else "快档"
+    baseline_sha = os.environ.get("TEST_INVENTORY_BASE", "24989a81")
     print(f"开始逐名比对 {os_name} {mode}，生产矩阵 {total} 片", flush=True)
+    print(f"基线提交 {baseline_sha}，清单命令由 cargo xtask ci-list-test-args 生成后执行 cargo test -- --list", flush=True)
     base = plan(full)
     baseline = listed(base["workspace"])
     if not baseline:
@@ -133,8 +147,8 @@ def compare(os_name, full, total):
 def main():
     os_name = sys.argv[1]
     if os_name != "ubuntu-22.04":
-        compare(os_name, False, 5 if os_name == "windows-2022" else 2)
-    compare(os_name, True, {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 5}[os_name])
+        compare(os_name, False, 6 if os_name == "windows-2022" else 2)
+    compare(os_name, True, {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 6}[os_name])
 
 
 if __name__ == "__main__":
