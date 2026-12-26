@@ -258,6 +258,16 @@ def listed(args):
     return parse_list_output(run(["cargo", *list_args(args)]))
 
 
+def fast_workspace_args(plan):
+    workspace = plan.get("workspace")
+    if not isinstance(workspace, list) or "--" not in workspace:
+        raise EstimateError("快档无分片列举参数缺少 libtest 分隔符")
+    filters = workspace[workspace.index("--") + 1:]
+    if filters != ["--skip", "slow_ci_"]:
+        raise EstimateError("快档无分片列举参数只能带 --skip slow_ci_，不能带正向过滤或分片参数")
+    return workspace
+
+
 def self_test():
     sample = (
         'Running unittests \"target/测试\\n目标.exe\" (target/测试\\n目标.exe)\n'
@@ -287,6 +297,27 @@ def self_test():
     assert parse_log_result_line(linux_log_line) == (
         "commands::rule_tests::ext_005_rule_test_text_and_samples"
     )
+    linux_fast_json = (
+        '{"workers":[["test","--locked","-p","clairmap-worker",'
+        '"--features","test-kinds","--no-fail-fast","--target",'
+        '"x86_64-unknown-linux-musl","--","--skip","slow_ci_"]],'
+        '"workspace":["test","--workspace","--no-fail-fast","--locked",'
+        '"--exclude","clairmap-worker","--","--skip","slow_ci_"]}'
+    )
+    windows_fast_json = (
+        '{"workers":[["test","--locked","-p","clairmap-worker",'
+        '"--features","test-kinds","--no-fail-fast","--","--skip",'
+        '"slow_ci_"]],"workspace":["test","--workspace",'
+        '"--no-fail-fast","--locked","--exclude","clairmap-worker",'
+        '"--","--skip","slow_ci_"]}'
+    )
+    linux_plan = json.loads(linux_fast_json)
+    windows_plan = json.loads(windows_fast_json)
+    assert fast_workspace_args(linux_plan) == fast_workspace_args(windows_plan)
+    assert "--target" in linux_plan["workers"][0]
+    assert "--target" not in windows_plan["workers"][0]
+    assert linux_plan["workers"][0][-2:] == ["--skip", "slow_ci_"]
+    assert windows_plan["workers"][0][-2:] == ["--skip", "slow_ci_"]
     assert normalize_target(
         r"target\debug\build\clairmap-core/122c989bd30b3f57/out/clairmap_core-122c989bd30b3f57.exe"
     ) == "clairmap_core"
@@ -316,6 +347,14 @@ def self_test():
         log_added, log_entries, [["modules::ingest"], ["commands::rule_tests"]]
     )
     assert [len(shard) for shard in log_shards] == [1, 1, 0]
+    slow_added = {
+        (
+            "clairmap_worker",
+            "crates/clairmap-worker/src/tests.rs",
+            "slow_ci_new_worker_test",
+        )
+    }
+    assert new_unknown_by_shard(slow_added, [], [["slow_ci_"]]) == [[], list(slow_added)]
     assert list_args(["test", "--workspace", "--", "modules::x"]) == [
         "test", "--workspace", "--", "modules::x", "--list"
     ]
@@ -442,9 +481,7 @@ def main():
     if len(estimates) != total:
         raise EstimateError("分片表头估算数量与片数不一致")
     plan = json.loads(run(["cargo", "xtask", "ci-list-test-args"]))
-    if "--" in plan["workspace"]:
-        raise EstimateError("快档无分片列举参数不应带测试过滤词")
-    entries = listed(plan["workspace"])
+    entries = listed(fast_workspace_args(plan))
     entries_shards = entries_by_shard(entries, filter_groups)
     new_unknown_shards = new_unknown_by_shard(added, entries, filter_groups)
     for k in range(1, total + 1):
