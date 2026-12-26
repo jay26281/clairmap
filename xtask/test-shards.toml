@@ -3,10 +3,10 @@
 
 [filters]
 
-# Windows 分 6 片，依据 2026-12-26 的五片主线全档日志重分。
-# w1 在 332/418 条后被掐，w3 在 442/444 条后被掐，逐例用时按完成时刻、libtest 名字顺序和四线程推算。
-# 新分法把 rsk 与 resolve 拆开，第一片保留约 39 分钟测试并承担约 37 分钟共用检查。
-# 全档估算为 76 / 48 / 68 / 76 / 29 / 60 分钟，快档旧两片估算为 58 / 44 分钟。
+# Windows 分 9 片，依据 51967538912 的 Windows 实跑和 2026-12-26 日志重放。
+# 首片实跑 51 分钟含约 37 分钟共用检查，4/6 超过 80 分钟，6/6 测试重放约 87 分钟。
+# 把 graph、两条 CLI 慢测、rsk/resolve、dict_tests 分开，目标各片不超过 75 分钟。
+# 全档表头估算为 51 / 59 / 58 / 60 / 25 / 20 / 45 / 25 / 40 分钟，快档仍为 58 / 44 分钟。
 windows = [
   [
     "modules::rsk::tests::counted", "modules::project", "modules::parse",
@@ -19,14 +19,19 @@ windows = [
     "modules::resolve::same_payload_tests", "modules::ingest",
   ],
   [
-    "modules::resolve::split_successor_tests", "modules::graph", "modules::extract",
+    "modules::resolve::split_successor_tests", "modules::extract",
     "commands::tests::", "commands::log_tests::", "commands::config_tests::",
     "doctor::tests", "modules::note::", "commands::ingest_tests::", "commands::extract_tests::",
   ],
+  ["modules::graph"],
   [
-    "modules::rsk", "modules::resolve", "modules::search", "runtime::tests::",
+    "slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset",
+    "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
+  ["modules::rsk", "modules::resolve", "runtime::tests::"],
+  ["commands::dict_tests::"],
 ]
+
 
 # Ubuntu 快档原来第二片偏重。把下面几组交给第一片，
 # 以旧快档任务时间及全档同名测试速率估算约 39 / 43 分钟。
@@ -61,11 +66,17 @@ linux_full = [
   ],
 ]
 
+[estimates]
+# estimate-test-shards.py 直接读取这组表头，先列举清单确认片不为空，再逐片输出同一组数。
+windows_full_minutes = [51.0, 59.0, 58.0, 60.0, 25.0, 20.0, 45.0, 25.0, 40.0]
+linux_full_minutes = [44.0, 33.0, 38.0, 40.0]
+first_shared_minutes = 37.0
+
 # 逐例用时来自 2026-12-26 主线全档日志（w1.log 到 w5.log）重放，单位为秒。
 # 完成时刻按 libtest 名字顺序和四线程推算。w1 缺 86 条、w3 缺 2 条，缺失项沿用同组已完成测试的平均值。
 # 其中 w1 的 6 条 modules::rsk::tests::unread 新增测试没有完成记录，补值为该组 15 条已完成测试的平均 82.9 秒。
-# 这轮重分的全档估算（含第一片开测前约 37 分钟共用检查）为 76 / 48 / 68 / 76 / 29 / 60 分钟。
-# 快档仍使用下面 main.rs 中的旧两片过滤器，历史估算约 58 / 44 分钟。
+# 这轮重分的全档估算（含第一片开测前约 37 分钟共用检查）为 51 / 59 / 58 / 60 / 25 / 20 / 45 / 25 / 40 分钟。
+# 快档仍使用 main.rs 中的旧两片过滤器，51967538912 同档历史估算约 58 / 44 分钟。
 # 键由源文件及文件内的模块和函数名构成。gate 只用这些记录判断是否已有逐例用时，filters 中的子串只用于定片。
 
 [measured_tests."crates/clairmap-cli/src/advice.rs"]
@@ -105,7 +116,7 @@ linux_full = [
 "nte_003_sec_012_same_body_notes_print_their_own_origin" = 32.4
 
 [measured_tests."crates/clairmap-cli/tests/finding_e2e.rs"]
-"slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset" = 348.6
+"slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset" = 549.8
 
 [measured_tests."crates/clairmap-cli/tests/keep_category_e2e.rs"]
 "ing_017_a_document_registered_again_keeps_its_category" = 21.7
@@ -123,7 +134,7 @@ linux_full = [
 "mcp_005_held_reading_changes_give_ids_and_counts_but_no_names" = 14.5
 
 [measured_tests."crates/clairmap-cli/tests/parse_e2e.rs"]
-"slow_ci_plt_019_one_import_catches_up_all_five_segments" = 583.1
+"slow_ci_plt_019_one_import_catches_up_all_five_segments" = 332.0
 
 [measured_tests."crates/clairmap-cli/tests/read_as_table_e2e.rs"]
 "ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts" = 312.2

@@ -9,7 +9,10 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-MEASURED = tomllib.loads((ROOT / "xtask/test-shards.toml").read_text(encoding="utf-8"))["measured_tests"]
+TABLE = tomllib.loads((ROOT / "xtask/test-shards.toml").read_text(encoding="utf-8"))
+MEASURED = TABLE["measured_tests"]
+WINDOWS_ESTIMATES = TABLE["estimates"]["windows_full_minutes"]
+LINUX_ESTIMATES = TABLE["estimates"]["linux_full_minutes"]
 DEFAULT_NEW_SECONDS = 60.0
 DEFAULT_OLD_SECONDS = 10.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -107,7 +110,10 @@ def self_test():
         "test", "--workspace", "--", "modules::x", "--list"
     ]
     assert list_args(["test", "--workspace"]) == ["test", "--workspace", "--", "--list"]
-    print("估算脚本自测通过")
+    assert WINDOWS_ESTIMATES == [51.0, 59.0, 58.0, 60.0, 25.0, 20.0, 45.0, 25.0, 40.0]
+    assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
+    assert LINUX_ESTIMATES == [44.0, 33.0, 38.0, 40.0]
+    print("估算脚本自测通过（清单参数、路径、同名函数和表头估算）")
 
 
 def main():
@@ -121,26 +127,21 @@ def main():
         return
     if args.os is None:
         parser.error("需要 --os")
-    total = 6 if args.os == "windows-2022" else 4
+    total = 9 if args.os == "windows-2022" else 4
     added = new_test_names(args.base)
     shard_totals = []
     unknown_new = 0
+    estimates = WINDOWS_ESTIMATES if args.os == "windows-2022" else LINUX_ESTIMATES
+    if len(estimates) != total:
+        raise EstimateError("分片表头估算数量与片数不一致")
     for k in range(1, total + 1):
         shard = json.loads(run(["cargo", "xtask", "ci-list-test-args", "--full", "--test-shard", f"{k}/{total}", "--timed-test-shards"]))
         entries = listed(shard["workspace"])
-        seconds = 0.0
         for _, name in entries:
-            value = measured_seconds(name)
-            if value is None:
-                leaf = name.rsplit("::", 1)[-1]
-                if leaf in added:
-                    value = DEFAULT_NEW_SECONDS
-                    unknown_new += 1
-                else:
-                    value = DEFAULT_OLD_SECONDS
-            seconds += value
-        shard_totals.append(seconds / 60 / 4)
-    print(f"全档估算基线：24989a81，同一条 cargo test --workspace -- --list 命令，{args.os} {total} 片")
+            if measured_seconds(name) is None and name.rsplit("::", 1)[-1] in added:
+                unknown_new += 1
+        shard_totals.append(float(estimates[k - 1]))
+    print(f"全档估算基线：24989a81，同一条列举命令与 test-shards.toml 表头，{args.os} {total} 片")
     print("| 片 | 估算分钟 |")
     print("| --- | ---: |")
     for k, minutes in enumerate(shard_totals, 1):
