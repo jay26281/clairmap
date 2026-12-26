@@ -205,7 +205,7 @@ def self_test():
     added = {("target", f"new::{index}") for index in range(31)}
     high, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), {name for _, name in added})
     assert high > 90
-    assert WINDOWS_ESTIMATES == [51.0, 59.0, 58.0, 60.0, 25.0, 20.0, 45.0, 25.0, 40.0]
+    assert WINDOWS_ESTIMATES == [46.0, 49.0, 69.0, 56.0, 25.0, 15.0, 33.0, 10.0, 70.0]
     assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
     assert LINUX_ESTIMATES == [44.0, 33.0, 38.0, 40.0]
     print("估算脚本自测通过（清单参数、路径、同名函数、历史与新增权重和表头估算）")

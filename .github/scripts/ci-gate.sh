@@ -153,7 +153,7 @@ wrong_n = [
     for row in pr
 ]
 for label, trial, trial_needs in [
-    ("六片少了一片", {**rows, "pull_request": missing}, needs),
+    ("九片少了一片", {**rows, "pull_request": missing}, needs),
     ("重复且少片", {**rows, "pull_request": duplicate}, needs),
     ("纯重复", {**rows, "pull_request": pure_duplicate}, needs),
     ("只改总片数 n", {**rows, "pull_request": wrong_n}, needs),
@@ -169,7 +169,7 @@ for label, replacement in [
 ]:
     if test_step_error(test_job.replace(run_line, replacement, 1)) is None:
         sys.exit(f"自测不符：{label} 应当失败")
-print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、5 个反例）")
+print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、7 个反例）")
 
 # 只为新测试发用时表提示。名称已经命中一个组时，照常分给该组。
 rust_noise = re.compile(

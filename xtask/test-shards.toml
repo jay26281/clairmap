@@ -4,9 +4,11 @@
 [filters]
 
 # Windows 分 9 片，依据 51967538912 的 Windows 实跑和 2026-12-26 日志重放。
-# 首片实跑 51 分钟含约 37 分钟共用检查，4/6 超过 80 分钟，6/6 测试重放约 87 分钟。
-# 把 graph、两条 CLI 慢测、rsk/resolve、dict_tests 分开，目标各片不超过 75 分钟。
-# 全档表头估算为 51 / 59 / 58 / 60 / 25 / 20 / 45 / 25 / 40 分钟，快档仍为 58 / 44 分钟。
+# 首片实跑 51 分钟含约 37 分钟共用检查。旧日志重放的工作区测试约为
+# 45.9 / 48.8 / 68.9 / 55.2 / 24.4 / 14.7 / 32.1 / 1.0 / 76.0 分钟。
+# 把 graph、两条 CLI 慢测、rsk/resolve、dict_tests 分开，并将 modules::search 移到第 8 片，
+# 按旧日志中至少 44 条未定权 search 测试的 10 秒保守扣除末片负载。表头向上取整为
+# 46 / 49 / 69 / 56 / 25 / 15 / 33 / 10 / 70 分钟，均留在 75 分钟以内。
 windows = [
   [
     "modules::rsk::tests::counted", "modules::project", "modules::parse",
@@ -29,7 +31,7 @@ windows = [
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
   ["modules::rsk", "modules::resolve", "runtime::tests::"],
-  ["commands::dict_tests::"],
+  ["commands::dict_tests::", "modules::search"],
 ]
 
 
@@ -68,15 +70,18 @@ linux_full = [
 
 [estimates]
 # estimate-test-shards.py 直接读取这组表头，先列举清单确认片不为空，再逐片输出同一组数。
-windows_full_minutes = [51.0, 59.0, 58.0, 60.0, 25.0, 20.0, 45.0, 25.0, 40.0]
+windows_full_minutes = [46.0, 49.0, 69.0, 56.0, 25.0, 15.0, 33.0, 10.0, 70.0]
 linux_full_minutes = [44.0, 33.0, 38.0, 40.0]
 first_shared_minutes = 37.0
 
 # 逐例用时来自 2026-12-26 主线全档日志（w1.log 到 w5.log）重放，单位为秒。
-# 完成时刻按 libtest 名字顺序和四线程推算。w1 缺 86 条、w3 缺 2 条，缺失项沿用同组已完成测试的平均值。
+# 完成时刻按 libtest 名字顺序和四线程推算。w1 缺 85 条、w3 缺 2 条，缺失项沿用同组已完成测试的平均值。
 # 其中 w1 的 6 条 modules::rsk::tests::unread 新增测试没有完成记录，补值为该组 15 条已完成测试的平均 82.9 秒。
-# 这轮重分的全档估算（含第一片开测前约 37 分钟共用检查）为 51 / 59 / 58 / 60 / 25 / 20 / 45 / 25 / 40 分钟。
-# 快档仍使用 main.rs 中的旧两片过滤器，51967538912 同档历史估算约 58 / 44 分钟。
+# 这轮重分沿用上述重放结果，表头的全档估算（第一片另含约 37 分钟共用检查预算）为
+# 46 / 49 / 69 / 56 / 25 / 15 / 33 / 10 / 70 分钟。无 51980531882 的九片实跑文件，
+# 这里以 51967538912 的重放为依据，并对第 8、9 片按 modules::search 的迁移作保守取整。
+# 快档旧过滤器的重放约为 45.9 / 48.8 / 66.1 / 44.0 / 24.3 / 0 / 32.1 / 1.0 / 65.1 分钟，
+# 迁移 modules::search 后第 8 片增加、第 9 片相应减少，表头沿用全档保守预算。
 # 键由源文件及文件内的模块和函数名构成。gate 只用这些记录判断是否已有逐例用时，filters 中的子串只用于定片。
 
 [measured_tests."crates/clairmap-cli/src/advice.rs"]
