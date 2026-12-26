@@ -1005,7 +1005,7 @@ mod tests {
             .iter()
             .map(|v| v.as_str().expect("str").to_string())
             .collect::<Vec<_>>();
-        assert_eq!(states, ["failed", "unsupported", "blocked", "held"]);
+        assert_eq!(states, ["failed", "unsupported", "blocked", "held", "done"]);
         let schema = serde_json::to_value(schemars::schema_for!(ParseSummary)).expect("Schema");
         let trigger = schema["properties"]["trigger"]["examples"]
             .as_array()

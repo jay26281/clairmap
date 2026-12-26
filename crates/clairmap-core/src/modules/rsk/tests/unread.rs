@@ -35,7 +35,10 @@ impl Fixture {
             json!({"text": name, "no_parse": true}),
         );
         let doc = note["document_id"].as_str().unwrap().to_owned();
-        graph::stage_paragraphs(&self.session, &doc, 1, truncated, lines);
+        // 块编号由内容算出：两份资料的文字相同时，开头要各有一行不同的。
+        let mut lines = lines.to_vec();
+        lines.insert(0, name);
+        graph::stage_paragraphs(&self.session, &doc, 1, truncated, &lines);
         doc
     }
 
@@ -577,6 +580,11 @@ fn fnd_001_encrypted_and_multi_volume_files_count_as_unread_only_when_nothing_wa
                 tx.execute(
                     // xtask-allow(R1): 测试造一段文字也没找到的解析结果
                     "UPDATE prs_result SET blocks=0 WHERE document_id=?1",
+                    &[(&program).into()],
+                )?;
+                tx.execute(
+                    // xtask-allow(R1): 测试造一段文字也没找到的解析结果
+                    "DELETE FROM prs_block WHERE document_id=?1",
                     &[(&program).into()],
                 )?;
                 for doc in [&encrypted, &key] {
