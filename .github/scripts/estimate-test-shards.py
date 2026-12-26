@@ -88,10 +88,10 @@ def rust_test_names(source):
     return names
 
 
-def changed_rust_files(base):
+def changed_rust_files(base, head="HEAD"):
     raw = run([
         "git", "diff", "--name-status", "--no-renames", "--diff-filter=AMT", "-z",
-        base, "HEAD", "--", "crates", "xtask",
+        base, head, "--", "crates", "xtask",
     ])
     return parse_changed_rust_files(raw)
 
@@ -107,13 +107,13 @@ def parse_changed_rust_files(raw):
     ]
 
 
-def new_test_names(base):
+def new_test_names(base, head="HEAD"):
     names = set()
-    for status, path in changed_rust_files(base):
+    for status, path in changed_rust_files(base, head):
         if not path.endswith(".rs"):
             continue
         before = "" if status == "A" else run(["git", "show", f"{base}:{path}"])
-        after = run(["git", "show", f"HEAD:{path}"])
+        after = run(["git", "show", f"{head}:{path}"])
         names.update((path, name) for name in rust_test_names(after) - rust_test_names(before))
     return names
 
@@ -137,10 +137,10 @@ def shard_for_name(name, filter_groups):
     return len(filter_groups) + 1
 
 
-def new_unknown_by_shard(added, filter_groups):
+def new_unknown_by_shard(added, filter_groups, force_unknown=False):
     shards = [[] for _ in range(len(filter_groups) + 1)]
     for path, name in sorted(added):
-        if measured_seconds(name, path) is None:
+        if force_unknown or measured_seconds(name, path) is None:
             shards[shard_for_name(name, filter_groups) - 1].append((path, name))
     return shards
 
@@ -233,9 +233,9 @@ def self_test():
     assert high > 90
     first_entries = [("target", f"new::{index}") for index in range(8)]
     first_test_minutes, _, _ = estimate_shard_minutes(
-        46.0, first_entries, first_entries
+        33.0, first_entries, first_entries
     )
-    assert first_test_minutes == 54.0
+    assert first_test_minutes == 41.0
     same_name = [("target-a", "same::test"), ("target-b", "same::test")]
     same_minutes, same_unknown, same_new = estimate_shard_minutes(
         60.0, same_name, [same_name[0]]
@@ -263,12 +263,27 @@ def self_test():
         for shard in split
     ]
     assert split_minutes == [61.0, 61.0, 60.0]
-    assert shard_total_minutes(first_test_minutes, 1, FIRST_SHARED_MINUTES) == 91.0
-    assert shard_total_minutes(first_test_minutes, 2, FIRST_SHARED_MINUTES) == 54.0
-    assert WINDOWS_ESTIMATES == [46.0, 49.0, 69.0, 56.0, 25.0, 15.0, 33.0, 10.0, 70.0]
+    assert shard_total_minutes(first_test_minutes, 1, FIRST_SHARED_MINUTES) == 75.0
+    assert shard_total_minutes(first_test_minutes, 2, FIRST_SHARED_MINUTES) == 41.0
+    assert WINDOWS_ESTIMATES == [40.0, 52.0, 48.0, 65.0, 47.0, 30.0, 37.0, 63.0, 60.0]
     assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
-    assert LINUX_ESTIMATES == [44.0, 33.0, 38.0, 40.0]
-    assert FIRST_SHARED_MINUTES == 37.0
+    assert LINUX_ESTIMATES == [15.0, 69.0, 55.0, 68.0, 57.0, 58.0]
+    assert len(LINUX_ESTIMATES) == 6 and max(LINUX_ESTIMATES) <= 75
+    assert FIRST_SHARED_MINUTES == 34.0
+    legacy = new_test_names("24989a81^1", "24989a81")
+    assert len(legacy) == 270
+    for label, estimates, groups in [
+        ("Windows", WINDOWS_ESTIMATES, TABLE["filters"]["windows"]),
+        ("Ubuntu 22.04", LINUX_ESTIMATES, TABLE["filters"]["linux_full"]),
+    ]:
+        by_shard = new_unknown_by_shard(legacy, groups, force_unknown=True)
+        totals = []
+        for index, tests in enumerate(by_shard):
+            entries = [(f"target-{index}", name) for _, name in tests]
+            test_minutes, _, _ = estimate_shard_minutes(estimates[index], entries, tests)
+            totals.append(shard_total_minutes(test_minutes, index + 1, FIRST_SHARED_MINUTES))
+        assert max(totals) > 90, (label, totals)
+    print("估算反证自测通过（24989a81 新增 270 条，Windows 和 Ubuntu 22.04 均超过 90 分钟）")
     print("估算脚本自测通过（清单参数、路径、同名函数、历史与新增权重和表头估算）")
 
 
@@ -283,7 +298,7 @@ def main():
         return
     if args.os is None:
         parser.error("需要 --os")
-    total = 9 if args.os == "windows-2022" else 4
+    total = 9 if args.os == "windows-2022" else 6
     added = new_test_names(args.base)
     shard_totals = []
     unknown_new = 0

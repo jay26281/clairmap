@@ -265,7 +265,7 @@ const SLOW_TEST_PREFIX: &str = "slow_ci_";
 impl TestShard {
     /// 缺省不分片，出现分片参数时必须给出有效的片号与总片数。
     fn parse(args: &[String]) -> Result<Option<Self>> {
-        const USAGE: &str = "用法：--test-shard k/n，n 为 2 到 9，k 为 1 到 n";
+        const USAGE: &str = "用法：--test-shard k/n，n 为 2 到 9（Linux 最多 6），k 为 1 到 n";
         let timed = has_flag(args, "--timed-test-shards");
         let mut flags = args
             .iter()
@@ -286,8 +286,8 @@ impl TestShard {
 
     /// 附加在 `cargo test ... --` 之后的参数。
     fn ensure_supported(self, os: sandbox_matrix::Os) -> Result<()> {
-        if os != sandbox_matrix::Os::Windows && self.n > 4 {
-            anyhow::bail!("Linux 与其他非 Windows 平台的分片数只能是 2 到 4")
+        if os != sandbox_matrix::Os::Windows && self.n > 6 {
+            anyhow::bail!("Linux 与其他非 Windows 平台的分片数只能是 2 到 6")
         }
         Ok(())
     }
@@ -703,7 +703,7 @@ mod tests {
             9
         );
         assert!(
-            super::TestShard::parse(&["--test-shard".into(), "1/6".into()])
+            super::TestShard::parse(&["--test-shard".into(), "1/7".into()])
                 .unwrap()
                 .unwrap()
                 .ensure_supported(super::sandbox_matrix::Os::Linux)
@@ -799,8 +799,8 @@ mod tests {
                     (8, true),
                     (9, true),
                 ] {
-                    // Linux 的分片表只有 4 片。
-                    if n > 4 && os != Os::Windows {
+                    // Linux 的分片表最多 6 片。
+                    if n > 6 && os != Os::Windows {
                         continue;
                     }
                     let shards: Vec<_> =

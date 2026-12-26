@@ -90,8 +90,8 @@ if matrix is None or gate is None:
 
 expected = {
     "pull_request": {"ubuntu-24.04": 2, "windows-2022": 9},
-    "push": {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 9},
-    "workflow_dispatch": {"ubuntu-24.04": 4, "windows-2022": 9},
+    "push": {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9},
+    "workflow_dispatch": {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9},
 }
 rows = {
     event: json.loads(encoded)
