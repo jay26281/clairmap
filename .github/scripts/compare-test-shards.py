@@ -93,6 +93,19 @@ def inspect_partition(baseline, pieces, label):
         sys.exit("逐名比对失败")
 
 
+def inspect_ignored(baseline, current, label):
+    missing = baseline - current
+    added = current - baseline
+    if not missing and not added:
+        return
+    print(f"{label} ignored 集合不一致：")
+    for entry, count in sorted(missing.items()):
+        print(f"  基线有、当前无 {count} 次：{entry[0]}::{entry[1]}")
+    for entry, count in sorted(added.items()):
+        print(f"  当前有、基线无 {count} 次：{entry[0]}::{entry[1]}")
+    sys.exit("ignored 集合比对失败")
+
+
 def baseline_checkout(sha):
     root = Path(__file__).resolve().parents[2]
     archive = subprocess.run(
@@ -120,10 +133,18 @@ def compare(os_name, full, total, baseline_root, baseline_sha):
     baseline_base_args = plan(full, cwd=baseline_root)
     baseline = listed(baseline_base_args["workspace"], cwd=baseline_root)
     current_base = listed(current_base_args["workspace"])
+    if not baseline:
+        sys.exit("基线工作区测试清单为空")
+    if not current_base:
+        sys.exit("当前工作区测试清单为空")
     inspect_partition(baseline, [current_base], f"当前提交与 {baseline_sha} 的 {mode} 无分片清单")
     ignored = listed(baseline_base_args["workspace"], ignored=True, cwd=baseline_root) if full else Counter()
+    current_ignored = listed(current_base_args["workspace"], ignored=True) if full else Counter()
     if ignored - baseline:
         sys.exit("基线 ignored 清单超出基线清单")
+    if current_ignored - current_base:
+        sys.exit("当前 ignored 清单超出当前清单")
+    inspect_ignored(ignored, current_ignored, f"{os_name} {mode}")
     first = plan(full, 1, total, timed=True)
     if current_base_args["workers"] and not first["workers"]:
         sys.exit("当前首片缺少 worker 命令")
@@ -145,7 +166,10 @@ def compare(os_name, full, total, baseline_root, baseline_sha):
                     expected.extend(("--skip", "slow_ci_"))
                 if filtered_args(shard["workspace"]) != expected:
                     sys.exit(f"{k}/2 的 libtest 参数与旧版不一致")
-            pieces.append(listed(shard["workspace"]))
+            piece = listed(shard["workspace"])
+            if full and not piece:
+                sys.exit(f"{os_name} {mode} {k}/{n} 工作区清单为空")
+            pieces.append(piece)
         suffix = "（按用时）" if timed else "（旧版过滤参数）"
         inspect_partition(baseline, pieces, f"{os_name} {mode} 工作区 {n} 片{suffix}")
         if timed and full:
@@ -163,6 +187,10 @@ def compare(os_name, full, total, baseline_root, baseline_sha):
         target = args[args.index("--target") + 1] if "--target" in args else "宿主"
         expected = listed(old_args, cwd=baseline_root)
         entries = listed(args)
+        if not expected:
+            sys.exit(f"基线 worker {target} 清单为空")
+        if not entries:
+            sys.exit(f"当前 worker {target} 清单为空")
         inspect_partition(expected, [entries], f"{os_name} {mode} test-kinds worker {target}")
         for _, name in sorted(entries):
             if SLOW.search(name):
