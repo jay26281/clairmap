@@ -4,9 +4,10 @@
 [filters]
 
 # Windows 仍分 9 片，依据 51986524740 的整轮真跑和同轮日志重放。
-# 第 1 片真跑 81.0 分钟。把 modules::project 移到第 8 片后，首片按 34 分钟共用检查预算估 75 分钟以内。
+# 第 1 片只移出 modules::project，按日志事件用时加固定开销重算为约 20 分钟工作区测试，另加 34 分钟共用检查，表头合计约 54 分钟。
 # 第 9 片把 infra、commands、bridge、modules::project 和两条已知慢测移到第 8 片，剩余片估 60 分钟，新增测试继续落在末片。
-# 第 8 片含上述迁移和原有 modules::search，按 63 分钟保守估算。其他片沿用 51986524740 真跑的慢值。
+# modules::rsk::tests::counted 留在第 7 片，按同一算法约 59 分钟。第 8 片含迁移项和原有 modules::search，按 65 分钟保守估算。其他片沿用 51986524740 真跑的慢值。
+# 每片都用同一算法：取 logs-r4 的测试事件墙时加固定开销，固定开销包含检出、装环境、编译、链接和尾部步骤；首片另列共用检查。
 windows = [
   [
     "modules::parse",
@@ -76,7 +77,7 @@ linux_full = [
 
 [estimates]
 # estimate-test-shards.py 直接读取这组表头，先列举清单确认片不为空，再逐片输出同一组数。
-windows_full_minutes = [40.0, 52.0, 48.0, 65.0, 47.0, 30.0, 37.0, 63.0, 60.0]
+windows_full_minutes = [20.0, 52.0, 48.0, 65.0, 47.0, 30.0, 59.0, 65.0, 60.0]
 linux_full_minutes = [15.0, 69.0, 55.0, 68.0, 57.0, 58.0]
 first_shared_minutes = 34.0
 

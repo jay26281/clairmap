@@ -1,6 +1,5 @@
 """PR 快档完成后估算全档分片，并把超阈值情况写进摘要。"""
 import argparse
-from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -16,6 +15,7 @@ LINUX_ESTIMATES = TABLE["estimates"]["linux_full_minutes"]
 FIRST_SHARED_MINUTES = float(TABLE["estimates"]["first_shared_minutes"])
 DEFAULT_NEW_SECONDS = 60.0
 DEFAULT_OLD_SECONDS = 10.0
+WARNING_MINUTES = 100.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 RUST_NOISE = re.compile(
     r'//[^\n]*|/\*|r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
@@ -112,9 +112,15 @@ def new_test_names(base, head="HEAD"):
     for status, path in changed_rust_files(base, head):
         if not path.endswith(".rs"):
             continue
+        target = source_target(path)
+        if target is None:
+            raise EstimateError(f"无法从 Rust 源文件推断测试目标：{path}")
         before = "" if status == "A" else run(["git", "show", f"{base}:{path}"])
         after = run(["git", "show", f"{head}:{path}"])
-        names.update((path, name) for name in rust_test_names(after) - rust_test_names(before))
+        names.update(
+            (target, path, name)
+            for name in rust_test_names(after) - rust_test_names(before)
+        )
     return names
 
 
@@ -130,6 +136,19 @@ def measured_seconds(name, path=None):
     return matches[0]
 
 
+def source_target(path):
+    parts = Path(path).parts
+    if parts[:1] == ("xtask",):
+        return "xtask"
+    if len(parts) < 2 or parts[0] != "crates":
+        return None
+    package = parts[1].replace("-", "_")
+    rest = parts[2:]
+    if len(rest) >= 2 and rest[0] == "tests":
+        return Path(rest[1]).stem
+    return package
+
+
 def shard_for_name(name, filter_groups):
     for index, words in enumerate(filter_groups, 1):
         if any(word in name for word in words):
@@ -139,19 +158,19 @@ def shard_for_name(name, filter_groups):
 
 def new_unknown_by_shard(added, filter_groups, force_unknown=False):
     shards = [[] for _ in range(len(filter_groups) + 1)]
-    for path, name in sorted(added):
+    for target, path, name in sorted(added):
         if force_unknown or measured_seconds(name, path) is None:
-            shards[shard_for_name(name, filter_groups) - 1].append((path, name))
+            shards[shard_for_name(name, filter_groups) - 1].append((target, path, name))
     return shards
 
 
 def estimate_shard_minutes(base_minutes, entries, new_unknown_tests):
-    new_names = Counter(name for _, name in new_unknown_tests)
-    new_unknown = 0
-    for _, name in entries:
-        if new_names[name] > 0:
-            new_names[name] -= 1
-            new_unknown += 1
+    # 新增项保留目标、源文件路径和测试名，按已经定好的分片直接计数。
+    # 不能只按裸名字回填 entries，否则跨文件同名会把分钟记到旧项上。
+    listed_targets = {target for target, _ in entries}
+    new_unknown = sum(
+        target in listed_targets for target, _path, _name in new_unknown_tests
+    )
     historical_unknown = max(
         0, sum(measured_seconds(name) is None for _, name in entries) - new_unknown
     )
@@ -160,6 +179,10 @@ def estimate_shard_minutes(base_minutes, entries, new_unknown_tests):
     measured_base = base_minutes - historical_unknown * DEFAULT_OLD_SECONDS / 60
     minutes = measured_base + historical_unknown * DEFAULT_OLD_SECONDS / 60 + new_unknown * DEFAULT_NEW_SECONDS / 60
     return minutes, historical_unknown, new_unknown
+
+
+def over_warning(minutes):
+    return minutes > WARNING_MINUTES
 
 
 def shard_total_minutes(test_minutes, shard, shared_minutes):
@@ -223,34 +246,43 @@ def self_test():
     old_minutes, old_unknown, old_new = estimate_shard_minutes(60.0, old_entries, [])
     assert (old_minutes, old_unknown, old_new) == (60.0, 1, 0)
     for count in (1, 5, 270):
-        added = {("target", f"new::{index}") for index in range(count)}
-        with_added, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), list(added))
+        added = {("target", "path.rs", f"new::{index}") for index in range(count)}
+        added_entries = [(target, name) for target, _path, name in added]
+        with_added, _, _ = estimate_shard_minutes(
+            60.0, old_entries + added_entries, list(added)
+        )
         assert with_added - old_minutes == count
-    added = {("target", f"new::{index}") for index in range(31)}
+    added = {("target", "path.rs", f"new::{index}") for index in range(41)}
+    added_entries = [(target, name) for target, _path, name in added]
     high, _, _ = estimate_shard_minutes(
-        60.0, old_entries + list(added), list(added)
+        60.0, old_entries + added_entries, list(added)
     )
-    assert high > 90
-    first_entries = [("target", f"new::{index}") for index in range(8)]
+    assert high > WARNING_MINUTES
+    assert WARNING_MINUTES == 100.0
+    assert not over_warning(100.0)
+    assert over_warning(100.01)
+    first_entries = [("target", "path.rs", f"new::{index}") for index in range(8)]
     first_test_minutes, _, _ = estimate_shard_minutes(
-        33.0, first_entries, first_entries
+        33.0,
+        [(target, name) for target, _path, name in first_entries],
+        first_entries,
     )
     assert first_test_minutes == 41.0
     same_name = [("target-a", "same::test"), ("target-b", "same::test")]
     same_minutes, same_unknown, same_new = estimate_shard_minutes(
-        60.0, same_name, [same_name[0]]
+        60.0, same_name, [("target-b", "path/b.rs", "same::test")]
     )
     assert (same_minutes, same_unknown, same_new) == (61.0, 1, 1)
     split_same_name = {
-        ("path/a.rs", "modules::one::same"),
-        ("path/b.rs", "modules::two::same"),
+        ("target-a", "path/a.rs", "modules::one::same"),
+        ("target-b", "path/b.rs", "modules::two::same"),
     }
     split = new_unknown_by_shard(
         split_same_name, [["modules::one"], ["modules::two"]]
     )
     assert split == [
-        [("path/a.rs", "modules::one::same")],
-        [("path/b.rs", "modules::two::same")],
+        [("target-a", "path/a.rs", "modules::one::same")],
+        [("target-b", "path/b.rs", "modules::two::same")],
         [],
     ]
     split_entries = [
@@ -265,8 +297,10 @@ def self_test():
     assert split_minutes == [61.0, 61.0, 60.0]
     assert shard_total_minutes(first_test_minutes, 1, FIRST_SHARED_MINUTES) == 75.0
     assert shard_total_minutes(first_test_minutes, 2, FIRST_SHARED_MINUTES) == 41.0
-    assert WINDOWS_ESTIMATES == [40.0, 52.0, 48.0, 65.0, 47.0, 30.0, 37.0, 63.0, 60.0]
+    assert WINDOWS_ESTIMATES == [20.0, 52.0, 48.0, 65.0, 47.0, 30.0, 59.0, 65.0, 60.0]
     assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
+    assert shard_total_minutes(WINDOWS_ESTIMATES[0], 1, FIRST_SHARED_MINUTES) == 54.0
+    assert WINDOWS_ESTIMATES[6] == 59.0
     assert LINUX_ESTIMATES == [15.0, 69.0, 55.0, 68.0, 57.0, 58.0]
     assert len(LINUX_ESTIMATES) == 6 and max(LINUX_ESTIMATES) <= 75
     assert FIRST_SHARED_MINUTES == 34.0
@@ -279,11 +313,12 @@ def self_test():
         by_shard = new_unknown_by_shard(legacy, groups, force_unknown=True)
         totals = []
         for index, tests in enumerate(by_shard):
-            entries = [(f"target-{index}", name) for _, name in tests]
+            entries = [(target, name) for target, _path, name in tests]
             test_minutes, _, _ = estimate_shard_minutes(estimates[index], entries, tests)
             totals.append(shard_total_minutes(test_minutes, index + 1, FIRST_SHARED_MINUTES))
-        assert max(totals) > 90, (label, totals)
-    print("估算反证自测通过（24989a81 新增 270 条，Windows 和 Ubuntu 22.04 均超过 90 分钟）")
+        assert max(totals) > WARNING_MINUTES, (label, totals)
+    print("告警阈值边界自测通过（100.0 不告警，100.01 告警）")
+    print("估算反证自测通过（24989a81 新增 270 条，Windows 和 Ubuntu 22.04 均超过 100 分钟）")
     print("估算脚本自测通过（清单参数、路径、同名函数、历史与新增权重和表头估算）")
 
 
@@ -330,9 +365,9 @@ def main():
         f"未定份量新增测试：{unknown_new} 条，按 {DEFAULT_NEW_SECONDS:.0f} 秒偏大值计入"
     )
     warnings = [
-        f"{k}/{total} 合计估算 {total_minutes:.1f} 分钟，超过 90 分钟"
+        f"{k}/{total} 合计估算 {total_minutes:.1f} 分钟，超过 {WARNING_MINUTES:.0f} 分钟"
         for k, (_, _, total_minutes) in enumerate(shard_totals, 1)
-        if total_minutes > 90
+        if over_warning(total_minutes)
     ]
     if unknown_new > 50:
         warnings.append(f"有 {unknown_new} 条新增测试未定份量，超过 50 条")
@@ -341,7 +376,7 @@ def main():
             print(f"::warning title=CI 分片估算::{warning}")
         print("摘要提醒：" + "；".join(warnings))
     else:
-        print("摘要提醒：没有超过 90 分钟的片，也没有超过 50 条未定份量新增测试。")
+        print(f"摘要提醒：没有超过 {WARNING_MINUTES:.0f} 分钟的片，也没有超过 50 条未定份量新增测试。")
 
 
 if __name__ == "__main__":
