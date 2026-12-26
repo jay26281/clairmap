@@ -1,5 +1,6 @@
 """PR 快档完成后估算全档分片，并把超阈值情况写进摘要。"""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ TABLE = tomllib.loads((ROOT / "xtask/test-shards.toml").read_text(encoding="utf-
 MEASURED = TABLE["measured_tests"]
 WINDOWS_ESTIMATES = TABLE["estimates"]["windows_full_minutes"]
 LINUX_ESTIMATES = TABLE["estimates"]["linux_full_minutes"]
+FIRST_SHARED_MINUTES = float(TABLE["estimates"]["first_shared_minutes"])
 DEFAULT_NEW_SECONDS = 60.0
 DEFAULT_OLD_SECONDS = 10.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -128,17 +130,24 @@ def measured_seconds(name, path=None):
     return matches[0]
 
 
-def estimate_shard_minutes(base_minutes, entries, new_unknown_names):
-    historical_unknown = sum(
-        measured_seconds(name) is None and name not in new_unknown_names
-        for _, name in entries
-    )
-    new_unknown = sum(name in new_unknown_names for _, name in entries)
+def estimate_shard_minutes(base_minutes, entries, new_unknown_counts):
+    historical_unknown = 0
+    new_unknown = 0
+    for _, name in entries:
+        if new_unknown_counts[name] and new_unknown_counts[name] > 0:
+            new_unknown_counts[name] -= 1
+            new_unknown += 1
+        elif measured_seconds(name) is None:
+            historical_unknown += 1
     # 表头已按历史未定份量每条 10 秒计入。先拆出这部分，再按同一规则重算，
     # 这样新增未定份量测试可以明确按每条 60 秒叠加而不重复计算历史项。
     measured_base = base_minutes - historical_unknown * DEFAULT_OLD_SECONDS / 60
     minutes = measured_base + historical_unknown * DEFAULT_OLD_SECONDS / 60 + new_unknown * DEFAULT_NEW_SECONDS / 60
     return minutes, historical_unknown, new_unknown
+
+
+def shard_total_minutes(test_minutes, shard, shared_minutes):
+    return test_minutes + (shared_minutes if shard == 1 else 0.0)
 
 
 def list_args(args):
@@ -195,19 +204,34 @@ def self_test():
         """
     ) == {"first::same", "second::same"}
     old_entries = [("target", "old::test")]
-    old_minutes, old_unknown, old_new = estimate_shard_minutes(60.0, old_entries, set())
+    old_minutes, old_unknown, old_new = estimate_shard_minutes(60.0, old_entries, Counter())
     assert (old_minutes, old_unknown, old_new) == (60.0, 1, 0)
     for count in (1, 5, 270):
         added = {("target", f"new::{index}") for index in range(count)}
-        added_names = {name for _, name in added}
-        with_added, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), added_names)
+        added_names = Counter(name for _, name in added)
+        with_added, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), added_names.copy())
         assert with_added - old_minutes == count
     added = {("target", f"new::{index}") for index in range(31)}
-    high, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), {name for _, name in added})
+    high, _, _ = estimate_shard_minutes(
+        60.0, old_entries + list(added), Counter(name for _, name in added)
+    )
     assert high > 90
+    first_entries = [("target", f"new::{index}") for index in range(8)]
+    first_test_minutes, _, _ = estimate_shard_minutes(
+        46.0, first_entries, Counter(name for _, name in first_entries)
+    )
+    assert first_test_minutes == 54.0
+    same_name = [("target-a", "same::test"), ("target-b", "same::test")]
+    same_minutes, same_unknown, same_new = estimate_shard_minutes(
+        60.0, same_name, Counter({"same::test": 1})
+    )
+    assert (same_minutes, same_unknown, same_new) == (61.0, 1, 1)
+    assert shard_total_minutes(first_test_minutes, 1, FIRST_SHARED_MINUTES) == 91.0
+    assert shard_total_minutes(first_test_minutes, 2, FIRST_SHARED_MINUTES) == 54.0
     assert WINDOWS_ESTIMATES == [46.0, 49.0, 69.0, 56.0, 25.0, 15.0, 33.0, 10.0, 70.0]
     assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
     assert LINUX_ESTIMATES == [44.0, 33.0, 38.0, 40.0]
+    assert FIRST_SHARED_MINUTES == 37.0
     print("估算脚本自测通过（清单参数、路径、同名函数、历史与新增权重和表头估算）")
 
 
@@ -224,9 +248,9 @@ def main():
         parser.error("需要 --os")
     total = 9 if args.os == "windows-2022" else 4
     added = new_test_names(args.base)
-    new_unknown_names = {
+    new_unknown_counts = Counter(
         name for path, name in added if measured_seconds(name, path) is None
-    }
+    )
     shard_totals = []
     unknown_new = 0
     unknown_old = 0
@@ -236,22 +260,29 @@ def main():
     for k in range(1, total + 1):
         shard = json.loads(run(["cargo", "xtask", "ci-list-test-args", "--full", "--test-shard", f"{k}/{total}", "--timed-test-shards"]))
         entries = listed(shard["workspace"])
-        minutes, historical_unknown, new_unknown = estimate_shard_minutes(
-            float(estimates[k - 1]), entries, new_unknown_names
+        test_minutes, historical_unknown, new_unknown = estimate_shard_minutes(
+            float(estimates[k - 1]), entries, new_unknown_counts
         )
+        shared_minutes = FIRST_SHARED_MINUTES if k == 1 else 0.0
+        total_minutes = shard_total_minutes(test_minutes, k, FIRST_SHARED_MINUTES)
         unknown_old += historical_unknown
         unknown_new += new_unknown
-        shard_totals.append(minutes)
+        shard_totals.append((test_minutes, shared_minutes, total_minutes))
     print(f"全档估算基线：24989a81，同一条列举命令与 test-shards.toml 表头，{args.os} {total} 片")
-    print("| 片 | 估算分钟 |")
-    print("| --- | ---: |")
-    for k, minutes in enumerate(shard_totals, 1):
-        print(f"| {k}/{total} | {minutes:.1f} |")
+    print("| 片 | 工作区测试估算分钟 | 共用检查分钟 | 合计估算分钟 |")
+    print("| --- | ---: | ---: | ---: |")
+    for k, (test_minutes, shared_minutes, total_minutes) in enumerate(shard_totals, 1):
+        print(f"| {k}/{total} | {test_minutes:.1f} | {shared_minutes:.1f} | {total_minutes:.1f} |")
+    print(f"共用检查单独计入首片：{FIRST_SHARED_MINUTES:.1f} 分钟，其他片为 0.0 分钟")
     print(
         f"未定份量历史测试：{unknown_old} 条，按 {DEFAULT_OLD_SECONDS:.0f} 秒计；"
         f"未定份量新增测试：{unknown_new} 条，按 {DEFAULT_NEW_SECONDS:.0f} 秒偏大值计入"
     )
-    warnings = [f"{k}/{total} 估算 {minutes:.1f} 分钟，超过 90 分钟" for k, minutes in enumerate(shard_totals, 1) if minutes > 90]
+    warnings = [
+        f"{k}/{total} 合计估算 {total_minutes:.1f} 分钟，超过 90 分钟"
+        for k, (_, _, total_minutes) in enumerate(shard_totals, 1)
+        if total_minutes > 90
+    ]
     if unknown_new > 50:
         warnings.append(f"有 {unknown_new} 条新增测试未定份量，超过 50 条")
     if warnings:
