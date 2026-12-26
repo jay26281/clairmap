@@ -194,7 +194,10 @@ fn open_db_with_timeout(
     if let Some(advice) = env.advice
         && db.upgraded()
     {
-        deliver(advice, upgrade_receipt(env.via, dir, project_id));
+        deliver(
+            advice,
+            upgrade_receipt(env.via, dir, project_id, db.rollback_backup(&modules)),
+        );
     }
     if let Some(advice) = env.advice
         && db.applied_migration(
@@ -224,13 +227,15 @@ fn deliver(advice: &std::sync::Mutex<Vec<CommandAdvice>>, receipt: CommandAdvice
 }
 
 /// 项目库刚升级：旧版程序从此打不开它，写明退回去要用哪份备份。MCP 客户端不给本机路径。
-fn upgrade_receipt(via: Via, dir: &Path, project_id: &str) -> CommandAdvice {
-    let backup = ReadOnlyDb::migration_backups(&dir.join(PROJECT_DB_FILE), || None)
-        .into_iter()
-        .find(|backup| !backup.partial);
+fn upgrade_receipt(
+    via: Via,
+    dir: &Path,
+    project_id: &str,
+    backup: Option<PathBuf>,
+) -> CommandAdvice {
     let place = match backup {
         _ if via == Via::Mcp => "它在项目目录的 backups 文件夹里".to_owned(),
-        Some(backup) => backup.path.display().to_string(),
+        Some(backup) => backup.display().to_string(),
         None => format!("在 {} 里", dir.join("backups").display()),
     };
     CommandAdvice::new(

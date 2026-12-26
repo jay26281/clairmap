@@ -104,6 +104,30 @@ impl SqlError {
         self.kind == SqlErrorKind::Other && (self.code & 0xff) == rusqlite::ffi::SQLITE_FULL
     }
 
+    /// 磁盘、权限或内存的问题，不说明库坏了。分法同 [`DbError::from_open_failure`]。
+    pub(crate) fn is_environment(&self) -> bool {
+        use rusqlite::ffi;
+        self.code != ffi::SQLITE_IOERR_SHORT_READ
+            && matches!(
+                self.code & 0xff,
+                ffi::SQLITE_FULL
+                    | ffi::SQLITE_IOERR
+                    | ffi::SQLITE_READONLY
+                    | ffi::SQLITE_CANTOPEN
+                    | ffi::SQLITE_PERM
+                    | ffi::SQLITE_NOMEM
+            )
+    }
+
+    /// 语句要的表、列或索引不在，或读到坏页：按记录的版本往上迁移却碰上这些，是库和记录对不上。
+    pub(crate) fn is_structural_damage(&self) -> bool {
+        self.is_integrity()
+            || matches!(
+                self.code,
+                rusqlite::ffi::SQLITE_ERROR | rusqlite::ffi::SQLITE_IOERR_SHORT_READ
+            )
+    }
+
     /// 是否超出 SQLite 对单个值或结果行的上限。
     pub(crate) fn is_too_large(&self) -> bool {
         self.code & 0xff == rusqlite::ffi::SQLITE_TOOBIG

@@ -98,6 +98,46 @@ fn open_at(env: &Env, project: &str, versions: &[(&str, u32)]) -> Db {
     .unwrap()
 }
 
+/// 备份文件名里的版本：模块按字母排，各带停在第几步。
+fn version_text(versions: &[(&str, u32)]) -> String {
+    let mut versions = versions.to_vec();
+    versions.sort_unstable();
+    versions
+        .iter()
+        .map(|(module, version)| format!("{module}-{version}"))
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn upgrade_message(engine: &crate::Engine) -> String {
+    engine
+        .take_advice()
+        .into_iter()
+        .find(|advice| advice.code == "project.upgraded")
+        .map(|advice| advice.message)
+        .unwrap_or_default()
+}
+
+/// 照真实的升级次序只做前 `steps` 步，各模块停在哪。
+fn halfway(old: Versions, steps: u32) -> Vec<(&'static str, u32)> {
+    let kind = DbKind::Project {
+        project_id: OTHER_PROJECT.into(),
+    };
+    let mut left = steps;
+    let versions = current_project(&kind)
+        .into_iter()
+        .map(|module| {
+            let from = version_in(old, module.module);
+            let taken = left.min(u32::try_from(module.steps.len()).unwrap() - from);
+            left -= taken;
+            (module.module, from + taken)
+        })
+        .filter(|(_, version)| *version > 0)
+        .collect();
+    assert_eq!(left, 0, "没有这么多步可做");
+    versions
+}
+
 fn latest() -> Vec<(&'static str, u32)> {
     FREEZE_POINTS.last().unwrap().project.to_vec()
 }
@@ -194,19 +234,32 @@ fn nfr_006_first_command_finishes_an_interrupted_upgrade() {
             .iter()
             .find(|point| point.name == OLD)
             .unwrap();
-        // 停在风险模块升到一半的地方。
-        for risk in [1, 2, 5, 8] {
-            let versions: Vec<_> = old
-                .project
-                .iter()
-                .map(|&(module, version)| (module, if module == "rsk" { risk } else { version }))
-                .collect();
+        for steps in [1, 4, 8, 12] {
+            let versions = halfway(old.project, steps);
             for name in ["pipeline.status", "pipeline.run", "finding.list"] {
                 let copy = pristine(env);
-                drop(open_at(&copy, project, &versions));
-                copy.engine()
+                let db = open_at(&copy, project, &versions);
+                // 新版程序升级到一半被杀：目标记的是这一版，步骤只做了一部分。
+                db.write(OpSpec::new(AuditAction::DbMigrate, Via::Cli), |tx| {
+                    crate::infra::db::meta_set(
+                        tx,
+                        "migration_upgrade",
+                        &format!("{}/", version_text(&latest())),
+                    )
+                })
+                .unwrap();
+                drop(db);
+                let engine = copy.engine();
+                engine
                     .run_command(name, with(project, &json!({})))
-                    .unwrap_or_else(|error| panic!("停在 {risk} 后跑 {name}：{error:?}"));
+                    .unwrap_or_else(|error| panic!("做了 {steps} 步后跑 {name}：{error:?}"));
+                // 退回旧版要用最初那份完整的，不是半路留的。
+                let message = upgrade_message(&engine);
+                assert!(
+                    message.contains(&format!(".v{}.pre", version_text(old.project)))
+                        && !message.contains("-partial"),
+                    "做了 {steps} 步后跑 {name}：{message}"
+                );
             }
         }
     });
@@ -442,6 +495,13 @@ fn nfr_006_a_busy_old_project_is_reported_as_busy() {
             .unwrap();
         assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
         assert!(!error.message.contains("完整性"), "{error:?}");
+        assert!(
+            error
+                .hint
+                .as_deref()
+                .is_some_and(|hint| hint.contains("没有改动")),
+            "{error:?}"
+        );
         drop(other);
         assert!(backups(&project_dir(&copy, project), "project.db").is_empty());
         copy.engine()
@@ -523,4 +583,81 @@ fn nfr_006_mcp_upgrades_like_doc_list_and_only_when_allowed() {
             );
         }
     });
+}
+
+/// 备份目录里还有别的版本留下的更新的备份：提示指这次升级前的那份，不是最新的一份。
+#[test]
+fn nfr_006_the_upgrade_notice_names_the_matching_backup() {
+    check(|env, project| {
+        let copy = pristine(env);
+        let old = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == OLD)
+            .unwrap();
+        let dir = project_dir(&copy, project).join("backups");
+        fs::create_dir_all(&dir).unwrap();
+        clairmap_platform::ensure_private_dir(&dir).unwrap();
+        let decoy = "project.db.29990101T000000Z.vaud-2_rsk-9.pre-migrate.bak";
+        fs::write(dir.join(decoy), "别的版本留下的").unwrap();
+        let engine = copy.engine();
+        engine
+            .run_command("pipeline.status", with(project, &json!({})))
+            .unwrap();
+        let message = upgrade_message(&engine);
+        assert!(
+            message.contains(&format!(".v{}.pre", version_text(old.project))),
+            "{message}"
+        );
+        assert!(!message.contains(decoy), "{message}");
+    });
+}
+
+/// 库比程序新：请用户升级程序，不叫他去升级项目库，库不动。
+#[test]
+fn nfr_006_a_newer_project_asks_for_a_newer_program() {
+    check(|env, project| {
+        let copy = pristine(env);
+        let db = open_at(&copy, project, &latest());
+        db.tamper_for_tests("UPDATE sys_migration SET version=99 WHERE module='rsk' AND version=(SELECT max(version) FROM sys_migration WHERE module='rsk')")
+            .unwrap();
+        drop(db);
+        let before = database(&copy, project);
+        for name in [
+            "pipeline.status",
+            "pipeline.run",
+            "finding.list",
+            "entity.list",
+        ] {
+            let error = copy
+                .engine()
+                .run_command(name, with(project, &json!({})))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict, "{name}：{error:?}");
+            assert!(error.message.contains("升级程序"), "{name}：{error:?}");
+            assert!(error.hint.is_none(), "{name}：{error:?}");
+        }
+        assert!(database(&copy, project) == before);
+    });
+}
+
+/// 不管旧到哪一版，头一条就看状态都正常。
+#[test]
+fn nfr_006_the_first_command_works_from_every_frozen_version() {
+    for point in FREEZE_POINTS {
+        println!("{}", point.name);
+        run_point_with_legacy(
+            point.name,
+            None,
+            None,
+            None,
+            Some(|env, project| {
+                let copy = pristine(env);
+                let reply = copy
+                    .engine()
+                    .run_command("pipeline.status", with(project, &json!({})))
+                    .unwrap_or_else(|error| panic!("{error:?}"));
+                assert_eq!(reply.data["segments"][0]["segment"], "parse");
+            }),
+        );
+    }
 }

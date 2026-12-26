@@ -438,6 +438,21 @@ pub(super) fn needs_search_fence(
 /// 本次打开提交的模块键与版本。
 pub(super) type AppliedMigration = (&'static str, u32);
 
+/// 这次打开动手之前，库停在哪个版本：已应用的步骤去掉这次提交的。
+pub(super) fn version_before(
+    view: &Query<'_>,
+    applied_here: &[AppliedMigration],
+) -> Result<String, SqlError> {
+    let mut applied = read_applied_view(view)?;
+    for (module, version) in applied_here {
+        if let Some(versions) = applied.get_mut(*module) {
+            versions.remove(version);
+        }
+    }
+    applied.retain(|_, versions| !versions.is_empty());
+    Ok(applied_version(&applied))
+}
+
 /// 执行全部待迁移的步骤。`modules` 不含 `sys`（测试构建见 [`with_sys`]）。
 pub(super) fn run(
     core: &Core,

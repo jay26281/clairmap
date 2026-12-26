@@ -15,7 +15,9 @@ use serde_json::Value;
 
 use crate::Engine;
 use crate::infra::crypto::keystore::{ProjectKeys, open_project_keys};
-use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
+use crate::infra::db::{
+    DbError, DbKind, MigrationError, MigrationStatus, ReadOnlyDb, SqlError, SqlErrorKind,
+};
 use crate::infra::ids::HmacIds;
 use crate::modules::search::{
     filter, project_text,
@@ -274,52 +276,79 @@ pub(super) fn fixed_error(error: DbError) -> CommandError {
 
 /// 只读命令先升级旧库，没升成时的说明。`untouched`：一步都没提交，库还是原样。
 fn upgrade_error(error: ProjectError, untouched: bool) -> CommandError {
-    let blocked = |sql: &crate::infra::db::SqlError| {
-        sql.is_disk_full() || matches!(sql.kind(), SqlErrorKind::Busy | SqlErrorKind::ReadOnly)
+    let state = if untouched {
+        "项目库没有改动，资料没有损坏"
+    } else {
+        "升级做了一部分，再运行会接着做，资料没有损坏"
     };
-    let outside = match &error {
+    if upgrade_blocked(&error) {
+        return CommandError::new(
+            ErrorCode::Conflict,
+            "这个项目要先升级，没有升级成：别的程序正在写项目库",
+        )
+        .with_hint(format!(
+            "{state}。等它做完，或关掉占着项目库的程序（另一个 clairmap、备份或杀毒软件），再运行一次。"
+        ));
+    }
+    let sql = migration_sql(&error);
+    if matches!(
+        error,
         ProjectError::Db(
             DbError::Io { .. }
-            | DbError::CannotOpen { .. }
-            | DbError::Storage { .. }
-            | DbError::OpenEngine { .. },
-        ) => true,
-        ProjectError::Db(
-            DbError::Sql(sql)
-            | DbError::Migration(crate::infra::db::MigrationError::StepFailed {
-                source: sql, ..
-            }),
-        ) => blocked(sql),
-        _ => false,
-    };
-    let state = if untouched {
-        "项目库没有改动"
-    } else {
-        "升级做了一部分，再运行会接着做"
-    };
-    if outside {
+                | DbError::CannotOpen { .. }
+                | DbError::Storage { .. }
+                | DbError::OpenEngine { .. }
+        )
+    ) || sql.is_some_and(SqlError::is_environment)
+    {
         return CommandError::new(
             ErrorCode::Internal,
             format!("这个项目要先升级，没有升级成：{error}"),
         )
         .with_hint(format!(
-            "{state}，资料没有损坏。升级前要在项目目录的 backups 里留一份备份：腾出和项目库一样大的空间，确认目录可以写，再运行一次。"
+            "{state}。升级前要在项目目录的 backups 里留一份备份：腾出和项目库一样大的空间，确认目录可以写，再运行一次。"
         ));
     }
-    if matches!(
-        error,
-        ProjectError::Db(DbError::Migration(
-            crate::infra::db::MigrationError::StepFailed { .. }
-        ))
-    ) {
-        // 空间、权限都没问题还升不上去，是库里的结构和记录的版本对不上。
+    if sql.is_some_and(SqlError::is_structural_damage) {
         return CommandError::new(
             ErrorCode::Integrity,
             format!("项目库的完整性检查失败，不能升级：{error}"),
         )
-        .with_hint(format!("{state}。运行 clairmap doctor 查看详情。"));
+        .with_hint("运行 clairmap doctor 查看详情，可以用项目目录 backups 里的备份恢复。");
     }
     super::project::command_error(error)
+}
+
+/// 升级时 SQL 自己的失败，包括迁移某一步的。
+fn migration_sql(error: &ProjectError) -> Option<&SqlError> {
+    match error {
+        ProjectError::Db(
+            DbError::Sql(sql) | DbError::Migration(MigrationError::StepFailed { source: sql, .. }),
+        ) => Some(sql),
+        _ => None,
+    }
+}
+
+/// 别的进程占着项目库，等不到锁。
+fn upgrade_blocked(error: &ProjectError) -> bool {
+    matches!(
+        error,
+        ProjectError::Db(DbError::Busy { .. } | DbError::OpConflict)
+    ) || migration_sql(error).is_some_and(|sql| sql.kind() == SqlErrorKind::Busy)
+}
+
+/// 只读打开后版本对不上：旧的写明怎么升级，比程序新的请用户升级程序。桌面按有没有建议区分这两种。
+pub(super) fn version_conflict(status: &MigrationStatus, project: &str) -> CommandError {
+    if status.only_behind() {
+        CommandError::new(ErrorCode::Conflict, "项目库版本不匹配，请先升级项目库").with_hint(
+            format!("运行 clairmap project stats --project {project} 升级项目库，再重试。"),
+        )
+    } else {
+        CommandError::new(
+            ErrorCode::Conflict,
+            "这个项目由更新版本的程序打开过，请升级程序再用；资料没有损坏",
+        )
+    }
 }
 
 fn index_space_error() -> CommandError {
@@ -447,25 +476,30 @@ pub(super) fn open_upgraded<T>(
             .ok()
             .and_then(|again| db(&again).migration_status(&modules).ok())
     };
+    let interrupted = || {
+        engine
+            .interrupt()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    };
     let mut seen = before.clone();
     let mut since = Instant::now();
     while let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
-        let now = status();
-        // 占着库的多半是另一个头一次打开它的命令，正在升级：它做完就直接用，还在往前走就接着等。
-        if matches!(error, ProjectError::Db(DbError::Busy { .. })) {
-            match now {
-                Some(now) if now.is_clean() => break,
-                Some(now) if now != seen => {
-                    seen = now;
-                    since = Instant::now();
-                    continue;
-                }
-                _ if since.elapsed() < UPGRADE_WAIT => continue,
-                _ => {}
+        let now = status().unwrap_or_else(|| seen.clone());
+        if upgrade_blocked(&error) && !interrupted() {
+            // 占着库的多半是另一个头一次打开它的命令，正在升级：它做完就直接用，还在往前走就接着等。
+            if now.is_clean() {
+                break;
             }
-            return Err(upgrade_error(error, seen == before));
+            if now != seen {
+                seen = now;
+                since = Instant::now();
+                continue;
+            }
+            if since.elapsed() < UPGRADE_WAIT {
+                continue;
+            }
         }
-        return Err(upgrade_error(error, now.is_none_or(|now| now == before)));
+        return Err(upgrade_error(error, now == before));
     }
     open()
 }
@@ -509,18 +543,7 @@ impl ReadTarget {
             return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
         }
         if !status.is_clean() {
-            let conflict = CommandError::new(
-                ErrorCode::Conflict,
-                "项目库版本不匹配；只读查询不升级数据库",
-            );
-            return Err(if status.only_behind() {
-                conflict.with_hint(format!(
-                    "运行 clairmap project stats --project {} 升级项目库，再重试。",
-                    self.project
-                ))
-            } else {
-                conflict
-            });
+            return Err(version_conflict(&status, &self.project));
         }
         Ok(())
     }

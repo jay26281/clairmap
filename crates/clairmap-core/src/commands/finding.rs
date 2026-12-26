@@ -334,13 +334,7 @@ fn read_project<T, Prepared>(
         return Err(error(Error::Integrity));
     }
     if !status.is_clean() {
-        let conflict = CommandError::new(ErrorCode::Conflict, "项目库版本不匹配，请先升级项目库");
-        if status.too_new.is_empty() && status.unknown_modules.is_empty() {
-            return Err(conflict.with_hint(format!(
-                "运行 clairmap project stats --project {project} 升级项目库，再重试。"
-            )));
-        }
-        return Err(conflict);
+        return Err(super::search::version_conflict(&status, &project));
     }
     let prepared = prepare(&keys, &master, &loc.data_dir.path)?;
     let result = global

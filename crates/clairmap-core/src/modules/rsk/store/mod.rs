@@ -709,7 +709,7 @@ pub(super) fn publication_winners(
 }
 
 pub(super) fn indexed_profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    // pipeline status 可在升级前以只读方式打开旧项目。
+    // 命令先核项目库的版本，旧库到不了这里；直接调用时没有这一列就当还没有结果。
     if !crate::infra::db::has_migration(view, "rsk", 2)? {
         return Ok(Vec::new());
     }
@@ -752,7 +752,7 @@ pub(super) fn documents_by_other_rules(
     fingerprint: &str,
     stale_findings: u64,
 ) -> Result<BTreeSet<String>, SqlError> {
-    // 升级前以只读方式打开的旧项目没有这一列，都是旧结果。
+    // 命令先核项目库的版本，旧库到不了这里；直接调用时没有这一列，都算旧结果。
     if !crate::infra::db::has_migration(view, "rsk", 9)? {
         return Ok(indexed_profiles(view)?.into_iter().collect());
     }

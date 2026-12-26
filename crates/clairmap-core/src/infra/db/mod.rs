@@ -235,6 +235,26 @@ impl Db {
         !self.migrations_applied.is_empty() && !self.applied_migration(SYS.module, 1)
     }
 
+    /// 这次升级之前的那份完整备份，退回旧版程序用它。备份目录里可能还有别的版本留下的，不能只取最新的一份。
+    pub(crate) fn rollback_backup(&self, modules: &[&ModuleMigrations]) -> Option<PathBuf> {
+        let start = self
+            .read(
+                |view| match migrate::rollback_version(view, modules).ok().flatten() {
+                    Some(start) => Ok(start),
+                    // 起点没有记录（旧版程序不记），按这次动手之前的版本找。
+                    None => migrate::version_before(view, &self.migrations_applied),
+                },
+            )
+            .ok()?;
+        let backups = backups::list_migration_backups(self.path(), || None);
+        let complete = || backups.iter().filter(|backup| !backup.partial);
+        complete()
+            .find(|backup| backup.version.as_deref() == Some(start.as_str()))
+            // 上次升级断在半路、这次接着做完的：最初那份就是最新的完整备份。
+            .or_else(|| complete().next())
+            .map(|backup| backup.path.clone())
+    }
+
     /// 唯一的单事务写入口：业务写入与审计事件在同一个事务里提交，或一起回滚（ADR-0028 第 2 条）。
     ///
     /// 闭包成功：事件按 `spec` 记 `success`，`detail` 取闭包用 [`Tx::set_detail`] 设置的，没有则取 `spec.detail`。

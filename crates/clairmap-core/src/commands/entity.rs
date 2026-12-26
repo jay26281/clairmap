@@ -1108,10 +1108,7 @@ fn inspect_target(
         return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
     }
     if !migration.is_clean() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "项目库版本不匹配；升级程序或通过正常写入升级旧库，浏览不写库",
-        ));
+        return Err(super::search::version_conflict(&migration, &project));
     }
     Ok(ReadTarget {
         db,
