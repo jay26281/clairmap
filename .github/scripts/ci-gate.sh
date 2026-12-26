@@ -147,9 +147,16 @@ pr = rows["pull_request"]
 middle = {"os": "windows-2022", "k": 3, "n": 9}
 missing = [row for row in pr if row != middle]
 duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 9}]
+pure_duplicate = pr + [pr[0]]
+wrong_n = [
+    {**row, "n": 8} if row["os"] == "windows-2022" and row["k"] == 1 else row
+    for row in pr
+]
 for label, trial, trial_needs in [
     ("六片少了一片", {**rows, "pull_request": missing}, needs),
-    ("有重复片", {**rows, "pull_request": duplicate}, needs),
+    ("重复且少片", {**rows, "pull_request": duplicate}, needs),
+    ("纯重复", {**rows, "pull_request": pure_duplicate}, needs),
+    ("只改总片数 n", {**rows, "pull_request": wrong_n}, needs),
     ("gate.needs 缺少 test", rows, needs - {"test"}),
 ]:
     if matrix_error(trial, trial_needs) is None:
@@ -304,6 +311,8 @@ self_test() {
     # 任何一个失败或被取消
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=failure sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
     "fail|workflow_dispatch|false|false|changes=success docs-checks=skipped test=cancelled sandbox-matrix=success windows-2022-checks=success supply-chain=success"
+    # GitHub 超时在 needs.test.result 中按 cancelled 处理，必须拦截
+    "fail|push|false|false|changes=success docs-checks=skipped test=cancelled sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=failure supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=cancelled windows-2022-checks=success supply-chain=success"
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=failure"
