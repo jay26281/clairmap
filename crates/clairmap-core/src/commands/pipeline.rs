@@ -337,6 +337,8 @@ pub(super) struct ResultData {
     pub parse_error: Option<prs::ParseError>,
     /// 结尾算状态用了多久。
     closing: Duration,
+    /// 结尾的状态没算：前台在等，先让出来。
+    unsettled: bool,
 }
 
 fn result_of(status: PipelineStatus) -> PipelineRun {
@@ -370,6 +372,77 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
     }
 }
 
+/// 状态还没算完就让行：什么也没做，各段都按还有活报，不说追平。
+fn gave_way() -> PipelineRun {
+    PipelineRun {
+        segments: IMPLEMENTED_SEGMENTS.map(untouched).into(),
+        caught_up: false,
+        reextract: None,
+        unpublished: None,
+        ocr_skipped: None,
+        partly_read: None,
+        not_read: None,
+        budget_reached: false,
+        status_secs: None,
+        yielded: true,
+        interrupted: false,
+        registered_loss: None,
+    }
+}
+
+/// 结尾没算状态。没动过的段照开头的状态报。动过的段，剩余报做完手上那一批时的数，在等什么仍照开头的报。
+/// 前面的段刚做成过，后面没动过的段多半又有了活，不报空闲。
+fn carry(rows: &mut [SegmentRun], opening: Vec<SegmentStatus>) {
+    let mut fed = false;
+    for (row, before) in rows.iter_mut().zip(opening) {
+        let moved = row.processed != 0;
+        if row.processed == 0 && row.remaining == 0 {
+            row.remaining = before.pending;
+            if row.state != SegmentState::WaitingLock {
+                row.state = before.state;
+            }
+        } else if row.state == SegmentState::Idle {
+            if row.remaining != 0 {
+                row.state = SegmentState::Queued;
+            } else if !before.waiting.is_empty() {
+                row.state = SegmentState::Waiting;
+            }
+        }
+        if fed && !moved && row.state == SegmentState::Idle {
+            row.state = SegmentState::Queued;
+        }
+        fed |= moved;
+        row.waiting = before.waiting;
+    }
+}
+
+/// 没算的状态：不列各段，也不说追平。
+fn unknown() -> PipelineStatus {
+    PipelineStatus {
+        caught_up: false,
+        segments: Vec::new(),
+        reextract: None,
+        unpublished: None,
+        ocr_skipped: None,
+        partly_read: None,
+        not_read: None,
+    }
+}
+
+fn untouched(segment: PipelineSegment) -> SegmentRun {
+    SegmentRun {
+        segment,
+        processed: 0,
+        failed: 0,
+        remaining: 0,
+        state: SegmentState::Queued,
+        op_id: None,
+        waiting: Vec::new(),
+        count_only: Vec::new(),
+        blocked: None,
+    }
+}
+
 fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, CommandError> {
     let (project, run) = run_project(engine, params)?;
     if let Some(hint) = &run.reextract {
@@ -394,7 +467,12 @@ fn run_project(
         params.segment.as_slice()
     };
     let opening = Instant::now();
-    let (project_id, initial) = snapshot(engine, params.project.as_deref())?;
+    let (project_id, initial) = snapshot(engine, params.project.as_deref(), &|| {
+        engine.pipeline_should_yield()
+    })?;
+    let Some(initial) = initial else {
+        return Ok((project_id, gave_way()));
+    };
     #[cfg(test)]
     std::thread::sleep(TEST_OPENING.get());
     let opening = opening.elapsed();
@@ -459,6 +537,9 @@ fn run_project(
     let mut result = drive(
         engine, &runtime, &session, selected, &follow, deadline, true,
     )?;
+    if result.unsettled {
+        carry(&mut result.run.segments, initial.status.segments);
+    }
     let status = opening + result.closing;
     if deadline.is_some() && status >= NOTED_STATUS {
         result.run.status_secs = Some(status.as_secs());
@@ -981,6 +1062,8 @@ thread_local! {
     static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static TEST_OPENING: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// 本线程把状态从头算到尾的次数。
+    static TEST_SETTLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// 每次运行开头算状态那一步多花这么久。
@@ -1113,15 +1196,8 @@ fn drive(
         == ProjectState::Archived;
     let before = super::registered::Before::read(session).map_err(db_error)?;
     let mut results = IMPLEMENTED_SEGMENTS.map(|s| SegmentRun {
-        segment: s,
-        processed: 0,
-        failed: 0,
-        remaining: 0,
         state: SegmentState::Idle,
-        op_id: None,
-        waiting: Vec::new(),
-        count_only: Vec::new(),
-        blocked: None,
+        ..untouched(s)
     });
     let mut parsed = None;
     let mut extracted = None;
@@ -1439,12 +1515,16 @@ fn drive(
                     worker,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
                     ocr,
+                    // 只有界面后台给让行信号。前台在等的时候不为回执多算这一遍，它随后自己会取状态。
+                    &|| engine.pipeline_should_yield(),
                 )
             }))
         })
         .map_err(db_error)?
         .map_err(db_error)?;
-    for (row, status) in results.iter_mut().zip(end.status.segments) {
+    let unsettled = end.is_none();
+    let end = end.map_or_else(unknown, |end| end.status);
+    for (row, status) in results.iter_mut().zip(end.segments) {
         if row.state != SegmentState::WaitingLock || status.state == SegmentState::Disabled {
             row.state = status.state;
         }
@@ -1472,17 +1552,18 @@ fn drive(
     }
     Ok(ResultData {
         closing: closing.elapsed(),
+        unsettled,
         run: PipelineRun {
             segments: results.into(),
-            caught_up: end.status.caught_up,
-            reextract: end.status.reextract,
-            unpublished: end.status.unpublished,
-            ocr_skipped: end.status.ocr_skipped,
-            partly_read: end.status.partly_read,
-            not_read: end.status.not_read,
+            caught_up: end.caught_up,
+            reextract: end.reextract,
+            unpublished: end.unpublished,
+            ocr_skipped: end.ocr_skipped,
+            partly_read: end.partly_read,
+            not_read: end.not_read,
             budget_reached: budget_now(),
             status_secs: None,
-            yielded: engine.pipeline_should_yield(),
+            yielded: unsettled || engine.pipeline_should_yield(),
             interrupted: interrupted_now(),
             registered_loss,
         },

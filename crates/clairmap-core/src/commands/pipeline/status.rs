@@ -44,6 +44,8 @@ pub(super) struct Snapshot {
     pub(super) index_scanning: bool,
 }
 
+/// `stop` 为真就不再往下查，返回空。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn describe(
     view: &Query<'_>,
     global: &Query<'_>,
@@ -52,13 +54,20 @@ pub(super) fn describe(
     worker: bool,
     model: Result<&str, WaitCondition>,
     ocr: OcrReady,
-) -> Result<Snapshot, SqlError> {
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Snapshot>, SqlError> {
+    if stop() {
+        return Ok(None);
+    }
     // 份数只数一次，抽取段与重抽提示共用。
     let completed = if !archived && table(view, "ext_doc_state")? {
         ext::completed_extractions(view)?
     } else {
         Vec::new()
     };
+    if stop() {
+        return Ok(None);
+    }
     let stale = if completed.is_empty() {
         0
     } else {
@@ -66,6 +75,9 @@ pub(super) fn describe(
         let valid = graph::valid_fingerprints(view, global)?;
         ext::count_pipeline_rules_changed(view, global, &completed, valid.as_deref())?
     };
+    if stop() {
+        return Ok(None);
+    }
     let unread = rsk::Unread::read(view, project, archived)?;
     // 用户指定的读法让图谱放不下：没改回来以前不算追平。
     let oversized = !archived
@@ -76,6 +88,9 @@ pub(super) fn describe(
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
+        if stop() {
+            return Ok(None);
+        }
         let mut risk_runnable = false;
         let mut row = SegmentStatus {
             segment,
@@ -186,6 +201,9 @@ pub(super) fn describe(
                     .then_some(true);
                     if xref.rules_changed {
                         wait(&mut row, WaitCondition::RulesChanged, 0);
+                    }
+                    if stop() {
+                        return Ok(None);
                     }
                     let waiting = graph::waiting_publications(view, global)?;
                     if waiting.rules_changed != 0 {
@@ -300,6 +318,9 @@ pub(super) fn describe(
         };
         segments.push(row);
     }
+    if stop() {
+        return Ok(None);
+    }
     let reextract = if archived {
         None
     } else {
@@ -319,7 +340,9 @@ pub(super) fn describe(
             count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
         )?
     };
-    Ok(Snapshot {
+    #[cfg(test)]
+    super::TEST_SETTLED.set(super::TEST_SETTLED.get() + 1);
+    Ok(Some(Snapshot {
         status: PipelineStatus {
             caught_up: !index_scanning
                 && !oversized
@@ -341,7 +364,7 @@ pub(super) fn describe(
             not_read: unread.not_read,
         },
         index_scanning,
-    })
+    }))
 }
 
 pub(super) fn worker_available() -> bool {
@@ -353,7 +376,8 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    let (project, snapshot) = snapshot(engine, params.project.as_deref())?;
+    let (project, snapshot) = snapshot(engine, params.project.as_deref(), &|| false)?;
+    let snapshot = snapshot.ok_or_else(|| CommandError::usage("没有算完状态"))?;
     if let Some(hint) = &snapshot.status.reextract {
         advise_reextract(engine, &project, hint);
     }
@@ -363,7 +387,8 @@ pub(super) fn status(
 pub(super) fn snapshot(
     engine: &Engine,
     project: Option<&str>,
-) -> Result<(String, Snapshot), CommandError> {
+    stop: &dyn Fn() -> bool,
+) -> Result<(String, Option<Snapshot>), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
     let db = target.open()?;
     let archived = target.state == Some(ProjectState::Archived);
@@ -374,7 +399,7 @@ pub(super) fn snapshot(
     )
     .map_err(|_| CommandError::usage("无法读取流水线配置"))?;
     let ocr = crate::commands::parse::ocr_ready(local.config.ocr.enabled, &target.locations, false);
-    let mut result = target
+    let result = target
         .registry
         .read(|global| {
             let model = super::llm::run::pipeline_model(global, local.config.pipeline.llm_auto)?;
@@ -387,11 +412,15 @@ pub(super) fn snapshot(
                     worker_available(),
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
                     ocr,
+                    stop,
                 )
             }))
         })
         .map_err(db_error)?
         .map_err(db_error)?;
+    let Some(mut result) = result else {
+        return Ok((target.project, None));
+    };
     let actions = db.live_actions().map_err(db_error)?;
     let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
     for row in &mut result.status.segments {
@@ -422,7 +451,7 @@ pub(super) fn snapshot(
             row.eta_secs = Some((60.0 * row.pending as f64 / rate).ceil() as u64);
         }
     }
-    Ok((target.project, result))
+    Ok((target.project, Some(result)))
 }
 
 /// 重抽可以改善什么。换版后规则证明还没补齐，有资料的规则变过就现算；只是没用上词表的等流水线补上再说。
