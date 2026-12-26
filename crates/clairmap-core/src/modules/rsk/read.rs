@@ -59,6 +59,16 @@ impl Filter {
     }
 }
 
+fn display_entity_label(entity: Option<clairmap_contracts::relation::RelationEndpoint>) -> String {
+    entity.map_or_else(String::new, |entity| {
+        if entity.entity_type == EntityType::PrivateKey {
+            String::new()
+        } else {
+            entity.label
+        }
+    })
+}
+
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
     pub global: &'a Query<'a>,
@@ -237,7 +247,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)?;
         let items = rows
             .iter()
-            .map(|row| self.summary_for_list(row))
+            .map(|row| self.summary(row, None))
             .collect::<Result<_, _>>()?;
         let view = self.graph.view;
         let flagged = parse::flagged(view)?;
@@ -296,17 +306,6 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         self.summary_with_until(row, history).map(|(item, _)| item)
     }
 
-    fn summary_for_list(&self, row: &store::Finding) -> Result<FindingItem, Error> {
-        let mut item = self.summary(row, None)?;
-        if let FindingSubject::Mention { mention_id, label } = &mut item.subject
-            && extract::graph_mention(self.graph.view, mention_id)?
-                .is_some_and(|mention| mention.entity_type == EntityType::PrivateKey)
-        {
-            *label = None;
-        }
-        Ok(item)
-    }
-
     pub(super) fn summary_with_until(
         &self,
         row: &store::Finding,
@@ -343,7 +342,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                         .as_ref()
                         .map_or_else(|| row.anchor.key.clone(), |e| e.id.clone()),
                     entity_type: kind,
-                    label: entity.map_or_else(String::new, |e| e.label),
+                    label: display_entity_label(entity),
                 }
             }
             AnchorKind::Document => FindingSubject::Document {
@@ -353,7 +352,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             AnchorKind::Mention => FindingSubject::Mention {
                 mention_id: row.anchor.key.clone(),
                 label: extract::graph_mention(self.graph.view, &row.anchor.key)?
-                    .filter(|m| !m.retired)
+                    .filter(|m| !m.retired && m.entity_type != EntityType::PrivateKey)
                     .map(|m| m.raw),
             },
             AnchorKind::Project => FindingSubject::Project,
@@ -600,8 +599,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let mut non_client_impact = Vec::new();
         for reference in payload.impact {
             let label = if reference.entity_type.is_some() {
-                self.entity_label(&reference.id)?
-                    .map_or_else(String::new, |e| e.label)
+                display_entity_label(self.entity_label(&reference.id)?)
             } else {
                 self.filename(&reference.id)?
             };
@@ -838,6 +836,25 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn grf_002_private_key_entity_label_is_hidden_from_finding_display() {
+        let endpoint = clairmap_contracts::relation::RelationEndpoint {
+            id: "ent_private".into(),
+            entity_type: EntityType::PrivateKey,
+            label: "-----BEGIN OPENSSH PRIVATE KEY-----".into(),
+            normalized: None,
+        };
+        assert_eq!(display_entity_label(Some(endpoint)), "");
+
+        let endpoint = clairmap_contracts::relation::RelationEndpoint {
+            id: "ent_credential".into(),
+            entity_type: EntityType::Credential,
+            label: "ordinary-value".into(),
+            normalized: None,
+        };
+        assert_eq!(display_entity_label(Some(endpoint)), "ordinary-value");
     }
 
     fn assert_cursor_pages(ctx: &ReadContext<'_, '_, '_>, ids: &[String]) {
