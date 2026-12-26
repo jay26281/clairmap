@@ -1,10 +1,12 @@
 //! 没读全、没算风险的资料照实写：几份、哪几份、为什么（FND-001）。
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{command, queue_risk_document, risk_row};
 use crate::infra::db::{OpSpec, Param, SqlError};
-use crate::modules::{graph, parse, project};
+use crate::infra::ids::HmacIds;
+use crate::modules::{graph, ingest, parse, project};
 use crate::runtime::test_support::Env;
 use clairmap_contracts::audit::AuditAction;
 
@@ -48,6 +50,18 @@ impl Fixture {
         lines.insert(0, name);
         graph::stage_paragraphs(&self.session, &doc, 1, truncated, &lines);
         doc
+    }
+
+    /// 起一个名字，让这份随手记的编号符合要求。编号由内容与项目密钥算出，每次运行都不同。
+    fn name_with_id(&self, prefix: &str, wanted: impl Fn(&str) -> bool) -> String {
+        let ids = HmacIds::new(self.session.keys.id_key());
+        (0..1_000_000)
+            .map(|n| format!("{prefix}{n}"))
+            .find(|name| {
+                let object = ids.object_id(&Sha256::digest(name).into());
+                wanted(&ingest::document_id_of(&object))
+            })
+            .expect("总能找到")
     }
 
     fn settle(&self) {
@@ -330,7 +344,9 @@ fn fnd_001_following_the_advice_for_a_value_shared_between_documents_works() {
     let first = fixture.document("第一份", false, &lines);
     fixture.settle();
     fixture.assert_nothing_unread();
-    let second = fixture.document("第二份", false, &lines);
+    let name = fixture.name_with_id("第二份", |id| id < first.as_str());
+    let second = fixture.document(&name, false, &lines);
+    assert!(second < first);
     fixture.settle();
     assert_not_analyzed(&fixture, &second, "budget_exceeded", "value_too_frequent");
     let step = fixture.next_step(&second);
@@ -343,15 +359,31 @@ fn fnd_001_following_the_advice_for_a_value_shared_between_documents_works() {
         "{step}"
     );
 
-    let note = fixture.notes.borrow()[&first].clone();
-    fixture.run("note.delete", json!({"note": note, "yes": true}));
-    // “全部重试”不带它，点名原因的才照排。
+    // 注销时会顺手推进一次图谱，放不下的也按资料编号的先后再试一次，所以两种先后各走一遍。
+    let delete = |doc: &str| {
+        let note = fixture.notes.borrow()[doc].clone();
+        graph::with_test_run_budget(std::time::Duration::from_secs(600), || {
+            fixture.run("note.delete", json!({"note": note, "yes": true}));
+        });
+    };
     let retry = |args| fixture.run("pipeline.retry", args)["requeued"].clone();
+    let named = json!({"segment": "graph", "reason": ["budget_exceeded"]});
+
+    // 排在注销那份前面：试的时候还放不下，要照说明重来一次。“全部重试”不带它，点名原因的才照排。
+    delete(&first);
     assert_eq!(retry(json!({"segment": "graph", "all": true})), 0);
-    assert_eq!(
-        retry(json!({"segment": "graph", "reason": ["budget_exceeded"]})),
-        1
-    );
+    assert_eq!(retry(named.clone()), 1);
+    fixture.settle();
+    fixture.assert_nothing_unread();
+
+    // 排在后面：注销时当场就放进去了，再照说明做没有可重来的，也不出错。
+    let name = fixture.name_with_id("第三份", |id| id > second.as_str());
+    let third = fixture.document(&name, false, &lines);
+    assert!(third > second);
+    fixture.settle();
+    assert!(fixture.next_step(&third).contains("加起来"));
+    delete(&second);
+    assert_eq!(retry(named), 0);
     fixture.settle();
     fixture.assert_nothing_unread();
 }
