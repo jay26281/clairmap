@@ -9,7 +9,7 @@ pub(super) use bulk::{
     retire_many,
 };
 pub(super) use carry::{History, mark_absent};
-pub(super) use counted::{count_document, count_project, forget_document};
+pub(super) use counted::{CountPlan, apply_count, count_project, forget_document, prepare_count};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
     identities, marks, page, related, since, stale, stale_documents, unplaced, with_new_evidence,

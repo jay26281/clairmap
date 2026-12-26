@@ -746,7 +746,7 @@ fn process(
         }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
-        let selection = select(&ready, &prepared, stale)?;
+        let selection = select(session, &ready, &prepared, stale)?;
         let wide = prepared.prior_findings.len() > WIDE_FINDINGS;
         if wide {
             session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
@@ -775,7 +775,6 @@ fn process(
                     session,
                     signer,
                     &ready,
-                    &prepared,
                     selection,
                     &rules.fingerprint,
                     &mut count_only,
@@ -1168,9 +1167,11 @@ struct Selection<'a> {
     affected: BTreeSet<String>,
     drafts: Vec<&'a FindingDraft>,
     encoded: BTreeMap<&'a str, store::Encoded>,
+    counted: BTreeMap<String, store::CountPlan>,
 }
 
 fn select<'a>(
+    session: &ProjectSession,
     ready: &[store::Pending],
     prepared: &'a Prepared,
     stale: bool,
@@ -1244,39 +1245,32 @@ fn select<'a>(
         .map(|index| &prepared.detection.findings[index])
         .collect();
     let encoded = store::encode_drafts(&drafts)?;
+    let counted = counted_documents(ready, &drafts);
+    let counted = session.db.read(|view| {
+        counted
+            .into_iter()
+            .map(|doc| {
+                let values = prepared
+                    .profiles
+                    .get(&doc)
+                    .map_or(&[][..], |profile| profile.counted.as_slice());
+                store::prepare_count(view, &doc, values).map(|plan| (doc, plan))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()
+    })?;
     Ok(Selection {
         affected,
         drafts,
         encoded,
+        counted,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply(
-    tx: &mut Tx<'_>,
-    session: &ProjectSession,
-    signer: &ClientIdentity,
-    ready: &[store::Pending],
-    prepared: &Prepared,
-    selection: Selection<'_>,
-    fp: &str,
-    count_only: &mut BTreeSet<String>,
-) -> Result<(u64, u64, u64), Error> {
-    let Selection {
-        mut affected,
-        drafts: selected,
-        encoded,
-    } = selection;
-    let docs: BTreeSet<_> = ready
-        .iter()
-        .filter(|s| s.kind == "document")
-        .map(|s| s.id.as_str())
-        .collect();
-    // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
-    let counted: BTreeSet<_> = ready
+fn counted_documents(ready: &[store::Pending], selected: &[&FindingDraft]) -> BTreeSet<String> {
+    ready
         .iter()
         .filter(|item| item.kind == "document")
-        .map(|item| item.id.as_str())
+        .map(|item| item.id.clone())
         .chain(
             selected
                 .iter()
@@ -1287,16 +1281,36 @@ fn apply(
                             FindingType::BulkPiiExposure | FindingType::BulkCredentialExposure
                         )
                 })
-                .map(|draft| draft.anchor.key.as_str()),
+                .map(|draft| draft.anchor.key.clone()),
         )
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    tx: &mut Tx<'_>,
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    ready: &[store::Pending],
+    selection: Selection<'_>,
+    fp: &str,
+    count_only: &mut BTreeSet<String>,
+) -> Result<(u64, u64, u64), Error> {
+    let Selection {
+        mut affected,
+        drafts: selected,
+        encoded,
+        counted,
+    } = selection;
+    let docs: BTreeSet<_> = ready
+        .iter()
+        .filter(|s| s.kind == "document")
+        .map(|s| s.id.as_str())
         .collect();
-    for doc in counted {
-        let values = prepared.profiles.get(doc).map(|profile| &profile.counted);
-        count_only.extend(store::count_document(
-            tx,
-            doc,
-            values.map_or(&[][..], Vec::as_slice),
-        )?);
+    // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
+    // 名单的读取和匹配已在拿锁前完成，锁内只应用写入计划。
+    for (doc, plan) in counted {
+        count_only.extend(store::apply_count(tx, &doc, plan)?);
     }
     // 可能撤下过证据的发现。新写的、证据没变的随后去掉。
     let mut written: BTreeSet<String> = affected.iter().cloned().collect();
