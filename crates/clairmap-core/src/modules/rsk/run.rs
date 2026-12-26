@@ -8,7 +8,7 @@ use std::{
 
 use clairmap_contracts::{
     audit::AuditAction,
-    finding::{AnchorKind, FindingRun, FindingType, RiskRunMode},
+    finding::{AnchorKind, FindingRun, FindingType, RiskChange, RiskRunMode},
     ontology::{EntityType, Source},
 };
 use clairmap_rules::risk::{
@@ -42,6 +42,56 @@ struct ProcessOutcome {
     failed: u64,
     first_batch_fetch_ms: Option<u64>,
     scan_advanced: bool,
+}
+
+fn severity_label(severity: clairmap_contracts::common::Severity) -> &'static str {
+    match severity {
+        clairmap_contracts::common::Severity::Critical => "严重",
+        clairmap_contracts::common::Severity::High => "高",
+        clairmap_contracts::common::Severity::Medium => "中",
+        clairmap_contracts::common::Severity::Low => "低",
+        clairmap_contracts::common::Severity::Info => "提示",
+    }
+}
+
+fn finding_label(finding: &store::Finding) -> Result<(String, String), SqlError> {
+    let payload = finding.payload()?;
+    Ok((
+        payload.title,
+        format!(
+            "{} {:.2}",
+            severity_label(payload.severity.level),
+            payload.score.score
+        ),
+    ))
+}
+
+fn risk_changes(
+    view: &Query<'_>,
+    before: &BTreeMap<String, (String, String)>,
+) -> Result<Vec<RiskChange>, SqlError> {
+    let mut changes = Vec::new();
+    for (id, (old_title, old_label)) in before {
+        let Some(current) = store::finding(view, id)? else {
+            continue;
+        };
+        let (title, new_label) = if current.active {
+            finding_label(&current)?
+        } else {
+            (old_title.clone(), "已消失".to_owned())
+        };
+        if old_label == &new_label && old_title == &title {
+            continue;
+        }
+        changes.push(RiskChange {
+            id: id.clone(),
+            title,
+            from: old_label.clone(),
+            to: new_label,
+        });
+    }
+    changes.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(changes)
 }
 
 pub(crate) struct RunOutcome {
@@ -447,6 +497,8 @@ fn empty() -> FindingRun {
         interrupted: false,
         budget_reached: false,
         yielded: false,
+        risk_changes: Vec::new(),
+        risk_changes_total: 0,
         count_only: Vec::new(),
         rules_changed: None,
         reextract_first: None,
@@ -740,6 +792,12 @@ fn process(
                 {
                     return Err(Error::Busy);
                 }
+                let mut before = BTreeMap::new();
+                for id in &prepared.prior_findings {
+                    if let Some(row) = store::finding(&view, id)? {
+                        before.insert(id.clone(), finding_label(&row)?);
+                    }
+                }
                 store::initialize_totals(tx)?;
                 let mut count_only = BTreeSet::new();
                 let mut changes = apply(
@@ -825,12 +883,18 @@ fn process(
                         finished,
                     )?;
                 }
-                Ok::<_, Error>((changes, more, count_only))
+                let changed_findings = risk_changes(&tx.query_view(), &before)?;
+                Ok::<_, Error>((changes, more, count_only, changed_findings))
             }))
         })?;
         match batch {
-            Ok(((created, changed, gone), more, count_only)) => {
+            Ok(((created, changed, gone), more, count_only, risk_changes)) => {
                 result.count_only.extend(count_only);
+                result.risk_changes_total += risk_changes.len() as u64;
+                let remaining = 20usize.saturating_sub(result.risk_changes.len());
+                result
+                    .risk_changes
+                    .extend(risk_changes.into_iter().take(remaining));
                 wrote = true;
                 checkpoint.after = ready.last().map(store::Pending::position);
                 result.documents +=

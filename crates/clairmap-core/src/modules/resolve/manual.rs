@@ -13,11 +13,13 @@ use clairmap_contracts::entity::{
     DecisionSupportMove, DecisionSupportRole, DecisionTarget, EntityDecisionWarning,
     EntityIdentityKind, EntitySelection, EntitySelectionState, SelectionInactiveReason,
 };
-use clairmap_contracts::ontology::{IdScheme, MentionPart, OntologyPhase, Source};
+use clairmap_contracts::extract_cmd::ConfidenceSignal;
+use clairmap_contracts::ontology::{IdScheme, MentionPart, OntologyPhase, Source, Status};
 use clairmap_rules::engine::arbitration::{
     Identity, Location, MAX_DEPENDENCY_DEPTH, ManualSelection, ManualSelections, ParentBasis,
     SelectionKey, SiblingBinding, Slot,
 };
+use clairmap_rules::engine::confidence;
 use clairmap_rules::engine::support;
 
 use super::decision;
@@ -616,6 +618,8 @@ fn manual_selections<T>(
                     identity,
                     binding,
                     parents,
+                    rejected: lock.rejected,
+                    protected: lock.operation_id.starts_with("protected:"),
                 },
             )
         })
@@ -651,6 +655,73 @@ pub(in crate::modules) fn with_manual_selections<T>(
         .filter(|l| l.key.document_id == document)
         .collect::<Vec<_>>();
     retain_same_reading(view, document, &mut locks)?;
+    let generation = parse::current_ir(view, document)?.map(|head| head.generation);
+    let mut protected = Vec::new();
+    if let Some(generation) = generation {
+        let mut seen = BTreeSet::new();
+        for (basis_id, identity) in &replay.identities {
+            let canonical = replay.canonical.get(basis_id).unwrap_or(basis_id);
+            let Some(state) = replay.entity_states.get(canonical).copied() else {
+                continue;
+            };
+            let rejected = state == Status::Rejected;
+            for support in &identity.supports {
+                if support.evidence.document_id != document
+                    || !seen.insert((support.evidence.mention_id.clone(), rejected))
+                {
+                    continue;
+                }
+                let slot = SupportSlot::new(basis_id, &support.evidence, &support.role);
+                if replay.assignments.get(&slot).is_some_and(|assignment| {
+                    let assigned = replay
+                        .canonical
+                        .get(&assignment.entity_id)
+                        .unwrap_or(&assignment.entity_id);
+                    assigned != canonical
+                }) {
+                    continue;
+                }
+                let Some(fact) = extract::graph_mention(view, &support.evidence.mention_id)? else {
+                    continue;
+                };
+                if fact.retired {
+                    continue;
+                }
+                let model_verdict = confidence::read(&fact.attributes).and_then(|evidence| {
+                    evidence
+                        .contributions
+                        .iter()
+                        .find(|contribution| contribution.signal == ConfidenceSignal::Model)
+                        .map(|contribution| contribution.delta > 0.0)
+                });
+                let protect = match state {
+                    Status::Confirmed => model_verdict == Some(false),
+                    Status::Rejected => model_verdict == Some(true),
+                    Status::Candidate => false,
+                };
+                if !protect {
+                    continue;
+                }
+                let key = candidate_key(&fact);
+                if locks.iter().any(|lock| lock.key == key) {
+                    continue;
+                }
+                let interpretation = match candidate(view, ids, &fact, generation) {
+                    Ok(interpretation) => interpretation,
+                    Err(Error::Conflict) => continue,
+                    Err(error) => return Err(error),
+                };
+                protected.push(CandidateLock {
+                    key,
+                    interpretation,
+                    operation_id: format!("protected:{basis_id}"),
+                    pending: false,
+                    rejected,
+                });
+            }
+        }
+    }
+    locks.extend(protected.iter());
     manual_selections(view, ids, document, &locks, f)
 }
 
@@ -1781,6 +1852,7 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                     interpretation: interpretation.clone(),
                     operation_id: String::new(),
                     pending: false,
+                    rejected: false,
                 };
                 let rivals = replay
                     .candidate_locks
@@ -1857,6 +1929,7 @@ mod tests {
             },
             operation_id: operation.into(),
             pending: true,
+            rejected: false,
         }
     }
 

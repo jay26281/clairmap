@@ -514,6 +514,27 @@ fn run(value: &Value) -> Option<String> {
         out.push_str("等待图谱或项目写入完成，可续跑\n");
     }
     count_only(&mut out, &value.count_only);
+    if value.risk_changes_total != 0 {
+        let _ = writeln!(
+            out,
+            "本轮有 {} 条风险发生变化，列出 {} 条：",
+            value.risk_changes_total,
+            value.risk_changes.len()
+        );
+        for change in &value.risk_changes {
+            let _ = writeln!(
+                out,
+                "  {}  {}  {} → {}",
+                safe_display(&change.id),
+                safe_display(&change.title),
+                safe_display(&change.from),
+                safe_display(&change.to)
+            );
+        }
+        if value.risk_changes_total > value.risk_changes.len() as u64 {
+            out.push_str("  其余变化请用 clairmap finding list 查看\n");
+        }
+    }
     // 资料要先重抽时只说这一步，命令写在后面的提示里。
     if value.reextract_first.is_some() || value.reextracting.is_some() {
         super::pipeline::unread(

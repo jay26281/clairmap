@@ -177,3 +177,28 @@ fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
     assert!(pipeline(3).contains("重算还没做完，接着做 · clairmap finding run --all"));
     assert!(pipeline(0).contains("还差汇总整个项目的大量个人信息 · clairmap finding run\n"));
 }
+
+#[test]
+fn grf_008_finding_run_lists_risk_changes_with_a_total() {
+    let text = render::text(
+        "finding.run",
+        &serde_json::json!({
+            "documents": 1, "findings_new": 0, "findings_changed": 1, "findings_gone": 1,
+            "pending": 0, "failed": 0, "caught_up": true, "interrupted": false,
+            "budget_reached": false, "yielded": false,
+            "risk_changes_total": 2,
+            "risk_changes": [{
+                "id": "fnd_00000000000000000000000000000001",
+                "title": "高权限账号暴露",
+                "from": "高 5.30",
+                "to": "已消失"
+            }]
+        }),
+    );
+    assert!(text.contains("2 条风险发生变化"), "{text}");
+    assert!(
+        text.contains("fnd_00000000000000000000000000000001"),
+        "{text}"
+    );
+    assert!(text.contains("高 5.30 → 已消失"), "{text}");
+}

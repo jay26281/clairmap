@@ -110,6 +110,42 @@ fn llm_006_hints_on_the_same_line_are_still_sent() {
 }
 
 #[test]
+fn ext_012_near_password_does_not_judge_overlapping_login_targets() {
+    let (_, _, sent) = judge(
+        "ssh deploy@db-prod.example.com\n口令 Sample#Pass26",
+        r#"{"j":"t"}"#,
+    );
+    assert!(
+        sent.iter().all(|(_, user)| {
+            !user.contains("类型：credential\n") || !user.contains("值：deploy@db-prod.example.com")
+        }),
+        "登录目标不应作为近口令送审：{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|(_, user)| user.contains("值：Sample#Pass26")),
+        "显式口令仍应送审：{sent:?}"
+    );
+}
+
+#[test]
+fn ext_012_direct_password_forms_survive_account_host_and_url_shapes() {
+    for value in [
+        "deploy@db-prod.example.com",
+        "db-prod.example.com",
+        "https://intranet.example/login",
+    ] {
+        let text = format!("password = {value}\n口令 {value}");
+        let (_, _, sent) = judge(&text, r#"{"j":"t"}"#);
+        assert!(
+            sent.iter()
+                .any(|(_, user)| user.contains(&format!("值：{value}"))),
+            "直接口令写法不能被挡住：{value}，{sent:?}"
+        );
+    }
+}
+
+#[test]
 fn llm_006_hash_types_do_not_list_hashes_as_a_false_positive() {
     let (_, _, sent) = judge(
         &format!("{}\n\npassword: FictionOnly7Z_Kept82", HASHES[0]),

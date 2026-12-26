@@ -14,7 +14,7 @@ use clairmap_contracts::rulepack::NestedRelation;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use crate::{ids::entity_type_code, pack::nested_compatible};
 
-pub const ARBITRATION_REVISION: u32 = 1;
+pub const ARBITRATION_REVISION: u32 = 2;
 /// 计的是支持记录，而不是外层去重后的提及行。
 pub const MAX_SUPPORTS: usize = 5_000_000;
 pub const MAX_PARTS: usize = 256;
@@ -214,6 +214,10 @@ pub struct ManualSelection<'a> {
     pub binding: Option<SiblingBinding<'a>>,
     /// 从直接父项到根；独立支持传空。
     pub parents: &'a [ParentBasis<'a>],
+    /// 用户明确驳回的解释。它保留决定并阻止当前候选重新生效。
+    pub rejected: bool,
+    /// 由既有人工决定派生的保护项。它提高相同解释的优先级，但不阻塞同一位置的其他槽。
+    pub protected: bool,
 }
 
 /// 调用方已重放、验证并筛到本文件的决定；清除即删除相应键。旧块键仍可保留待恢复。
@@ -359,8 +363,31 @@ pub fn arbitrate<'a>(
         diagnostics: Diagnostics::default(),
     };
     let mut state = validate(&doc, candidates, &mut out.diagnostics)?;
+    for (key, selection) in manual {
+        if !selection.rejected {
+            continue;
+        }
+        let rejected = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, candidate)| {
+                (candidate.evidence.location == key.location
+                    && candidate.entity_type == selection.entity_type
+                    && state[i].valid
+                    && matches_selection(i, candidates, &state, selection))
+                .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        for i in rejected {
+            state[i].valid = false;
+            out.diagnostics.ineligible += 1;
+        }
+    }
     let mut locks: BTreeMap<_, LockSummary> = BTreeMap::new();
     for (key, selection) in manual {
+        if selection.rejected || selection.protected {
+            continue;
+        }
         locks
             .entry(key.location)
             .or_default()
@@ -381,9 +408,10 @@ pub fn arbitrate<'a>(
         }
         let key = selection_key(c);
         if let Some(m) = manual.get(&key)
+            && !m.rejected
             && matches_selection(i, candidates, &state, m)
         {
-            state[i].manual = if m.mention_id == c.key.mention_id {
+            state[i].manual = if m.protected || m.mention_id == c.key.mention_id {
                 2
             } else {
                 1
@@ -435,7 +463,9 @@ pub fn arbitrate<'a>(
             let known_partner = partner.and_then(|key| contest.pairs.get(&key)).copied();
             let pair = known_partner.filter(|&p| double_write(&candidates[p], c));
             let selection_key = selection_key(c);
-            let own_lock = manual.contains_key(&selection_key);
+            let own_lock = manual
+                .get(&selection_key)
+                .is_some_and(|selection| !selection.protected && !selection.rejected);
             let slot_key = (c.slot, entity_type_code(c.entity_type));
             let previous = contest.slots.get(&slot_key).copied();
             if locks
@@ -1120,6 +1150,8 @@ mod tests {
                 identity: c.identity,
                 binding: c.sibling_binding,
                 parents,
+                rejected: false,
+                protected: false,
             },
         )])
     }
@@ -1205,6 +1237,27 @@ mod tests {
         web.flags.unsupported = false;
         web.hints.structure = true;
         assert_eq!(types(&automatic(&[file, web])), [E::WebPath]);
+    }
+
+    #[test]
+    fn ext_012_rejected_manual_explanation_cannot_become_a_winner_again() {
+        let candidate = candidate("account", E::Account, default_location(), 0.9);
+        let mut locks = lock(&candidate, &[]);
+        locks.values_mut().next().expect("人工锁").rejected = true;
+        assert!(run(&[candidate], &locks, &[], 1).winners.is_empty());
+    }
+
+    #[test]
+    fn ext_012_protected_manual_explanation_stays_a_winner_without_a_slot_lock() {
+        let candidate = candidate("account", E::Account, default_location(), 0.1);
+        let mut locks = lock(&candidate, &[]);
+        locks.values_mut().next().expect("人工锁").protected = true;
+        let outcome = run(&[candidate], &locks, &[], 1);
+        assert_eq!(outcome.winners.len(), 1);
+        assert!(matches!(
+            outcome.selections.values().next(),
+            Some(SelectionState::Selected(_))
+        ));
     }
 
     #[test]

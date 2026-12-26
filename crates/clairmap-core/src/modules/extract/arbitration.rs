@@ -22,6 +22,51 @@ pub(crate) const MAX_BLOCKS: u64 = 20_000;
 /// 一份资料发布进图谱最多这么多提及，图谱、实体与提示都用这一个数。
 pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
+const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
+
+fn spans_overlap(left: (u64, u64), right: (u64, u64)) -> bool {
+    left.0 < right.1 && right.0 < left.1
+}
+
+fn shadowed_near_password(
+    index: usize,
+    rows: &[store::StoredMention],
+    types: &[EntityType],
+) -> bool {
+    let row = &rows[index];
+    if row.rule.as_deref() != Some(NEAR_PASSWORD_RULE) || types[index] != EntityType::Credential {
+        return false;
+    }
+    let has_direct_password = rows.iter().enumerate().any(|(other_index, other)| {
+        other_index != index
+            && other.block_id == row.block_id
+            && spans_overlap(
+                (row.span_start, row.span_end),
+                (other.span_start, other.span_end),
+            )
+            && types[other_index] == EntityType::Credential
+            && other.rule.as_deref() != Some(NEAR_PASSWORD_RULE)
+    });
+    if has_direct_password {
+        return false;
+    }
+    rows.iter().enumerate().any(|(other_index, other)| {
+        other_index != index
+            && other.block_id == row.block_id
+            && spans_overlap(
+                (row.span_start, row.span_end),
+                (other.span_start, other.span_end),
+            )
+            && matches!(
+                types[other_index],
+                EntityType::Account
+                    | EntityType::Domain
+                    | EntityType::Host
+                    | EntityType::Url
+                    | EntityType::WebPath
+            )
+    })
+}
 
 /// 当前有多少条提及，与仲裁读的是同一批。
 pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, SqlError> {
@@ -236,7 +281,9 @@ pub(crate) fn arbitrate_document(
             partial: row.partial,
             unbound: row.unbound,
             example: row.example,
-            unsupported: !covered || hint.is_some_and(|h| h.unsupported),
+            unsupported: !covered
+                || hint.is_some_and(|h| h.unsupported)
+                || shadowed_near_password(index, &rows, &types),
             ambiguous,
             low_entropy: hint.is_some_and(|h| h.low_entropy),
             worker_pending: attr("canon_pending") == Some("worker"),

@@ -5,7 +5,7 @@
 //! ```text
 //! engine=<ENGINE_VERSION>
 //! engine_rev=<ENGINE_REVISION>
-//! arbitration_support_rev=1
+//! arbitration_support_rev=2
 //! struct_digest_rev=1
 //! canon_v=<CANON_VERSION>
 //! ontology_revision=<ONTOLOGY_REVISION>
@@ -56,7 +56,7 @@ pub(crate) fn fingerprint(input: &FingerprintInput) -> [u8; 32] {
     line(&format!("engine={ENGINE_VERSION}"));
     line(&format!("engine_rev={ENGINE_REVISION}"));
     // 需要重抽才会产生受控仲裁提示；不改提及 ID 的引擎版本。
-    line("arbitration_support_rev=1");
+    line("arbitration_support_rev=2");
     // 摘要格式换代：两种旧构建的抽取结果都只需重抽一次，不改变提及 ID。
     line("struct_digest_rev=1");
     line(&format!("canon_v={CANON_VERSION}"));
@@ -233,7 +233,7 @@ pattern = "192[.]0[.]2[.]1"
         assert!(report.errors.is_empty(), "金标准规则必须加载");
         assert_eq!(
             hex(&ruleset.fingerprint()),
-            "9e1e2a3c1fd764ec3ba09a5c24aa0b73beb28fb0b09838298b88ede0740d04a2"
+            "c6d914ecaf334d50f571a288983538325a1ec6325e4f6aace021243342dca81c"
         );
 
         let mut old_empty = pack.clone();
