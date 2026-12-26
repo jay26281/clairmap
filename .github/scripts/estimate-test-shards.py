@@ -1,6 +1,5 @@
 """PR 快档完成后估算全档分片，并把超阈值情况写进摘要。"""
 import argparse
-import ast
 import json
 from pathlib import Path
 import re
@@ -16,6 +15,20 @@ LINUX_ESTIMATES = TABLE["estimates"]["linux_full_minutes"]
 DEFAULT_NEW_SECONDS = 60.0
 DEFAULT_OLD_SECONDS = 10.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+RUST_NOISE = re.compile(
+    r'//[^\n]*|/\*|r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'"
+)
+BLOCK_COMMENT = re.compile(r"/\*|\*/")
+RUST_STRUCTURE = re.compile(
+    r"#\[(?:\w+::)*test(?:\([^\n]*\))?\]\s*"
+    r"(?:#\[[^\n]*\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<test>(?:r#)?\w+)\b"
+    r"|\bmod\s+(?P<module>(?:r#)?\w+)\s*\{"
+    r"|(?P<open>\{)|\}"
+    , re.M,
+)
 
 
 class EstimateError(RuntimeError):
@@ -38,32 +51,94 @@ def run(args):
     return proc.stdout
 
 
-def new_test_names(base):
-    changed = run(["git", "diff", "--name-only", base, "HEAD", "--", "crates", "xtask"]).splitlines()
+def rust_code(source):
+    parts = []
+    offset = 0
+    while match := RUST_NOISE.search(source, offset):
+        end = match.end()
+        if match[0] == "/*":
+            depth = 1
+            for delimiter in BLOCK_COMMENT.finditer(source, end):
+                depth += 1 if delimiter[0] == "/*" else -1
+                if depth == 0:
+                    end = delimiter.end()
+                    break
+            else:
+                end = len(source)
+        parts.extend((source[offset:match.start()], re.sub(r"[^\n]", " ", source[match.start():end])))
+        offset = end
+    parts.append(source[offset:])
+    return "".join(parts)
+
+
+def rust_test_names(source):
+    scopes = []
     names = set()
-    pattern = re.compile(r"#\[(?:(?:\w+)::)*test(?:\([^\n]*\))?\][\s\S]{0,300}?fn\s+(?:r#)?(\w+)")
-    for path in changed:
-        if not path.endswith(".rs"):
-            continue
-        try:
-            before = run(["git", "show", f"{base}:{path}"])
-        except EstimateError:
-            before = ""
-        after = run(["git", "show", f"HEAD:{path}"])
-        old = {m.group(1) for m in pattern.finditer(before)}
-        names.update(m.group(1) for m in pattern.finditer(after) if m.group(1) not in old)
+    for token in RUST_STRUCTURE.finditer(rust_code(source)):
+        if module := token["module"]:
+            scopes.append(module.removeprefix("r#"))
+        elif token["open"]:
+            scopes.append(None)
+        elif test := token["test"]:
+            names.add("::".join([scope for scope in scopes if scope] + [test.removeprefix("r#")]))
+        elif scopes:
+            scopes.pop()
     return names
 
 
-def measured_seconds(name):
+def changed_rust_files(base):
+    raw = run([
+        "git", "diff", "--name-status", "--no-renames", "--diff-filter=AMT", "-z",
+        base, "HEAD", "--", "crates", "xtask",
+    ])
+    return parse_changed_rust_files(raw)
+
+
+def parse_changed_rust_files(raw):
+    fields = raw.rstrip("\0").split("\0") if raw else []
+    if len(fields) % 2:
+        raise EstimateError("Git 变更文件清单不是成对的状态和路径")
+    return [
+        (status, path)
+        for status, path in zip(fields[::2], fields[1::2], strict=True)
+        if status in {"A", "M", "T"}
+    ]
+
+
+def new_test_names(base):
+    names = set()
+    for status, path in changed_rust_files(base):
+        if not path.endswith(".rs"):
+            continue
+        before = "" if status == "A" else run(["git", "show", f"{base}:{path}"])
+        after = run(["git", "show", f"HEAD:{path}"])
+        names.update((path, name) for name in rust_test_names(after) - rust_test_names(before))
+    return names
+
+
+def measured_seconds(name, path=None):
     matches = []
-    for entries in MEASURED.values():
+    tables = [MEASURED.get(path, {})] if path is not None else MEASURED.values()
+    for entries in tables:
         for key, value in entries.items():
             if name == key or name.endswith("::" + key):
                 matches.append(float(value))
     if not matches or len(set(matches)) > 1:
         return None
     return matches[0]
+
+
+def estimate_shard_minutes(base_minutes, entries, new_unknown_names):
+    historical_unknown = sum(
+        measured_seconds(name) is None and name not in new_unknown_names
+        for _, name in entries
+    )
+    new_unknown = sum(name in new_unknown_names for _, name in entries)
+    # 表头已按历史未定份量每条 10 秒计入。先拆出这部分，再按同一规则重算，
+    # 这样新增未定份量测试可以明确按每条 60 秒叠加而不重复计算历史项。
+    measured_base = base_minutes - historical_unknown * DEFAULT_OLD_SECONDS / 60
+    minutes = measured_base + historical_unknown * DEFAULT_OLD_SECONDS / 60 + new_unknown * DEFAULT_NEW_SECONDS / 60
+    return minutes, historical_unknown, new_unknown
 
 
 def list_args(args):
@@ -110,10 +185,30 @@ def self_test():
         "test", "--workspace", "--", "modules::x", "--list"
     ]
     assert list_args(["test", "--workspace"]) == ["test", "--workspace", "--", "--list"]
+    assert parse_changed_rust_files("M\0crates/中文\n路径.rs\0A\0xtask/新.rs\0D\0crates/已删.rs\0") == [
+        ("M", "crates/中文\n路径.rs"), ("A", "xtask/新.rs")
+    ]
+    assert rust_test_names(
+        """mod first { #[test] fn same() {} }
+        /* #[test] fn ignored() {} */
+        mod second { #[test] fn same() {} }
+        """
+    ) == {"first::same", "second::same"}
+    old_entries = [("target", "old::test")]
+    old_minutes, old_unknown, old_new = estimate_shard_minutes(60.0, old_entries, set())
+    assert (old_minutes, old_unknown, old_new) == (60.0, 1, 0)
+    for count in (1, 5, 270):
+        added = {("target", f"new::{index}") for index in range(count)}
+        added_names = {name for _, name in added}
+        with_added, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), added_names)
+        assert with_added - old_minutes == count
+    added = {("target", f"new::{index}") for index in range(31)}
+    high, _, _ = estimate_shard_minutes(60.0, old_entries + list(added), {name for _, name in added})
+    assert high > 90
     assert WINDOWS_ESTIMATES == [51.0, 59.0, 58.0, 60.0, 25.0, 20.0, 45.0, 25.0, 40.0]
     assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
     assert LINUX_ESTIMATES == [44.0, 33.0, 38.0, 40.0]
-    print("估算脚本自测通过（清单参数、路径、同名函数和表头估算）")
+    print("估算脚本自测通过（清单参数、路径、同名函数、历史与新增权重和表头估算）")
 
 
 def main():
@@ -129,24 +224,33 @@ def main():
         parser.error("需要 --os")
     total = 9 if args.os == "windows-2022" else 4
     added = new_test_names(args.base)
+    new_unknown_names = {
+        name for path, name in added if measured_seconds(name, path) is None
+    }
     shard_totals = []
     unknown_new = 0
+    unknown_old = 0
     estimates = WINDOWS_ESTIMATES if args.os == "windows-2022" else LINUX_ESTIMATES
     if len(estimates) != total:
         raise EstimateError("分片表头估算数量与片数不一致")
     for k in range(1, total + 1):
         shard = json.loads(run(["cargo", "xtask", "ci-list-test-args", "--full", "--test-shard", f"{k}/{total}", "--timed-test-shards"]))
         entries = listed(shard["workspace"])
-        for _, name in entries:
-            if measured_seconds(name) is None and name.rsplit("::", 1)[-1] in added:
-                unknown_new += 1
-        shard_totals.append(float(estimates[k - 1]))
+        minutes, historical_unknown, new_unknown = estimate_shard_minutes(
+            float(estimates[k - 1]), entries, new_unknown_names
+        )
+        unknown_old += historical_unknown
+        unknown_new += new_unknown
+        shard_totals.append(minutes)
     print(f"全档估算基线：24989a81，同一条列举命令与 test-shards.toml 表头，{args.os} {total} 片")
     print("| 片 | 估算分钟 |")
     print("| --- | ---: |")
     for k, minutes in enumerate(shard_totals, 1):
         print(f"| {k}/{total} | {minutes:.1f} |")
-    print(f"未定份量新增测试：{unknown_new} 条，按 {DEFAULT_NEW_SECONDS:.0f} 秒偏大值计入")
+    print(
+        f"未定份量历史测试：{unknown_old} 条，按 {DEFAULT_OLD_SECONDS:.0f} 秒计；"
+        f"未定份量新增测试：{unknown_new} 条，按 {DEFAULT_NEW_SECONDS:.0f} 秒偏大值计入"
+    )
     warnings = [f"{k}/{total} 估算 {minutes:.1f} 分钟，超过 90 分钟" for k, minutes in enumerate(shard_totals, 1) if minutes > 90]
     if unknown_new > 50:
         warnings.append(f"有 {unknown_new} 条新增测试未定份量，超过 50 条")
