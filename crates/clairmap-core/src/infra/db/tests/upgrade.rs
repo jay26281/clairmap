@@ -65,6 +65,7 @@ use crate::runtime::Runtime;
 use crate::runtime::test_support::Env;
 
 mod dictionary_sources;
+mod first_command;
 
 /// 一个库里各模块停在第几步迁移（模块键，版本）。没有列出的模块尚不存在（版本 0）；`sys` 必须列出。
 type Versions = &'static [(&'static str, u32)];
