@@ -1350,6 +1350,21 @@ fn plt_019_reextract_and_unpublished_hints_do_not_claim_the_same_wait() {
     }
 }
 
+/// 重抽完这些资料，图谱一份也还没发布。`extract.run` 会顺手发布，所以分段跑。
+fn reextract_only(case: &Case, docs: &[String]) {
+    use crate::infra::jobs::{self, JobKind};
+    write_tx(&case.p.session, |tx| {
+        for doc in docs {
+            jobs::enqueue_next(tx, JobKind::Extract, doc)?;
+        }
+        Ok::<_, crate::infra::db::SqlError>(())
+    });
+    while case.segment("extract")["pending"] != 0 {
+        case.run("pipeline.run", json!({"segment": ["extract"]}));
+    }
+    assert_eq!(case.segment("graph")["pending"], docs.len());
+}
+
 /// 桌面反复取的几条命令，各编译了多少个查询。每条都用新的引擎，不沾上一次留下的语句。
 fn compiled_by_command(case: &Case) -> Vec<(&'static str, u64)> {
     let commands = [
@@ -1376,9 +1391,7 @@ fn compiled_by_command(case: &Case) -> Vec<(&'static str, u64)> {
 fn plt_019_status_and_finding_reads_compile_the_same_number_of_queries_for_any_backlog() {
     let phases = |count: usize| {
         let case = Case::new();
-        for n in 0..count {
-            case.add(n);
-        }
+        let docs: Vec<_> = (0..count).map(|n| case.add(n)).collect();
         case.run("extract.run", json!({}));
         case.pipeline();
         let done = compiled_by_command(&case);
@@ -1389,8 +1402,7 @@ fn plt_019_status_and_finding_reads_compile_the_same_number_of_queries_for_any_b
         case.run("finding.run", json!({"all": true}));
         let stale = compiled_by_command(&case);
         // 重抽以后全部资料都在等图谱发布。
-        case.run("extract.run", json!({"stale": true}));
-        assert_eq!(case.segment("graph")["pending"], count);
+        reextract_only(&case, &docs);
         let publishing = compiled_by_command(&case);
         while case.segment("graph")["pending"] != 0 {
             case.run("pipeline.run", json!({"segment": ["graph"]}));
@@ -1423,7 +1435,7 @@ fn plt_019_backlog_checked_together_reports_the_same_status_for_every_document_s
         crate::modules::graph::rule_version::age_for_test,
     );
     case.run("finding.run", json!({"all": true}));
-    case.run("extract.run", json!({"stale": true}));
+    reextract_only(&case, &docs);
     crate::modules::graph::stage_republication_budget_failure(&case.p.session, &docs[7]);
     write_tx(&case.p.session, |tx| {
         jobs::enqueue_next(tx, JobKind::Extract, &docs[2])?;

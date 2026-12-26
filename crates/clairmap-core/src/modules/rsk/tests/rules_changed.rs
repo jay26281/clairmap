@@ -1205,8 +1205,10 @@ fn grf_008_nfr_002_rule_records_are_read_from_the_index_alone() {
         .iter()
         .filter(|plan| plan.starts_with("SEARCH") || plan.starts_with("SCAN"))
         .filter(|plan| {
-            // 常量行，与只有几种版本的中间结果
-            !plan.contains("CONSTANT ROW") && !["SCAN old", "SCAN step"].contains(&plan.as_str())
+            // 常量行、传进来的编号，与只有几种版本的中间结果
+            !plan.contains("CONSTANT ROW")
+                && !plan.contains("SCAN j VIRTUAL TABLE")
+                && !["SCAN old", "SCAN step"].contains(&plan.as_str())
         })
         .collect();
     assert!(reads.len() >= 12, "{plans:?}");

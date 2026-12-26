@@ -64,7 +64,12 @@ const PROJECT_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const RUN_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     SEGMENT.many(),
-    ArgSpec::option("budget_secs", "秒", "本次运行预算，缺省跑到追平").integer(),
+    ArgSpec::option(
+        "budget_secs",
+        "秒",
+        "做事的时间，缺省跑到追平；总用时大约再加上查状态的时间",
+    )
+    .integer(),
 ];
 const FAILURE_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -330,6 +335,8 @@ pub(super) struct ResultData {
     pub run: PipelineRun,
     pub parse: Option<ParseSummary>,
     pub parse_error: Option<prs::ParseError>,
+    /// 结尾算状态用了多久。
+    closing: Duration,
 }
 
 fn result_of(status: PipelineStatus) -> PipelineRun {
@@ -356,6 +363,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
         partly_read: status.partly_read,
         not_read: status.not_read,
         budget_reached: false,
+        status_secs: None,
         yielded: false,
         interrupted: false,
         registered_loss: None,
@@ -385,9 +393,11 @@ fn run_project(
     } else {
         params.segment.as_slice()
     };
+    let opening = Instant::now();
     let (project_id, initial) = snapshot(engine, params.project.as_deref())?;
     #[cfg(test)]
     std::thread::sleep(TEST_OPENING.get());
+    let opening = opening.elapsed();
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
             && (s.pending != 0
@@ -446,9 +456,13 @@ fn run_project(
         no_ocr: false,
         parse_limit: None,
     };
-    let result = drive(
+    let mut result = drive(
         engine, &runtime, &session, selected, &follow, deadline, true,
     )?;
+    let status = opening + result.closing;
+    if deadline.is_some() && status >= NOTED_STATUS {
+        result.run.status_secs = Some(status.as_secs());
+    }
     Ok((project_id, result.run))
 }
 
@@ -1033,6 +1047,8 @@ fn slice_time() -> Duration {
     }
     PIPELINE_SLICE
 }
+/// 算状态用了这么久，回执里写出来，免得以为预算没起作用。
+const NOTED_STATUS: Duration = Duration::from_secs(2);
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 /// 前台不限时的运行一批算几份风险。再多，写入一批占着写锁会超过 1 秒。
 const RISK_BATCH: u32 = 64;
@@ -1399,6 +1415,7 @@ fn drive(
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+    let closing = Instant::now();
     let worker =
         worker_available() && !matches!(parse_error, Some(prs::ParseError::Unavailable { .. }));
     let archived = project::registry_state(&env, &session.id)
@@ -1454,6 +1471,7 @@ fn drive(
             params.parse_limit.is_some_and(|limit| taken >= limit) && results[0].remaining != 0;
     }
     Ok(ResultData {
+        closing: closing.elapsed(),
         run: PipelineRun {
             segments: results.into(),
             caught_up: end.status.caught_up,
@@ -1463,6 +1481,7 @@ fn drive(
             partly_read: end.status.partly_read,
             not_read: end.status.not_read,
             budget_reached: budget_now(),
+            status_secs: None,
             yielded: engine.pipeline_should_yield(),
             interrupted: interrupted_now(),
             registered_loss,

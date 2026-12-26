@@ -757,6 +757,9 @@ pub struct PipelineRun {
     /// 因预算到期在批边界收尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_reached: bool,
+    /// 开头和结尾算状态用的秒数，不算在预算里。给了预算、又用了 2 秒以上时才给出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_secs: Option<u64>,
     /// 因调用方的让行信号在批边界收尾（界面前台命令优先）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub yielded: bool,
@@ -1118,6 +1121,7 @@ mod tests {
             partly_read: None,
             not_read: None,
             budget_reached: false,
+            status_secs: None,
             yielded: false,
             interrupted: false,
             registered_loss: None,

@@ -515,6 +515,9 @@ pub(super) fn summary(run: &PipelineRun) -> String {
             }
         );
     }
+    if let Some(seconds) = run.status_secs {
+        let _ = writeln!(out, "另有 {seconds} 秒用在查状态上，不算在预算里。");
+    }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),
         (run.yielded, "本次运行已让行"),
