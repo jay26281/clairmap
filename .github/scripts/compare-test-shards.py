@@ -68,6 +68,10 @@ def filtered_args(args):
 
 
 def inspect_partition(baseline, pieces, label):
+    if not baseline:
+        sys.exit(f"{label} 基线清单为空")
+    if not any(pieces):
+        sys.exit(f"{label} 分片清单为空")
     combined = sum(pieces, Counter())
     duplicates = Counter({entry: count - 1 for entry, count in combined.items() if count > 1})
     missing = baseline - combined
