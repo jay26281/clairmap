@@ -2902,6 +2902,62 @@ fn grf_008_fresh_batch_matches_individual_finding_writes() {
         .unwrap();
 }
 
+/// 只写有出入的排除行，留下的行与项目合计要和整批重写相同。
+#[test]
+fn grf_008_exclusions_keep_unchanged_rows_and_totals() {
+    use clairmap_rules::risk::ScopedExclusion;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let scope = |n: usize| format!("e:ent_{n:032x}");
+    let item = |reason, entity: usize| ScopedExclusion {
+        reason,
+        documents: ["doc_1".to_owned()].into(),
+        entities: [format!("ent_{entity:032x}")].into(),
+    };
+    let scopes: std::collections::BTreeSet<_> = (0..6).map(scope).collect();
+    let mut exclusions: std::collections::BTreeMap<_, _> = (0..5)
+        .map(|n| (scope(n), vec![item(ExclusionReason::Example, n)]))
+        .collect();
+    let write = |exclusions: &std::collections::BTreeMap<_, _>, clear: bool| {
+        session
+            .db
+            .write(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+                |tx| {
+                    store::initialize_totals(tx)?;
+                    if clear {
+                        tx.execute("DELETE FROM rsk_exclusion_scope", &[])?;
+                    }
+                    store::update_exclusions(tx, &scopes, exclusions)?;
+                    let rows = tx.query_view().query_all(
+                        "SELECT json_array(scope_key,subject_kind,subject_id,reason,count) FROM rsk_exclusion_scope
+                         UNION ALL SELECT json_array(reason,total) FROM rsk_project_exclusion_totals ORDER BY 1",
+                        &[],
+                        |row| row.get_text(0),
+                    )?;
+                    Ok::<_, Error>(rows)
+                },
+            )
+            .unwrap()
+    };
+    assert!(!write(&exclusions, false).is_empty());
+    // 一处少了、一处加倍、一处换了对象、一处新增，其余没变。
+    exclusions.remove(&scope(0));
+    exclusions
+        .get_mut(&scope(1))
+        .unwrap()
+        .push(item(ExclusionReason::Example, 1));
+    exclusions.insert(scope(2), vec![item(ExclusionReason::Example, 7)]);
+    exclusions.insert(scope(5), vec![item(ExclusionReason::Example, 5)]);
+    let kept = write(&exclusions, false);
+    assert_eq!(kept, write(&exclusions, true));
+}
+
 /// 库里所有发现的内容。时间只留“首次出现”与“是不是这次写的”，两次写入才好比。
 fn finding_rows(tx: &crate::infra::db::Tx<'_>, now: i64) -> Vec<String> {
     let mut rows = Vec::new();
@@ -3059,7 +3115,24 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
                 counts.0 += u32::from(created);
                 counts.1 += u32::from(changed);
             }
-            seen = Some((counts, updated.len(), finding_rows(tx, tx.hlc_packed())));
+            let kept = finding_rows(tx, tx.hlc_packed());
+            // 接着撤下一批：在用的、早已撤下的、归到别的发现名下的、有处置的和不存在的。
+            let gone: std::collections::BTreeSet<_> = (18..45).chain([200, 999]).map(id).collect();
+            let retired = if bulk {
+                store::retire_many(tx, &gone)?
+            } else {
+                let mut count = 0;
+                for id in &gone {
+                    count += u64::from(store::retire(tx, id)?);
+                }
+                count
+            };
+            seen = Some((
+                (counts, retired),
+                updated.len(),
+                kept,
+                finding_rows(tx, tx.hlc_packed()),
+            ));
             Err::<(), _>(Error::Busy)
         });
         assert!(stopped.is_err());
@@ -3069,10 +3142,12 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
         .db
         .write(spec(), |tx| Ok::<_, Error>(finding_rows(tx, 0)))
         .unwrap();
-    let (counts, _, single) = run(false);
-    let (bulk_counts, bulk_len, bulk) = run(true);
+    let (counts, _, single, single_gone) = run(false);
+    let (bulk_counts, bulk_len, bulk, bulk_gone) = run(true);
     assert!(bulk_len > 140, "{bulk_len} 条走了成批");
     assert_eq!(bulk_counts, counts);
+    assert!(counts.1 > 20, "撤下 {} 条", counts.1);
+    assert_eq!(bulk_gone, single_gone);
     assert_eq!(bulk.len(), single.len());
     for (bulk, single) in bulk.iter().zip(&single) {
         assert_eq!(bulk, single);

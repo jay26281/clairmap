@@ -2,7 +2,7 @@
 
 mod bulk;
 mod query;
-pub(super) use bulk::{Updated, persist_many};
+pub(super) use bulk::{Updated, persist_many, retire_many};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
     identities, marks, page, related, since, stale, stale_documents, with_new_evidence,
@@ -570,11 +570,6 @@ pub(super) fn update_exclusions(
     scopes: &BTreeSet<String>,
     exclusions: &BTreeMap<String, Vec<ScopedExclusion>>,
 ) -> Result<(), SqlError> {
-    let scope_ids = encode(scopes)?;
-    tx.execute(
-        "DELETE FROM rsk_exclusion_scope WHERE scope_key IN (SELECT value FROM json_each(?1))",
-        &[scope_ids.as_str().into()],
-    )?;
     let mut rows = BTreeMap::new();
     for scope in scopes {
         for exclusion in exclusions.get(scope).into_iter().flatten() {
@@ -593,9 +588,55 @@ pub(super) fn update_exclusions(
             }
         }
     }
-    if !rows.is_empty() {
+    // 一份资料能牵连几千个对象，它们的排除多半没变，只写有出入的行。
+    let scope_ids = encode(scopes)?;
+    let mut current = BTreeMap::new();
+    for ((scope, kind, id, reason), count) in rows {
+        current.insert(
+            (
+                scope.to_owned(),
+                kind.to_owned(),
+                id.to_owned(),
+                enum_code(&reason)?,
+            ),
+            i64::try_from(count).map_err(|_| SqlError::row_shape(4))?,
+        );
+    }
+    let mut gone = Vec::new();
+    for (key, count) in tx.query_all(
+        "SELECT x.scope_key,x.subject_kind,x.subject_id,x.reason,x.count
+         FROM json_each(?1) j CROSS JOIN rsk_exclusion_scope x ON x.scope_key=j.value",
+        &[scope_ids.as_str().into()],
+        |row| {
+            Ok((
+                (
+                    row.get_text(0)?,
+                    row.get_text(1)?,
+                    row.get_text(2)?,
+                    row.get_text(3)?,
+                ),
+                row.get_i64(4)?,
+            ))
+        },
+    )? {
+        if current.get(&key) == Some(&count) {
+            current.remove(&key);
+        } else {
+            gone.push(key);
+        }
+    }
+    if !gone.is_empty() {
+        let gone = encode(&gone)?;
+        tx.execute(
+            "DELETE FROM rsk_exclusion_scope WHERE (scope_key,subject_kind,subject_id,reason) IN (
+               SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+                      json_extract(value,'$[3]') FROM json_each(?1))",
+            &[gone.as_str().into()],
+        )?;
+    }
+    if !current.is_empty() {
         let data = encode(
-            &rows
+            &current
                 .into_iter()
                 .map(|((scope, kind, id, reason), count)| (scope, kind, id, reason, count))
                 .collect::<Vec<_>>(),

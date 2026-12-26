@@ -32,6 +32,11 @@ use crate::{
 };
 
 const BATCH_SIZE: u32 = 32;
+/// 写风险时写连接留多少库页。
+const WRITER_CACHE_KIB: u32 = 16 * 1024;
+/// 牵连的旧发现超过这么多条时，这一批改留 `WIDE_CACHE_KIB`，写完还原。
+const WIDE_FINDINGS: usize = 256;
+const WIDE_CACHE_KIB: u32 = 64 * 1024;
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -307,9 +312,8 @@ pub(crate) fn run(
     let started = Instant::now();
     session.db.set_statement_cache_capacity(96);
     let pipeline = options.pipeline_batch_size.is_some();
-    if !pipeline {
-        session.db.set_writer_page_cache_kib(16 * 1024);
-    }
+    // 缺省只留 2 MiB 库页，一批写几千条发现时反复换页，每换一次都要重新加解密。
+    session.db.set_writer_page_cache_kib(WRITER_CACHE_KIB);
     let ids = HmacIds::new(session.keys.id_key());
     let (rules, has_work, waiting, rules_load_ms) = global.read(|global| {
         Ok(session.db.read(|view| {
@@ -693,6 +697,10 @@ fn process(
         }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
+        let wide = prepared.prior_findings.len() > WIDE_FINDINGS;
+        if wide {
+            session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
+        }
         let batch = global.read(|global| {
             Ok(op.write(|tx| {
                 let view = tx.query_view();
@@ -793,8 +801,11 @@ fn process(
                 }
                 Ok::<_, Error>((changes, more))
             }))
-        })?;
-        match batch {
+        });
+        if wide {
+            session.db.set_writer_page_cache_kib(WRITER_CACHE_KIB);
+        }
+        match batch? {
             Ok(((created, changed, gone), more)) => {
                 wrote = true;
                 checkpoint.after = ready.last().map(store::Pending::position);
@@ -1207,9 +1218,7 @@ fn apply(
         changes.0 += u64::from(created);
         changes.1 += u64::from(changed);
     }
-    for id in affected {
-        changes.2 += u64::from(store::retire(tx, &id)?);
-    }
+    changes.2 += store::retire_many(tx, &affected)?;
     Ok(changes)
 }
 

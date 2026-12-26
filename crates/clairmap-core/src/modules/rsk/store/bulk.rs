@@ -321,6 +321,40 @@ fn persist_page<'a>(
     Ok(())
 }
 
+/// 同 `retire` 逐条撤下的结果相同，返回真正由在用变为撤下的条数。
+pub(in crate::modules::rsk) fn retire_many(
+    tx: &mut Tx<'_>,
+    ids: &BTreeSet<String>,
+) -> Result<u64, Error> {
+    let now = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    let mut gone = 0;
+    for page in ids.iter().collect::<Vec<_>>().chunks(1024) {
+        let ids = json(&page)?;
+        gone += tx.query_view().query_i64(
+            "SELECT count(DISTINCT f.canonical_id) FROM json_each(?1) j CROSS JOIN rsk_finding f
+               ON f.canonical_id=j.value WHERE f.active=1",
+            &[ids.as_str().into()],
+        )?;
+        for sql in [
+            "UPDATE rsk_finding SET active=0,
+               display_state=CASE WHEN display_state IN ('fixed','recurred') THEN 'fixed' ELSE 'gone' END,
+               updated_by=?2,updated_hlc=?3
+             WHERE active=1 AND canonical_id IN (SELECT value FROM json_each(?1))",
+            "UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
+             WHERE deleted=0 AND finding_id IN (SELECT value FROM json_each(?1))",
+            "UPDATE rsk_finding_subject SET deleted=1,updated_by=?2,updated_hlc=?3
+             WHERE deleted=0 AND finding_id IN (SELECT value FROM json_each(?1))",
+        ] {
+            tx.execute(
+                sql,
+                &[ids.as_str().into(), client.as_str().into(), now.into()],
+            )?;
+        }
+    }
+    Ok(gone as u64)
+}
+
 fn json(value: &impl serde::Serialize) -> Result<String, SqlError> {
     serde_json::to_string(value).map_err(|_| SqlError::row_shape(0))
 }
