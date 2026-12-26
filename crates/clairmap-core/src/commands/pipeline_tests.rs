@@ -422,3 +422,118 @@ fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
     assert_eq!(result["segments"][4]["processed"], 0);
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
+
+/// 图谱里排着 `count` 份资料，抽取都做完了。
+fn queue_graph_documents(engine: &Engine, count: u32) {
+    let (_, session) = crate::commands::ingest::read_session(engine, None).unwrap();
+    for n in 0..count {
+        let body = format!("测试样本·虚拟数据 {n}。巡检地址 192.0.2.{n}:8443/tcp");
+        let note = command(engine, "note.add", json!({"text":body, "no_parse":true}));
+        let id = note["document_id"].as_str().unwrap();
+        graph::stage_paragraphs(&session, id, 1, false, &[&body]);
+    }
+    command(engine, "pipeline.run", json!({"segment":["extract"]}));
+}
+
+fn processed(report: &serde_json::Value, name: &str) -> u64 {
+    let segments = report["segments"].as_array().unwrap();
+    let row = segments.iter().find(|row| row["segment"] == name).unwrap();
+    row["processed"].as_u64().unwrap()
+}
+
+// 桌面后台每轮 30 秒，旧项目上光算一遍状态就能超过 30 秒。
+#[test]
+fn plt_019_slow_opening_does_not_eat_the_budget() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    let report = with_slow_opening(Duration::from_millis(1200), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["graph","risk"],"budget_secs":1}),
+        )
+    });
+    assert!(processed(&report, "graph") > 0, "{report}");
+}
+
+// 机器忙到什么都来不及做，每轮也要往前走一批，多跑几轮就能做完。
+#[test]
+fn plt_019_grf_008_every_budgeted_run_finishes_at_least_one_batch() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    let run = || {
+        with_test_budget(|| {
+            end_test_budget();
+            with_expired_slices(|| command(&engine, "pipeline.run", json!({"budget_secs":3600})))
+        })
+    };
+    let first = run();
+    assert_eq!(
+        processed(&first, "graph"),
+        4,
+        "一批 4 份，做完就停：{first}"
+    );
+    assert_eq!(first["budget_reached"], true);
+    let mut runs = 1;
+    while command(&engine, "pipeline.status", json!({}))["caught_up"] != true {
+        let next = run();
+        let moved: u64 = ["graph", "risk", "index"]
+            .iter()
+            .map(|name| processed(&next, name))
+            .sum();
+        runs += 1;
+        assert!(moved > 0 || next["caught_up"] == true, "空跑一轮：{next}");
+        assert!(runs < 20, "{next}");
+    }
+}
+
+#[test]
+fn plt_019_stop_and_yield_do_not_wait_for_the_guaranteed_batch() {
+    // 开头还没算完就叫停或要让行：一批也不做。
+    for stop in [true, false] {
+        let env = Env::new();
+        queue_graph_documents(&env.engine(), 6);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let engine = if stop {
+            env.engine().with_interrupt(flag)
+        } else {
+            env.engine().with_pipeline_yield(flag)
+        };
+        let report = with_slow_opening(Duration::from_millis(1200), || {
+            command(&engine, "pipeline.run", json!({"budget_secs":1}))
+        });
+        for name in ["graph", "risk", "index"] {
+            assert_eq!(processed(&report, name), 0, "{report}");
+        }
+        assert_eq!(report[if stop { "interrupted" } else { "yielded" }], true);
+    }
+    // 预算已经到点，保底的一批做到一半要让行：做完手上这一批就停，不接着做后面的段。
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raise = signal.clone();
+    let engine = env
+        .engine()
+        .with_pipeline_yield(signal.clone())
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Projecting { .. }) && event.completed > 0 {
+                raise.store(true, Ordering::Relaxed);
+            }
+        });
+    queue_graph_documents(&engine, 6);
+    signal.store(false, Ordering::Relaxed);
+    let report = with_test_budget(|| {
+        end_test_budget();
+        with_expired_slices(|| {
+            command(
+                &engine,
+                "pipeline.run",
+                json!({"segment":["graph","risk"],"budget_secs":3600}),
+            )
+        })
+    });
+    assert_eq!(processed(&report, "graph"), 4, "{report}");
+    assert_eq!(processed(&report, "risk"), 0, "{report}");
+    assert_eq!(report["yielded"], true);
+}

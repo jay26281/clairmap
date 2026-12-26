@@ -2,7 +2,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::modules::project::ProjectState;
@@ -374,7 +374,6 @@ fn run_project(
     engine: &Engine,
     params: PipelineRunParams,
 ) -> Result<(String, PipelineRun), CommandError> {
-    let started = Instant::now();
     if params.budget_secs == Some(0) || params.segment.len() > PipelineSegment::ALL.len() {
         return Err(CommandError::usage("预算须为正数，最多选 6 个段"));
     }
@@ -387,6 +386,8 @@ fn run_project(
         params.segment.as_slice()
     };
     let (project_id, initial) = snapshot(engine, params.project.as_deref())?;
+    #[cfg(test)]
+    std::thread::sleep(TEST_OPENING.get());
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
             && (s.pending != 0
@@ -398,20 +399,20 @@ fn run_project(
                     .iter()
                     .any(|wait| wait.condition == WaitCondition::LlmStopped))
     }) || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
+    // 预算从这里起算。旧项目上算一遍状态可能就要几十秒，算进去的话，每次都是一份没做就到点。
     let deadline = params
         .budget_secs
-        .map(|n| started + Duration::from_secs(u64::from(n)));
+        .map(|n| Instant::now() + Duration::from_secs(u64::from(n)));
     let interrupted = || {
         engine
             .interrupt()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
     let budget_reached = || deadline.is_some_and(|at| Instant::now() >= at);
-    if !can_work || interrupted() || engine.pipeline_should_yield() || budget_reached() {
+    if !can_work || interrupted() || engine.pipeline_should_yield() {
         let mut result = result_of(initial.status);
         result.interrupted = interrupted();
         result.yielded = engine.pipeline_should_yield();
-        result.budget_reached = can_work && budget_reached();
         return Ok((project_id, result));
     }
     let runtime = engine.runtime()?;
@@ -965,6 +966,20 @@ thread_local! {
     static TEST_BUDGET_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TEST_OPENING: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// 每次运行开头算状态那一步多花这么久。
+#[cfg(test)]
+fn with_slow_opening<T>(time: Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Duration);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_OPENING.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_OPENING.replace(time));
+    f()
 }
 
 /// 每片只试一批、每批只算几份，好在两批之间插进别的操作。
@@ -1115,7 +1130,15 @@ fn drive(
         }
         deadline.is_some_and(|t| Instant::now() >= t)
     };
-    let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
+    // `pipeline run` 每次至少让各段轮到一回，再看预算：机器再忙，多跑几次也能做完。叫停与让行不等。
+    // 模型一次可以跑几分钟，不在内；随手记之类自带的后续处理要快，也不在内。
+    let mut guaranteed = deadline.is_some() && params.trigger == prs::Trigger::Manual;
+    let waived = AtomicBool::new(false);
+    let stop = || {
+        interrupted_now()
+            || engine.pipeline_should_yield()
+            || (!waived.load(Ordering::Relaxed) && budget_now())
+    };
     let mut order = [0, 1, 2, 3, 4, 5];
     let rotate = bounded && selected.len() > 1;
     // 元数据索引无需等待解析。首次协作调用先给它一个时间片，之后从上次让行处继续。
@@ -1132,14 +1155,23 @@ fn drive(
         let mut preparing = false;
         let mut others = false;
         let mut deferred = false;
+        let mut only_certified = false;
         context.wait_for_risk_batch = false;
         for position in (first..order.len()).chain(0..first) {
+            waived.store(guaranteed, Ordering::Relaxed);
             if stop() {
                 break 'rounds;
             }
             let i = order[position];
             let row = &mut results[i];
             let segment = row.segment;
+            waived.store(
+                guaranteed && segment != PipelineSegment::Llm,
+                Ordering::Relaxed,
+            );
+            if stop() {
+                continue;
+            }
             let remaining = params.parse_limit.unwrap_or(u64::MAX).saturating_sub(taken);
             if !selected.contains(&segment)
                 || !enabled(segment, archived)
@@ -1149,7 +1181,12 @@ fn drive(
                 continue;
             }
             let start = Instant::now();
-            let slice_end = deadline.map_or(start + slice_time(), |d| d.min(start + slice_time()));
+            let slice_end = match deadline {
+                Some(deadline) if !waived.load(Ordering::Relaxed) => {
+                    deadline.min(start + slice_time())
+                }
+                _ => start + slice_time(),
+            };
             // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
             let parse_slice = sliced_parse.then_some(prs::ParseSlice {
@@ -1259,6 +1296,7 @@ fn drive(
                     // 别处一直在改规则时，补好的证明会一再作废。到了次数就不再算进展，留给下一次。
                     certified += 1;
                     progress |= certified <= MAX_RULE_CERTIFICATIONS;
+                    only_certified = certified <= MAX_RULE_CERTIFICATIONS;
                     continue;
                 }
                 Batch::TotalsCounted => {
@@ -1274,6 +1312,8 @@ fn drive(
                     if result.certified {
                         certified += 1;
                         progress |= certified <= MAX_RULE_CERTIFICATIONS;
+                        only_certified = result.published + result.failed == 0
+                            && certified <= MAX_RULE_CERTIFICATIONS;
                     }
                     // 本轮仍在发布资料时合并零散的风险待办。图谱歇下来的一轮处理尾批。
                     context.wait_for_risk_batch = !bounded && result.published != 0;
@@ -1344,6 +1384,9 @@ fn drive(
                 stalled: 0,
             });
         }
+        // 图谱只补好了规则证明、资料一份没动，不算轮到过，再给一回。
+        guaranteed &= only_certified;
+        waived.store(false, Ordering::Relaxed);
         if progress {
             context.count_totals = !others;
         } else if deferred {
