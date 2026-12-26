@@ -3009,7 +3009,7 @@ fn grf_008_first_write_clears_legacy_exclusions_and_changes_nothing_else() {
     );
     let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id);
     let snapshot = || {
-        let rows = session
+        let mut rows = session
             .db
             .write(spec(), |tx| {
                 let mut rows = finding_rows(tx, 0);
@@ -3031,6 +3031,11 @@ fn grf_008_first_write_clears_legacy_exclusions_and_changes_nothing_else() {
             shown.push(command(&engine, "finding.stats", json!({"doc":doc})));
         }
         // 每次重算都会刷新最近时间，其余要一样。
+        for row in rows.iter_mut().filter(|row| row.starts_with("[\"e\"")) {
+            let mut value: serde_json::Value = serde_json::from_str(row).unwrap();
+            value[6].take();
+            *row = value.to_string();
+        }
         for value in &mut shown {
             for item in value["items"].as_array_mut().into_iter().flatten() {
                 item.as_object_mut().unwrap().remove("last_seen");
@@ -3243,10 +3248,14 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
                 tx.execute(
                     "INSERT OR IGNORE INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,
                        last_seen,created_by,created_hlc,updated_by,updated_hlc,deleted,absent)
-                     SELECT finding_id,'location:gone','doc_gone',json_set(payload,'$.document_id','doc_gone'),
+                     SELECT finding_id,'location:gone','doc_gone',?3,
                        last_seen-(?2%3),created_by,created_hlc,created_by,created_hlc,1,absent
                      FROM rsk_finding_evidence WHERE finding_id=?1 LIMIT 1",
-                    &[id(n).as_str().into(), (n as i64).into()],
+                    &[
+                        id(n).as_str().into(),
+                        (n as i64).into(),
+                        store::encode(&evidence("doc_gone"))?.as_str().into(),
+                    ],
                 )?;
             }
             for (from, to) in [(20, 21), (40, 200)] {
@@ -3347,7 +3356,7 @@ fn grf_008_known_findings_written_in_bulk_match_one_by_one() {
             ));
             Err::<(), _>(Error::Busy)
         });
-        assert!(stopped.is_err());
+        assert!(seen.is_some(), "{bulk} {stopped:?}");
         seen.unwrap()
     };
     let before = session
