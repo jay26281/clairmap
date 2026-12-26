@@ -298,10 +298,10 @@ fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
 fn ext_012_bound_and_unbound_password_supports_are_not_ambiguous() {
     let mentions = extract(
         strict_builtin_rules(),
-        &[ (
+        &[(
             BlockKind::Paragraph,
             "Server=192.0.2.50:1433;Database=erp;User ID=erp_ro;Password=Synthetic#52;",
-        ) ],
+        )],
     );
     let password = mentions
         .iter()
@@ -310,8 +310,70 @@ fn ext_012_bound_and_unbound_password_supports_are_not_ambiguous() {
         })
         .expect("连接串口令应有一条提及");
     assert!(password.parent.is_some(), "应保留连接串父提及");
-    assert!(!crate::engine::support::read(&password.attributes)
-        .is_some_and(|hint| hint.ambiguous));
+    assert!(password.rule.ends_with("/cred.conn-odbc"));
+    assert!(!crate::engine::support::read(&password.attributes).is_some_and(|hint| hint.ambiguous));
+}
+
+#[test]
+fn ext_012_datasource_binding_survives_a_duplicate_password_rule() {
+    use clairmap_contracts::ir::{FieldPathSegment, FieldRecord, FieldRecordKind, FieldStructure};
+
+    let rules = strict_builtin_rules();
+    let mut session = rules.begin(doc(), BUDGET);
+    for (seq, (key, value, leaf)) in [
+        (0, ("spring.datasource.username", "demo_app", "username")),
+        (
+            1,
+            ("spring.datasource.password", "Synthetic#53", "password"),
+        ),
+    ] {
+        session
+            .feed(&BlockInput {
+                seq,
+                block_id: if leaf == "username" {
+                    "datasource_username"
+                } else {
+                    "datasource_password"
+                },
+                parent_seq: None,
+                kind: &BlockKind::KeyValue { key: key.into() },
+                text: value,
+                locator: &Locator {
+                    structure: Some(FieldStructure {
+                        version: 1,
+                        label: None,
+                        record: FieldRecord {
+                            kind: FieldRecordKind::Object,
+                            start: 1,
+                        },
+                        path: key
+                            .split('.')
+                            .map(|name| FieldPathSegment::Key { name: name.into() })
+                            .collect(),
+                    }),
+                    ..Locator::default()
+                },
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("数据源配置块");
+    }
+    let mentions = session.finish().expect("结束抽取").mentions;
+    let password = mentions
+        .iter()
+        .find(|mention| mention.entity_type == EntityType::Credential)
+        .expect("数据源口令应有提及");
+    let account = mentions
+        .iter()
+        .find(|mention| mention.entity_type == EntityType::Account)
+        .expect("数据源账号应有提及");
+    assert_eq!(
+        attribute(password, "bind_group"),
+        attribute(account, "bind_group")
+    );
+    assert_eq!(attribute(password, "bind_role"), Some("password"));
+    assert!(!crate::engine::support::read(&password.attributes).is_some_and(|hint| hint.ambiguous));
 }
 
 #[test]

@@ -475,6 +475,17 @@ fn carry_bind_attributes(target: &mut CandidateMention, source: &CandidateMentio
     carry_bind(target, group.as_deref(), role.as_deref());
 }
 
+fn carry_parent(target: &mut CandidateMention, parent: Option<&str>, nested_rel: Option<&str>) {
+    if target.parent.is_none()
+        && let Some(parent) = parent
+    {
+        target.parent = Some(parent.to_owned());
+    }
+    if let Some(nested_rel) = nested_rel {
+        push_attribute(&mut target.attributes, "nested_rel", nested_rel);
+    }
+}
+
 /// 绑定信息不丢：留下的提及没有 `bind_group` / `bind_role` 时从被丢掉的那条带过来。
 fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role: Option<&str>) {
     for (name, value) in [("bind_group", bind_group), ("bind_role", bind_role)] {
@@ -482,6 +493,31 @@ fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role
             push_attribute(&mut target.attributes, name, value);
         }
     }
+}
+
+fn structure_bound(
+    parent: Option<&str>,
+    nested_rel: Option<&str>,
+    binding: (Option<&str>, Option<&str>),
+) -> bool {
+    parent.is_some() || nested_rel.is_some() || binding.0.is_some() || binding.1.is_some()
+}
+
+fn structure_ambiguous(
+    old_parent: Option<&str>,
+    old_nested_rel: Option<&str>,
+    old_binding: (Option<&str>, Option<&str>),
+    new_parent: Option<&str>,
+    new_nested_rel: Option<&str>,
+    new_binding: (Option<&str>, Option<&str>),
+    prefer_nested: bool,
+) -> bool {
+    let different =
+        old_parent != new_parent || old_nested_rel != new_nested_rel || old_binding != new_binding;
+    different
+        && !prefer_nested
+        && structure_bound(old_parent, old_nested_rel, old_binding)
+            == structure_bound(new_parent, new_nested_rel, new_binding)
 }
 
 /// 独立的严格子规则只有在唯一完整连接串的同一证据区间内才取得父链。
@@ -1215,6 +1251,10 @@ impl ExtractSession<'_> {
             .iter()
             .find(|attribute| attribute.name == "bind_role")
             .map(|attribute| attribute.value.clone());
+        let nested_rel = attributes
+            .iter()
+            .find(|attribute| attribute.name == "nested_rel")
+            .map(|attribute| attribute.value.clone());
         let confidence = confidence.clamp(0.0, 1.0);
         let mut hint = support::from_match(
             draft.entity_type,
@@ -1246,6 +1286,7 @@ impl ExtractSession<'_> {
             (
                 hint,
                 draft.parent_id.clone(),
+                nested_rel,
                 proxy_url_service.is_some(),
                 description,
             ),
@@ -1300,12 +1341,13 @@ impl ExtractSession<'_> {
         evidence: (
             support::Hint,
             Option<String>,
+            Option<String>,
             bool,
             Option<Box<super::xref::AccountDescription>>,
         ),
         build: impl FnOnce(String, String) -> CandidateMention,
     ) -> Option<usize> {
-        let (hint, parent, proxy_url_service, description) = evidence;
+        let (hint, parent, nested_rel, proxy_url_service, description) = evidence;
         match self.index.get(&key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
@@ -1317,6 +1359,15 @@ impl ExtractSession<'_> {
                         .map(|a| a.value.as_str())
                 };
                 let old_binding = (binding_of("bind_group"), binding_of("bind_role"));
+                let old_parent = old.parent.clone();
+                let old_nested_rel = binding_of("nested_rel").map(str::to_owned);
+                let new_nested_rel = nested_rel.as_deref();
+                let old_bound = structure_bound(
+                    old_parent.as_deref(),
+                    old_nested_rel.as_deref(),
+                    old_binding,
+                );
+                let new_bound = structure_bound(parent.as_deref(), new_nested_rel, binding);
                 let old_proxy_url =
                     binding_of(super::structure::RECORD_ROLE) == Some("proxy_url_service");
                 const URL: &str = "clairmap.network/net.url";
@@ -1364,8 +1415,15 @@ impl ExtractSession<'_> {
                 });
                 let ambiguous = support::read(&old.attributes)
                     .is_some_and(|old_hint| old_hint.ambiguous)
-                    || (prefer_nested.is_none()
-                        && (old.parent != parent || old_binding != binding));
+                    || structure_ambiguous(
+                        old_parent.as_deref(),
+                        old_nested_rel.as_deref(),
+                        old_binding,
+                        parent.as_deref(),
+                        new_nested_rel,
+                        binding,
+                        prefer_nested.is_some(),
+                    );
                 if keep_new {
                     let id = self.mentions[at].id.clone();
                     let mut mention = build(id, rule);
@@ -1373,8 +1431,18 @@ impl ExtractSession<'_> {
                         description.or_else(|| self.mentions[at].description.take());
                     let old = std::mem::replace(&mut self.mentions[at], mention);
                     carry_bind_attributes(&mut self.mentions[at], &old);
+                    if old_bound && !new_bound && prefer_nested.is_none() {
+                        carry_parent(
+                            &mut self.mentions[at],
+                            old_parent.as_deref(),
+                            old_nested_rel.as_deref(),
+                        );
+                    }
                 } else {
                     carry_bind(&mut self.mentions[at], binding.0, binding.1);
+                    if new_bound && !old_bound && prefer_nested.is_none() {
+                        carry_parent(&mut self.mentions[at], parent.as_deref(), new_nested_rel);
+                    }
                     if self.mentions[at].description.is_none() {
                         self.mentions[at].description = description;
                     }
@@ -1725,5 +1793,73 @@ mod tests {
             namespace_prefixed(EntityType::AppId, &[], "com.example.app"),
             None
         );
+    }
+
+    #[test]
+    fn ext_012_three_supports_keep_same_structure_independent_of_order() {
+        #[derive(Clone, Copy)]
+        struct Shape {
+            parent: Option<&'static str>,
+            nested_rel: Option<&'static str>,
+            binding: (Option<&'static str>, Option<&'static str>),
+        }
+
+        let unbound = Shape {
+            parent: None,
+            nested_rel: None,
+            binding: (None, None),
+        };
+        let bound = Shape {
+            parent: Some("parent"),
+            nested_rel: Some("part_of"),
+            binding: (Some("group"), Some("password")),
+        };
+        let other_parent = Shape {
+            parent: Some("other-parent"),
+            ..bound
+        };
+        let other_binding = Shape {
+            binding: (Some("other-group"), Some("password")),
+            ..bound
+        };
+        let fold = |order: [Shape; 3]| {
+            let mut current = order[0];
+            let mut ambiguous = false;
+            for next in order.into_iter().skip(1) {
+                ambiguous |= structure_ambiguous(
+                    current.parent,
+                    current.nested_rel,
+                    current.binding,
+                    next.parent,
+                    next.nested_rel,
+                    next.binding,
+                    false,
+                );
+                if !structure_bound(current.parent, current.nested_rel, current.binding)
+                    && structure_bound(next.parent, next.nested_rel, next.binding)
+                {
+                    current = next;
+                }
+            }
+            ambiguous
+        };
+
+        for order in [
+            [unbound, bound, bound],
+            [bound, unbound, bound],
+            [bound, bound, unbound],
+        ] {
+            assert!(!fold(order));
+        }
+        for order in [
+            [unbound, bound, other_parent],
+            [other_parent, unbound, bound],
+            [bound, other_parent, unbound],
+            [unbound, bound, other_binding],
+            [other_binding, unbound, bound],
+            [bound, other_binding, unbound],
+        ] {
+            assert!(fold(order));
+        }
     }
 }
