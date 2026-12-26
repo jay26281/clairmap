@@ -295,6 +295,26 @@ fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
 }
 
 #[test]
+fn ext_012_bound_and_unbound_password_supports_are_not_ambiguous() {
+    let mentions = extract(
+        strict_builtin_rules(),
+        &[ (
+            BlockKind::Paragraph,
+            "Server=192.0.2.50:1433;Database=erp;User ID=erp_ro;Password=Synthetic#52;",
+        ) ],
+    );
+    let password = mentions
+        .iter()
+        .find(|mention| {
+            mention.entity_type == EntityType::Credential && mention.raw == "Synthetic#52"
+        })
+        .expect("连接串口令应有一条提及");
+    assert!(password.parent.is_some(), "应保留连接串父提及");
+    assert!(!crate::engine::support::read(&password.attributes)
+        .is_some_and(|hint| hint.ambiguous));
+}
+
+#[test]
 fn prs_001_structured_labels_keep_value_locators() {
     let mentions = extract(
         &rules(),
