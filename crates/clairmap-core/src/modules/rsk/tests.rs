@@ -3033,7 +3033,7 @@ fn grf_008_exclusions_keep_unchanged_rows_and_totals() {
     };
     let scopes: std::collections::BTreeSet<_> = (0..6).map(scope).collect();
     let mut exclusions: std::collections::BTreeMap<_, _> = (0..5)
-        .map(|n| (scope(n), vec![item(ExclusionReason::Example, n)]))
+        .map(|n| (scope(n), vec![item(ExclusionReason::ExampleOnly, n)]))
         .collect();
     let write = |exclusions: &std::collections::BTreeMap<_, _>, clear: bool| {
         session
@@ -3063,9 +3063,9 @@ fn grf_008_exclusions_keep_unchanged_rows_and_totals() {
     exclusions
         .get_mut(&scope(1))
         .unwrap()
-        .push(item(ExclusionReason::Example, 1));
-    exclusions.insert(scope(2), vec![item(ExclusionReason::Example, 7)]);
-    exclusions.insert(scope(5), vec![item(ExclusionReason::Example, 5)]);
+        .push(item(ExclusionReason::ExampleOnly, 1));
+    exclusions.insert(scope(2), vec![item(ExclusionReason::ExampleOnly, 7)]);
+    exclusions.insert(scope(5), vec![item(ExclusionReason::ExampleOnly, 5)]);
     let kept = write(&exclusions, false);
     assert_eq!(kept, write(&exclusions, true));
 }
