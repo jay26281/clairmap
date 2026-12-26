@@ -285,6 +285,13 @@ impl TestShard {
     }
 
     /// 附加在 `cargo test ... --` 之后的参数。
+    fn ensure_supported(self, os: sandbox_matrix::Os) -> Result<()> {
+        if os != sandbox_matrix::Os::Windows && self.n > 4 {
+            anyhow::bail!("Linux 与其他非 Windows 平台的分片数只能是 2 到 4")
+        }
+        Ok(())
+    }
+
     fn test_args(self, full: bool, os: sandbox_matrix::Os) -> Vec<String> {
         let groups: Vec<Vec<&str>> = if self.n == 2 && !self.timed {
             let extra = if !full && os == sandbox_matrix::Os::Windows {
@@ -389,6 +396,9 @@ fn ci_list_test_args(rest: &[String]) -> Result<()> {
     let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
     let os = sandbox_matrix::Os::current();
+    if let Some(shard) = shard {
+        shard.ensure_supported(os)?;
+    }
     let mut workspace = workspace_test_args(true, full, os);
     append_test_filters(&mut workspace, full, os, shard);
     let workers: Vec<_> = if shard.is_none_or(|shard| shard.k == 1) {
@@ -433,6 +443,10 @@ fn quick_checks(root: &Path) -> Result<()> {
 fn ci(root: &Path, rest: &[String]) -> Result<()> {
     let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
+    let os = sandbox_matrix::Os::current();
+    if let Some(shard) = shard {
+        shard.ensure_supported(os)?;
+    }
     let first_or_unsharded = shard.is_none_or(|shard| shard.k == 1);
     let shared_checks = first_or_unsharded;
     if full {
@@ -463,7 +477,6 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
             cargo(root, &args)?;
         }
     }
-    let os = sandbox_matrix::Os::current();
     // 两份 worker 都复制到不会被下面的 test 覆盖的位置，经环境变量交给核心的测试（规范第 16.4 节）：带 test-kinds 的给起真
     // 进程的用例，生产形态的（不带 test-kinds，Linux 上同样是 musl）给用真解析器跑端到端的用例。
     let mut envs: Vec<(&str, std::ffi::OsString)> = Vec::new();
@@ -657,7 +670,7 @@ mod tests {
     fn arc_010_ci_test_shard_arg_is_optional_and_strict() {
         assert_eq!(super::TestShard::parse(&[]).unwrap(), None);
         for value in [
-            "0/3", "4/3", "1/0", "a/b", "1/3/4", "1/1", "1/6", "--full", "",
+            "0/3", "4/3", "1/0", "a/b", "1/3/4", "1/1", "1/7", "--full", "",
         ] {
             let mut args = vec!["--test-shard".into()];
             if !value.is_empty() {
@@ -667,6 +680,26 @@ mod tests {
             assert!(error.contains("--test-shard k/n"), "{args:?}: {error}");
         }
         assert!(super::TestShard::parse(&["--test-shard=0/3".into()]).is_err());
+        assert_eq!(
+            super::TestShard::parse(&["--test-shard".into(), "1/6".into()])
+                .unwrap()
+                .unwrap()
+                .k,
+            1
+        );
+        assert_eq!(
+            super::TestShard::parse(&["--test-shard".into(), "6/6".into()])
+                .unwrap()
+                .unwrap()
+                .k,
+            6
+        );
+        assert!(super::TestShard::parse(&["--test-shard".into(), "1/7".into()]).is_err());
+        assert!(super::TestShard::parse(&["--test-shard".into(), "1/6".into()])
+            .unwrap()
+            .unwrap()
+            .ensure_supported(super::sandbox_matrix::Os::Linux)
+            .is_err());
         assert!(super::TestShard::parse(&["--timed-test-shards".into()]).is_err());
         assert!(
             super::TestShard::parse(&["--test-shard".into(), "1/2".into(), "--test-shard".into()])
