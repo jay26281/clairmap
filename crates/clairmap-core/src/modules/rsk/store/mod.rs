@@ -362,6 +362,17 @@ pub(super) fn initialize_totals(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
+/// 清掉旧版留在项目状态里的整份排除统计，现在另有明细表，没有代码再读它们。
+/// 计数触发器每写一行都要读一次项目状态，这两列在旧项目里能有上万个对象，几千行就要整段读上几千遍。
+pub(super) fn clear_legacy_exclusions(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE rsk_state SET exclusions='{}',entity_exclusions='{}'
+         WHERE key='project' AND (exclusions<>'{}' OR entity_exclusions<>'{}')",
+        &[],
+    )?;
+    Ok(())
+}
+
 pub(super) fn set_mode(
     tx: &mut Tx<'_>,
     mode: RiskRunMode,

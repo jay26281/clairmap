@@ -717,6 +717,7 @@ fn process(
                 {
                     return Err(Error::Busy);
                 }
+                store::clear_legacy_exclusions(tx)?;
                 store::initialize_totals(tx)?;
                 let mut changes = apply(
                     tx,

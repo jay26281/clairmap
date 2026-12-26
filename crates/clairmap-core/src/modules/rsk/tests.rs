@@ -2902,6 +2902,118 @@ fn grf_008_fresh_batch_matches_individual_finding_writes() {
         .unwrap();
 }
 
+/// 旧版把整份排除统计存在项目状态里。第一次写风险时清掉，发现、排除明细与读到的排除数都不变；
+/// 没写成的那次，旧统计原样还在。
+#[test]
+fn grf_008_first_write_clears_legacy_exclusions_and_changes_nothing_else() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let docs: Vec<_> = (1..4)
+        .map(|index| stage_risk_document(&engine, &session, index))
+        .collect();
+    // 只有示例账号口令的一份，要记进排除。
+    let body = "示例：username=example password=example";
+    let note = command(&engine, "note.add", json!({"text":body,"no_parse":true}));
+    let example = note["document_id"].as_str().unwrap().to_owned();
+    graph::stage_paragraphs(&session, &example, 1, false, &[body]);
+    command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph"]}),
+    );
+    let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id);
+    let snapshot = || {
+        let rows = session
+            .db
+            .write(spec(), |tx| {
+                let mut rows = finding_rows(tx, 0);
+                // 首次出现时间留着，主表的“这次写的”在两轮里都为假。
+                rows.extend(tx.query_view().query_all(
+                    "SELECT json_array(scope_key,subject_kind,subject_id,reason,count) FROM rsk_exclusion_scope
+                     UNION ALL SELECT json_array(reason,total) FROM rsk_project_exclusion_totals ORDER BY 1",
+                    &[],
+                    |row| row.get_text(0),
+                )?);
+                Ok::<_, Error>(rows)
+            })
+            .unwrap();
+        let mut shown = vec![
+            command(&engine, "finding.stats", json!({})),
+            command(&engine, "finding.list", json!({})),
+        ];
+        for doc in docs.iter().chain([&example]) {
+            shown.push(command(&engine, "finding.stats", json!({"doc":doc})));
+        }
+        // 每次重算都会刷新最近时间，其余要一样。
+        for value in &mut shown {
+            for item in value["items"].as_array_mut().into_iter().flatten() {
+                item.as_object_mut().unwrap().remove("last_seen");
+            }
+        }
+        (rows, shown)
+    };
+    command(&engine, "finding.run", json!({"all":true}));
+    let before = snapshot();
+    assert!(
+        before.0.iter().any(|row| row.contains("example")),
+        "{:?}",
+        before.0
+    );
+    assert!(before.0.iter().any(|row| row.starts_with("[\"f\"")));
+
+    let legacy: std::collections::BTreeMap<_, _> = (0..5_000)
+        .map(|n| (format!("ent_{n:032x}"), json!({"rejected":n + 1})))
+        .collect();
+    let legacy = serde_json::to_string(&legacy).unwrap();
+    let kept = |text: &str| {
+        session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT count(*) FROM rsk_state WHERE entity_exclusions=?1 AND exclusions<>'{}'",
+                    &[text.into()],
+                )
+            })
+            .unwrap()
+            == 1
+    };
+    session
+        .db
+        .write(spec(), |tx| {
+            tx.execute(
+                "UPDATE rsk_state SET exclusions='{\"below_threshold\":7}',entity_exclusions=?1",
+                &[legacy.as_str().into()],
+            )?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    let stopped = session.db.write(spec(), |tx| {
+        store::clear_legacy_exclusions(tx)?;
+        Err::<(), _>(Error::Busy)
+    });
+    assert!(stopped.is_err());
+    assert!(kept(&legacy), "没写成时旧统计要原样留着");
+
+    command(&engine, "finding.run", json!({"all":true}));
+    let cleared = session
+        .db
+        .read(|view| {
+            view.query_i64(
+                "SELECT count(*) FROM rsk_state WHERE exclusions='{}' AND entity_exclusions='{}'",
+                &[],
+            )
+        })
+        .unwrap();
+    assert_eq!(cleared, 1);
+    let after = snapshot();
+    assert_eq!(after.0, before.0);
+    assert_eq!(after.1, before.1);
+}
+
 /// 只写有出入的排除行，留下的行与项目合计要和整批重写相同。
 #[test]
 fn grf_008_exclusions_keep_unchanged_rows_and_totals() {
