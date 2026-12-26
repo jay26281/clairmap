@@ -2,7 +2,7 @@
 from collections import Counter
 import json
 import os
-from pathlib import PurePath
+from pathlib import Path, PurePath
 import re
 import subprocess
 import sys
@@ -95,6 +95,14 @@ def compare(os_name, full, total):
     baseline_sha = os.environ.get("TEST_INVENTORY_BASE", "24989a81")
     print(f"开始逐名比对 {os_name} {mode}，生产矩阵 {total} 片", flush=True)
     print(f"基线提交 {baseline_sha}，清单命令由 cargo xtask ci-list-test-args 生成后执行 cargo test -- --list", flush=True)
+    source_diff = subprocess.run(
+        ["git", "diff", "--name-only", baseline_sha, "HEAD", "--", "crates"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=False,
+    ).stdout.splitlines()
+    if source_diff:
+        print("基线与当前提交的 crates 源文件差异：")
+        print("\n".join(f"  {path}" for path in source_diff))
+        sys.exit("当前提交含产品源文件变化，不能把当前清单冒充基线清单")
     base = plan(full)
     baseline = listed(base["workspace"])
     if not baseline:
