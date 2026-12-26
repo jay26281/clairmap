@@ -508,7 +508,7 @@ export const zhCN = {
   "not_read.awaiting_password": "等口令 {count} 份",
   "not_read.held": "暂缓 {count} 份",
   "not_read.unreadable": "加密或分卷，读不了 {count} 份",
-  "not_read.macros_only": "其中 {count} 份只读到了宏代码，只算了宏里的风险。",
+  "not_read.macros_only": "其中 {count} 份只读到了宏代码。",
   "not_read.unreadable.how": "加密或分卷的，先自己解开或合并，再导入。",
   "not_read.kind.parse_failed": "解析失败",
   "not_read.kind.awaiting_password": "等口令",

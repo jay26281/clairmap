@@ -456,10 +456,7 @@ impl NotReadHint {
             kinds.join("、")
         );
         if self.macros_only != 0 {
-            out.push_str(&format!(
-                "其中 {} 份只读到了宏代码，只算了宏里的风险。",
-                self.macros_only
-            ));
+            out.push_str(&format!("其中 {} 份只读到了宏代码。", self.macros_only));
         }
         if self.unreadable != 0 {
             out.push_str("加密或分卷的，先自己解开或合并，再导入。");

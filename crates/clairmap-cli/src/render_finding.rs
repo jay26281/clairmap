@@ -93,8 +93,14 @@ fn waiting_graph(out: &mut String, count: u64, failed: Option<&UpstreamFailed>) 
             if number != 0 {
                 let _ = writeln!(
                     out,
-                    "  有 {number} 份资料{name}，和它们有关联的风险停着 · clairmap pipeline failures --segment {segment}\n  处理后重试 · clairmap pipeline retry --segment {segment} --all"
+                    "  有 {number} 份资料{name}，和它们有关联的风险停着 · clairmap pipeline failures --segment {segment}"
                 );
+                // 图谱放不下、没读全的重排也一样，要按失败清单里逐份写的做。
+                if segment == "extract" {
+                    out.push_str(
+                        "  处理后重试 · clairmap pipeline retry --segment extract --all\n",
+                    );
+                }
             }
         }
         let _ = writeln!(out, "  共 {count} 份资料在等");
@@ -621,6 +627,21 @@ mod tests {
             !text.contains("--segment graph") && !text.contains("在等图谱"),
             "{text}"
         );
+        // 图谱放不下的重排也一样：只叫人去看是哪几份、各自能做什么。
+        let failed = json!({"extract": 0, "graph": 1});
+        for text in [
+            run(&run_result(
+                json!({"waiting_upstream": 1, "upstream_failed": failed}),
+            )),
+            list(&json!({"items": [], "coverage": {
+                "projection": "current", "risk": "pending", "pending_documents": 0,
+                "stale_findings": 0, "waiting_upstream": 1, "upstream_failed": failed,
+            }})),
+        ] {
+            let text = text.unwrap();
+            assert!(text.contains("pipeline failures --segment graph"), "{text}");
+            assert!(!text.contains("pipeline retry"), "{text}");
+        }
         for risk in ["pending", "backfill_required"] {
             let text = list(&json!({"items": [], "coverage": {
                 "projection": "current", "risk": risk, "pending_documents": 0,

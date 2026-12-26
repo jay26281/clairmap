@@ -1860,10 +1860,14 @@ pub(crate) fn document_gap(
     }
     let container = store::is_container(view, document)?;
     let mut inside = crate::modules::ingest::document_tree(view, document)?;
+    let mut processing = false;
     if container {
+        // 填了口令、正等着重新展开的，里面还会多出资料；它自己的抽取没有内容可读，不算。
+        processing = jobs::latest_task(view, document)?
+            .is_some_and(|task| matches!(task.state, TaskState::Queued | TaskState::Running));
         inside.retain(|id| id != document);
     }
-    if jobs::processing_any(view, &inside)? {
+    if processing || jobs::processing_any(view, &inside)? {
         return Ok(Some(DocumentGap::Processing));
     }
     Ok((container && !any_read(view, &unread, Some(&inside))?).then_some(DocumentGap::NotRead))

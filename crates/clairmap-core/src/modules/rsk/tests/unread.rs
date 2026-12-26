@@ -948,11 +948,17 @@ fn fnd_001_a_container_whose_members_are_queued_is_still_processing() {
         "UPDATE ing_provenance SET method='member',parent_document_id=?2 WHERE document_id=?1",
         &[(&member).into(), (&archive).into()],
     );
-    for (state, processing) in [("queued", true), ("unsupported", false)] {
+    // 最后一轮是里面的都做完了，压缩包自己填了口令、排着重新展开。
+    for (doc, state, processing) in [
+        (&member, "queued", true),
+        (&member, "unsupported", false),
+        (&archive, "queued", true),
+    ] {
         set(
-            // xtask-allow(R1): 测试造成员的解析状态
-            "UPDATE job_task SET state=?2 WHERE kind='parse' AND subject_id=?1",
-            &[(&member).into(), state.into()],
+            // xtask-allow(R1): 测试造成员或压缩包的解析状态
+            "UPDATE job_task SET state=?2 WHERE kind='parse' AND subject_id=?1 AND generation=\
+             (SELECT max(generation) FROM job_task WHERE kind='parse' AND subject_id=?1)",
+            &[doc.into(), state.into()],
         );
         let list = fixture.run("finding.list", json!({"doc": archive}));
         assert_eq!(
