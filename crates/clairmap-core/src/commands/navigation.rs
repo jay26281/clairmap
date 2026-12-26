@@ -79,7 +79,7 @@ static ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
             ])
             .many(),
         ArgSpec::option("type", "扩展名", "按首次文件名扩展名筛选，可重复").many(),
-        ArgSpec::option("source", "文字", "首次来源包含该文字"),
+        ArgSpec::option("source", "文字", "任一条还在用的出处的来源包含该文字"),
         ArgSpec::option("name", "文字", "首次文件名包含该文字"),
     ]
 });

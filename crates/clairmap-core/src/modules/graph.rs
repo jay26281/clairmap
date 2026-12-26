@@ -19,20 +19,23 @@ pub(crate) use maintenance::{stage_republication_budget_failure, with_test_run_b
 #[cfg(test)]
 pub(crate) use tests::{
     stage_model_blocks, stage_paragraphs, stage_parallel_credential_relations,
-    stage_partial_publication,
+    stage_partial_publication, stage_sourced_blocks, stage_unsupported,
 };
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 #[cfg(test)]
 pub(crate) use limit::set_failure_for_tests;
-pub(crate) use limit::{OVER_LIMIT, Unpublished, may_exceed, over_limit, unpublished};
+pub(crate) use limit::{
+    EXTRACT_FAILED, LimitCause, OVER_LIMIT, Unpublished, limit_cause, limit_causes, may_exceed,
+    over_limit, unpublished,
+};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
-    published_risk_count, published_risk_inputs, refresh_rule_proof, refresh_rule_proof_step,
-    retry_pipeline_document, risk_input, risk_republishing_documents,
-    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, settled_among,
-    waiting_publications,
+    published_generation, published_generations, published_risk_count, published_risk_inputs,
+    refresh_rule_proof, refresh_rule_proof_step, retry_pipeline_document, risk_input,
+    risk_republishing_documents, risk_waiting_account_documents, risk_waiting_documents,
+    rule_proof_due, settled_among, waiting_publications,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
@@ -41,13 +44,19 @@ pub(crate) use maintenance::{
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, RiskReadError, degree, enrich_entity_list, incident_relations, list_degrees,
-    relation_detail, relation_page, relations_at_mention, relations_for_documents, risk_relations,
-    with_page_budget,
+    RelationFilter, RelationIdentity, RiskReadError, degree, enrich_entity_list,
+    incident_relations, list_degrees, relation_detail, relation_identities, relation_page,
+    relations_at_mention, relations_for_documents, risk_relations, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};
-pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
+pub(crate) use summary_cache::{
+    SummaryTiming, Totals, summarize_batch, summary_due, summary_timing, totals,
+};
+#[cfg(test)]
+pub(crate) use summary_cache::{
+    counting_position, forget_counting, set_counting_digest, with_test_save_every_stop,
+};
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };

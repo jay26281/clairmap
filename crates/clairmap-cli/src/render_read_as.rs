@@ -69,7 +69,10 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
         out.push('\n');
     };
     if let Some(requested) = summary.requested {
-        let accepted = summary.registered + summary.unchanged + summary.conflicts;
+        let accepted = summary.registered
+            + summary.unchanged
+            + summary.conflicts
+            + summary.registered_entities;
         if accepted == 0 {
             line("一份都不适用，选项没有起作用（只对 .txt 与无扩展名的文件有效）".to_string());
         } else {
@@ -108,6 +111,12 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
             line(format!(
                 "{} 份正在解析，选择没有记下；等当前解析结束后再执行逐条给出的命令",
                 summary.conflicts
+            ));
+        }
+        if summary.registered_entities > 0 {
+            line(format!(
+                "{} 份上面有人工处理过的实体，读法没有改；名单与确认见逐条给出的命令",
+                summary.registered_entities
             ));
         }
         if summary.first_column_only > 0 {
@@ -182,6 +191,13 @@ pub(crate) fn item(receipt: &ItemReadAs) -> String {
         (outcome::CONFLICT, _) => {
             "正在解析，读法的选择没有记下；等当前解析结束后再执行".to_string()
         }
+        (_, Some(reason::REGISTERED_ENTITIES)) => match receipt.over_limit {
+            Some(limit) => format!(
+                "上面有人工处理过的实体，读法没有改；改了以后{}。先看名单再确认",
+                over_limit(limit)
+            ),
+            None => "上面有人工处理过的实体，读法没有改；先看名单再确认".to_string(),
+        },
         (_, Some(reason::REPLACED)) => "后来又改了读法，现在不是这次指定的".to_string(),
         (_, Some(reason::NOT_TABLE)) => "按表格交给了解析，实际识别成别的格式".to_string(),
         (_, Some(reason::TABLE_BY_FILE_NAME)) => TABLE_BY_FILE_NAME.to_string(),

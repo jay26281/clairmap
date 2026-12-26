@@ -1108,6 +1108,18 @@ pub(crate) fn status_report(
             total: 0,
         },
     });
+    // 任务做完了、却没有读到内容的，也列在清单里。
+    let mut unread = HashMap::new();
+    if failed.is_some() {
+        let flagged = flagged(view)?;
+        unread.extend(flagged.unreadable.into_iter().map(|id| (id, "unreadable")));
+        unread.extend(
+            flagged
+                .unparsed
+                .into_iter()
+                .map(|id| (id, "unparsed_format")),
+        );
+    }
     visit_current_tasks(view, |task| {
         *counts.entry(task.state.as_str()).or_insert(0) += 1;
         if task.state == TaskState::Failed
@@ -1115,16 +1127,27 @@ pub(crate) fn status_report(
         {
             *reasons.entry(reason).or_insert(0) += 1;
         }
+        let empty = (task.state == TaskState::Done)
+            .then(|| unread.get(&task.subject_id).copied())
+            .flatten();
         if let Some(page) = &mut failed
-            && matches!(
-                task.state,
-                TaskState::Failed | TaskState::Unsupported | TaskState::Blocked | TaskState::Held
-            )
+            && (empty.is_some()
+                || matches!(
+                    task.state,
+                    TaskState::Failed
+                        | TaskState::Unsupported
+                        | TaskState::Blocked
+                        | TaskState::Held
+                ))
         {
             if page.page.total >= u64::from(page.page.offset)
                 && page.items.len() < page.page.limit as usize
             {
-                page.items.push(failed_document(view, task)?);
+                let mut item = failed_document(view, task)?;
+                if let Some(reason) = empty {
+                    item.reason = Some(reason.to_owned());
+                }
+                page.items.push(item);
             }
             page.page.total += 1;
         }
@@ -1255,6 +1278,115 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
             })
         },
     )
+}
+
+/// 生效结果是不是在识别关着或不可用时解析的，图片还等着补做。
+pub(crate) fn ocr_skipped(view: &Query<'_>, document_id: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id = ?1 AND state = 'current' \
+         AND quality LIKE '%\"ocr_skipped\"%')",
+        &[crate::infra::db::Param::from(document_id)],
+    )? != 0)
+}
+
+/// 某一时刻生效的那一代是不是在识别关着或不可用时解析的。换代后摘要行仍留着，所以以前的也查得到。
+pub(crate) fn ocr_skipped_at(
+    view: &Query<'_>,
+    document_id: &str,
+    at: i64,
+) -> Result<bool, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT coalesce(quality,'') LIKE '%\"ocr_skipped\"%' FROM prs_result
+             WHERE document_id = ?1 AND state IN ('current','superseded') AND created_hlc <= ?2
+             ORDER BY generation DESC LIMIT 1",
+            &[document_id.into(), at.into()],
+            |row| row.get_i64(0),
+        )?
+        .is_some_and(|skipped| skipped != 0))
+}
+
+/// 这份资料有比当前更新的一代在等着解析（排队、解析中、等口令、暂缓）。旧一代在它提交之前照常可用，提交时才换掉。
+pub(crate) fn reparse_pending(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<TaskState>, SqlError> {
+    let Some(current) = current_ir(view, document_id)? else {
+        return Ok(None);
+    };
+    Ok(jobs::latest_task(view, document_id)?
+        .filter(|task| match task.state {
+            // 等口令的那一代已经写下读到的部分，它自己就是最新的结果。
+            TaskState::Blocked => task.generation >= current.generation,
+            TaskState::Queued | TaskState::Running | TaskState::Held => {
+                task.generation > current.generation
+            }
+            _ => false,
+        })
+        .map(|task| task.state))
+}
+
+/// 图谱与决定现在依据的那一代：最新的结果；最新的一代在等口令时是它之前的那一代。
+pub(crate) fn settled_generation(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<u32>, SqlError> {
+    let Some(current) = current_ir(view, document_id)? else {
+        return Ok(None);
+    };
+    let blocked = jobs::latest_task(view, document_id)?.is_some_and(|task| {
+        task.state == TaskState::Blocked && task.generation == current.generation
+    });
+    if !blocked {
+        return Ok(Some(current.generation));
+    }
+    view.query_opt(
+        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current' AND generation<?2 \
+         ORDER BY generation DESC LIMIT 1",
+        &[document_id.into(), i64::from(current.generation).into()],
+        |row| Ok(store::to_u32(row.get_i64(0)?)),
+    )
+}
+
+/// 每份资料最新的结果是哪一代。
+pub(crate) fn settled_generations(
+    view: &Query<'_>,
+) -> Result<std::collections::BTreeMap<String, u32>, SqlError> {
+    Ok(view
+        .query_all(
+            "SELECT document_id,max(generation) FROM prs_result WHERE state='current' GROUP BY document_id",
+            &[],
+            |row| Ok((row.get_text(0)?, store::to_u32(row.get_i64(1)?))),
+        )?
+        .into_iter()
+        .collect())
+}
+
+/// 当前一代里的这个块是不是文字识别读出来的。
+pub(crate) fn block_from_ocr(
+    view: &Query<'_>,
+    document_id: &str,
+    block_id: &str,
+) -> Result<bool, SqlError> {
+    let Some(head) = current_ir(view, document_id)? else {
+        return Ok(false);
+    };
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_block WHERE document_id=?1 AND generation=?2 AND block_id=?3 AND origin='ocr')",
+        &[document_id.into(), i64::from(head.generation).into(), block_id.into()],
+    )? != 0)
+}
+
+/// 这一代解析时跳过了文字识别（关着或不可用）。
+pub(crate) fn ocr_was_skipped(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id=?1 AND generation=?2 AND quality LIKE '%\"ocr_skipped\"%')",
+        &[document_id.into(), i64::from(generation).into()],
+    )? != 0)
 }
 
 /// 一份表格的形状。
@@ -1553,7 +1685,11 @@ pub(crate) fn resume_held(tx: &mut Tx<'_>, root: Option<&str>) -> Result<u64, Sq
 }
 
 /// 重新入队与失败统计使用同一批当前任务，在写事务里再次核对资料可见性和代次。
-pub(crate) fn retry_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+/// `admit` 说不的留在失败里：重试会换掉还在用的旧一代。
+pub(crate) fn retry_failed(
+    tx: &mut Tx<'_>,
+    mut admit: impl FnMut(&str) -> bool,
+) -> Result<u64, SqlError> {
     let mut failed = Vec::new();
     visit_current_tasks(&tx.query_view(), |task| {
         if task.state == TaskState::Failed {
@@ -1563,7 +1699,7 @@ pub(crate) fn retry_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
     })?;
     let mut requeued = 0;
     for (task, document) in failed {
-        if jobs::retry_failed_parse_task(tx, &task)? {
+        if admit(&document) && jobs::retry_failed_parse_task(tx, &task)? {
             crate::modules::navigation::refresh(tx, &document, false)?;
             requeued += 1;
         }
@@ -1598,23 +1734,32 @@ pub(crate) fn requeue_document(
 
 /// `unsupported` 的自动重排（D51 第 6 点）：识别出的族 `family` 已有登记种类时（`kind_for_family` 为 `Some`），把该族全部
 /// `unsupported` 的文档（最新一代是 `unsupported` 行）各以代次加一重新入队，至多 `limit` 个。族还没有种类为什么都不做。
-/// 返回重新入队的文档数。`parse run` 开始前调用。
+/// `admit` 说不的不动：以前成功过的资料，旧一代还在用，重排会换掉它。返回重新入队的文档数。`parse run` 开始前调用。
 pub(crate) fn requeue_unsupported(
     tx: &mut Tx<'_>,
     family: MagicFamily,
     limit: u64,
+    admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
-    requeue_unsupported_where(tx, family, limit, |family| {
-        kind_for_family(family).is_some()
-    })
+    requeue_unsupported_where(
+        tx,
+        family,
+        limit,
+        |family| kind_for_family(family).is_some(),
+        admit,
+    )
 }
 
 /// `parse run` 开始前的自动重排（D51 第 6 点）：对每个可能产生 `unsupported` 结果行的族（[`ALL_FAMILIES`]）各调用一次
 /// [`requeue_unsupported`]，各族至多 `limit` 个。本切片没有任何族登记种类，所以什么都不做。返回重新入队的文档总数。
-pub(crate) fn requeue_all_unsupported(tx: &mut Tx<'_>, limit: u64) -> Result<u64, SqlError> {
+pub(crate) fn requeue_all_unsupported(
+    tx: &mut Tx<'_>,
+    limit: u64,
+    mut admit: impl FnMut(&str) -> bool,
+) -> Result<u64, SqlError> {
     let mut requeued = 0;
     for family in ALL_FAMILIES {
-        requeued += requeue_unsupported(tx, *family, limit)?;
+        requeued += requeue_unsupported(tx, *family, limit, &mut admit)?;
     }
     Ok(requeued)
 }
@@ -1628,21 +1773,120 @@ pub(crate) fn unsupported_requeue_possible() -> bool {
 
 /// `parse run --ocr-pending`（ADR-0037 D77 第 2 点）：生效结果带 `ocr_skipped`（OCR 关闭或不可用时解析的图片）、且最新一代
 /// 任务就是那一代并已 `done` 的文档，各以代次加一重新入队；已有新一代排队、运行或失败的不动。重解析不改文档 ID，块 ID 按
-/// locator 计算，已有的块不变，只多出 OCR 的文字行。返回重新入队的文档数。
-pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, SqlError> {
-    let rows = store::ocr_skipped_current(&tx.query_view(), limit)?;
+/// locator 计算，已有的块不变，只多出 OCR 的文字行。返回重新入队的文档数。`rows` 取自同一事务里的 [`ocr_pending`]。
+pub(crate) fn requeue_ocr_pending(
+    tx: &mut Tx<'_>,
+    rows: Vec<(String, u32)>,
+    mut admit: impl FnMut(&str) -> bool,
+) -> Result<u64, SqlError> {
     let mut requeued = 0;
     for (document_id, generation) in rows {
-        let latest = jobs::latest_task(&tx.query_view(), &document_id)?;
-        let is_latest_done = latest
-            .as_ref()
-            .is_some_and(|task| task.generation == generation && task.state == TaskState::Done);
-        if is_latest_done && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
+        if admit(&document_id) && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
             crate::modules::navigation::refresh(tx, &document_id, false)?;
             requeued += 1;
         }
     }
     Ok(requeued)
+}
+
+/// 没有读全的几种，各按文档 ID 排序。
+#[derive(Default)]
+pub(crate) struct Flagged {
+    /// 图片没有识别文字。
+    pub(crate) ocr_skipped: Vec<String>,
+    /// 有的部分没读出来；有截断或省略的不算，那些进不了图谱，另有说明。
+    pub(crate) partly_read: Vec<String>,
+    /// 本版只识别、不解密的整份加密文件，与分卷压缩包：任务照常做完，但没有读到内容。
+    pub(crate) unreadable: Vec<String>,
+    /// 上一项里正文加密、只读到了宏代码的。
+    pub(crate) macros_only: Vec<String>,
+    /// 没有读到内容、又对不上别的说法的：认不出的格式、只列了内部流名的。任务照常做完，等于没有读。
+    pub(crate) unparsed: Vec<String>,
+}
+
+/// 现行结果里没有读全的资料，按原因分开。
+pub(crate) fn flagged(view: &Query<'_>) -> Result<Flagged, SqlError> {
+    store::flagged_documents(view)
+}
+
+/// 没有读到内容的资料与停在哪一步。以前读成过、这次没读成的不在里面，它们的结果还是上一次的。
+/// 等口令的压缩包可能列出了成员，仍算没读成。
+pub(crate) fn not_read(view: &Query<'_>) -> Result<Vec<(String, TaskState)>, SqlError> {
+    let tasks = jobs::unread_parses(view)?;
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<_> = tasks
+        .iter()
+        .map(|(id, _, generation)| (id.clone(), *generation))
+        .collect();
+    let kept = store::with_earlier_result(view, &ids)?;
+    Ok(tasks
+        .into_iter()
+        .filter(|(id, _, _)| !kept.contains(id))
+        .map(|(id, state, _)| (id, state))
+        .collect())
+}
+
+/// 有没有读成的资料，见 [`store::any_read`]。
+pub(crate) fn any_read(
+    view: &Query<'_>,
+    unread: &[&String],
+    among: Option<&[String]>,
+) -> Result<bool, SqlError> {
+    store::any_read(view, unread, among)
+}
+
+/// 按一份资料筛、没有匹配时要另说的情形。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DocumentGap {
+    /// 没有读到内容：没读成的、加密或分卷的、还不支持的，与里面一份都没读成的压缩包。
+    NotRead,
+    /// 它或它里面的资料还在排队、正在做。
+    Processing,
+}
+
+/// 这份资料属于上面哪一种；都不是时为空。
+pub(crate) fn document_gap(
+    view: &Query<'_>,
+    flagged: &Flagged,
+    document: &str,
+) -> Result<Option<DocumentGap>, SqlError> {
+    let unread: Vec<_> = flagged.unreadable.iter().chain(&flagged.unparsed).collect();
+    if unread.iter().any(|id| *id == document)
+        || not_read(view)?.iter().any(|(id, _)| id == document)
+    {
+        return Ok(Some(DocumentGap::NotRead));
+    }
+    let container = store::is_container(view, document)?;
+    let mut inside = crate::modules::ingest::document_tree(view, document)?;
+    let mut processing = false;
+    if container {
+        // 填了口令、正等着重新展开的，里面还会多出资料；它自己的抽取没有内容可读，不算。
+        processing = jobs::latest_task(view, document)?
+            .is_some_and(|task| matches!(task.state, TaskState::Queued | TaskState::Running));
+        inside.retain(|id| id != document);
+    }
+    if processing || jobs::processing_any(view, &inside)? {
+        return Ok(Some(DocumentGap::Processing));
+    }
+    Ok((container && !any_read(view, &unread, Some(&inside))?).then_some(DocumentGap::NotRead))
+}
+
+/// 等着补做文字识别的（文档，生效代次），按文档 ID 升序。
+pub(crate) fn ocr_pending(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
+    let mut out = Vec::new();
+    for (document_id, generation) in store::ocr_skipped_current(view, u64::MAX)? {
+        if latest_done(view, &document_id, generation)? {
+            out.push((document_id, generation));
+        }
+    }
+    Ok(out)
+}
+
+fn latest_done(view: &Query<'_>, document_id: &str, generation: u32) -> Result<bool, SqlError> {
+    Ok(jobs::latest_task(view, document_id)?
+        .is_some_and(|task| task.generation == generation && task.state == TaskState::Done))
 }
 
 /// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。
@@ -1681,6 +1925,7 @@ fn requeue_unsupported_where(
     family: MagicFamily,
     limit: u64,
     has_kind: impl Fn(MagicFamily) -> bool,
+    mut admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     if !has_kind(family) {
         return Ok(0);
@@ -1694,7 +1939,7 @@ fn requeue_unsupported_where(
         let is_latest_unsupported = latest.as_ref().is_some_and(|task| {
             task.generation == generation && task.state == TaskState::Unsupported
         });
-        if !is_latest_unsupported {
+        if !is_latest_unsupported || !admit(&document_id) {
             continue;
         }
         jobs::requeue(tx, &document_id, generation.saturating_add(1))?;

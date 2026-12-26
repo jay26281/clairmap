@@ -51,6 +51,13 @@
             "null"
           ]
         },
+        "next_step": {
+          "description": "重试没有用时真能做的事，带能照抄的命令；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reason": {
           "description": "原因代码：本段稳定的蛇形小写文本。",
           "pattern": "^[a-z][a-z0-9_]{0,63}$",

@@ -1,6 +1,6 @@
 //! 风险读命令共用同一资料与结论快照，显示时按引用读取原值。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use clairmap_contracts::{common::Severity, finding::*, pipeline::UnpublishedHint};
@@ -33,6 +33,15 @@ pub(crate) struct Filter {
     pub model_only: bool,
     pub examples: FindingExamples,
     pub include_gone: bool,
+}
+
+/// 库里的标记说明写结果时分不清；当前处置之后没有新增的，不再提示。详情与导出同一口径。
+pub(super) fn keep_unplaced(item: &mut FindingEvidence, documents: &BTreeSet<String>) {
+    item.unplaced &=
+        store::evidence_document(&item.reference).is_some_and(|doc| documents.contains(doc));
+    if item.unplaced {
+        item.first_seen = None;
+    }
 }
 
 impl Filter {
@@ -85,6 +94,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     }
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
+        self.coverage_with(&parse::flagged(self.graph.view)?)
+    }
+
+    fn coverage_with(&self, flagged: &parse::Flagged) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
         let projection = self.graph.projection().state;
         let state = store::state(view)?;
@@ -102,8 +115,12 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let rules_changed =
             super::pipeline::OtherRules::load(view, approved, self.fingerprint, &old)?
                 .changed(&work);
-        let unpublished = super::unpublished::hint(view, self.project)?;
-        let oversized = unpublished.as_ref().is_some_and(UnpublishedHint::unsettled);
+        let archived = project::archived_in(self.global, self.project)?;
+        let unread = super::Unread::with(view, self.project, archived, flagged)?;
+        let oversized = unread
+            .unpublished
+            .as_ref()
+            .is_some_and(UnpublishedHint::unsettled);
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
@@ -125,16 +142,25 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             }
         };
         // 归档项目不能重算，也不能重试：不提示做不了的事，风险段的状态照实给。
-        let archived = project::archived_in(self.global, self.project)?;
         Ok(FindingCoverage {
             projection,
             risk,
             pending_documents: work.ready_documents,
-            waiting_upstream: (upstream != 0).then_some(upstream),
+            waiting_upstream: (upstream != 0 && !archived).then_some(upstream),
             stale_findings,
+            count_only: store::count_only_notice(view)?.into_keys().collect(),
             failed: (failed != 0 && !archived).then_some(failed),
             rules_changed: rules_changed.filter(|_| !archived),
-            unpublished,
+            unpublished: unread.unpublished,
+            ocr_skipped: unread.ocr_skipped,
+            partly_read: unread.partly_read,
+            not_read: unread.not_read,
+            // 要看抽取段，由命令补上。
+            reextract_first: None,
+            reextracting: None,
+            upstream_failed: None,
+            shared_pending: work.shared_only() && !archived,
+            archived,
         })
     }
 
@@ -211,10 +237,18 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             .iter()
             .map(|row| self.summary(row, None))
             .collect::<Result<_, _>>()?;
+        let view = self.graph.view;
+        let flagged = parse::flagged(view)?;
+        let gap = match &filter.doc {
+            Some(document) => parse::document_gap(view, &flagged, document)?,
+            None => None,
+        };
         Ok(FindingList {
             items,
             next_cursor,
-            coverage: Some(self.coverage()?),
+            coverage: Some(self.coverage_with(&flagged)?),
+            document_not_read: gap == Some(parse::DocumentGap::NotRead),
+            document_processing: gap == Some(parse::DocumentGap::Processing),
         })
     }
 
@@ -477,6 +511,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok(())
     }
 
+    /// 当前处置之后还有分不清哪一处是新增的资料。
+    pub(super) fn unplaced_documents(&self, id: &str) -> Result<BTreeSet<String>, Error> {
+        let view = self.graph.view;
+        let decisions = decision::history(view, self.project, id, self.signer)?;
+        Ok(match decision::decided_at(&decisions)? {
+            Some(time) => store::unplaced(view, id, time)?
+                .into_iter()
+                .map(|item| item.document_id)
+                .collect(),
+            None => BTreeSet::new(),
+        })
+    }
+
     pub fn show(&self, id: &str, limit: u32, cursor: Option<&str>) -> Result<FindingShow, Error> {
         let view = self.graph.view;
         let row = store::finding(view, id)?.ok_or(Error::NotFound)?;
@@ -504,10 +551,20 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             None
         };
         let details = self.evidence_details(page.iter().map(|(_, evidence, _)| evidence))?;
+        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
+        let unplaced_evidence = match decision::decided_at(&decisions)? {
+            Some(time) => store::unplaced(view, &row.id, time)?,
+            None => Vec::new(),
+        };
+        let unplaced = unplaced_evidence
+            .iter()
+            .map(|item| item.document_id.clone())
+            .collect();
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
                 self.verify_evidence(&mut item, first, &details)?;
+                keep_unplaced(&mut item, &unplaced);
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;
@@ -542,7 +599,6 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             };
             items.push(ImpactItem { reference, label });
         }
-        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
         let summary = self.summary(&row, Some(&decisions))?;
         let related = related
             .iter()
@@ -568,6 +624,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             non_client_impact,
             evidence,
             evidence_counts: payload.evidence_counts,
+            unplaced_evidence,
             decisions,
             related,
             requested_id,

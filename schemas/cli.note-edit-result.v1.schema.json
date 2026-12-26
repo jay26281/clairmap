@@ -47,6 +47,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "rules_too_large": {
+          "description": "不可用是因为启用的规则合起来太大：调整规则以前，再跑也做不了。",
+          "type": "boolean"
+        },
         "skipped_size": {
           "description": "输入超过 `extract.yara_max_mb` 而不扫描的文档数。",
           "format": "uint64",
@@ -138,6 +142,17 @@
         "op_id": {
           "description": "本次运行的操作 ID（审计 `op_id`）。",
           "type": "string"
+        },
+        "registered_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredLoss"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
         },
         "remaining": {
           "default": 0,
@@ -253,6 +268,133 @@
         {
           "const": "ruleset_invalid",
           "description": "当前规则集里有导入的包在当前引擎下加载失败（已停用），规则集不可用。",
+          "type": "string"
+        }
+      ]
+    },
+    "HeldDocument": {
+      "additionalProperties": false,
+      "description": "一份留下的资料，以及它一旦重新解析会影响的实体。",
+      "properties": {
+        "confirmation": {
+          "description": "只做这一份的代号（`doc reparse --registered-confirmation`）。做完别的一份、影响程度变了，它就作废。\n现在不能确认的与不能代人确认的入口不给。",
+          "pattern": "^[0-9a-f]{16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "entities": {
+          "description": "会受影响的实体，前若干个。",
+          "items": {
+            "$ref": "#/$defs/RegisteredImpact"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "首次出现时的文件名（untrusted）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "omitted": {
+          "description": "没有列出的实体数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_as": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadAs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "要改成的读法（D201）；确认时照样带上（`doc reparse --read-as`）。没有改读法则省略。"
+        },
+        "selections": {
+          "description": "选定过候选、但没有对应实体的文字；换了读法就不管用了。",
+          "items": {
+            "$ref": "#/$defs/SelectedText"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "document_id",
+        "entities"
+      ],
+      "type": "object"
+    },
+    "HoldReason": {
+      "description": "留下没有重新解析的原因。",
+      "oneOf": [
+        {
+          "const": "registered_entities",
+          "description": "会让人工处理过的实体失效。",
+          "type": "string"
+        },
+        {
+          "const": "ocr_unavailable",
+          "description": "会让人工处理过的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。",
+          "type": "string"
+        }
+      ]
+    },
+    "ImpactKind": {
+      "description": "影响的程度。",
+      "oneOf": [
+        {
+          "const": "retired",
+          "description": "整个失效：确认、合并、别名不会跟到重新登记的实体上。",
+          "type": "string"
+        },
+        {
+          "const": "possible",
+          "description": "只靠自动认出的证据留着：重做以后重新认出来就还在，认不出来就整个失效。只在事前的名单里有。",
+          "type": "string"
+        },
+        {
+          "const": "partial",
+          "description": "还在，但少了这几份资料的证据。",
+          "type": "string"
+        }
+      ]
+    },
+    "LostDecision": {
+      "description": "重新解析以后人还在、却没了的决定。登记的那一处没了写在 `next` 里。",
+      "oneOf": [
+        {
+          "const": "state",
+          "description": "确认或驳回。",
+          "type": "string"
+        },
+        {
+          "const": "merge",
+          "description": "合并：原来合在一起的有一方不在了。",
+          "type": "string"
+        },
+        {
+          "const": "alias_added",
+          "description": "加上的别名。",
+          "type": "string"
+        },
+        {
+          "const": "alias_removed",
+          "description": "撤掉的别名又出现了。",
+          "type": "string"
+        },
+        {
+          "const": "selection",
+          "description": "选定的候选。",
           "type": "string"
         }
       ]
@@ -426,6 +568,281 @@
           "type": "string"
         }
       ]
+    },
+    "NotAnalyzedCause": {
+      "description": "从没发布过的资料为什么没有算风险。没有专门说法的归到 `other`。",
+      "oneOf": [
+        {
+          "const": "partial_parse",
+          "description": "解析只读了一部分（输出上限、截断或有省略）。",
+          "type": "string"
+        },
+        {
+          "const": "truncated_extraction",
+          "description": "抽取到了上限。",
+          "type": "string"
+        },
+        {
+          "const": "extract_failed",
+          "description": "抽取失败（例如超时），没有结果。",
+          "type": "string"
+        },
+        {
+          "const": "value_too_frequent",
+          "description": "有一个值出现得太多，图谱放不下。",
+          "type": "string"
+        },
+        {
+          "const": "too_large",
+          "description": "内容块或提及太多，图谱放不下。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "别的原因，见 `pipeline failures`。",
+          "type": "string"
+        }
+      ]
+    },
+    "NotAnalyzedCount": {
+      "additionalProperties": false,
+      "description": "一种原因的份数。",
+      "properties": {
+        "cause": {
+          "$ref": "#/$defs/NotAnalyzedCause",
+          "description": "原因。"
+        },
+        "count": {
+          "description": "份数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cause",
+        "count"
+      ],
+      "type": "object"
+    },
+    "NotReadDocument": {
+      "additionalProperties": false,
+      "description": "没有读到内容的一份资料。",
+      "properties": {
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "kind": {
+          "$ref": "#/$defs/NotReadKind",
+          "description": "停在哪一步。"
+        }
+      },
+      "required": [
+        "document_id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "NotReadHint": {
+      "additionalProperties": false,
+      "description": "没有任何读到的内容的资料。以前读成过、这次没读成的不算，它们的结果还是上一次的；正在排队、正在做的也不算。",
+      "properties": {
+        "awaiting_password": {
+          "description": "等口令的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "command": {
+          "description": "看全部的完整命令。",
+          "type": "string"
+        },
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，按种类排；每种都列得到。",
+          "items": {
+            "$ref": "#/$defs/NotReadDocument"
+          },
+          "type": "array"
+        },
+        "held": {
+          "description": "暂缓的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "macros_only": {
+          "description": "`unreadable` 里正文加密、只读到了宏代码的份数；宏里的风险照常算。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nothing_read": {
+          "description": "项目里一份都没读成。",
+          "type": "boolean"
+        },
+        "parse_failed": {
+          "description": "解析失败的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "本来该读、没读成的份数，是下面四种之和；还不支持的格式不算在内。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unlisted": {
+          "description": "还有几份没有列出。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "description": "整份加密而本版只识别、不解密的，与分卷压缩包：任务照常做完，但没有读到内容。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unsupported": {
+          "description": "程序还不支持的格式，包括做完了却没有读到内容、又对不上别的说法的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "command"
+      ],
+      "type": "object"
+    },
+    "NotReadKind": {
+      "description": "没有读到内容的几种。",
+      "oneOf": [
+        {
+          "const": "parse_failed",
+          "description": "解析失败。",
+          "type": "string"
+        },
+        {
+          "const": "awaiting_password",
+          "description": "等口令。",
+          "type": "string"
+        },
+        {
+          "const": "held",
+          "description": "暂缓。",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "加密或分卷，读不了。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "还不支持的格式。",
+          "type": "string"
+        }
+      ]
+    },
+    "NoteOrigin": {
+      "description": "一条笔记的某个版本是从哪里、什么时候记下的。只取自这个版本自己的那条出处，不拿同一份资料的别的出处代替；\n那条出处已经撤下（版本被替代、笔记已删）时，引用它的字段整个省略。",
+      "properties": {
+        "batch_id": {
+          "description": "记下这个版本的批次。",
+          "type": "string"
+        },
+        "recorded_at": {
+          "description": "记下这个版本的时间（RFC 3339，UTC），与同一条出处的 `imported_at` 相同。",
+          "type": "string"
+        },
+        "source": {
+          "description": "来源（untrusted），规则同 `ProvenanceEntry.source`；没有填时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "source_auto": {
+          "description": "`source` 是自动取得的，不是用户填写的；为 `false` 时不输出。",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "是这条笔记的第几版，从 1 起。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "versions": {
+          "description": "这条笔记共有几版。",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "batch_id",
+        "recorded_at",
+        "version",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "OcrSkippedHint": {
+      "additionalProperties": false,
+      "description": "图片没有识别文字的资料（识别关着，或没有可用的模型时解析的）。",
+      "properties": {
+        "command": {
+          "description": "补做识别的完整命令；识别要先能用。归档的项目做不了，省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份。",
+          "items": {
+            "$ref": "#/$defs/UnreadDocument"
+          },
+          "type": "array"
+        },
+        "failed": {
+          "description": "其中上一次补做没有成功的；补做的命令不会再带上它们，要先重试失败的解析。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retry_command": {
+          "description": "重试失败的解析的完整命令；`failed` 为 0 时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "这样的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "documents"
+      ],
+      "type": "object"
     },
     "OverLimit": {
       "additionalProperties": false,
@@ -740,6 +1157,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "registered_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredLoss"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
+        },
         "retried": {
           "description": "因可重试的原因回到 `queued` 的尝试数。",
           "format": "uint64",
@@ -854,6 +1282,30 @@
       ],
       "type": "object"
     },
+    "PartlyReadHint": {
+      "additionalProperties": false,
+      "description": "解析时有的部分失败、其余照常交出来的资料（质量标记 `partial_failure`）。风险照常算，和没有算风险的分开计数。",
+      "properties": {
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份。",
+          "items": {
+            "$ref": "#/$defs/UnreadDocument"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "这样的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "documents"
+      ],
+      "type": "object"
+    },
     "PipelineRun": {
       "additionalProperties": false,
       "description": "`pipeline run` 的输出；`import`、`parse run` 等推进流水线时的摘要也用这个形状。",
@@ -870,6 +1322,39 @@
           "description": "被中断（CLI 第一次 Ctrl+C）后在批边界收尾。",
           "type": "boolean"
         },
+        "not_read": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotReadHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "没读成的资料与还不支持的格式；都没有时省略。"
+        },
+        "ocr_skipped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OcrSkippedHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "图片没有识别文字的资料：结果不包括图里的内容；没有时省略。"
+        },
+        "partly_read": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PartlyReadHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。"
+        },
         "reextract": {
           "anyOf": [
             {
@@ -880,6 +1365,17 @@
             }
           ],
           "description": "同 `pipeline status` 的 `reextract`。"
+        },
+        "registered_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredLoss"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
         },
         "segments": {
           "description": "各段本次的推进结果，按推进顺序；没有推进的段也列出（处理数为 0）。",
@@ -985,6 +1481,46 @@
         }
       ]
     },
+    "RecoveryAction": {
+      "description": "接回失效实体的办法。",
+      "oneOf": [
+        {
+          "const": "reextract",
+          "description": "重抽这份资料就能连同以前的决定一起找回。",
+          "type": "string"
+        },
+        {
+          "const": "register",
+          "description": "对给出的提及重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "find",
+          "description": "对不上现在是哪一处，到资料的提及清单里找。",
+          "type": "string"
+        },
+        {
+          "const": "unrecognized",
+          "description": "那处的字还在，只是现在没有认出来；恢复原来的规则、词典或模型再重抽，自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "enable_ocr",
+          "description": "先打开文字识别并补做，再重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "automatic",
+          "description": "自动认出的实体，再次认出时自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "source_removed",
+          "description": "原来的资料已经不在项目里。",
+          "type": "string"
+        }
+      ]
+    },
     "ReextractHint": {
       "additionalProperties": false,
       "description": "哪些资料值得重抽、为什么（由用户启动 `extract run --stale`，做完即消失）。",
@@ -1000,8 +1536,18 @@
           "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
           "type": "boolean"
         },
+        "judgements_at_risk": {
+          "description": "项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。\n只看这两样，不逐份核对。",
+          "type": "boolean"
+        },
         "missing_model_terms": {
           "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reextracting": {
+          "description": "按旧规则抽过、已经排队或正在重抽的资料数。它们做完以前仍算重抽这一步。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1026,10 +1572,287 @@
       ],
       "type": "object"
     },
+    "RegisteredHold": {
+      "additionalProperties": false,
+      "description": "因为会让人工处理过的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
+      "properties": {
+        "confirmation": {
+          "description": "整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，要改成的读法不同，\n或识别从能用变成不能用，会重新列出来再问。\n只能逐份做的（多于一份，又没有一条命令正好做这几份）与不能代人确认的入口不给。",
+          "pattern": "^[0-9a-f]{16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirmation_documents": {
+          "description": "代号只管其中这么多份：其余的不是这条命令轮到的，要逐份确认。管全部时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "documents": {
+          "description": "留下的资料份数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entities": {
+          "description": "这些资料一共会影响的实体数（跨资料的同一个只算一次）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "其中的前若干份。",
+          "items": {
+            "$ref": "#/$defs/HeldDocument"
+          },
+          "type": "array"
+        },
+        "omitted": {
+          "description": "没有列出的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "possible": {
+          "description": "这些资料一起做，可能失效的实体数；不含一定失效的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/HoldReason",
+          "description": "留下的原因；不是解析失败。"
+        },
+        "retired": {
+          "description": "这些资料一起做，会整个失效的实体数。各份名单里的影响按只做那一份算，两样可以不同。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "reason",
+        "documents",
+        "entities",
+        "items"
+      ],
+      "type": "object"
+    },
+    "RegisteredImpact": {
+      "additionalProperties": false,
+      "description": "一个受影响的人工处理过的实体。",
+      "properties": {
+        "documents": {
+          "description": "失去证据的资料。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dormant": {
+          "description": "现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。",
+          "type": "boolean"
+        },
+        "entity_id": {
+          "description": "实体 ID（合并过的给规范 ID）。",
+          "type": "string"
+        },
+        "impact": {
+          "$ref": "#/$defs/ImpactKind",
+          "description": "会失效、可能失效，还是只少了这几份资料的证据。事前的名单里按只做这一份算。"
+        },
+        "lost": {
+          "description": "做完以后还在，但这些决定没了。",
+          "items": {
+            "$ref": "#/$defs/LostDecision"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "显示名（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "needs_model": {
+          "description": "可能失效的：再认出来要等模型重跑完，那以前先是失效的。",
+          "type": "boolean"
+        },
+        "needs_ocr": {
+          "description": "证据是文字识别读出来的，而识别现在关着或没有模型：重新解析后那处字会不在。",
+          "type": "boolean"
+        },
+        "next": {
+          "description": "怎么接回来，每处登记一条；事前的名单里为空。",
+          "items": {
+            "$ref": "#/$defs/RegisteredNext"
+          },
+          "type": "array"
+        },
+        "returns": {
+          "description": "事前的名单里归第二段：编号按值固定（IP、手机号、写明主机的账号等）、只确认或驳回过的，多半会自动接上；\n看不出还有哪个决定管用的，多半不受影响。只管怎么显示。",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/Status",
+          "description": "人工状态。"
+        },
+        "together": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImpactKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "和名单里其余资料一起做时的影响；与只做这一份相同则省略。"
+        }
+      },
+      "required": [
+        "entity_id",
+        "state",
+        "impact",
+        "documents"
+      ],
+      "type": "object"
+    },
+    "RegisteredLoss": {
+      "additionalProperties": false,
+      "description": "人工处理过的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。",
+      "properties": {
+        "entities": {
+          "description": "其中的前若干个，按实体 ID 升序。",
+          "items": {
+            "$ref": "#/$defs/RegisteredImpact"
+          },
+          "type": "array"
+        },
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredHold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "没有重新解析、等用户确认的资料；没有则省略。"
+        },
+        "kept": {
+          "description": "证据所在的资料换了一代、人工登记的一处没少、都还在的实体数：事前名单上写过，这次没有失效。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omitted": {
+          "description": "没有列出的实体数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "description": "所在项目的 ID：接回与确认的命令都带上它，不靠“当前项目”。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selections": {
+          "description": "不管用了的候选选择，那处文字没有对应的实体；要的话重新选。",
+          "items": {
+            "$ref": "#/$defs/SelectedText"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "本次已经失效、或少了证据的实体数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total"
+      ],
+      "type": "object"
+    },
+    "RegisteredNext": {
+      "additionalProperties": false,
+      "description": "接回一处登记的下一步。",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RecoveryAction",
+          "description": "做什么。"
+        },
+        "document_id": {
+          "description": "涉及的资料。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mention_id": {
+          "description": "要登记的提及，现在就有效。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moved": {
+          "description": "提及换了编号：按同一份资料里同类型、同样文字且只有一处对上的，登记前请核对。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "RunBlock": {
+      "description": "剩下的待办再跑一次也做不了的原因，处理好以前不必重跑。",
+      "oneOf": [
+        {
+          "const": "classify_rules_too_large",
+          "description": "启用的文件分类规则合起来太大，一次装不下。",
+          "type": "string"
+        },
+        {
+          "const": "project_newer",
+          "description": "项目由更新版本的程序写过，要先升级程序。",
+          "type": "string"
+        }
+      ]
+    },
     "SegmentRun": {
       "additionalProperties": false,
       "description": "一段本次的推进结果。",
       "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunBlock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "剩下的待办再跑一次也做不了的原因；`state` 照旧报排队，与 `pipeline status` 一致。"
+        },
+        "count_only": {
+          "description": "风险段：换版后头一次计算只核了处数、没逐个核的已处置发现，含义同 `finding run`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "failed": {
           "description": "本次新出现的失败项数。",
           "format": "uint64",
@@ -1115,6 +1938,33 @@
         }
       ]
     },
+    "SelectedText": {
+      "additionalProperties": false,
+      "description": "选定过候选的一处文字，没有对应的实体。",
+      "properties": {
+        "document_id": {
+          "description": "所在的资料。",
+          "type": "string"
+        },
+        "mention_id": {
+          "description": "提及 ID。",
+          "type": "string"
+        },
+        "text": {
+          "description": "原文（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "mention_id",
+        "document_id"
+      ],
+      "type": "object"
+    },
     "SplitTable": {
       "additionalProperties": false,
       "description": "太大的表怎么拆。",
@@ -1175,6 +2025,26 @@
       ],
       "type": "object"
     },
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
+    },
     "TableContent": {
       "description": "按表格读完之后，有内容的单元格落在哪里。只在用户指定且实际读成 TSV 的代次上有。",
       "oneOf": [
@@ -1197,7 +2067,7 @@
     },
     "UnpublishedDocument": {
       "additionalProperties": false,
-      "description": "图谱放不下新结果的一份资料。",
+      "description": "图谱没能更新的一份资料。",
       "properties": {
         "command": {
           "description": "改回来的完整命令；不是因为指定了读法放不下的没有。",
@@ -1218,8 +2088,19 @@
           ],
           "x-untrusted": true
         },
+        "not_analyzed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotAnalyzedCause"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "从没发布过、没有算风险的原因；以前发布过的省略。"
+        },
         "reason": {
-          "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
+          "description": "原因代码，与 `pipeline failures --segment graph` 的相同；抽取失败的写 `extract_failed`，具体原因在抽取段。",
           "type": "string"
         },
         "reprocessing": {
@@ -1246,12 +2127,25 @@
     },
     "UnpublishedHint": {
       "additionalProperties": false,
-      "description": "图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。",
+      "description": "图谱没能更新的资料。以前发布过的，风险停在上一次，写着同一口令等内容的别的资料也跟着停住；从没发布过的，没有算风险。",
       "properties": {
         "documents": {
           "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。",
           "items": {
             "$ref": "#/$defs/UnpublishedDocument"
+          },
+          "type": "array"
+        },
+        "not_analyzed": {
+          "description": "其中从没发布过、所以没有算风险的，不含正在重新处理的；剩下的风险停在上一次。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_analyzed_by_cause": {
+          "description": "`not_analyzed` 按原因分的份数，加起来相等。没有时省略。",
+          "items": {
+            "$ref": "#/$defs/NotAnalyzedCount"
           },
           "type": "array"
         },
@@ -1285,6 +2179,28 @@
         "tables",
         "waiting_risk",
         "documents"
+      ],
+      "type": "object"
+    },
+    "UnreadDocument": {
+      "additionalProperties": false,
+      "description": "没读全的一份资料。",
+      "properties": {
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "document_id"
       ],
       "type": "object"
     },
@@ -1340,6 +2256,26 @@
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
           "type": "string"
+        },
+        {
+          "const": "llm_stopped",
+          "description": "模型服务用不了，这一轮已停下，没做的留在队列里；停在的那一份记失败，原因见失败项。",
+          "type": "string"
+        },
+        {
+          "const": "registered_entities",
+          "description": "还没补做文字识别：重新解析会让这些资料上人工处理过的实体失效，等用户逐份确认（`doc reparse`）。",
+          "type": "string"
+        },
+        {
+          "const": "registered_ocr_disabled",
+          "description": "同上，但文字识别关着：现在没有要确认的，打开识别以后才需要。",
+          "type": "string"
+        },
+        {
+          "const": "registered_ocr_unavailable",
+          "description": "同上，但没有可用的识别模型：现在没有要确认的，装好模型以后才需要。",
+          "type": "string"
         }
       ]
     },
@@ -1380,6 +2316,17 @@
     },
     "note_id": {
       "type": "string"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoteOrigin"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "当前版本的来源、时间与第几版，取自它自己的出处；那条出处不在时省略。"
     },
     "parse": {
       "anyOf": [

@@ -74,12 +74,12 @@ pub(crate) use self::admin::{
     prepare_document_trial, show as rule_show, test_document as rule_test_document,
     test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
-pub(crate) use self::commit::mention_current_in_generation;
 pub(crate) use self::commit::{
     ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
 };
 #[allow(unused_imports, reason = "资料生命周期编排接入时分发")]
 pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
+pub(crate) use self::commit::{mention_current_in_generation, model_ran};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::dict::collect_model_dictionary as collect_model_dictionary_fixture;
 #[cfg(test)]
@@ -96,10 +96,11 @@ pub(crate) use self::dict::{
 #[cfg(test)]
 pub(crate) use self::graph_read::set_risk_mention_fixture;
 pub(crate) use self::graph_read::{
-    EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
-    complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
-    graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
-    near_hosts, risk_account_mentions,
+    EvidenceLocation, EvidenceMention, GraphInput, GraphMention, block_mentions,
+    complete_graph_input, complete_rule_input as complete_rule_snapshot, document_has_mentions,
+    evidence_at_block, evidence_location, evidence_mentions, graph_input, graph_mention,
+    graph_mention_budget_exceeded, graph_mentions, has_mentions, near_hosts, risk_account_mentions,
+    same_text_mentions,
 };
 
 #[cfg(test)]
@@ -107,7 +108,7 @@ pub(crate) use self::arbitration::set_recorded_mentions_for_tests;
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
 pub(crate) use self::arbitration::{
     ArbitrationSnapshot, MAX_BLOCKS, MAX_MENTIONS, arbitrate_document, mention_blocks,
-    mention_count, recorded_mentions,
+    mention_count, most_repeated_value, recorded_mentions,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
@@ -115,7 +116,8 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
     FingerprintUse, RuleProof, cached_fingerprint, extraction_proof, global_rule_revision,
-    read as stored_rule_proof, verified as verified_rule_proof, verified_extraction,
+    read as stored_rule_proof, rule_input_digest, verified as verified_rule_proof,
+    verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
@@ -132,8 +134,8 @@ pub(crate) use self::run::{
 pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
-    MENTION_MASK, completed_extractions, count_pipeline_rules_changed, document_extraction,
-    fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
+    MENTION_MASK, completed_extractions, count_pipeline_rules_changed, count_reextracting,
+    document_extraction, fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
     mention_page_with_coverage, mention_show_output, outdated_judgement_list, reextract_hint,
     stale_reasons, status, status_configured,
 };

@@ -769,7 +769,14 @@ fn assert_account_risk_agrees_after_reparsing(subsets: &[u8]) {
         for &mask in subsets {
             for (i, doc) in [&a, &b, &c].into_iter().enumerate() {
                 if mask & (1 << i) != 0 {
-                    let result = sandbox.json_data(&["doc", "reparse", doc, "--until", "graph"]);
+                    let result = sandbox.json_data(&[
+                        "doc",
+                        "reparse",
+                        doc,
+                        "--until",
+                        "graph",
+                        "--invalidate-registered",
+                    ]);
                     assert_eq!(result["done"], 1);
                 }
             }
@@ -1035,7 +1042,14 @@ fn grf_008_plt_019_pipeline_refreshes_findings_after_entity_reject_and_reparse()
     assert_current();
     assert_eq!(run["caught_up"], true);
 
-    let reparse = sandbox.json_data(&["doc", "reparse", &rejected_doc, "--until", "graph"]);
+    let reparse = sandbox.json_data(&[
+        "doc",
+        "reparse",
+        &rejected_doc,
+        "--until",
+        "graph",
+        "--invalidate-registered",
+    ]);
     assert_eq!(reparse["done"], 1);
     let run = sandbox.json_data(&["pipeline", "run"]);
     assert_current();

@@ -70,6 +70,17 @@ pub(crate) fn set_recorded_mentions_for_tests(
     Ok(())
 }
 
+/// 这份资料里同一个值最多出现多少处。
+pub(crate) fn most_repeated_value(view: &Query<'_>, document: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT coalesce(max(n),0) FROM (SELECT count(*) AS n FROM ext_mention
+         WHERE document_id=?1 AND deleted=0 AND normalized IS NOT NULL
+         GROUP BY entity_type,normalized)",
+        &[document.into()],
+    )
+    .map(i64::unsigned_abs)
+}
+
 /// 每条生效提及所在的块；一块有几条就出现几次。
 pub(crate) fn mention_blocks(view: &Query<'_>, document: &str) -> Result<Vec<String>, SqlError> {
     view.query_all(

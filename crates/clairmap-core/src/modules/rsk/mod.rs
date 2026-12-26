@@ -15,7 +15,7 @@ pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
 pub(crate) use run::{RunOptions, run, snapshot_error};
-pub(crate) use unpublished::hint as unpublished;
+pub(crate) use unpublished::Unread;
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
@@ -34,6 +34,7 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("rsk_finding_body", TableClass::D),
         TableSpec::table("rsk_finding_evidence", TableClass::D),
         TableSpec::table("rsk_finding_subject", TableClass::D),
+        TableSpec::table("rsk_counted_value", TableClass::D),
         TableSpec::table("rsk_doc_profile", TableClass::X),
         TableSpec::table("rsk_input_scope", TableClass::X),
         TableSpec::table("rsk_exclusion_scope", TableClass::X),
@@ -89,6 +90,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 9,
             name: "document_rules",
             sql: include_str!("migrations/0009_document_rules.sql"),
+        },
+        Migration {
+            version: 10,
+            name: "counted_value",
+            sql: include_str!("migrations/0010_counted_value.sql"),
         },
     ],
 };
@@ -249,6 +255,17 @@ pub(crate) fn enqueue_document(
     reason: &'static str,
 ) -> Result<(), SqlError> {
     store::enqueue(tx, "document", document, reason)
+}
+
+/// 资料注销或随手记改掉时，同一事务里记下它离开过，再回来按新增算。
+pub(crate) fn forget_document(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+) -> Result<(), SqlError> {
+    if crate::infra::db::has_migration(&tx.query_view(), "rsk", 10)? {
+        store::forget_document(tx, document)?;
+    }
+    Ok(())
 }
 
 /// 同一次发布直接交付已仲裁的引用，风险段无须为它重读块正文。

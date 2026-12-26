@@ -290,7 +290,7 @@ fn grf_008_full_recalculation_finishes_while_a_document_waits_upstream() {
         command(
             &engine,
             "pipeline.retry",
-            json!({"segment":"graph","all":true}),
+            json!({"segment":"graph","reason":["budget_exceeded"]}),
         );
         crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
             command(
@@ -473,6 +473,7 @@ fn one_batch(
                 interrupt: None,
                 yield_now: &|| false,
                 pipeline_batch_size: Some(1),
+                loaded: None,
             },
             lock,
         )
@@ -1108,7 +1109,7 @@ fn grf_008_project_pii_blocked_by_an_unrelated_document_waits_upstream() {
     command(
         &engine,
         "pipeline.retry",
-        json!({"segment":"graph","all":true}),
+        json!({"segment":"graph","reason":["budget_exceeded"]}),
     );
     pipeline(&engine, json!({}));
     assert_quiet(&engine);

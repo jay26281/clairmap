@@ -292,12 +292,15 @@ fn recovery_hint(out: &mut String, shown: &EntityShow) {
         let _ = writeln!(
             out,
             "  资料 {document} 已重新解析，由此造成的退役用 extract run 恢复不了{}。",
-            if registered {
-                "，目前也不能重新登记"
-            } else {
-                ""
-            },
+            if registered { "，要重新登记" } else { "" },
         );
+    }
+    let mut steps = shown.recovery.iter().peekable();
+    if steps.peek().is_some() {
+        out.push_str("  接回的办法（重新登记的是新的一个，以前的确认、合并、别名要重新做）：\n");
+    }
+    for next in steps {
+        super::registered::step(out, next, "    ", shown.recovery_project.as_deref());
     }
 }
 
@@ -389,8 +392,7 @@ pub(crate) fn projection_header(projection: ProjectionStatus) -> String {
     }
     if let Some(failed) = projection.failed {
         let _ = write!(out, "；失败 {failed}");
-        out.push_str("\n查看失败：clairmap pipeline failures --segment graph");
-        out.push_str("\n登记可重试项：clairmap pipeline retry --segment graph --all");
+        out.push_str("\n查看失败与能做的：clairmap pipeline failures --segment graph");
     }
     out.push('\n');
     out
@@ -409,7 +411,7 @@ fn source_label(source: Source) -> &'static str {
     }
 }
 
-fn state_label(state: Status) -> &'static str {
+pub(super) fn state_label(state: Status) -> &'static str {
     match state {
         Status::Candidate => "候选",
         Status::Confirmed => "已确认",
@@ -633,7 +635,7 @@ mod tests {
             reparsed.contains(settled) && !reparsed.contains(command) && !reparsed.contains(header)
         );
         assert!(reparsed.contains(
-            "资料 doc_1 已重新解析，由此造成的退役用 extract run 恢复不了，目前也不能重新登记。"
+            "资料 doc_1 已重新解析，由此造成的退役用 extract run 恢复不了，要重新登记。"
         ));
         let mixed = show(
             "manual_soft",

@@ -4,7 +4,7 @@
 // REQ: PLT-019
 import { describe, expect, it } from "vitest";
 
-import { afterRun, BUDGET_ONLY_LIMIT, budgetOnly, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
+import { afterRun, BUDGET_ONLY_LIMIT, budgetOnly, IDLE_MS, isRisk, type LoopDeps, type PipelineRun, type PipelineSegment, QUEUED_RETRY_LIMIT, runLoop } from "./pipeline";
 
 const progressed = (caughtUp: boolean): PipelineRun => ({
   caught_up: caughtUp,
@@ -16,7 +16,7 @@ const nothing = (caughtUp: boolean): PipelineRun => ({
 });
 
 /** 假时钟：sleep 记成定时器，由测试推进虚拟时间；wake() 让正在睡的那一觉立即结束。 */
-function harness(options: { work: () => boolean; run: (count: number) => PipelineRun }) {
+function harness(options: { work: () => boolean; run: (count: number) => PipelineRun; paused?: LoopDeps["paused"] }) {
   let now = 0;
   let timer: { at: number; resolve: () => void } | null = null;
   const sends: number[] = [];
@@ -29,6 +29,7 @@ function harness(options: { work: () => boolean; run: (count: number) => Pipelin
       statusReads.push(now);
     },
     hasWork: () => options.work(),
+    ...(options.paused ? { paused: options.paused } : {}),
     run: async () => {
       sends.push(now);
       if (sends.length > 500) {
@@ -110,6 +111,27 @@ describe("后台推进不空转（BUG-28）", () => {
     const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
     expect(gaps.slice(0, 7)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
     await loop.stop();
+  });
+
+  it("plt_019 还有活排着却没推进：先每次只等 5 秒，连着几次推不动再翻倍；等锁与暂停的段照旧退避", async () => {
+    const risk = (state: "queued" | "waiting_lock", blocked?: string): PipelineRun => ({
+      caught_up: false,
+      segments: [{ segment: "risk" as PipelineSegment, processed: 0, failed: 0, remaining: 6, state, ...(blocked ? { blocked } : {}) }],
+    });
+    const gapsOf = async (run: PipelineRun, until: number, paused?: LoopDeps["paused"]): Promise<number[]> => {
+      const loop = harness({ work: () => true, run: () => run, ...(paused ? { paused } : {}) });
+      await loop.advance(until);
+      const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
+      await loop.stop();
+      return gaps;
+    };
+    const steady = Array.from({ length: QUEUED_RETRY_LIMIT }, () => 5000);
+    expect(await gapsOf(risk("queued"), 60_000)).toEqual([...steady, 10_000, 20_000]);
+    expect(await gapsOf(risk("waiting_lock"), 35_000)).toEqual([5000, 10_000, 20_000]);
+    expect(await gapsOf(risk("queued"), 35_000, isRisk)).toEqual([5000, 10_000, 20_000]);
+    expect(await gapsOf(risk("queued", "project_newer"), 35_000)).toEqual([5000, 10_000, 20_000]);
+    const stuck = await gapsOf({ ...risk("queued"), budget_reached: true }, 15_000);
+    expect(stuck.slice(BUDGET_ONLY_LIMIT)).toEqual([5000, 5000, 5000]);
   });
 
   it("plt_019 兜底的例外：零进展但这次用完了预算（核心一直在干活，如单项的图谱投影或索引跨片），不算没进展", () => {
@@ -204,5 +226,49 @@ describe("取状态的时候情况变了", () => {
       },
     });
     expect(sends).toBe(0);
+  });
+});
+
+describe("处理结果时抛错", () => {
+  // REQ: PLT-019
+  it.each(["run", "refresh", "turned"] as const)("%s 抛错：记下原因、退避，之后照样推进", async (where) => {
+    let stopped = false;
+    let broken = true;
+    const sleeps: number[] = [];
+    const turns: { next: string; message?: string }[] = [];
+    const told: string[] = [];
+    let sends = 0;
+    const fail = (at: string): void => {
+      if (broken && at === where) {
+        broken = false;
+        throw new TypeError("entities is not iterable");
+      }
+    };
+    await runLoop({
+      stopped: () => stopped,
+      ready: () => true,
+      refresh: async () => fail("refresh"),
+      hasWork: () => true,
+      run: async () => {
+        fail("run");
+        sends += 1;
+        stopped = sends >= 2;
+        return { ok: true, data: progressed(false) };
+      },
+      turned: (next, outcome) => {
+        fail("turned");
+        turns.push({ next, ...(outcome.error ? { message: outcome.error.message } : {}) });
+      },
+      failed: (message) => void told.push(message),
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        stopped ||= sleeps.length > 20;
+      },
+    });
+    expect(sends, "出错以后还会接着推进").toBe(2);
+    expect(sleeps[0]).toBeGreaterThan(0);
+    expect(turns.some((turn) => turn.next === "backoff" && turn.message?.includes("界面处理后台结果时出错"))).toBe(true);
+    expect(told, "要告诉用户，不能一声不响").toHaveLength(1);
+    expect(told[0], "出错的原文只进控制台").not.toContain("iterable");
   });
 });

@@ -933,6 +933,8 @@ fn ext_012_a_position_selection_ends_when_the_reading_changes() {
             "doc",
             "reparse",
             document.as_str(),
+            // 选定过候选的资料，重新解析要先确认。
+            "--invalidate-registered",
             "--project",
             project.as_str(),
         ];
@@ -1058,7 +1060,7 @@ fn ing_001_the_receipt_tells_what_happened_and_how_to_undo() {
     for command in [&["import", "--help"][..], &["doc", "reparse", "--help"]] {
         let help = sandbox.run(command).success().combined();
         let help: String = help.split_whitespace().collect();
-        assert!(help.contains("人工登记的人员会失效"), "{help}");
+        assert!(help.contains("人工处理过的人员可能要重新登记"), "{help}");
     }
 
     let bad = sandbox.run(&["import", &path_arg(&config), "--read-as", "csv", "--json"]);

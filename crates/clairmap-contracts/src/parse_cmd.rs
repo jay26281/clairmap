@@ -182,6 +182,9 @@ pub struct ParseSummary {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// 人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
     /// `doc reparse` 的读法回执（D201）；其他命令没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ParseRunReadAs>,
@@ -252,6 +255,13 @@ pub struct ParseRunParams {
     /// 界面调用时传 `none`，处理交给后台推进。
     #[serde(default)]
     pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 上面有人工处理过的实体的也重新解析。缺省不做：先列出这些实体，等确认。只与 `ocr_pending` 同用，
+    /// 并且要带上名单代号
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub invalidate_registered: bool,
+    /// 确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_confirmation: Option<String>,
 }
 
 /// `parse status` 的参数（D55 第 3 点）。只读。
@@ -285,6 +295,15 @@ pub struct DocReparseParams {
     /// 界面调用时传 `none`，处理交给后台推进。
     #[serde(default)]
     pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 上面有人工处理过的实体的也重新解析。缺省不做：先列出这些实体，等确认。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub invalidate_registered: bool,
+    /// 确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_confirmation: Option<String>,
+    /// 只列出重新解析会影响哪些人工处理过的实体（`registered_loss.held`），什么都不做。界面做完一份之后用它刷新其余几份的名单。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub list_registered: bool,
     /// 这份资料怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；省略时沿用已存的选择。
     /// 只支持有 `.txt` 或无扩展名出处的资料。
     #[serde(default)]
@@ -325,7 +344,7 @@ pub struct ParseStatus {
     /// 已暂缓的任务数（`held`）：大于 0 时下一步建议 `clairmap parse run --resume-held`。
     #[serde(default)]
     pub held: u64,
-    /// 失败、暂不支持、被阻塞或已暂缓的文档清单（`--failed` 时才有）。
+    /// 失败、暂不支持、被阻塞、已暂缓，与做完了却没有读到内容的文档清单（`--failed` 时才有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<FailedPage>,
 }
@@ -364,10 +383,11 @@ pub struct FailedPage {
 pub struct FailedDocument {
     /// 文档 ID（`doc_` 加 32 位十六进制）。
     pub document_id: String,
-    /// 任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）。
-    #[schemars(extend("examples" = ["failed", "unsupported", "blocked", "held"]))]
+    /// 任务状态：`failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）；做完了却没有读到内容的是 `done`。
+    #[schemars(extend("examples" = ["failed", "unsupported", "blocked", "held", "done"]))]
     pub state: String,
-    /// 最近一次失败的原因；`unsupported`、`blocked` 为空。
+    /// 最近一次失败的原因；`unsupported`、`blocked` 为空。`done` 的是 `unreadable`（加密或分卷）或
+    /// `unparsed_format`（还不支持的格式）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// 识别出的魔数族（`unsupported` 且是“认得出但这一版不能解析”时有）。
@@ -675,6 +695,7 @@ mod tests {
             estimate: None,
             extract: None,
             pipeline: None,
+            registered_loss: None,
             read_as: None,
         }
     }
@@ -923,6 +944,7 @@ mod tests {
             remaining: 0,
             stale_reasons: None,
             unavailable: None,
+            registered_loss: None,
         });
         let value = serde_json::to_value(&run).expect("序列化");
         assert_eq!(value["extract"]["trigger"], "auto");
@@ -983,7 +1005,7 @@ mod tests {
             .iter()
             .map(|v| v.as_str().expect("str").to_string())
             .collect::<Vec<_>>();
-        assert_eq!(states, ["failed", "unsupported", "blocked", "held"]);
+        assert_eq!(states, ["failed", "unsupported", "blocked", "held", "done"]);
         let schema = serde_json::to_value(schemars::schema_for!(ParseSummary)).expect("Schema");
         let trigger = schema["properties"]["trigger"]["examples"]
             .as_array()

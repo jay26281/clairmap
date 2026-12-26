@@ -147,6 +147,15 @@ fn state(
     }
 }
 
+/// 当前处置的时刻，历史按新到旧排。没有处置或已恢复时为空。
+pub(super) fn decided_at(history: &[FindingDecisionHistory]) -> Result<Option<i64>, Error> {
+    history
+        .first()
+        .filter(|item| matches!(item.payload, FindingDecisionPayload::SetDisposition { .. }))
+        .map(|item| item.time.hlc.pack().map_err(|_| Error::Integrity))
+        .transpose()
+}
+
 fn expired(disposition: Option<Disposition>, until: Option<&str>, today: &str) -> bool {
     disposition == Some(Disposition::Accepted) && until.is_some_and(|date| date < today)
 }
