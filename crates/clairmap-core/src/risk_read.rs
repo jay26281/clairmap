@@ -503,6 +503,49 @@ mod tests {
         command("entity.split", json!({"id":merged,"mention":[mention]}));
         account_value_is(&snapshot(), &account(&example), Some(example_value));
     }
+
+    #[test]
+    fn grf_002_worker_pending_private_key_mention_enters_plaintext_findings() {
+        use crate::modules::{graph, ingest::test_support::TestProject};
+        use serde_json::json;
+
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let note = engine
+            .run_command("note.add", json!({"text":"私钥样本", "no_parse":true}))
+            .unwrap()
+            .data;
+        let document = note["document_id"].as_str().unwrap().to_owned();
+        let body = [
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\n",
+            "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n",
+            "-----END RSA ",
+            "PRIVATE KEY-----",
+        ]
+        .concat();
+        graph::stage_paragraphs(&project.session, &document, 1, false, &[&body]);
+        graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            engine
+                .run_command("pipeline.run", json!({"segment":["extract","graph"]}))
+                .unwrap();
+        });
+        engine
+            .run_command("finding.run", json!({"all":true}))
+            .unwrap();
+        let listing = engine
+            .run_command("finding.list", json!({"doc":document}))
+            .unwrap()
+            .data;
+        let findings = listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "plaintext_credential")
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), 1, "当前私钥提及应出一条明文凭据发现");
+        assert_eq!(findings[0]["subject"]["kind"], "mention");
+    }
 }
 
 use std::{
