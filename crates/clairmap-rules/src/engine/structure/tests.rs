@@ -372,6 +372,7 @@ fn ext_012_datasource_binding_survives_a_duplicate_password_rule() {
         attribute(password, "bind_group"),
         attribute(account, "bind_group")
     );
+    assert_eq!(attribute(account, "bind_role"), Some("username"));
     assert_eq!(attribute(password, "bind_role"), Some("password"));
     assert!(!crate::engine::support::read(&password.attributes).is_some_and(|hint| hint.ambiguous));
 }
