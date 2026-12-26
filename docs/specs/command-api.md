@@ -128,6 +128,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完，`graph.totals_unavailable` 这一版图谱数不出总数（跑流水线也没用，文本不写命令）。后两条只在 CLI 给出。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 项目库 | `project.upgraded`：这次打开升级了旧版留下的项目库，写明旧版程序以后打不开这个项目、退回去要用哪份备份（MCP 不给本机路径），带 `params.project`。升级那一次给出，之后不再提。 |
 | 项目问答 | `qa.citation_out_of_scope`（`params.segments`）、`qa.scope_insufficient`、`qa.history_retired`（`params.turns`）、`qa.history_trimmed`（`params.turns`、`params.records`）、`qa.not_searched`，含义见第 17 节。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding stats`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`、`reextracting`、`judgements_at_risk`（为真时文本先叫人配好模型并测过；不想配的，用 `extract status --outdated-judgements` 看是哪几份，其余的逐份 `extract run --doc`，因为 `--stale` 没有排除几份的办法），文本另写先 `extract run --stale`、再 `pipeline run` 两条命令。资料已经在重抽时改用 `extract.reextracting`，只叫人用 `pipeline run` 接着做。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
@@ -762,7 +763,7 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
   - D201 将派发提示与 IR 声明扩展名分别传递。对显式指定的文本，给 worker 的 `format_hint` 是 `tsv`，核心用最早有效出处文件名的真实扩展名填 `declared_extension`，无扩展名时留空。实际读成 TSV 时 `detected = tsv`，显式指定本身不触发 `extension_mismatch`。worker 按收到的格式提示比对，所以显式指定的由核心按真实扩展名与识别出的格式重新比对，规则与 worker 相同：真的 `x.zip` 不算不符，`x.pdf` 实为文本仍算不符。与同内容 `.tsv` 的 TSV 结果相比，编码、解析器、表格块、提及定位与发现等价，IR 的 `format.declared_extension` 可不同，详情和回执还会反映各自的文件名、出处及用户选择。
   - 资料列表的 `--type` 仍筛真实扩展名，例如 `--type txt`，无扩展名用 `--type -`。`--format-group` 和桌面格式分面按识别结果分组，成功读成 TSV 的资料进入表格组（`spreadsheet`）。缺解析结果时沿用真实扩展名归组。
 - **`doc provenance <文档>`**：全部出处，按导入时间排列（首次在前），`--limit`、`--offset` 分页；每条有 `path`、`rel_path`、`file_name`、`size`、`file_modified_at`、`file_created_at`、`source`、`client_id`、`imported_at`，`appended_duplicate` 标出“内容重复时追加的出处”，随手记的出处没有路径。Windows 上有 Zone.Identifier 的信息（ING-008，D31）：`zone_id`（安全区域数字）、`origin_url`（下载地址，`HostUrl`）、`referrer_url`（引用页）与 `zone_raw_b64`（原始字节，至多 4096 字节，原样保存作为证据）。核心导入时按 ingest.md 第 9 节的边界解析，格式异常时解析字段为空而 `zone_raw_b64` 仍在；用户没填 `source` 而有下载地址时，输出里的 `source` 取 `origin_url` 且 `source_auto` 为 `true`（库里的 `source` 仍是 `NULL`）。文本输出显示下载地址、引用页与安全区域（数字加含义：0 本机、1 本地 Intranet、2 受信任的站点、3 Internet、4 受限制的站点），原始数据只显示字节数，内容在 `--json` 的 `zone_raw_b64`。URL 常带令牌，不渲染成可点击的链接，遮挡随 SEC-012（切片 9）。路径不是合法 Unicode 时 `path_lossy` 为真，无损字节在 `path_raw_b64`。
-- 三个只读命令都不写库、不记审计事件；归档项目可读。
+- 三个只读命令都不写业务数据、不记审计事件；归档项目可读。项目库是旧版留下的，先照正常打开升级（见第 18.3 节）。
 
 ### 12.4 `note add`
 
@@ -1527,6 +1528,11 @@ clairmap pipeline retry --segment parse --all
 - 命令组 `pipeline` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行；同一份定义驱动 CLI、MCP、界面（ARC-007）。`pipeline status` 与 `pipeline run` 进简要帮助的“常用命令”，`pipeline failures`、`pipeline retry` 只在完整帮助里（第 7 节）。
 
 ### 18.3 `pipeline status` 与 `pipeline failures`
+
+- **旧版留下的项目库**：只读命令要按这一版的表结构查时，先照正常打开升级这一个项目（留备份、记审计、给出 `project.upgraded`），再重新只读打开来查；`doc list` 这类命令一直如此，流水线、发现、实体与关系、按条件检索、原文定位、笔记历史、问答历史也一样，MCP 相同。
+  - 升级不了（留不下备份、不能写、别的程序占着）就停下，说明原因与库有没有改动，不报成完整性检查失败；库比程序新的报 `CONFLICT`；版本齐全却缺表、缺索引、有坏页的照旧报 `INTEGRITY`。
+  - 不为它升级的：`doctor`、`log query`、`log verify` 始终只读；`search text`、`search index-status`、`doc facets` 不靠新的表结构，旧库上直接查。
+  - 桌面打开项目时有单独的升级一步（gui.md 第 6.2 节），上面这些只读命令在桌面上不升级，报 `CONFLICT` 并给出升级办法。
 
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。

@@ -263,8 +263,63 @@ pub(super) fn fixed_error(error: DbError) -> CommandError {
         DbError::Io { .. } | DbError::Audit(_) => {
             CommandError::new(ErrorCode::Internal, "索引或审计操作未完成")
         }
+        // 打不开、写不进是权限、空间或介质的事，不是库坏了。
+        DbError::CannotOpen { .. } | DbError::Storage { .. } | DbError::OpenEngine { .. } => {
+            CommandError::new(ErrorCode::Internal, "项目库打不开，没有判定为损坏")
+                .with_hint("检查数据目录的读写权限、磁盘剩余空间与是否只读，再重试。")
+        }
         _ => CommandError::new(ErrorCode::Integrity, "项目库或索引的完整性检查失败"),
     }
+}
+
+/// 只读命令先升级旧库，没升成时的说明。`untouched`：一步都没提交，库还是原样。
+fn upgrade_error(error: ProjectError, untouched: bool) -> CommandError {
+    let blocked = |sql: &crate::infra::db::SqlError| {
+        sql.is_disk_full() || matches!(sql.kind(), SqlErrorKind::Busy | SqlErrorKind::ReadOnly)
+    };
+    let outside = match &error {
+        ProjectError::Db(
+            DbError::Io { .. }
+            | DbError::CannotOpen { .. }
+            | DbError::Storage { .. }
+            | DbError::OpenEngine { .. },
+        ) => true,
+        ProjectError::Db(
+            DbError::Sql(sql)
+            | DbError::Migration(crate::infra::db::MigrationError::StepFailed {
+                source: sql, ..
+            }),
+        ) => blocked(sql),
+        _ => false,
+    };
+    let state = if untouched {
+        "项目库没有改动"
+    } else {
+        "升级做了一部分，再运行会接着做"
+    };
+    if outside {
+        return CommandError::new(
+            ErrorCode::Internal,
+            format!("这个项目要先升级，没有升级成：{error}"),
+        )
+        .with_hint(format!(
+            "{state}，资料没有损坏。升级前要在项目目录的 backups 里留一份备份：腾出和项目库一样大的空间，确认目录可以写，再运行一次。"
+        ));
+    }
+    if matches!(
+        error,
+        ProjectError::Db(DbError::Migration(
+            crate::infra::db::MigrationError::StepFailed { .. }
+        ))
+    ) {
+        // 空间、权限都没问题还升不上去，是库里的结构和记录的版本对不上。
+        return CommandError::new(
+            ErrorCode::Integrity,
+            format!("项目库的完整性检查失败，不能升级：{error}"),
+        )
+        .with_hint(format!("{state}。运行 clairmap doctor 查看详情。"));
+    }
+    super::project::command_error(error)
 }
 
 fn index_space_error() -> CommandError {
@@ -375,18 +430,22 @@ pub(super) fn open_upgraded<T>(
     let modules = crate::modules::project_db_modules(&DbKind::Project {
         project_id: project.to_owned(),
     });
-    if !db(&opened)
+    let before = db(&opened)
         .migration_status(&modules)
-        .map_err(fixed_error)?
-        .only_behind()
-    {
+        .map_err(fixed_error)?;
+    if !before.only_behind() {
         return Ok(opened);
     }
     // 升级可能要独占项目库，自己的只读连接先关掉。
     drop(opened);
     let runtime = engine.runtime()?;
-    project::open_session_for_read(&runtime.project_env(), project)
-        .map_err(super::project::command_error)?;
+    if let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
+        let untouched = open()
+            .ok()
+            .and_then(|again| db(&again).migration_status(&modules).ok())
+            .is_none_or(|now| now == before);
+        return Err(upgrade_error(error, untouched));
+    }
     open()
 }
 
@@ -479,7 +538,7 @@ fn index_status(
     params: IndexStatusParams,
 ) -> Result<Reply<IndexStatus>, CommandError> {
     let target = read_target(engine, params.project.as_deref())?;
-    let db = target.open_current(engine, upgrades_on_read(engine))?;
+    let db = target.open()?;
     Ok(Reply::ok(db.read(search::status).map_err(fixed_error)?))
 }
 
@@ -560,7 +619,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     )
     .map_err(|_| CommandError::new(ErrorCode::Integrity, "无法确认项目遮挡设置"))?;
     let masked = params.mask || config.config.display.mask_secrets;
-    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
+    let mut db = target.open()?;
     // 预算从打开项目库之后才计：初始化、迁移与解锁不占检索的时间。
     let deadline = search::WorkBudget::index_deadline();
     let mut work = search::WorkBudget::new(deadline);
@@ -785,13 +844,13 @@ fn filter_search(
         });
     }
     let mut target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open_current(engine, upgrades_on_read(engine))?;
-    if query.is_none()
+    let current = query.is_none()
         || !params.entity_type.is_empty()
         || params.entity_state.is_some()
         || params.category.is_some()
-        || !params.parse_state.is_empty()
-    {
+        || !params.parse_state.is_empty();
+    let mut db = target.open_current(engine, current && upgrades_on_read(engine))?;
+    if current {
         target.check_migrations(&db)?;
     }
     if query.is_none() {

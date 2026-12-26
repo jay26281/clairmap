@@ -230,6 +230,11 @@ impl Db {
         self.migrations_applied.contains(&(module, version))
     }
 
+    /// 本次打开升级了一个原来就有的库；新建的库从头建表，不算。
+    pub(crate) fn upgraded(&self) -> bool {
+        !self.migrations_applied.is_empty() && !self.applied_migration(SYS.module, 1)
+    }
+
     /// 唯一的单事务写入口：业务写入与审计事件在同一个事务里提交，或一起回滚（ADR-0028 第 2 条）。
     ///
     /// 闭包成功：事件按 `spec` 记 `success`，`detail` 取闭包用 [`Tx::set_detail`] 设置的，没有则取 `spec.detail`。

@@ -3,6 +3,7 @@
   // 核版本一般只要一小会儿，那句“正在打开”晚一点才显出来，免得一闪。
   import { t } from "../i18n";
   import { app, openOverlay, retryOpening } from "../state.svelte";
+  import { openingKey } from "../project-opening";
   import ErrorBox from "./ErrorBox.svelte";
 
   const opening = $derived(app.opening);
@@ -32,7 +33,7 @@
   {:else if opening?.phase === "failed"}
     {@const reason = opening.reason}
     <section class="box">
-      <strong>{t(reason === "gone" ? "opening.gone" : reason === "newer" ? "opening.newer" : "opening.failed")}</strong>
+      <strong>{t(openingKey(opening))}</strong>
       <ErrorBox error={opening.error} />
       <div class="muted">{t(reason === "gone" ? "opening.gone.hint" : reason === "newer" ? "opening.newer.hint" : "opening.failed.hint")}</div>
       <div class="row">

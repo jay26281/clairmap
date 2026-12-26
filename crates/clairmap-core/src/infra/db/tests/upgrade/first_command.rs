@@ -117,12 +117,9 @@ fn nfr_006_any_first_command_upgrades_an_old_project_first() {
             ("extract.status", json!({})),
             ("parse.status", json!({})),
             ("doc.list", json!({})),
-            ("doc.facets", json!({})),
             ("entity.list", json!({})),
             ("relation.list", json!({})),
-            ("search.text", json!({"query": "报告"})),
             ("search.project-text", json!({"query": "报告"})),
-            ("search.index-status", json!({})),
             ("project.stats", json!({})),
         ];
         for (name, params) in commands {
@@ -137,9 +134,30 @@ fn nfr_006_any_first_command_upgrades_an_old_project_first() {
                 1,
                 "{name}：走正常的升级，留一份备份"
             );
+            let advice = engine.take_advice();
+            let receipts: Vec<_> = advice
+                .iter()
+                .filter(|advice| advice.code == "project.upgraded")
+                .collect();
+            assert_eq!(receipts.len(), 1, "{name}：升级说一次：{advice:?}");
+            let backup = backups(&project_dir(&copy, project), "project.db").remove(0);
+            assert!(
+                receipts[0].message.contains("旧版程序以后打不开")
+                    && receipts[0].message.contains(&backup),
+                "{name}：{}",
+                receipts[0].message
+            );
+            assert_eq!(receipts[0].params["project"], project);
             let status = engine
                 .run_command("pipeline.status", with(project, &json!({})))
                 .unwrap_or_else(|error| panic!("{name} 之后看状态：{error:?}"));
+            assert!(
+                engine
+                    .take_advice()
+                    .iter()
+                    .all(|advice| advice.code != "project.upgraded"),
+                "{name}：不再说第二次"
+            );
             assert_eq!(status.data["segments"][2]["segment"], "graph");
         }
     });
@@ -282,6 +300,224 @@ fn nfr_006_a_missing_index_is_still_reported() {
             db.tamper_for_tests(&format!("DROP INDEX {index}")).unwrap();
             drop(db);
             damaged(&copy, project, what);
+        }
+    });
+}
+
+fn database(env: &Env, project: &str) -> Vec<u8> {
+    fs::read(project_dir(env, project).join(project::PROJECT_DB_FILE)).unwrap()
+}
+
+/// 自检、审计查询始终只读；不靠新表结构的检索在旧库上照样能用，也不为它升级。
+#[test]
+fn nfr_006_log_and_doctor_and_plain_search_never_upgrade() {
+    check(|env, project| {
+        for (name, params) in [
+            ("doctor", json!({})),
+            ("log.query", json!({"project": project})),
+            ("log.verify", json!({})),
+            ("search.text", json!({"project": project, "query": "报告"})),
+            ("search.index-status", json!({"project": project})),
+            ("doc.facets", json!({"project": project})),
+        ] {
+            let copy = pristine(env);
+            // 自检看的是当前项目。
+            copy.engine()
+                .with_via(Via::Gui)
+                .run_command("project.use", json!({"project": project}))
+                .unwrap();
+            let before = database(&copy, project);
+            let engine = copy.engine();
+            engine
+                .run_command(name, params)
+                .unwrap_or_else(|error| panic!("{name}：{error:?}"));
+            assert!(database(&copy, project) == before, "{name} 不能改项目库");
+            assert!(
+                backups(&project_dir(&copy, project), "project.db").is_empty(),
+                "{name}"
+            );
+            assert!(
+                engine
+                    .take_advice()
+                    .iter()
+                    .all(|advice| advice.code != "project.upgraded"),
+                "{name}"
+            );
+        }
+    });
+}
+
+/// 留不下备份（盘满、不能写）就停下说清，库一个字节不动；腾出地方再跑就好。
+#[test]
+fn nfr_006_an_impossible_upgrade_explains_itself_and_changes_nothing() {
+    check(|env, project| {
+        for name in [
+            "pipeline.status",
+            "pipeline.run",
+            "finding.list",
+            "entity.list",
+        ] {
+            let copy = pristine(env);
+            let before = database(&copy, project);
+            let blocker = project_dir(&copy, project).join("backups");
+            fs::write(&blocker, "占住备份目录的名字").unwrap();
+            let error = copy
+                .engine()
+                .run_command(name, with(project, &json!({})))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Internal, "{name}：{error:?}");
+            assert!(
+                !error.message.contains("完整性"),
+                "{name}：{}",
+                error.message
+            );
+            let hint = error.hint.unwrap();
+            assert!(
+                hint.contains("项目库没有改动") && hint.contains("备份"),
+                "{name}：{hint}"
+            );
+            assert!(database(&copy, project) == before, "{name}");
+            fs::remove_file(&blocker).unwrap();
+            copy.engine()
+                .run_command(name, with(project, &json!({})))
+                .unwrap_or_else(|error| panic!("{name} 重来：{error:?}"));
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn nfr_006_a_read_only_project_directory_is_not_called_damage() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    check(|env, project| {
+        let copy = pristine(env);
+        let dir = project_dir(&copy, project);
+        let before = database(&copy, project);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::write(dir.join("probe"), "").is_ok() {
+            fs::remove_file(dir.join("probe")).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            println!("跳过：这个账号不受目录权限限制");
+            return;
+        }
+        let results: Vec<_> = ["pipeline.status", "finding.list"]
+            .into_iter()
+            .map(|name| {
+                copy.engine()
+                    .run_command(name, with(project, &json!({})))
+                    .unwrap_err()
+            })
+            .collect();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        for error in results {
+            assert_ne!(error.code, ErrorCode::Integrity, "{error:?}");
+            assert!(!error.message.contains("完整性"), "{error:?}");
+        }
+        assert!(database(&copy, project) == before);
+    });
+}
+
+/// 别的程序正在写这个项目：说明正忙，不改库，等它用完就好。
+#[test]
+fn nfr_006_a_busy_old_project_is_reported_as_busy() {
+    check(|env, project| {
+        let copy = pristine(env);
+        let old = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == OLD)
+            .unwrap();
+        let other = open_at(&copy, project, old.project);
+        let error = other
+            .write(OpSpec::new(AuditAction::Import, Via::Cli), |_| {
+                Ok::<_, SqlError>(
+                    copy.engine()
+                        .run_command("pipeline.status", with(project, &json!({})))
+                        .unwrap_err(),
+                )
+            })
+            .unwrap();
+        assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+        assert!(!error.message.contains("完整性"), "{error:?}");
+        drop(other);
+        assert!(backups(&project_dir(&copy, project), "project.db").is_empty());
+        copy.engine()
+            .run_command("pipeline.status", with(project, &json!({})))
+            .unwrap();
+    });
+}
+
+/// 只升这条命令要读的项目，别的旧项目原样不动。
+#[test]
+fn nfr_006_only_the_requested_project_is_upgraded() {
+    check(|env, project| {
+        let copy = pristine(env);
+        let created = copy
+            .engine()
+            .run_command(
+                "project.create",
+                json!({"company_name": "临澜示例科技有限公司", "short_name": "临澜科技"}),
+            )
+            .unwrap();
+        let other = created.data["id"].as_str().unwrap();
+        // 另一个项目也换成旧结构的库。
+        for suffix in ["", "-wal", "-shm"] {
+            let path =
+                project_dir(&copy, other).join(format!("{}{suffix}", project::PROJECT_DB_FILE));
+            if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let old = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == OLD)
+            .unwrap();
+        drop(open_at(&copy, other, old.project));
+        let before = database(&copy, other);
+        for name in ["pipeline.status", "finding.list", "entity.list"] {
+            copy.engine()
+                .run_command(name, with(project, &json!({})))
+                .unwrap();
+        }
+        assert_eq!(backups(&project_dir(&copy, project), "project.db").len(), 1);
+        assert!(database(&copy, other) == before, "别的项目不动");
+        assert!(backups(&project_dir(&copy, other), "project.db").is_empty());
+    });
+}
+
+/// 经 MCP 与 `doc.list` 一样升级；提示交给这次请求，不带本机路径。没授权的项目碰不到。
+#[test]
+fn nfr_006_mcp_upgrades_like_doc_list_and_only_when_allowed() {
+    check(|env, project| {
+        let engine = |copy: &Env, allowed: &str| {
+            let mut engine = copy.engine().with_via(Via::Mcp);
+            engine.mcp_access = Some(Arc::new(clairmap_contracts::mcp::McpClientConfig {
+                projects: vec![allowed.into()],
+                ..Default::default()
+            }));
+            engine
+        };
+        for name in ["doc.list", "pipeline.status", "finding.list", "entity.list"] {
+            let copy = pristine(env);
+            let (reply, advice) = project::capture_upgrade_advice(|| {
+                engine(&copy, project).run_command(name, with(project, &json!({})))
+            });
+            reply.unwrap_or_else(|error| panic!("{name}：{error:?}"));
+            assert_eq!(advice.len(), 1, "{name}：{advice:?}");
+            assert_eq!(advice[0].params["project"], project);
+            assert!(advice[0].message.contains("旧版程序以后打不开"), "{name}");
+            let root = copy.root().display().to_string();
+            assert!(!advice[0].message.contains(&root), "{name}：不给本机路径");
+
+            let copy = pristine(env);
+            let before = database(&copy, project);
+            engine(&copy, "01900000-0000-7000-8000-000000000001")
+                .run_command(name, with(project, &json!({})))
+                .unwrap_err();
+            assert!(
+                database(&copy, project) == before,
+                "{name}：没授权的项目不动"
+            );
         }
     });
 }

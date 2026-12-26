@@ -192,6 +192,11 @@ fn open_db_with_timeout(
         &modules,
     )?;
     if let Some(advice) = env.advice
+        && db.upgraded()
+    {
+        deliver(advice, upgrade_receipt(env.via, dir, project_id));
+    }
+    if let Some(advice) = env.advice
         && db.applied_migration(
             "ext",
             crate::modules::extract::MODEL_DICTIONARY_SOURCE_VERSION,
@@ -200,18 +205,41 @@ fn open_db_with_timeout(
             crate::modules::extract::model_dictionary_upgrade_receipt(view, project_id)
         })
     {
-        UPGRADE_ADVICE.with_borrow_mut(|current| {
-            if let Some(current) = current {
-                current.push(receipt);
-            } else {
-                advice
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(receipt);
-            }
-        });
+        deliver(advice, receipt);
     }
     Ok(db)
+}
+
+fn deliver(advice: &std::sync::Mutex<Vec<CommandAdvice>>, receipt: CommandAdvice) {
+    UPGRADE_ADVICE.with_borrow_mut(|current| {
+        if let Some(current) = current {
+            current.push(receipt);
+        } else {
+            advice
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(receipt);
+        }
+    });
+}
+
+/// 项目库刚升级：旧版程序从此打不开它，写明退回去要用哪份备份。MCP 客户端不给本机路径。
+fn upgrade_receipt(via: Via, dir: &Path, project_id: &str) -> CommandAdvice {
+    let backup = ReadOnlyDb::migration_backups(&dir.join(PROJECT_DB_FILE), || None)
+        .into_iter()
+        .find(|backup| !backup.partial);
+    let place = match backup {
+        _ if via == Via::Mcp => "它在项目目录的 backups 文件夹里".to_owned(),
+        Some(backup) => backup.path.display().to_string(),
+        None => format!("在 {} 里", dir.join("backups").display()),
+    };
+    CommandAdvice::new(
+        "project.upgraded",
+        format!(
+            "项目库已升级，旧版程序以后打不开这个项目。要退回旧版，就用升级前的这份备份：{place}"
+        ),
+    )
+    .with_param("project", project_id)
 }
 
 /// 打开一个项目的库：读 `project.key`、解出 DEK、派生项目库密钥，打开并（按需）迁移。
