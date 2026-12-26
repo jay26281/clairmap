@@ -311,7 +311,7 @@ fn read_project<T, Prepared>(
     if !crate::runtime::data_present(&loc.data_dir.path) {
         engine.runtime()?;
     }
-    let (master, global) = crate::runtime::open_search_registry(&loc)?;
+    let (master, global) = super::search::open_registry(engine, &loc, CommandError::from)?;
     let project = project::search_current(&global, explicit)
         .map_err(super::project::command_error)?
         .id;

@@ -14,7 +14,7 @@ use clairmap_contracts::search_query::{SearchQuery, SearchQueryParams};
 use serde_json::Value;
 
 use crate::Engine;
-use crate::infra::crypto::keystore::{ProjectKeys, open_project_keys};
+use crate::infra::crypto::keystore::{MasterKey, ProjectKeys, open_project_keys};
 use crate::infra::db::{
     DbError, DbKind, MigrationError, MigrationStatus, ReadOnlyDb, SqlError, SqlErrorKind,
 };
@@ -24,6 +24,7 @@ use crate::modules::search::{
     structured::{self, QueryError},
 };
 use crate::modules::{ingest, parse, project, search};
+use crate::runtime::RuntimeError;
 use project::{LifecycleLock, ProjectError, ProjectSession, ProjectState};
 
 use super::PROJECT_ARG;
@@ -374,7 +375,7 @@ fn incompatible() -> CommandError {
 
 pub(super) struct ReadTarget {
     pub(super) locations: crate::paths::Locations,
-    master: crate::infra::crypto::keystore::MasterKey,
+    master: MasterKey,
     pub(super) registry: ReadOnlyDb,
     pub(super) project: String,
     pub(super) config: Vec<(String, String)>,
@@ -398,11 +399,7 @@ pub(super) fn read_target_with_init(
     if init && !crate::runtime::data_present(&locations.data_dir.path) {
         engine.runtime()?;
     }
-    let (master, registry) =
-        crate::runtime::open_search_registry(&locations).map_err(|error| match error {
-            crate::runtime::RuntimeError::Db(error) => fixed_error(error),
-            other => other.into(),
-        })?;
+    let (master, registry) = open_registry(engine, &locations, registry_error)?;
     let selected = project::search_current(&registry, explicit).map_err(project_error)?;
     engine.check_mcp_project(explicit, &selected.id)?;
     Ok(ReadTarget {
@@ -415,6 +412,35 @@ pub(super) fn read_target_with_init(
     })
 }
 
+/// 只读打开全局库，读项目登记与项目层配置。它们也按这一版的表结构读，旧库先照正常打开升级；
+/// 直接读会缺表，和真的坏了分不清。
+pub(super) fn open_registry(
+    engine: &Engine,
+    locations: &crate::paths::Locations,
+    failed: impl Fn(RuntimeError) -> CommandError,
+) -> Result<(MasterKey, ReadOnlyDb), CommandError> {
+    let open = || crate::runtime::open_search_registry(locations).map_err(&failed);
+    let opened = open()?;
+    let behind = opened
+        .1
+        .migration_status(&project::global_db_modules())
+        .map_err(|error| failed(error.into()))?
+        .only_behind();
+    if !behind {
+        return Ok(opened);
+    }
+    drop(opened);
+    engine.runtime()?;
+    open()
+}
+
+pub(super) fn registry_error(error: RuntimeError) -> CommandError {
+    match error {
+        RuntimeError::Db(error) => fixed_error(error),
+        other => other.into(),
+    }
+}
+
 pub(super) fn fixed_read_target(
     locations: &crate::paths::Locations,
     id: &str,
@@ -423,10 +449,7 @@ pub(super) fn fixed_read_target(
         return Err(CommandError::usage("须固定一个完整项目 ID"));
     }
     let (master, registry) =
-        crate::runtime::open_search_registry(locations).map_err(|error| match error {
-            crate::runtime::RuntimeError::Db(error) => fixed_error(error),
-            other => other.into(),
-        })?;
+        crate::runtime::open_search_registry(locations).map_err(registry_error)?;
     Ok(ReadTarget {
         locations: locations.clone(),
         master,

@@ -1069,7 +1069,7 @@ fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb
     if !crate::runtime::data_present(&loc.data_dir.path) {
         engine.runtime()?;
     }
-    let (master, global) = crate::runtime::open_search_registry(&loc).map_err(|e| match e {
+    let (master, global) = super::search::open_registry(engine, &loc, |error| match error {
         crate::runtime::RuntimeError::Db(db) => fixed_error(db),
         other => other.into(),
     })?;
