@@ -11,6 +11,8 @@ use clairmap_contracts::audit::AuditAction;
 struct Fixture {
     env: Env,
     session: project::ProjectSession,
+    /// 资料编号对应的随手记编号。
+    notes: std::cell::RefCell<std::collections::HashMap<String, String>>,
 }
 
 impl Fixture {
@@ -25,7 +27,11 @@ impl Fixture {
             project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
                 .unwrap();
         drop(engine);
-        Self { env, session }
+        Self {
+            env,
+            session,
+            notes: Default::default(),
+        }
     }
 
     fn document(&self, name: &str, truncated: bool, lines: &[&str]) -> String {
@@ -35,6 +41,8 @@ impl Fixture {
             json!({"text": name, "no_parse": true}),
         );
         let doc = note["document_id"].as_str().unwrap().to_owned();
+        let id = note["note_id"].as_str().unwrap().to_owned();
+        self.notes.borrow_mut().insert(doc.clone(), id);
         // 块编号由内容算出：两份资料的文字相同时，开头要各有一行不同的。
         let mut lines = lines.to_vec();
         lines.insert(0, name);
@@ -335,7 +343,8 @@ fn fnd_001_following_the_advice_for_a_value_shared_between_documents_works() {
         "{step}"
     );
 
-    fixture.run("doc.delete", json!({"document": first, "yes": true}));
+    let note = fixture.notes.borrow()[&first].clone();
+    fixture.run("note.delete", json!({"note": note, "yes": true}));
     // “全部重试”不带它，点名原因的才照排。
     let retry = |args| fixture.run("pipeline.retry", args)["requeued"].clone();
     assert_eq!(retry(json!({"segment": "graph", "all": true})), 0);
