@@ -284,49 +284,52 @@ export interface FindingRunResult {
  * 发现页现在给用户哪一步（一次只给一步，做完才出下一步）。要重抽的那些资料，先算风险一份也不会做。
  * - `reextracting`：正在重抽，等它做完；`working`：后台正在往下做，等它做完；`halted`：活没做完而后台停着，写原因、给继续；`reextract`：先重抽；`all`：全部重算；`first`：从没分析过，开始分析；`outdated`：旧版算过，按新规则重算；
  * - `resume`：接着做；`retry`：重试失败的；`wait`：在等图谱，没有用户要做的；
+ * - `reading`：手里的覆盖是旧的，正在读新的；`unread`：手里的是旧的或没有，也没读到新的，给重新读取；
  * - `blocked`：在等的资料里上游有失败的，不会自己好，去看原因与重试；null：不用做什么。
  */
-export type FindingStep = "reextracting" | "working" | "halted" | "reextract" | "blocked" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | null;
+export type FindingStep = "reextracting" | "working" | "halted" | "reextract" | "blocked" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | "reading" | "unread" | null;
 
 /**
  * `known` 为真表示这个项目有算出过的发现（含已消失的）。`extracting` 为真表示本窗口正在重抽：资料一排进队，
  * 核心报的“规则变过”份数就少了，上一次读到的覆盖也可能是点之前的，所以以正在跑的为准。
  * `working` 为真表示抽取、图谱、风险还有哪一段在往下做（`chainLeft`）：覆盖是上一次读的，做着的时候不能据它
  * 叫用户再点一次。要先重抽的、上游失败的后台做不了，照常说。
- * `settling` 为真表示重抽刚结束、新结果还没读到：手里的覆盖是点之前或重抽当中的，它说的哪一步都不能照着写。
+ * `hand` 说手里的覆盖还算不算数（`RiskFollow.hand`）：不是 `new` 时它说的是哪一步都不照着写。`coverage` 为 null 表示从没读到过。
  */
-export function findingStep(coverage: FindingCoverage, known: boolean, extracting = false, working = false, halted: HaltReason | null = null, settling = false): FindingStep {
-  const step = stoppedStep(coverage, known, extracting);
-  if (settling && !extracting) {
-    return "working";
+export function findingStep(coverage: FindingCoverage | null, known: boolean, extracting = false, working = false, halted: HaltReason | null = null, hand: Hand = "new"): FindingStep {
+  if (extracting) {
+    return "reextracting";
   }
+  if (hand !== "new") {
+    return hand === "unread" ? "unread" : working ? "working" : "reading";
+  }
+  if (!coverage) {
+    return null;
+  }
+  const step = stoppedStep(coverage, known);
   if (working && step !== null && WORKING_COVERS.includes(step)) {
     return "working";
-  }
-  if (halted === "unread" && !extracting) {
-    // 新结果没读到，手里的覆盖是旧的：不管它说的是哪一步，都不能照着写
-    return "halted";
   }
   // 要用户同意的几步自己有按钮，照常给；接着做、等图谱、覆盖还没看出来的，改写后台为什么停着
   return halted && (step === null || step === "resume" || step === "wait") ? "halted" : step;
 }
 
-/**
- * 上一次风险分析的回执还说不说。说“要先重抽”的那种，只在这一页确实还停在重抽这一步时说：
- * 用户已经点了重抽、重抽做完了，或新结果没读到时，它说的是点之前的事。
- */
+/** 手里的覆盖：算数；是旧的（或没有），正在读新的；是旧的（或没有），没读到新的。 */
+export type Hand = "new" | "reading" | "unread";
+
+/** 上一次风险分析的回执还说不说。说“要先重抽”的那种，只在这一页确实还停在重抽这一步时说。 */
 export function receiptHolds(reextract: boolean, step: FindingStep, extracting: boolean): boolean {
   return !reextract || (!extracting && (step === "reextract" || step === "reextracting"));
 }
 
-/** 活没做完而后台停着的原因：暂停、别的程序占着、没有进展、出错，或新结果没读到。 */
-export type HaltReason = "paused" | "lock" | "idle" | "error" | "unread";
+/** 活没做完而后台停着的原因：暂停、别的程序占着、没有进展、出错。 */
+export type HaltReason = "paused" | "lock" | "idle" | "error";
 
 /** 后台还在做时，这几步都等它做完再说。 */
 const WORKING_COVERS: readonly FindingStep[] = ["first", "outdated", "all", "resume", "wait"];
 
-function stoppedStep(coverage: FindingCoverage, known: boolean, extracting: boolean): FindingStep {
-  if (extracting || coverage.reextracting) {
+function stoppedStep(coverage: FindingCoverage, known: boolean): FindingStep {
+  if (coverage.reextracting) {
     return "reextracting";
   }
   if (coverage.reextract_first) {

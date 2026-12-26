@@ -94,17 +94,24 @@
   let findingsLoading = $state(untrack(() => findingsShown));
   /** 最近一次没读到。 */
   let findingsFailed = $state(false);
+  /** 手里的计数是第几趟读到的。 */
+  let findingsMark = $state<number | null>(null);
   async function loadFindings(): Promise<void> {
     if (!findingsShown) {
       return;
     }
     findingsLoading = true;
+    const reading = follow.begin();
     try {
       // 重读没读到时留着上一次的，不退回“统计中”
       const outcome = await call<FindingStats>("finding.stats", withProject({}));
-      findings = outcome.data ?? findings;
+      if (outcome.data) {
+        findings = outcome.data;
+        findingsMark = reading.mark;
+      }
       findingsFailed = !outcome.ok;
     } finally {
+      reading.end();
       findingsLoading = false;
     }
   }
@@ -112,8 +119,8 @@
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
     await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
-  }, () => findingsFailed);
-  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, settling: follow.settling, left: follow.left, halted: follow.halt?.why ?? null, archived }));
+  }, () => findingsMark, () => findingsFailed);
+  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
@@ -311,10 +318,13 @@
             {/if}
           </div>
         {/if}
-        {#if !findings && !findingsLoading}
-          {@render unread(loadFindings)}
+        {#if !findings && !findingsLoading && !follow.extracting}
+          <div class="row"><span class="muted">{t("findings.halt.unread.none")}</span> <button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
         {:else if findingsText.key}
-          <div class="muted">{t(findingsText.key, findingsText.vars)}</div>
+          <div class="row">
+            <span class="muted">{t(findingsText.key, findingsText.vars)}</span>
+            {#if findingsText.reread}<button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>{/if}
+          </div>
         {/if}
       </section>
     {/if}

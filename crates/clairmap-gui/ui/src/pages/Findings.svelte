@@ -129,9 +129,13 @@
   // 只读调用在后端一条接一条地做。用户点出来的列表、详情、跳原文走高优先，不排在补文件名、补片段后面；连着点几次只读最后一次。
   // 切回窗口的重读、补细节的读取走普通道，各自成轮：用户又点了、换了一条、离开页面，就摘掉还没轮到的。
 
+  // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。列表与计数每一趟读都在它这里登记。
+  const follow = followRisk(() => reread(), () => coverageMark, () => listError !== null);
+
   // —— 计数（finding stats） ——
   const statsRound = readRound();
   let stats = $state<FindingStats | null>(null);
+  let statsMark = $state<number | null>(null);
   let statsSeq = 0;
   async function loadStats(): Promise<void> {
     if (!available("finding.stats")) {
@@ -139,10 +143,12 @@
     }
     statsSeq += 1;
     const mine = statsSeq;
-    const outcome = await statsRound.call<FindingStats>("finding.stats", withProject({}));
+    const reading = follow.begin();
+    const outcome = await statsRound.call<FindingStats>("finding.stats", withProject({})).finally(() => reading.end());
     // 没读到时留着上一次的计数（重读失败不清空）；先发后到的旧计数不盖掉新的
     if (outcome.ok && mine === statsSeq) {
       stats = outcome.data ?? null;
+      statsMark = reading.mark;
     }
   }
   function statCount(list: { code: string; count: number }[] | undefined, code: string): number {
@@ -152,6 +158,7 @@
 
   // —— 列表 ——
   let list = $state<FindingList | null>(null);
+  let listMark = $state<number | null>(null);
   let pageCursor = $state<string | undefined>(undefined);
   let listError = $state<Failure>(null);
   let listLoading = $state(false);
@@ -193,9 +200,8 @@
       listLoading = true;
     }
     const params = withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested));
-    const outcome = clicked
-      ? await listClicks.run(() => callUrgent<FindingList>("finding.list", params))
-      : await round.call<FindingList>("finding.list", params);
+    const reading = follow.begin();
+    const outcome = await (clicked ? listClicks.run(() => callUrgent<FindingList>("finding.list", params)) : round.call<FindingList>("finding.list", params)).finally(() => reading.end());
     if (!outcome || mine !== listSeq) {
       return;
     }
@@ -203,6 +209,9 @@
     const next = listAfterLoad(prev, requested, outcome);
     listKey = key;
     list = next.list;
+    if (outcome.ok) {
+      listMark = reading.mark;
+    }
     pageCursor = next.cursor;
     listError = next.error;
     listLoading = false;
@@ -225,6 +234,8 @@
   void loadStats();
 
   const coverage = $derived(list?.coverage ?? stats?.coverage ?? null);
+  /** 手里的覆盖是第几趟读到的；从没读到过为 null。 */
+  const coverageMark = $derived(list?.coverage ? listMark : stats?.coverage ? statsMark : null);
 
   // —— 风险分析（finding run）：首次分析与重算都是用户点了才开始（D155） ——
   // 按前台长任务跑（BUG-11）：在跑的状态与结果放在应用状态里，离开这一页再回来仍在；进度与停止在后台任务面板。
@@ -504,12 +515,10 @@
       await readDetail(selected, false);
     }
   }
-  // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
-  const follow = followRisk(() => reread(), () => listError !== null);
   /** 有没有算出过发现。 */
   const known = $derived(everFound(stats) || (list?.items.length ?? 0) > 0);
-  /** 一次只给一步，做完才出下一步；覆盖还没读到时为 null。回执与下面的说明都看它。 */
-  const step = $derived(coverage ? findingStep(coverage, known, follow.extracting, follow.left !== null, follow.halt?.why ?? null, follow.settling) : null);
+  /** 一次只给一步，做完才出下一步；覆盖还在头一次读时为 null。回执与下面的说明都看它。 */
+  const step = $derived(findingStep(coverage, known, follow.extracting, follow.left !== null, follow.halt?.why ?? null, follow.hand));
   function onAway(): void {
     away = true;
   }
@@ -998,6 +1007,31 @@
   {/if}
 {/snippet}
 
+{#snippet workingBox()}
+  <div class="box notice" role="status">
+    <div>
+      {follow.left ? t("findings.coverage.working", { count: follow.left.toLocaleString() }) : t("findings.coverage.working.now")}
+      <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet reextractingBox()}
+  <!-- 份数随后台变，状态里的比这一页读到的新 -->
+  {@const status = currentStatus()}
+  {@const left = (status ? status.reextract?.reextracting : coverage?.reextracting) ?? 0}
+  <div class="box notice" role="status">
+    <div>
+      {#if left === 0}
+        {t("findings.coverage.reextracting.now")}
+      {:else}
+        {t(anyPaused() && !follow.extracting ? "findings.coverage.reextracting.paused" : "findings.coverage.reextracting", { count: left.toLocaleString() })}
+      {/if}
+      <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+    </div>
+  </div>
+{/snippet}
+
 {#snippet coverageBox()}
   {#if running}
     <div class="box notice" role="status">
@@ -1009,38 +1043,40 @@
       {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
     </div>
   {/if}
-  {#if coverage}
+  {#if follow.extracting}
+    {@render reextractingBox()}
+  {:else if step === "reading"}
+    <!-- 手里的是旧的：它说的一样都不写 -->
+    <div class="box notice" role="status">{t("findings.halt.reading")}</div>
+  {:else if step === "unread"}
+    <div class="box notice" role="status">
+      <div>{t(coverage ? "findings.halt.unread" : "findings.halt.unread.none")}</div>
+      <div class="row"><button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
+    </div>
+  {:else if step === "working" && follow.hand !== "new"}
+    {@render workingBox()}
+  {:else if coverage}
     {@const rulesMode = rulesChangedMode(coverage)}
     {#if coverage.count_only?.length}
       <div class="box notice" role="status">
         {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
       </div>
     {/if}
-    {@const extracting = follow.extracting}
     {#if projectArchived()}
       <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
       {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
     {:else if step === "working"}
-      <div class="box notice" role="status">
-        <div>
-          {follow.left ? t("findings.coverage.working", { count: follow.left.toLocaleString() }) : t("findings.coverage.working.now")}
-          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
-        </div>
-      </div>
+      {@render workingBox()}
     {:else if step === "halted" && follow.halt}
       {@const halt = follow.halt}
       <!-- 活没做完而后台停着：写真实的原因，给能接着做的按钮 -->
       <div class="box notice" role="status">
         <div>
-          {#if halt.why !== "unread"}
-            {halt.left > 0 ? t("findings.coverage.halted.left", { count: halt.left.toLocaleString() }) : t(halt.riskOnly ? "findings.coverage.shared" : "findings.coverage.halted.graph")}
-          {/if}
+          {halt.left > 0 ? t("findings.coverage.halted.left", { count: halt.left.toLocaleString() }) : t(halt.riskOnly ? "findings.coverage.shared" : "findings.coverage.halted.graph")}
           {t(`findings.halt.${halt.why}`)}{#if halt.message}<SafeText value={halt.message} mode="content" />{/if}
         </div>
         <div class="row">
-          {#if halt.why === "unread"}
-            <button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>
-          {:else if halt.riskOnly && runResume}
+          {#if halt.riskOnly && runResume}
             <button type="button" disabled={busy} onclick={() => run("resume")}>{running ? t("findings.run.busy") : t("findings.run.resume")}</button>
           {:else if halt.why === "paused"}
             <button type="button" onclick={() => setAllPaused(false)}>{t("findings.halt.resume")}</button>
@@ -1050,19 +1086,7 @@
         </div>
       </div>
     {:else if step === "reextracting"}
-      <!-- 份数随后台变，状态里的比这一页读到的新 -->
-      {@const status = currentStatus()}
-      {@const left = (status ? status.reextract?.reextracting : coverage.reextracting) ?? 0}
-      <div class="box notice" role="status">
-        <div>
-          {#if left === 0}
-            {t("findings.coverage.reextracting.now")}
-          {:else}
-            {t(anyPaused() && !extracting ? "findings.coverage.reextracting.paused" : "findings.coverage.reextracting", { count: left.toLocaleString() })}
-          {/if}
-          <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
-        </div>
-      </div>
+      {@render reextractingBox()}
     {:else if step === "blocked"}
       <div class="box warn">
         {#each ["extract", "graph"] as const as segment (segment)}
@@ -1131,12 +1155,6 @@
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}
-  {:else if listError}
-    <!-- 一次都没读到过：没有旧的可说，照样给重新读取 -->
-    <div class="box notice" role="status">
-      <div>{t("findings.halt.unread.none")}</div>
-      <div class="row"><button type="button" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
-    </div>
   {/if}
 {/snippet}
 
@@ -1305,7 +1323,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage && coverage.risk !== "current" ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
+          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage && (coverage.risk !== "current" || follow.hand !== "new") ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">
