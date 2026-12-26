@@ -262,7 +262,16 @@ jobs:
       - name: 快档后的全档分片估算（仅 PR 第一片）
         if: github.event_name == 'pull_request' && matrix.k == 1
         shell: bash
-        run: python -I .github/scripts/estimate-test-shards.py --os ${{ matrix.os }} --base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set +e
+          estimate_output="$(python -I .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
+          estimate_status=$?
+          printf '%s\n' "$estimate_output" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$estimate_status" -ne 0 ]; then
+            printf '::warning title=CI 分片估算::估算步骤出错，结果不可信（退出码 %s）\n' "$estimate_status"
+            printf '估算步骤出错，结果不可信（退出码 %s）\n' "$estimate_status" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
 
       # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
       - name: M1 断网冒烟、网络观察与明文扫描（Linux）
