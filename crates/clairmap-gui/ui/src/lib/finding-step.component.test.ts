@@ -573,40 +573,48 @@ describe("点了重抽以后", () => {
     });
   }
 
-  test("grf_008 重抽结束后两次都没读到新结果：写没读到、给重新读取，不再叫人重抽", async () => {
-    vi.useFakeTimers();
-    const coverage: FindingCoverage = { ...base, risk: "backfill_required", stale_findings: 44, reextract_first: 15 };
-    let broken = false;
-    call.mockImplementation((name: string) =>
-      Promise.resolve(
-        broken
-          ? { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] }
-          : { ok: true, data: name === "finding.stats" ? stats(coverage, 44) : name === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] },
-      ),
-    );
-    app.job = { kind: "extract", projectId: "project" };
-    const root = document.createElement("div");
-    document.body.appendChild(root);
-    const view = mount(Findings, { target: root });
-    const settle = async (ms: number): Promise<void> => {
-      await vi.advanceTimersByTimeAsync(ms);
-      await tick();
-    };
-    try {
-      await settle(50);
-      broken = true;
-      app.job = null;
-      await settle(50);
-      await settle(6000);
-      expect(root.textContent).toContain(t("findings.halt.unread"));
-      expect(root.textContent).toContain(t("findings.halt.reread"));
-      expect(root.textContent, "手里还是点之前的覆盖").not.toMatch(/先重抽|按新规则重抽/u);
-    } finally {
-      await unmount(view);
-      root.remove();
-      vi.useRealTimers();
-    }
-  });
+  // 手里那份覆盖可能是点之前读的，也可能是重抽当中读的
+  for (const [held, before] of [["还没重抽", { reextract_first: 15 }], ["正在重抽", { reextracting: 15 }], ["有失败的", { failed: 2 }]] as const) {
+    test(`grf_008 重抽结束后两次都没读到新结果（手里是${held}）：写没读到、给重新读取，不照旧的说`, async () => {
+      vi.useFakeTimers();
+      let coverage: FindingCoverage = { ...base, risk: "failed" in before ? "pending" : "backfill_required", stale_findings: 44, ...before };
+      let broken = false;
+      call.mockImplementation((name: string) =>
+        Promise.resolve(
+          broken
+            ? { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] }
+            : { ok: true, data: name === "finding.stats" ? stats(coverage, 44) : name === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] },
+        ),
+      );
+      app.job = { kind: "extract", projectId: "project" };
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(Findings, { target: root });
+      const settle = async (ms: number): Promise<void> => {
+        await vi.advanceTimersByTimeAsync(ms);
+        await tick();
+      };
+      try {
+        await settle(50);
+        broken = true;
+        app.job = null;
+        await settle(50);
+        await settle(6000);
+        expect(root.textContent).toContain(t("findings.halt.unread"));
+        expect(root.textContent).toContain(t("findings.halt.reread"));
+        expect(root.textContent, "手里还是旧的覆盖").not.toMatch(/先重抽|按新规则重抽|正在重抽|正在处理/u);
+        broken = false;
+        coverage = { ...base };
+        elements(root).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === t("findings.halt.reread"))?.click();
+        await settle(50);
+        expect(root.textContent, "读到了就换成新的").not.toMatch(/没读到|重抽/u);
+      } finally {
+        await unmount(view);
+        root.remove();
+        vi.useRealTimers();
+      }
+    });
+  }
 
   test("grf_008 后台停着、暂停、只等用户的：不说正在做，照常给按钮", async () => {
     const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };

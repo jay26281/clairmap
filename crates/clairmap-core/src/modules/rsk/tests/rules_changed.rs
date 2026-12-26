@@ -9,7 +9,7 @@ use super::{command, risk_row, stage_risk_document};
 use crate::{
     infra::db::{OpSpec, SqlError},
     modules::{
-        ingest, project,
+        extract, ingest, project,
         rsk::{RunOptions, store},
     },
     runtime::test_support::Env,
@@ -1032,64 +1032,174 @@ fn grf_008_one_reextraction_equals_a_full_recalculation_for_every_way_of_deletin
     assert_eq!(decided.count(), 4, "四种处置都还在");
 }
 
+/// 已注销、还排着没算的资料数。
+fn gone_and_queued(session: &project::ProjectSession) -> usize {
+    let queued = pending(session);
+    session
+        .db
+        .read(|view| {
+            let mut gone = 0;
+            for doc in &queued {
+                gone += usize::from(!ingest::search_document(view, doc)?);
+            }
+            Ok(gone)
+        })
+        .unwrap()
+}
+
+/// 抽取任务里最后没做成的有几个。
+fn failed_extractions(session: &project::ProjectSession) -> usize {
+    let tasks = session
+        .db
+        .read(|view| {
+            crate::infra::jobs::tasks_for_tests(view, crate::infra::jobs::JobKind::Extract)
+        })
+        .unwrap();
+    tasks.iter().filter(|task| task.1 == "failed").count()
+}
+
+const KILLED_ROOT: &str = "CLAIRMAP_TEST_REEXTRACTION_ROOT";
+
+/// 子进程入口，没有环境变量时什么也不做：点一次重抽，抽取做到一半就停住，等父进程来杀。
 #[test]
-fn grf_008_reextraction_stopped_after_registering_ends_the_same() {
-    // 登记以后、抽取当中被打断：接上以后和不打断的一样。
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Stop {
-        Never,
-        Killed,
-        Failed,
-        Paused,
-    }
-    let (env, since, _) = upgraded_with_every_way_of_deleting();
-    let run = |stop: Stop| {
-        let env = copied(&env);
-        if stop == Stop::Failed {
-            // 库像是更新的程序写过的：登记已经提交，抽取却不肯做。
-            let session = session(&env.engine());
-            let canon = |version: u32| {
-                session
-                    .db
-                    .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
-                        crate::infra::db::meta_set(tx, "canon_v", &version.to_string())
-                    })
-                    .unwrap();
-            };
-            let current = clairmap_contracts::ontology::CANON_VERSION;
-            canon(current + 1);
-            click(&env.engine());
-            canon(current);
-        } else if stop != Stop::Never {
-            // 一登记完就停：抽取还没排进去一份。
-            command(&interrupted(&env), "extract.run", json!({"stale":true}));
+fn grf_008_child_reextraction_waits_to_be_killed() {
+    let Some(root) = std::env::var_os(KILLED_ROOT).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let reached = root.join("reached");
+    let engine = crate::Engine::with_overrides(crate::paths::PathOverrides {
+        key_dir: Some(root.join("keys")),
+        data_dir: Some(root.join("data")),
+    })
+    .with_env(crate::config::EnvSource::fixed(std::iter::empty::<(
+        &str,
+        &str,
+    )>()))
+    .with_progress(move |event| {
+        if matches!(event.phase, crate::ProgressPhase::Extracting { .. }) {
+            std::fs::write(&reached, "").unwrap();
+            loop {
+                std::thread::park();
+            }
         }
+    });
+    click(&engine);
+    panic!("抽取做完了也没有被杀");
+}
+
+/// 另起一个进程点重抽，抽取做到一半把它杀掉。
+fn kill_halfway(env: &Env) {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "modules::rsk::tests::rules_changed::grf_008_child_reextraction_waits_to_be_killed",
+            "--test-threads=1",
+        ])
+        .env(KILLED_ROOT, env.root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut ended = None;
+    while !env.root().join("reached").exists() && ended.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        ended = child.try_wait().unwrap();
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(ended.is_none(), "还没杀就自己结束了：{ended:?}");
+    assert!(env.root().join("reached").exists(), "一直没做到抽取");
+}
+
+/// 升级后的旧项目搬一份，按 `stop` 走完，返回全部结果。
+fn after_stop(env: &Env, since: i64, stop: impl FnOnce(&Env)) -> Vec<(String, Value)> {
+    let env = copied(env);
+    stop(&env);
+    // 换一个进程接着看。
+    let engine = env.engine();
+    let session = session(&engine);
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+    everything(&engine, &session, since)
+}
+
+fn assert_same(actual: &[(String, Value)], expected: &[(String, Value)]) {
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn grf_008_reextraction_killed_halfway_ends_the_same() {
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let expected = after_stop(&env, since, |env| click(&env.engine()));
+    // 杀掉以后不再点，后台接着做完。
+    let killed = after_stop(&env, since, |env| {
+        kill_halfway(env);
+        assert_eq!(
+            gone_and_queued(&session(&env.engine())),
+            4,
+            "已登记，还没算"
+        );
+    });
+    assert_same(&killed, &expected);
+    // 刚登记完、一份都没排进抽取就取消：再点一次。
+    let cancelled = after_stop(&env, since, |env| {
+        command(&interrupted(env), "extract.run", json!({"stale":true}));
+        assert_eq!(
+            gone_and_queued(&session(&env.engine())),
+            4,
+            "已登记，还没算"
+        );
+        click(&env.engine());
+    });
+    assert_same(&cancelled, &expected);
+}
+
+#[test]
+fn grf_008_reextraction_that_failed_to_extract_ends_the_same() {
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let expected = after_stop(&env, since, |env| click(&env.engine()));
+    let failed = after_stop(&env, since, |env| {
         let engine = env.engine();
         let session = session(&engine);
-        if stop != Stop::Never {
-            assert_eq!(pending(&session).len(), 4, "{stop:?}：注销的四份已登记");
-        }
-        if stop == Stop::Paused {
-            // 恢复以后后台先把排着的算掉。
-            pipeline(&engine, json!({}));
-        }
-        // 换一个进程，再点一次。
+        assert_eq!(failed_extractions(&session), 0);
+        // 抽取照常开始、匹配，结果写不进库；重试一次还是不行，记成失败。
+        extract::fail_commits_for_tests(&session.db, true);
         click(&engine);
-        pipeline(&engine, json!({}));
-        assert_quiet(&engine);
-        everything(&engine, &session, since)
-    };
-    let [expected, killed, failed, paused] = std::thread::scope(|scope| {
-        [Stop::Never, Stop::Killed, Stop::Failed, Stop::Paused]
-            .map(|stop| scope.spawn(move || run(stop)))
-            .map(|thread| thread.join().unwrap())
+        extract::fail_commits_for_tests(&session.db, false);
+        assert_eq!(failed_extractions(&session), 1, "在用的那份抽取失败");
+        assert_eq!(gone_and_queued(&session), 4, "已登记，还没算");
+        // 再点一次。
+        click(&engine);
     });
-    for (name, actual) in [("被杀", killed), ("抽取失败", failed), ("暂停", paused)] {
-        assert_eq!(actual.len(), expected.len(), "{name}");
-        for (actual, expected) in actual.iter().zip(&expected) {
-            assert_eq!(actual, expected, "{name}");
+    assert_same(&failed, &expected);
+}
+
+#[test]
+fn grf_008_reextraction_with_risk_paused_ends_the_same() {
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let expected = after_stop(&env, since, |env| click(&env.engine()));
+    let paused = after_stop(&env, since, |env| {
+        let engine = env.engine();
+        let session = session(&engine);
+        click(&engine);
+        // 桌面暂停了风险段：后台只推进没暂停的几段，跑几轮都不碰风险。
+        for _ in 0..2 {
+            pipeline(&engine, json!({"segment":["extract","graph","index"]}));
+            assert_eq!(gone_and_queued(&session), 4, "暂停着，一份都不算");
+            assert_eq!(coverage(&engine)["risk"], "pending");
         }
-    }
+        // 恢复以后不用再点，后台接着做完。
+    });
+    assert_same(&paused, &expected);
 }
 
 #[test]
