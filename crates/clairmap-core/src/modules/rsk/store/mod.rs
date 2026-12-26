@@ -724,13 +724,15 @@ pub(super) fn indexed_count(view: &Query<'_>) -> Result<u64, SqlError> {
     Ok(view.query_i64("SELECT count(*) FROM rsk_doc_profile WHERE indexed=1", &[])? as u64)
 }
 
-/// 要指定索引，理由同 [`PII_BY_THESE_RULES`]：状态对每份待办都问一次。
-const PROFILE_INDEXED: &str =
-    "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile INDEXED BY rsk_doc_profile_indexed
-       WHERE document_id=?1 AND indexed=1)";
+/// 要指定索引，理由同 [`PII_BY_THESE_RULES`]。
+const INDEXED_AMONG: &str = "SELECT count(*) FROM json_each(?1) j
+     CROSS JOIN rsk_doc_profile p INDEXED BY rsk_doc_profile_indexed
+     ON p.document_id=j.value AND p.indexed=1";
 
-pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(PROFILE_INDEXED, &[doc.into()])? != 0)
+/// 里面有分析记录的份数。
+pub(super) fn indexed_among(view: &Query<'_>, docs: &[String]) -> Result<u64, SqlError> {
+    let docs = encode(&docs)?;
+    Ok(view.query_i64(INDEXED_AMONG, &[docs.as_str().into()])? as u64)
 }
 
 /// 分三段按索引查：都是现在这一版时，三段都是空的，不用逐份翻资料。
@@ -1492,7 +1494,7 @@ pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlErro
         PII_BY_THESE_RULES,
         query::STALE,
         query::STALE_CURRENT_DOCUMENTS,
-        PROFILE_INDEXED,
+        INDEXED_AMONG,
     ] {
         plans.extend(view.query_all(
             &format!("EXPLAIN QUERY PLAN {sql}"),

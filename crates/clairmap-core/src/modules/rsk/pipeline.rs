@@ -284,12 +284,9 @@ pub(super) fn status_for(
         && old.is_empty()
     {
         // 图谱已追平时只核对队列里的交集，普通增量不展开整个项目的资料 ID。
-        let mut done = store::indexed_count(view)?;
-        let mut queued_current = 0;
-        for doc in &queue {
-            done -= u64::from(store::profile_indexed(view, doc)?);
-            queued_current += u64::from(graph::risk_input(view, doc)?.is_some());
-        }
+        let queued: Vec<_> = queue.iter().cloned().collect();
+        let done = store::indexed_count(view)? - store::indexed_among(view, &queued)?;
+        let queued_current = graph::risk_inputs_among(view, &queued)?;
         PipelineStatus {
             done,
             backfill: graph::published_risk_count(view)?.saturating_sub(done + queued_current),

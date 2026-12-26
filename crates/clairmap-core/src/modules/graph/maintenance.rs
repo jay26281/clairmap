@@ -1791,6 +1791,11 @@ pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32
     )
 }
 
+/// 里面 [`risk_input`] 有值的份数。
+pub(crate) fn risk_inputs_among(view: &Query<'_>, docs: &[String]) -> Result<u64, SqlError> {
+    Ok(published_among(view, docs)?.len() as u64)
+}
+
 pub(crate) fn risk_input(view: &Query<'_>, doc: &str) -> Result<Option<u32>, SqlError> {
     view.query_opt(
         "SELECT published_generation FROM grf_doc_projection WHERE document_id=?1 AND state='current'",
@@ -1900,10 +1905,36 @@ pub(crate) fn risk_republishing_documents(view: &Query<'_>) -> Result<Vec<String
     current_risk_sources(view, candidates)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ONE_BY_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 期间改回一份一份查，供测试比对。
+#[cfg(test)]
+pub(super) fn checking_one_by_one<T>(f: impl FnOnce() -> T) -> T {
+    ONE_BY_ONE.set(true);
+    let result = f();
+    ONE_BY_ONE.set(false);
+    result
+}
+
 fn current_risk_sources(
     view: &Query<'_>,
     candidates: Vec<String>,
 ) -> Result<Vec<String>, SqlError> {
+    #[cfg(test)]
+    if ONE_BY_ONE.get() {
+        let mut current = Vec::new();
+        for doc in candidates {
+            if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)
+                && !history_only(view, &doc)?
+            {
+                current.push(doc);
+            }
+        }
+        return Ok(current);
+    }
     // 重抽以后全部资料都在等发布，状态、发现清单和流水线的每一批都要查一遍，所以成批查。
     let mut current = ingest::current_documents(view, &candidates)?;
     for (doc, value) in meta_get_each(view, HISTORY_PREFIX, &candidates)? {
@@ -2029,20 +2060,44 @@ mod tests {
             .session
             .db
             .read(|view| {
-                let mut expected = Vec::new();
-                for doc in &candidates {
-                    if ingest::document_visibility(view, doc)? == Some(Current)
-                        && !history_only(view, doc)?
-                    {
-                        expected.push(doc.clone());
-                    }
-                }
+                let expected =
+                    checking_one_by_one(|| current_risk_sources(view, candidates.clone()))?;
                 assert_eq!(expected.len(), 5, "要有留下的也有去掉的");
+                // 一条语句带几千个编号也不分批，条数多少都一样。
+                for count in [1, 999, 1000, 1001, 2032] {
+                    let mut many: Vec<_> = (0..count).map(|n| format!("doc_{n:032x}")).collect();
+                    many[count - 1] = docs[5].clone();
+                    assert_eq!(
+                        current_risk_sources(view, many)?,
+                        [docs[5].clone()],
+                        "{count}"
+                    );
+                }
                 assert_eq!(current_risk_sources(view, candidates.clone())?, expected);
                 assert!(current_risk_sources(view, Vec::new())?.is_empty());
                 Ok(())
             })
             .unwrap();
+        // 查的中途别处提交了改动：这一次读到的仍全是之前的。
+        project
+            .session
+            .db
+            .read(|view| {
+                let before = current_risk_sources(view, docs.clone())?;
+                write_tx(&project.session, |tx| {
+                    ingest::visibility_fixture(tx, &docs[5], History)?;
+                    meta_set(tx, &history_key(&docs[6]), "1").map(drop)
+                });
+                assert_eq!(current_risk_sources(view, docs.clone())?, before);
+                Ok(())
+            })
+            .unwrap();
+        let after = project
+            .session
+            .db
+            .read(|view| current_risk_sources(view, docs.clone()))
+            .unwrap();
+        assert!(!after.contains(&docs[5]) && !after.contains(&docs[6]));
         write_tx(&project.session, |tx| {
             meta_set(tx, &history_key(&docs[0]), "坏值").map(drop)
         });

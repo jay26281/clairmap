@@ -51,6 +51,8 @@ use rusqlite::Connection;
 
 #[allow(unused_imports)]
 pub(crate) use audit_api::{AuditDraft, Auditor, OpSpec};
+#[cfg(test)]
+pub(crate) use authorizer::compiled_queries;
 #[allow(unused_imports)]
 pub(crate) use backups::remove_migration_backups;
 #[allow(unused_imports)]

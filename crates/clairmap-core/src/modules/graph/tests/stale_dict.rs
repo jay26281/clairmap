@@ -1349,3 +1349,115 @@ fn plt_019_reextract_and_unpublished_hints_do_not_claim_the_same_wait() {
         assert!(advice.iter().any(|row| row.code == "extract.reextract"));
     }
 }
+
+/// 桌面反复取的几条命令，各编译了多少个查询。每条都用新的引擎，不沾上一次留下的语句。
+fn compiled_by_command(case: &Case) -> Vec<(&'static str, u64)> {
+    let commands = [
+        ("pipeline.status", json!({})),
+        ("finding.stats", json!({})),
+        ("finding.list", json!({"limit": 1})),
+        ("extract.status", json!({})),
+        ("project.stats", json!({})),
+        ("entity.stats", json!({"limit": 1})),
+    ];
+    commands
+        .into_iter()
+        .map(|(name, params)| {
+            let engine = case.p.env.engine();
+            let before = crate::infra::db::compiled_queries();
+            with_test_read_budget(None, || command_ok(&engine, name, params));
+            (name, crate::infra::db::compiled_queries() - before)
+        })
+        .collect()
+}
+
+// REQ: PLT-019、GRF-008
+#[test]
+fn plt_019_status_and_finding_reads_compile_the_same_number_of_queries_for_any_backlog() {
+    let phases = |count: usize| {
+        let case = Case::new();
+        for n in 0..count {
+            case.add(n);
+        }
+        case.run("extract.run", json!({}));
+        case.pipeline();
+        let done = compiled_by_command(&case);
+        write_tx(
+            &case.p.session,
+            crate::modules::graph::rule_version::age_for_test,
+        );
+        case.run("finding.run", json!({"all": true}));
+        let stale = compiled_by_command(&case);
+        // 重抽以后全部资料都在等图谱发布。
+        case.run("extract.run", json!({"stale": true}));
+        assert_eq!(case.segment("graph")["pending"], count);
+        let publishing = compiled_by_command(&case);
+        while case.segment("graph")["pending"] != 0 {
+            case.run("pipeline.run", json!({"segment": ["graph"]}));
+        }
+        assert_eq!(case.segment("risk")["pending"], count);
+        let analysing = compiled_by_command(&case);
+        [done, stale, publishing, analysing]
+    };
+    let (few, many) = (phases(3), phases(12));
+    for (phase, (few, many)) in ["都做完", "等重抽", "等发布", "等风险"]
+        .iter()
+        .zip(few.iter().zip(&many))
+    {
+        assert_eq!(few, many, "{phase}：份数多了，编译的查询也多了");
+    }
+}
+
+// REQ: PLT-019、GRF-008
+#[test]
+fn plt_019_backlog_checked_together_reports_the_same_status_for_every_document_state() {
+    use crate::infra::jobs::{self, JobKind};
+    use crate::modules::graph::maintenance;
+    use crate::modules::ingest::{DocumentVisibility, visibility_fixture};
+    let case = Case::new();
+    let docs: Vec<_> = (0..12).map(|n| case.add(n)).collect();
+    case.run("extract.run", json!({}));
+    case.pipeline();
+    write_tx(
+        &case.p.session,
+        crate::modules::graph::rule_version::age_for_test,
+    );
+    case.run("finding.run", json!({"all": true}));
+    case.run("extract.run", json!({"stale": true}));
+    crate::modules::graph::stage_republication_budget_failure(&case.p.session, &docs[7]);
+    write_tx(&case.p.session, |tx| {
+        jobs::enqueue_next(tx, JobKind::Extract, &docs[2])?;
+        jobs::fail_latest_for_test(tx, JobKind::Extract, &docs[2])?;
+        // 等口令、暂不支持、暂缓的，和正在重新解析的。
+        for (doc, state) in [
+            (3, "blocked"),
+            (4, "unsupported"),
+            (9, "held"),
+            (8, "queued"),
+        ] {
+            jobs::enqueue_next(tx, JobKind::Parse, &docs[doc])?;
+            tx.execute(
+                // xtask-allow(R1): 测试造各种解析状态
+                "UPDATE job_task SET state=?2 WHERE kind='parse' AND subject_id=?1 AND state='queued'",
+                &[docs[doc].as_str().into(), state.into()],
+            )?;
+        }
+        visibility_fixture(tx, &docs[5], DocumentVisibility::Deleted)?;
+        visibility_fixture(tx, &docs[6], DocumentVisibility::History)?;
+        let history = format!("grf_history_only_v1:{}", docs[10]);
+        crate::infra::db::meta_set(tx, &history, "1").map(drop)
+    });
+    let read = || {
+        ["pipeline.status", "finding.stats", "finding.list"].map(|name| {
+            let engine = case.p.env.engine();
+            with_test_read_budget(None, || command_ok(&engine, name, json!({})))
+        })
+    };
+    let together = read();
+    assert_eq!(together, maintenance::checking_one_by_one(read));
+    let waiting = &segment(&together[0], "risk")["waiting"];
+    assert!(
+        waiting.as_array().is_some_and(|rows| !rows.is_empty()),
+        "要有在等上游的才比得出来：{waiting}"
+    );
+}
