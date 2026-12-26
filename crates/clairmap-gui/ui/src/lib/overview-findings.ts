@@ -1,7 +1,7 @@
 // 概览“风险发现”一块写什么（试用反馈 22 号）：按 finding.stats 带回的覆盖状态写，没追平时不声称完整
 // （command-api.md 第 19.2 节：没有追平时照常返回已算出的发现，不声称完整，界面据此提示）。
 // 只有风险分析与图谱都已追平、条数又是 0 时，才写“没有发现”。
-import { type FindingStats, findingStep, type FindingStep, type HaltReason } from "./findings";
+import { type FindingStats, findingStep, type FindingStep, type HaltReason, type Hand } from "./findings";
 import type { MessageKey } from "./i18n";
 import { resultsIncomplete } from "./pipeline";
 
@@ -11,6 +11,8 @@ export interface OverviewFindingsText {
   /** 状态说明；为 null 时不写（已追平且有发现）。 */
   key: MessageKey | null;
   vars: Record<string, string | number>;
+  /** 最新的结果没读到：旁边给“重新读取”。 */
+  reread?: true;
 }
 
 export function findingTotal(stats: FindingStats): number {
@@ -35,11 +37,11 @@ const STEP_TEXT: Partial<Record<NonNullable<FindingStep>, [MessageKey, MessageKe
 export interface OverviewNow {
   /** 同 `findingStep`。 */
   extracting?: boolean;
-  /** 重抽刚结束、新结果还没读到（`RiskFollow.settling`）。 */
-  settling?: boolean;
+  /** 手里的覆盖还算不算数（`RiskFollow.hand`）。 */
+  hand?: Hand;
   /** 后台还剩多少份，停着时为 null（`chainLeft`）。 */
   left?: number | null;
-  /** 活没做完而后台停着（暂停、白跑、没读到新结果）。 */
+  /** 活没做完而后台停着（暂停、白跑）。 */
   halted?: HaltReason | null;
   /** 归档项目什么都不能做，不叫人点。 */
   archived?: boolean;
@@ -50,7 +52,10 @@ export interface OverviewNow {
 }
 
 /** `stats` 为 null 表示还没取到（写“统计中”）。 */
-export function overviewFindingsText(stats: FindingStats | null, { extracting = false, settling = false, left = null, halted = null, archived = false, unfinished = null, paused = false }: OverviewNow = {}): OverviewFindingsText {
+export function overviewFindingsText(stats: FindingStats | null, { extracting = false, hand = "new", left = null, halted = null, archived = false, unfinished = null, paused = false }: OverviewNow = {}): OverviewFindingsText {
+  if (!stats && extracting) {
+    return { counts: false, key: "overview.findings.reextracting", vars: {} };
+  }
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -63,7 +68,7 @@ export function overviewFindingsText(stats: FindingStats | null, { extracting = 
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
   // 用户现在该做哪一步，与发现页同一个判断。
-  const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted, settling);
+  const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted, hand);
   if (archived && step !== null) {
     return { counts, key: counts ? "overview.findings.partial.archived" : "overview.findings.archived", vars: {} };
   }
@@ -72,6 +77,12 @@ export function overviewFindingsText(stats: FindingStats | null, { extracting = 
     const tail = paused ? ".paused" : count === 0 ? ".now" : "";
     const lead = counts ? "overview.findings.partial.unfinished" : "overview.findings.unfinished";
     return { counts, key: `${lead}${tail}` as MessageKey, vars: { count: count.toLocaleString() } };
+  }
+  if (step === "unread") {
+    return { counts, key: counts ? "overview.findings.partial.not_updated" : "overview.findings.not_updated", vars: {}, reread: true };
+  }
+  if (step === "reading") {
+    return { counts, key: counts ? "overview.findings.partial.reading" : "overview.findings.reading", vars: {} };
   }
   if (step === "halted") {
     return { counts, key: counts ? "overview.findings.partial.halted" : "overview.findings.halted", vars: {} };

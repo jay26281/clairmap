@@ -99,7 +99,7 @@ test("prj_004 没读到的块点重试后补上", async () => {
   entityTotals.mockResolvedValue(null);
   await show(async (root) => {
     call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: findings } : failure));
-    const retry = elements(block(root, "风险发现")!).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === "重试");
+    const retry = elements(block(root, "风险发现")!).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === "重新读取");
     expect(retry).toBeDefined();
     retry?.click();
     for (let turn = 0; turn < 30; turn += 1) {
