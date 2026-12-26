@@ -15,7 +15,7 @@ LINUX_ESTIMATES = TABLE["estimates"]["linux_full_minutes"]
 FIRST_SHARED_MINUTES = float(TABLE["estimates"]["first_shared_minutes"])
 DEFAULT_NEW_SECONDS = 60.0
 DEFAULT_OLD_SECONDS = 10.0
-WARNING_MINUTES = 100.0
+WARNING_MINUTES = 90.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 RUST_NOISE = re.compile(
     r'//[^\n]*|/\*|r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
@@ -259,9 +259,9 @@ def self_test():
         60.0, old_entries + added_entries, list(added)
     )
     assert high > WARNING_MINUTES
-    assert WARNING_MINUTES == 100.0
-    assert not over_warning(100.0)
-    assert over_warning(100.01)
+    assert WARNING_MINUTES == 90.0
+    assert not over_warning(90.0)
+    assert over_warning(90.01)
     first_entries = [("target", "path.rs", f"new::{index}") for index in range(8)]
     first_test_minutes, _, _ = estimate_shard_minutes(
         33.0,
@@ -318,8 +318,8 @@ def self_test():
             test_minutes, _, _ = estimate_shard_minutes(estimates[index], entries, tests)
             totals.append(shard_total_minutes(test_minutes, index + 1, FIRST_SHARED_MINUTES))
         assert max(totals) > WARNING_MINUTES, (label, totals)
-    print("告警阈值边界自测通过（100.0 不告警，100.01 告警）")
-    print("估算反证自测通过（24989a81 新增 270 条，Windows 和 Ubuntu 22.04 均超过 100 分钟）")
+    print("告警阈值边界自测通过（90.0 不告警，90.01 告警）")
+    print("估算反证自测通过（24989a81 新增 270 条，Windows 和 Ubuntu 22.04 均超过 90 分钟）")
     print("估算脚本自测通过（清单参数、路径、同名函数、历史与新增权重和表头估算）")
 
 
