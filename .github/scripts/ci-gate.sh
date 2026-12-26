@@ -139,10 +139,51 @@ def test_step_error(job):
     return None
 
 
+def estimate_step_error(job):
+    estimate = re.search(
+        r"^      - name: 快档后的全档分片估算（仅 PR 第一片）\n(.*?)(?=^      - |\Z)",
+        job,
+        re.M | re.S,
+    )
+    report = re.search(
+        r"^      - name: 估算步骤被执行器中断的告警（仅 PR 第一片）\n(.*?)(?=^      - |\Z)",
+        job,
+        re.M | re.S,
+    )
+    if estimate is None or report is None:
+        return "估算步骤缺少超时告警步骤"
+    step = estimate[1]
+    if not re.search(r"^        id: estimate_shards$", step, re.M):
+        return "估算步骤缺少可观察的 id"
+    if not re.search(r"^        timeout-minutes: 5$", step, re.M):
+        return "估算步骤必须有 5 分钟超时"
+    if not re.search(r"^        continue-on-error: true$", step, re.M):
+        return "估算步骤超时必须继续执行"
+    if not re.search(
+        r"^        if: always\(\) && github\.event_name == 'pull_request' && matrix\.k == 1 && "
+        r"steps\.estimate_shards\.outcome != 'success'$",
+        report[1],
+        re.M,
+    ):
+        return "估算超时告警步骤必须观察 outcome 并 always 执行"
+    return None
+
+
 if error := matrix_error(rows, needs):
     sys.exit(f"自测不符：{error}")
 if error := test_step_error(test_job):
     sys.exit(f"自测不符：{error}")
+if error := estimate_step_error(test_job):
+    sys.exit(f"自测不符：{error}")
+for label, outcome, warning in [
+    ("估算正常", "success", False),
+    ("估算脚本报错", "success", False),
+    ("估算执行器超时", "failure", True),
+    ("估算步骤被取消", "cancelled", True),
+]:
+    if (outcome != "success") != warning:
+        sys.exit(f"自测不符：{label} 的后续告警路径错误")
+print("估算步骤自测通过（正常、脚本错误、执行器超时均不拦 test）")
 pr = rows["pull_request"]
 middle = {"os": "windows-2022", "k": 3, "n": 9}
 missing = [row for row in pr if row != middle]

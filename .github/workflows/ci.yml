@@ -272,9 +272,11 @@ jobs:
 
       # PR 快档完成后，在同一片上列举已构建的测试程序，按全档过滤表估算所有片。只提醒，不改变任务结论。
       - name: 快档后的全档分片估算（仅 PR 第一片）
+        id: estimate_shards
         if: github.event_name == 'pull_request' && matrix.k == 1
         shell: bash
         timeout-minutes: 5
+        continue-on-error: true
         run: |
           set +e
           estimate_output="$(python -I .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
@@ -285,6 +287,13 @@ jobs:
             printf '估算步骤出错，结果不可信（退出码 %s）\n' "$estimate_status" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit 0
+
+      - name: 估算步骤被执行器中断的告警（仅 PR 第一片）
+        if: always() && github.event_name == 'pull_request' && matrix.k == 1 && steps.estimate_shards.outcome != 'success'
+        shell: bash
+        run: |
+          printf '::warning title=CI 分片估算::估算步骤被执行器中断，结果不可信，但不影响后续测试步骤。\n'
+          printf '估算步骤被执行器中断，结果不可信，但不影响后续测试步骤。\n' >> "$GITHUB_STEP_SUMMARY"
 
       # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
       - name: M1 断网冒烟、网络观察与明文扫描（Linux）
