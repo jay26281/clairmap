@@ -167,6 +167,7 @@ def new_unknown_by_shard(added, filter_groups, force_unknown=False):
 def estimate_shard_minutes(base_minutes, entries, new_unknown_tests):
     # 新增项保留目标、源文件路径和测试名，按已经定好的分片直接计数。
     # 不能只按裸名字回填 entries，否则跨文件同名会把分钟记到旧项上。
+    # Cargo 的 --list 只回传目标和名字，目标用于确认该项在本片，路径仍作为新增项身份保留。
     listed_targets = {target for target, _ in entries}
     new_unknown = sum(
         target in listed_targets for target, _path, _name in new_unknown_tests
