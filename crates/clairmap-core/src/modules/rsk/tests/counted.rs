@@ -794,6 +794,55 @@ fn grf_007_confirming_and_rejecting_values_never_makes_a_fixed_summary_recur() {
 }
 
 #[test]
+fn grf_008_document_deleted_by_an_old_version_before_calculation_makes_the_project_summary_recur() {
+    // 旧版注销以后没算风险就升级，资料自己又没有资料级汇总：只能从项目级的样例认出它离开过。
+    // 每份资料每类最多列 20 处，项目级收着每一份的样例，所以每份都认得出。
+    let w = World::new();
+    let phones = |from: u32, count: u32| -> Vec<String> {
+        (from..from + count)
+            .map(|n| format!("手机：137{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+            .collect()
+    };
+    let names: Vec<_> = (0..26).map(|n| format!("项目名单 {n}")).collect();
+    let docs: Vec<_> = names.iter().map(|name| w.add(name)).collect();
+    let content = |n: usize| phones(n as u32 * 10, 6);
+    for (n, doc) in docs.iter().enumerate() {
+        parse(&w, doc, 1, "正文", &content(n));
+    }
+    w.settle();
+    let list = command(
+        &w.engine,
+        "finding.list",
+        json!({"type":["bulk_pii_exposure"]}),
+    );
+    let mut items = list["items"].as_array().unwrap().iter();
+    let project = items
+        .find(|item| item["subject"]["kind"] == "project")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own = command(
+        &w.engine,
+        "finding.list",
+        json!({"doc":docs[4],"type":["bulk_pii_exposure"]}),
+    );
+    let own = own["items"].as_array().unwrap();
+    assert!(own.iter().all(|item| item["id"] == project.as_str()));
+    let n = 4;
+    w.fix(&project);
+
+    w.delete(&docs[n]);
+    w.without_counted_values();
+    w.settle();
+    assert_eq!(w.state(&project), unchanged(), "只少不多");
+    assert_eq!(w.add(&names[n]), docs[n]);
+    parse(&w, &docs[n], 2, "再导入", &content(n));
+    w.settle();
+    assert_eq!(w.state(&project), recurred(6));
+}
+
+#[test]
 fn grf_007_only_the_document_that_left_makes_a_project_summary_recur() {
     let w = World::new();
     let phones = |from: u32| -> Vec<String> {
