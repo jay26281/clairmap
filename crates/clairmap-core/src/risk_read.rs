@@ -545,6 +545,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(findings.len(), 1, "当前私钥提及应出一条明文凭据发现");
         assert_eq!(findings[0]["subject"]["kind"], "mention");
+        assert!(
+            !findings[0]["subject"]["label"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("BEGIN RSA")
+        );
 
         let export = project.env.root().join("private-key-findings.json");
         engine

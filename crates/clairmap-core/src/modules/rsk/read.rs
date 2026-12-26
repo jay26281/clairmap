@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
-use clairmap_contracts::{common::Severity, finding::*, pipeline::UnpublishedHint};
+use clairmap_contracts::{
+    common::Severity, finding::*, ontology::EntityType, pipeline::UnpublishedHint,
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Error, decision, run::snapshot_error, store};
@@ -235,7 +237,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)?;
         let items = rows
             .iter()
-            .map(|row| self.summary(row, None))
+            .map(|row| self.summary_for_list(row))
             .collect::<Result<_, _>>()?;
         let view = self.graph.view;
         let flagged = parse::flagged(view)?;
@@ -292,6 +294,17 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         history: Option<&[FindingDecisionHistory]>,
     ) -> Result<FindingItem, Error> {
         self.summary_with_until(row, history).map(|(item, _)| item)
+    }
+
+    fn summary_for_list(&self, row: &store::Finding) -> Result<FindingItem, Error> {
+        let mut item = self.summary(row, None)?;
+        if let FindingSubject::Mention { mention_id, label } = &mut item.subject
+            && extract::graph_mention(self.graph.view, mention_id)?
+                .is_some_and(|mention| mention.entity_type == EntityType::PrivateKey)
+        {
+            *label = None;
+        }
+        Ok(item)
     }
 
     pub(super) fn summary_with_until(
