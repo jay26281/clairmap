@@ -579,7 +579,8 @@ mod tests {
             value: "worker".into(),
         }];
         let winners = BTreeSet::new();
-        assert!(eligible_mention(&key, false, &winners, &[]));
+        assert!(eligible_mention(&key, false, &winners, &[], false));
+        assert!(!eligible_mention(&key, false, &winners, &[], true));
 
         let winner_locations = vec![(
             key.block_id.clone(),
@@ -593,14 +594,15 @@ mod tests {
             false,
             &BTreeSet::from(["winner".into()]),
             &winner_locations,
+            false,
         ));
 
         let mut public_key = key;
         public_key.entity_type = EntityType::PublicKey;
-        assert!(!eligible_mention(&public_key, false, &winners, &[]));
+        assert!(!eligible_mention(&public_key, false, &winners, &[], false));
         public_key.entity_type = EntityType::PrivateKey;
         public_key.canon_v = Some(1);
-        assert!(!eligible_mention(&public_key, false, &winners, &[]));
+        assert!(!eligible_mention(&public_key, false, &winners, &[], false));
     }
 }
 
@@ -931,13 +933,15 @@ fn eligible_mention(
     assigned: bool,
     winners: &BTreeSet<String>,
     winner_locations: &[(String, Span)],
+    rejected: bool,
 ) -> bool {
-    assigned
-        || winners.contains(&row.id)
-        || pending_private_key(row)
-            && !winner_locations.iter().any(|(block, span)| {
-                block == &row.block_id && span.start < row.span.end && row.span.start < span.end
-            })
+    !rejected
+        && (assigned
+            || winners.contains(&row.id)
+            || pending_private_key(row)
+                && !winner_locations.iter().any(|(block, span)| {
+                    block == &row.block_id && span.start < row.span.end && row.span.start < span.end
+                }))
 }
 
 impl RiskSnapshot {
@@ -1022,6 +1026,7 @@ impl RiskSnapshot {
                 .into_iter()
                 .map(|(mention, kind, canonical)| ((mention, kind), canonical))
                 .collect();
+            let rejected_mentions = resolve::rejected_mentions(view, document)?;
             canonicals.extend(assignments.values().cloned());
             // 已分配的支持已经过图谱仲裁。仅无实体的候选需要按旧口径复核胜者。
             let winners: BTreeSet<_> = if rows.iter().any(|row| {
@@ -1105,8 +1110,13 @@ impl RiskSnapshot {
                 if assignment.is_none() {
                     unmatched.extend(natural.iter().cloned());
                 }
-                let eligible =
-                    eligible_mention(&row, assignment.is_some(), &winners, &winner_locations);
+                let eligible = eligible_mention(
+                    &row,
+                    assignment.is_some(),
+                    &winners,
+                    &winner_locations,
+                    rejected_mentions.contains(&row.id),
+                );
                 pending.push(PendingMention {
                     assignment: assignment.cloned(),
                     natural,
