@@ -1014,7 +1014,7 @@
     {/if}
     {@const known = everFound(stats) || (list?.items.length ?? 0) > 0}
     {@const extracting = follow.extracting}
-    {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null)}
+    {@const step = findingStep(coverage, known, extracting, follow.left !== null, follow.halt?.why ?? null, follow.settling)}
     <!-- 一次只给一步，做完才出下一步（findingStep）。 -->
     {#if projectArchived()}
       <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->

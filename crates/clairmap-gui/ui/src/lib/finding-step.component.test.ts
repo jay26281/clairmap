@@ -512,6 +512,59 @@ describe("点了重抽以后", () => {
     }
   });
 
+  for (const [name, page] of [["发现页", Findings], ["概览", Overview]] as const) {
+    test(`grf_008 重抽一结束，${name}不再闪出已经点过的那句`, async () => {
+      const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+      const segment = (id: string, pending: number) => ({ segment: id, state: pending > 0 ? "queued" : "idle", total: 9, done: 0, running: 0, pending, failed: 0 });
+      let coverage: FindingCoverage = { ...base, risk: "backfill_required", stale_findings: 44, reextract_first: 15 };
+      let held: (() => void)[] | null = null;
+      call.mockImplementation(async (command: string) => {
+        if (held) {
+          await new Promise<void>((resolve) => held?.push(resolve));
+        }
+        return { ok: true, data: command === "finding.stats" ? stats(coverage, 44) : command === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] };
+      });
+      app.job = { kind: "extract", projectId: "project" };
+      setStatus({ caught_up: false, segments: [segment("graph", 9), segment("risk", 0)] });
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(page, { target: root });
+      const settle = async (): Promise<void> => {
+        for (let turn = 0; turn < 12; turn += 1) {
+          await Promise.resolve();
+          await tick();
+        }
+      };
+      try {
+        await settle();
+        expect(root.textContent).toContain("正在重抽");
+        held = [];
+        app.job = null;
+        await settle();
+        expect(held.length, "正在读新结果").toBeGreaterThan(0);
+        expect(root.textContent, "手里还是点之前的覆盖").not.toMatch(/先重抽|按新规则重抽/u);
+        expect(root.textContent).toMatch(/正在(?:更新风险|处理资料)|还剩 9 份/u);
+        // 读回来仍说要重抽（例如中途停了）：照常再给
+        const late = held;
+        held = null;
+        late.forEach((go) => go());
+        await settle();
+        expect(root.textContent).toMatch(/先重抽|按新规则重抽/u);
+        coverage = { ...base };
+        app.job = { kind: "extract", projectId: "project" };
+        await settle();
+        app.job = null;
+        setStatus({ caught_up: true, segments: [segment("graph", 0), segment("risk", 0)] });
+        await settle();
+        expect(root.textContent).not.toContain("重抽");
+      } finally {
+        await unmount(view);
+        root.remove();
+        setStatus(null);
+      }
+    });
+  }
+
   test("grf_008 后台停着、暂停、只等用户的：不说正在做，照常给按钮", async () => {
     const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
     const segment = (name: string, state: string, pending: number, waiting: unknown[] = []) => ({ segment: name, state, total: 9, done: 0, running: 0, pending, failed: 0, waiting });

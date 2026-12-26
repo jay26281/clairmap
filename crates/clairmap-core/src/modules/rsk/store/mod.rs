@@ -773,6 +773,30 @@ pub(super) fn documents_by_other_rules(
     Ok(documents)
 }
 
+/// 已不在用、却还留着旧版记录或旧规则发现的资料，已有待办的除外。
+pub(super) fn left_behind(view: &Query<'_>, fingerprint: &str) -> Result<Vec<String>, SqlError> {
+    let mut documents = documents_by_other_rules(view, fingerprint, 0)?;
+    documents.extend(view.query_all(
+        "SELECT document_id FROM rsk_doc_profile WHERE indexed=0
+         UNION SELECT document_id FROM rsk_value_ref WHERE indexed=0",
+        &[],
+        |row| row.get_text(0),
+    )?);
+    documents.extend(stale_documents(view, fingerprint)?);
+    let mut output = Vec::new();
+    for document in documents {
+        if !crate::modules::ingest::search_document(view, &document)?
+            && view.query_i64(
+                "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='document' AND scope_id=?1)",
+                &[document.as_str().into()],
+            )? == 0
+        {
+            output.push(document);
+        }
+    }
+    Ok(output)
+}
+
 /// 贡献个人信息的资料都按这一版规则算过，项目级的大量个人信息却没有。
 ///
 /// 还有资料没算时不算这一种：算到最后一份时会一并重算项目级的。

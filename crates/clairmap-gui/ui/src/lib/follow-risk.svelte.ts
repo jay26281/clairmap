@@ -19,6 +19,8 @@ export interface Halt {
 export interface RiskFollow {
   /** 本窗口正在重抽当前项目的资料。 */
   readonly extracting: boolean;
+  /** 重抽刚结束、新结果还没读到：手里的覆盖是点之前的，不能据它再叫用户点重抽。 */
+  readonly settling: boolean;
   /** 抽取、图谱、风险还在往下做时还剩多少份（0 表示在做、但说不出份数）；停着时为 null。 */
   readonly left: number | null;
   readonly halt: Halt | null;
@@ -48,6 +50,7 @@ function haltOf(status: PipelineStatus | null): Omit<Halt, "why"> | null {
  */
 export function followRisk(reread: () => Promise<void>, failed: () => boolean): RiskFollow {
   let catching = $state(0);
+  let settling = $state(0);
   let missed = $state(false);
   let alive = true;
   onDestroy(() => {
@@ -74,6 +77,7 @@ export function followRisk(reread: () => Promise<void>, failed: () => boolean): 
 
   async function catchUp(ended: boolean): Promise<void> {
     catching += 1;
+    settling += ended ? 1 : 0;
     try {
       if (ended) {
         // 手里的状态可能是重抽中途取的：先换成结束以后的，才知道后面还有没有在做
@@ -89,6 +93,7 @@ export function followRisk(reread: () => Promise<void>, failed: () => boolean): 
       missed = failed();
     } finally {
       catching -= 1;
+      settling -= ended ? 1 : 0;
     }
   }
 
@@ -115,6 +120,9 @@ export function followRisk(reread: () => Promise<void>, failed: () => boolean): 
   return {
     get extracting() {
       return extracting;
+    },
+    get settling() {
+      return settling > 0;
     },
     get left() {
       return left;

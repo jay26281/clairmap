@@ -293,9 +293,13 @@ export type FindingStep = "reextracting" | "working" | "halted" | "reextract" | 
  * 核心报的“规则变过”份数就少了，上一次读到的覆盖也可能是点之前的，所以以正在跑的为准。
  * `working` 为真表示抽取、图谱、风险还有哪一段在往下做（`chainLeft`）：覆盖是上一次读的，做着的时候不能据它
  * 叫用户再点一次。要先重抽的、上游失败的后台做不了，照常说。
+ * `settling` 为真表示重抽刚结束、新结果还没读到：手里的覆盖是点之前的，“先重抽”也不能再说。
  */
-export function findingStep(coverage: FindingCoverage, known: boolean, extracting = false, working = false, halted: HaltReason | null = null): FindingStep {
+export function findingStep(coverage: FindingCoverage, known: boolean, extracting = false, working = false, halted: HaltReason | null = null, settling = false): FindingStep {
   const step = stoppedStep(coverage, known, extracting);
+  if (settling && step === "reextract") {
+    return "working";
+  }
   if (working && step !== null && WORKING_COVERS.includes(step)) {
     return "working";
   }

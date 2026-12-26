@@ -113,7 +113,7 @@
   const follow = followRisk(async () => {
     await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
   }, () => findingsFailed);
-  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, left: follow.left, halted: follow.halt?.why ?? null, archived }));
+  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, settling: follow.settling, left: follow.left, halted: follow.halt?.why ?? null, archived }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {

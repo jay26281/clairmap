@@ -35,6 +35,8 @@ const STEP_TEXT: Partial<Record<NonNullable<FindingStep>, [MessageKey, MessageKe
 export interface OverviewNow {
   /** 同 `findingStep`。 */
   extracting?: boolean;
+  /** 重抽刚结束、新结果还没读到（`RiskFollow.settling`）。 */
+  settling?: boolean;
   /** 后台还剩多少份，停着时为 null（`chainLeft`）。 */
   left?: number | null;
   /** 活没做完而后台停着（暂停、白跑、没读到新结果）。 */
@@ -44,7 +46,7 @@ export interface OverviewNow {
 }
 
 /** `stats` 为 null 表示还没取到（写“统计中”）。 */
-export function overviewFindingsText(stats: FindingStats | null, { extracting = false, left = null, halted = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
+export function overviewFindingsText(stats: FindingStats | null, { extracting = false, settling = false, left = null, halted = null, archived = false }: OverviewNow = {}): OverviewFindingsText {
   if (!stats) {
     return { counts: false, key: "overview.findings.loading", vars: {} };
   }
@@ -57,7 +59,7 @@ export function overviewFindingsText(stats: FindingStats | null, { extracting = 
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
   // 用户现在该做哪一步，与发现页同一个判断。
-  const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted);
+  const step = findingStep(coverage, everFound(stats), extracting, left !== null, halted, settling);
   if (archived && step !== null) {
     return { counts, key: counts ? "overview.findings.partial.archived" : "overview.findings.archived", vars: {} };
   }

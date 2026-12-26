@@ -782,6 +782,125 @@ fn grf_008_documents_untouched_by_extraction_keep_the_prompt() {
     assert_quiet(&engine);
 }
 
+/// 旧版里注销过几份资料、没给风险登记待办，然后升级：旧记录都还在，等着复核。
+fn deleted_by_an_old_version(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+    notes: &[String],
+) {
+    for note in notes {
+        command(engine, "note.delete", json!({"note":note,"yes":true}));
+    }
+    computed_by_old_rules(session);
+    sql(
+        session,
+        &[
+            "DELETE FROM rsk_pending",
+            "UPDATE rsk_doc_profile SET indexed=0,rules_fingerprint=NULL",
+            "UPDATE rsk_value_ref SET indexed=0",
+            "UPDATE rsk_state SET project_pii_recheck=1,project_rules_fingerprint=NULL",
+        ],
+    );
+}
+
+fn pending(session: &project::ProjectSession) -> Vec<String> {
+    session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT scope_id FROM rsk_pending WHERE kind='document' ORDER BY scope_id",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap()
+}
+
+/// 四份资料，前三份随后注销：一份单独有发现，两份合起来才够大量个人信息。返回注销用的笔记编号。
+fn stage_upgraded(engine: &crate::Engine, session: &project::ProjectSession) -> Vec<String> {
+    stage_risk_document(engine, session, 10);
+    let gone = std::iter::once(stage_risk_document(engine, session, 13))
+        .chain(
+            stage_split_pii(engine, session)
+                .into_iter()
+                .map(|(doc, _)| doc),
+        )
+        .collect::<Vec<_>>();
+    pipeline(engine, json!({"segment":["extract","graph"]}));
+    command(engine, "finding.run", json!({"all":true}));
+    session
+        .db
+        .read(|view| {
+            gone.iter()
+                .map(|doc| {
+                    view.query_row(
+                        "SELECT note_id FROM nte_note_version WHERE document_id=?1",
+                        &[doc.as_str().into()],
+                        |row| row.get_text(0),
+                    )
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[test]
+fn grf_008_one_reextraction_also_settles_documents_deleted_before_the_upgrade() {
+    for args in [json!({"stale":true}), json!({"all":true})] {
+        let env = Env::new();
+        let engine = env.engine();
+        let session = session(&engine);
+        let notes = stage_upgraded(&engine, &session);
+        deleted_by_an_old_version(&engine, &session, &notes);
+        super::change_risk_dictionary(&session);
+        assert_ne!(coverage(&engine)["risk"], "current");
+        assert!(pending(&session).is_empty(), "升级和查看都不替用户开始");
+
+        // 用户点一次，后台接着跑流水线，不再要第二次。
+        crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+            command(&engine, "extract.run", args.clone())
+        });
+        pipeline(&engine, json!({}));
+        assert_quiet(&engine);
+        assert_eq!(coverage(&engine)["stale_findings"], 0, "{args}");
+        let once = stored(&session);
+        command(&engine, "finding.run", json!({"all":true}));
+        assert_eq!(stored(&session), once, "和全部重算逐条相同：{args}");
+    }
+}
+
+#[test]
+fn grf_008_reextraction_registers_only_what_was_left_behind() {
+    // 没注销过的旧项目，点重抽不许因此多登记、多算。
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_upgraded(&engine, &session);
+    deleted_by_an_old_version(&engine, &session, &[]);
+    let fingerprint = || {
+        let runtime = engine.runtime().unwrap();
+        runtime
+            .global
+            .read(|global| {
+                Ok(session
+                    .db
+                    .read(|view| crate::risk_read::RiskRules::fingerprint(global, view)))
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let add = || {
+        session
+            .db
+            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                crate::modules::rsk::enqueue_left_behind(tx, &fingerprint())
+            })
+            .unwrap()
+    };
+    assert_eq!(add(), 0);
+    assert!(pending(&session).is_empty());
+}
+
 #[test]
 fn grf_008_project_pii_is_recalculated_before_the_prompt_clears() {
     let env = Env::new();
