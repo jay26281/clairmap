@@ -438,6 +438,54 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     expect(upkeep.upkeep).toEqual([]);
   });
 
+  /** 前几段都做完了、图谱还在整理总览，风险在算。 */
+  const computing = (riskState: Partial<SegmentStatus> = {}, graph: Partial<SegmentStatus> = {}): PipelineStatus => ({
+    caught_up: false,
+    segments: [
+      seg({ segment: "parse", total: 2032, done: 2032, state: "idle" }),
+      seg({ segment: "extract", total: 2032, done: 2032, state: "idle" }),
+      seg({ segment: "graph", total: 2032, done: 2032, state: "queued", summary_pending: true, ...graph }),
+      seg({ segment: "index", total: 4064, done: 4064, state: "idle" }),
+      risk({ state: "queued", total: 2032, done: 1515, pending: 517, failed: 0, ...riskState }),
+    ],
+  });
+  const said = (status: PipelineStatus, halt = {}): string => overallMessage(overall(status, halt), false).key;
+
+  it("plt_019 轮到算风险：写做到第几份，两个数就是核心风险段的", () => {
+    const counts = { key: "pipeline.overall.risk", vars: { done: (1515).toLocaleString(), total: (2032).toLocaleString() } };
+    expect(overallMessage(overall(computing({}, { state: "idle", summary_pending: false })), false)).toEqual(counts);
+    expect(overallMessage(overall(computing({ state: "running", running: 4, pending: 513 })), false)).toEqual(counts);
+    // 模型任务还排着，不挡
+    const withModel = computing();
+    withModel.segments.push(seg({ segment: "llm", unit: "llm_job", total: 90, done: 3, pending: 87, state: "queued" }));
+    expect(said(withModel)).toBe("pipeline.overall.risk");
+  });
+
+  it("plt_019 同时还在整理图谱总览：写算风险；风险做完只剩整理，写回原来那句", () => {
+    expect(said(computing())).toBe("pipeline.overall.risk");
+    expect(said(computing({ state: "idle", done: 2032, pending: 0 }))).toBe("pipeline.upkeep.graph");
+  });
+
+  it("plt_019 前几段还在做：照旧写处理中，两个数里没有风险", () => {
+    const busy = overall(computing({}, { done: 2000, pending: 32, state: "running" }));
+    expect(overallMessage(busy, false)).toEqual({ key: "pipeline.overall", vars: { done: (2032 * 2 + 2000 + 4064).toLocaleString(), total: (2032 * 3 + 4064).toLocaleString() } });
+    expect(busy.risk).toBeUndefined();
+  });
+
+  it("plt_019 没在算就不写算风险：暂停、歇着、等人点、剩下的都失败、全部做完", () => {
+    expect(said(computing(), { paused: true })).toBe("pipeline.upkeep.graph");
+    expect(said(computing({ state: "running", running: 1 }), { paused: true })).toBe("pipeline.upkeep.graph");
+    expect(overallMessage(overall(computing()), true).key).toBe("pipeline.overall.paused");
+    expect(said(computing(), { resting: true })).toBe("pipeline.upkeep.graph");
+    expect(said(computing({ state: "running", running: 1 }), { resting: true, ownRun: true })).toBe("pipeline.upkeep.graph");
+    for (const condition of ["rules_changed", "backfill_required", "upstream_publication"]) {
+      expect(said(computing({ state: "waiting", pending: 0, waiting: [{ condition: condition as "rules_changed", count: 517 }] })), condition).toBe("pipeline.upkeep.graph");
+    }
+    expect(said(computing({ state: "idle", pending: 0, failed: 517 }))).toBe("pipeline.upkeep.graph");
+    const done = computing({ state: "idle", done: 2032, pending: 0 }, { state: "idle", summary_pending: false });
+    expect(said({ ...done, caught_up: true })).toBe("pipeline.caught_up");
+  });
+
   it("plt_019_risk_waits_raise_no_notice：风险段的规则更新不触发“规则已变、待重抽”的提示", () => {
     expect(rulesChanged({ caught_up: false, segments: [risk({ waiting: [{ condition: "rules_changed", count: 5 }] })] })).toBe(0);
   });

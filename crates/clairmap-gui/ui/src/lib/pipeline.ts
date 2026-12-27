@@ -472,6 +472,8 @@ export interface Overall {
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
    */
   upkeep: PipelineSegment[];
+  /** 前几段都没有要做的了，正在算风险：核心风险段的已完成与总数，写在顶上。没在算时不带。 */
+  risk?: { done: number; total: number };
   /** 没有活可做了，但有资料图谱放不下、风险停住（`unpublished`）：既不是处理中，也不是已全部处理完。没有时不带。 */
   held?: boolean;
   /** 活都做完了，但有图片没识别，或有的部分没读出来：不写“已全部处理完”。没有时不带。 */
@@ -494,7 +496,27 @@ export function shownSegments(status: PipelineStatus | null): SegmentStatus[] {
   return (status?.segments ?? []).filter((segment) => !isRisk(segment));
 }
 
-export function overall(status: PipelineStatus): Overall {
+/** 后台现在停没停：暂停了任意一段（`paused`）；白跑一轮、隔一会儿再试（`resting`）；本窗口又在试（`ownRun`）。 */
+export interface Halt {
+  paused?: boolean;
+  resting?: boolean;
+  ownRun?: boolean;
+}
+
+/**
+ * 轮到算风险、并且真的在往下算时，风险段的份数；不是时为 null。算没算照 `chainLeft` 的判断，只看风险一段。
+ * 模型段不挡：它和风险各做各的，模型任务常常做很久。
+ */
+function riskCounts(status: PipelineStatus, { paused = false, ...rest }: Halt): { done: number; total: number } | null {
+  const front = shownSegments(status).some((segment) => segment.segment !== "llm" && segment.state !== "disabled" && remainingOf(segment) > 0);
+  const risk = status.segments.find(isRisk);
+  if (front || paused || !risk || chainLeft({ ...status, segments: [risk] }, () => false, false, rest) === null) {
+    return null;
+  }
+  return { done: risk.done, total: risk.total };
+}
+
+export function overall(status: PipelineStatus, halt: Halt = {}): Overall {
   let done = 0;
   let total = 0;
   let failed = 0;
@@ -520,10 +542,11 @@ export function overall(status: PipelineStatus): Overall {
   if (status.unpublished && !working) {
     return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
+  const risk = riskCounts(status, halt);
   const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
   // 换新版以前图谱就没做完的旧项目：核心不报追平，可在等人点重抽，没有一段在做、也没有可做的
   const resting = !working && consent > 0 && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
-  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
+  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(risk ? { risk } : {}), ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
 }
 
 function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {
@@ -541,6 +564,9 @@ function isUpkeep(segment: SegmentStatus): boolean {
 
 /** 顶栏与面板顶上的一句话：键与参数（文案在 zh-CN 里）。 */
 export function overallMessage(total: Overall, paused: boolean): { key: MessageKey; vars: Record<string, string> } {
+  if (total.active && total.risk && !paused) {
+    return { key: "pipeline.overall.risk", vars: { done: total.risk.done.toLocaleString(), total: total.risk.total.toLocaleString() } };
+  }
   if (total.active && total.upkeep.length > 0 && !paused) {
     const only = total.upkeep.length === 1 ? total.upkeep[0]! : null;
     return { key: only === "extract" || only === "graph" || only === "index" ? `pipeline.upkeep.${only}` : "pipeline.upkeep.many", vars: {} };

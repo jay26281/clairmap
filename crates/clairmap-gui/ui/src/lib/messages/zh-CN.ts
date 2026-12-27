@@ -500,6 +500,7 @@ export const zhCN = {
   "pipeline.pending.core": "后台处理的进度待核心更新后显示；现在只列本窗口发起的任务与最近的批次。",
   "pipeline.loading": "正在读取后台处理的进度…",
   "pipeline.overall": "处理中 {done} / {total}",
+  "pipeline.overall.risk": "正在算风险 {done} / {total}",
   "unpublished.never": "有 {count} 份资料没有算风险。",
   "unpublished.never.causes": "有 {count} 份资料没有算风险：{causes}。",
   "unpublished.never.item": "没有算风险：{cause}。",
