@@ -146,6 +146,35 @@ describe("后台流水线的换算", () => {
     expect(rulesChanged(null)).toBe(0);
   });
 
+  it("plt_019 换新版以前图谱没做完、在等人点重抽：核心不报追平，也不写处理中；点了以后照旧", () => {
+    const rules = [{ condition: "rules_changed" as const, count: 2032 }];
+    const old = (extract: Partial<SegmentStatus>, graph: Partial<SegmentStatus> = {}, riskState: Partial<SegmentStatus> = {}): PipelineStatus => ({
+      caught_up: false,
+      segments: [
+        seg({ segment: "parse", state: "idle", total: 2032, done: 2032 }),
+        seg({ segment: "extract", state: "waiting", total: 2032, done: 0, waiting: rules, ...extract }),
+        seg({ segment: "graph", state: "waiting", total: 2032, done: 104, waiting: rules, ...graph }),
+        seg({ segment: "index", state: "idle", total: 4064, done: 4064 }),
+        { ...seg({ segment: "parse", state: "waiting", total: 2032, done: 0, waiting: [{ condition: "upstream_publication" as "held", count: 2032 }] }), segment: "risk" as PipelineSegment, ...riskState },
+      ],
+    });
+    expect(overall(old({}))).toMatchObject({ active: false, consent: 2032 });
+    expect(overallMessage(overall(old({})), false)).toEqual({ key: "pipeline.consent", vars: { count: (2032).toLocaleString() } });
+    // 有一段在做、有可做的，照旧写处理中
+    for (const busy of [
+      old({ state: "queued", pending: 2032, waiting: [] }),
+      old({ state: "running", running: 1, pending: 9 }),
+      old({}, { state: "queued", pending: 3 }),
+      old({}, {}, { state: "queued", pending: 5 }),
+      old({}, {}, { state: "waiting", pending: 5 }),
+      old({}, { state: "waiting_lock" }),
+    ]) {
+      expect(overall(busy).active).toBe(true);
+    }
+    // 没有要同意的、只是没追平：照旧
+    expect(overall(old({ waiting: [] }, { waiting: [] })).active).toBe(true);
+  });
+
   it("等待条件对应的动作：回填与重抽要用户点“开始”", () => {
     expect(waitAction("backfill_required")).toBe("backfill");
     expect(waitAction("rules_changed")).toBe("restale");

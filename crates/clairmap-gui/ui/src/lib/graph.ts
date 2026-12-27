@@ -38,10 +38,12 @@ export interface EntityTotals {
 /**
  * 从首页沿同一游标链逐页求和 `entity stats`（核心只给本页计数，空页也可能有下一页）。
  * 某一页取不到时：一页都没取到返回 null；已取到的照样返回，但不算完整。
+ * `enough`：翻完一页、后面还有时问一次，为真就到此为止，也不算完整。
  */
 export async function sumEntityStats(
   fetchPage: (cursor?: string) => Promise<EntityStats | null>,
   maxPages = STATS_MAX_PAGES,
+  enough: () => boolean = () => false,
 ): Promise<EntityTotals | null> {
   const totals: EntityTotals = { total: 0, byType: new Map(), complete: true };
   let cursor: string | undefined;
@@ -66,6 +68,10 @@ export async function sumEntityStats(
       totals.complete = false;
     }
     if (!stats.next_cursor) {
+      return totals;
+    }
+    if (enough()) {
+      totals.complete = false;
       return totals;
     }
     cursor = stats.next_cursor;

@@ -2,6 +2,7 @@
   import { ENTITY_SORTS, coreSortKey, relatedOf, type EntitySort } from "../lib/entity-find";
   import { graphBehind, rulesChanged } from "../lib/pipeline";
   import { currentStatus, failuresViewable, pipelineSource } from "../lib/pipeline-state.svelte";
+  import { backgroundLeft } from "../lib/follow-risk.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { BANDS, bandOfScore, confidenceText, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
@@ -146,14 +147,28 @@
     }
     pageCursor = cursor;
     listLoading = false;
+    if (!totalsWanted) {
+      // 名单先出来，再数总数：两样都算急用，总数的第一页在前面就会挡住名单
+      totalsWanted = true;
+      void loadTotals();
+    }
   }
 
   // —— 计数（entity stats 沿游标链求和；图谱没投影完时只当“至少”） ——
   let totals = $state<EntityTotals | null>(null);
   async function loadTotals(): Promise<void> {
-    totals = await entityTotals();
+    totals = await entityTotals(() => backgroundLeft() !== null);
   }
-  void loadTotals();
+  let totalsWanted = false;
+  // 后台做完了：刚才只数了第一页的，再数全
+  $effect(() => {
+    const moving = backgroundLeft() !== null;
+    untrack(() => {
+      if (!moving && totalsWanted && totals?.complete === false) {
+        void loadTotals();
+      }
+    });
+  });
   const categoryTotals = $derived.by(() => {
     const sums = new Map<string, number>();
     for (const [type, count] of totals?.byType ?? []) {

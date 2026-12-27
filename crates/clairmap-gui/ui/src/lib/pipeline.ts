@@ -459,7 +459,7 @@ export interface Overall {
   done: number;
   total: number;
   failed: number;
-  /** 还有可做的待办（等待条件与失败不算）。 */
+  /** 还有可做的待办（等待条件与失败不算）。核心没报追平，而其实什么都没在做、只等用户同意的，也不算。 */
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
@@ -521,7 +521,9 @@ export function overall(status: PipelineStatus): Overall {
     return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
   const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
-  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
+  // 换新版以前图谱就没做完的旧项目：核心不报追平，可在等人点重抽，没有一段在做、也没有可做的
+  const resting = !working && consent > 0 && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
+  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(riskRules ? { riskRules } : {}), upkeep, ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
 }
 
 function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {

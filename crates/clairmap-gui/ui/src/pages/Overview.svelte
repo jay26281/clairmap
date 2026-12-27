@@ -166,7 +166,7 @@
   async function loadEntities(): Promise<void> {
     entitiesLoading = true;
     try {
-      entities = await entityTotals();
+      entities = await entityTotals(() => follow.moving);
     } finally {
       entitiesLoading = false;
     }
