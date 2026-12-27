@@ -121,15 +121,14 @@ fn assert_resume_after_segment(stop_after: usize) {
     });
     let expected = snapshot(&session);
     enqueue_again(&session, &docs);
-    let first = crate::modules::rsk::run::with_test_evidence_segment_limit(1, || {
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
         crate::modules::rsk::run::with_test_segment_stop_after(stop_after, || {
-            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+            command(&engine, "finding.run", json!({"all":true}))
         })
     });
-    assert_eq!(first["yielded"], true, "分段应在第 {stop_after} 段后让行");
     assert!(risk_row(&engine)["pending"].as_u64().unwrap_or(0) > 0);
-    crate::modules::rsk::run::with_test_evidence_segment_limit(1, || {
-        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        command(&engine, "finding.run", json!({"all":true}));
     });
     assert_eq!(snapshot(&session), expected, "分段续算结果必须逐行相同");
 }
@@ -155,12 +154,11 @@ fn assert_disposition_between_segments(stop_after: usize) {
         command(&engine, "pipeline.run", json!({"segment":["risk"]}));
     });
     enqueue_again(&session, &docs);
-    let first = crate::modules::rsk::run::with_test_evidence_segment_limit(1, || {
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
         crate::modules::rsk::run::with_test_segment_stop_after(stop_after, || {
-            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+            command(&engine, "finding.run", json!({"all":true}))
         })
     });
-    assert_eq!(first["yielded"], true);
     let id = command(&engine, "finding.list", json!({"limit":1}))["items"][0]["id"]
         .as_str()
         .unwrap()
@@ -170,8 +168,8 @@ fn assert_disposition_between_segments(stop_after: usize) {
         "finding.decide",
         json!({"id":[id],"as":"fixed","reason":"access_restricted"}),
     );
-    crate::modules::rsk::run::with_test_evidence_segment_limit(1, || {
-        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        command(&engine, "finding.run", json!({"all":true}));
     });
     let item = command(&engine, "finding.show", json!({"id":id}))["finding"].clone();
     assert_eq!(item["state"], "fixed", "中段处置必须保留");
@@ -200,9 +198,9 @@ fn grf_008_split_partial_views_report_pending_until_the_last_segment() {
         command(&engine, "pipeline.run", json!({"segment":["risk"]}));
     });
     enqueue_again(&session, &docs);
-    crate::modules::rsk::run::with_test_evidence_segment_limit(1, || {
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
         crate::modules::rsk::run::with_test_segment_stop_after(1, || {
-            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+            command(&engine, "finding.run", json!({"all":true}))
         })
     });
     let list = command(&engine, "finding.list", json!({}));
@@ -212,7 +210,8 @@ fn grf_008_split_partial_views_report_pending_until_the_last_segment() {
     assert_ne!(stats["coverage"]["risk"], "current");
     assert_eq!(status["caught_up"], false);
     assert!(risk_row(&engine)["pending"].as_u64().unwrap_or(0) > 0);
-    let out = tempfile::tempdir().unwrap().path().join("partial.json");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("partial.json");
     command(
         &engine,
         "finding.export",

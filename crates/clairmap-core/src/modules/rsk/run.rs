@@ -58,6 +58,8 @@ struct SegmentOutcome {
     count_only: BTreeSet<String>,
 }
 
+type ApplyOutcome = ((u64, u64, u64), BTreeSet<String>);
+
 pub(crate) struct RunOutcome {
     pub(crate) summary: FindingRun,
     pub(crate) scan_advanced: bool,
@@ -104,10 +106,14 @@ pub(super) fn with_test_evidence_segment_limit<T>(limit: usize, f: impl FnOnce()
 
 fn test_segment_stop_after(segment: usize) -> bool {
     #[cfg(test)]
-    return TEST_SEGMENT_STOP_AFTER.with(|cell| cell.get().is_some_and(|stop| stop == segment));
+    {
+        TEST_SEGMENT_STOP_AFTER.with(|cell| cell.get().is_some_and(|stop| stop == segment))
+    }
     #[cfg(not(test))]
-    let _ = segment;
-    false
+    {
+        let _ = segment;
+        false
+    }
 }
 
 #[cfg(test)]
@@ -811,7 +817,7 @@ fn process(
                 session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
             }
             let segment = write_segment(
-                &op,
+                op,
                 session,
                 global,
                 signer,
@@ -1379,9 +1385,11 @@ impl<'a> Selection<'a> {
                     })
                     .collect::<Result<BTreeMap<_, _>, _>>()?;
                 Ok(Self {
-                    affected: (index == last)
-                        .then_some(final_affected.clone())
-                        .unwrap_or_default(),
+                    affected: if index == last {
+                        final_affected.clone()
+                    } else {
+                        BTreeSet::new()
+                    },
                     drafts,
                     encoded: segment_encoded,
                     counted: std::mem::take(&mut segment_counted[index]),
@@ -1537,7 +1545,7 @@ fn apply(
     count_only: &mut BTreeSet<String>,
     final_segment: bool,
     prior_written: &BTreeSet<String>,
-) -> Result<((u64, u64, u64), BTreeSet<String>), Error> {
+) -> Result<ApplyOutcome, Error> {
     let Selection {
         mut affected,
         drafts: selected,
