@@ -712,10 +712,18 @@ fn llm_010_an_evaluation_fails_when_the_service_did_not_answer() {
 // REQ: LLM-009
 #[test]
 fn llm_009_a_service_that_takes_nothing_is_stopped_early() {
-    let (server, _env, engine, doc) = ten_blocks(|_, _| Some(status(422, "")));
+    let (server, _env, engine, doc) = ten_blocks(|at, nth| {
+        if at == 1 && nth == 1 {
+            std::thread::sleep(Duration::from_millis(1_100));
+        }
+        Some(status(422, ""))
+    });
     let report = extract(&engine, &doc);
     assert_eq!(report["stopped"]["reason"], "rejected");
-    assert!(asked(&server).len() <= 6, "{:?}", asked(&server));
+    let mut blocks = asked(&server);
+    blocks.sort_unstable();
+    blocks.dedup();
+    assert_eq!(blocks, vec![1, 2, 3], "{:?}", asked(&server));
 }
 
 /// 等着重试时按暂停，马上退回排队，不等重试做完。

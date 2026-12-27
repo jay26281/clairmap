@@ -180,6 +180,8 @@ pub(in crate::modules) struct Replay {
     pub(super) manual_birth_slots: BTreeMap<String, Vec<SupportSlot>>,
     pub(in crate::modules) registrations: BTreeMap<(String, String), Assignment>,
     pub(in crate::modules) entity_states: BTreeMap<String, Status>,
+    /// 登记或人工合并建立的实体，重抽时仍压住同处的自动候选。
+    pub(in crate::modules) manual_protected: BTreeSet<String>,
     pub(in crate::modules) relation_states: BTreeMap<String, Status>,
     pub(in crate::modules) aliases: BTreeMap<String, AliasOverride>,
     pub(in crate::modules) candidate_locks: BTreeMap<CandidateKey, CandidateLock>,

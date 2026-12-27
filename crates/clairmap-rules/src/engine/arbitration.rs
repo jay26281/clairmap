@@ -1261,6 +1261,47 @@ mod tests {
     }
 
     #[test]
+    fn ext_012_protected_registered_account_keeps_its_slot_against_a_stronger_candidate() {
+        let at = default_location();
+        let registered = candidate("registered", E::Account, at, 0.2);
+        let stronger = candidate("stronger", E::Credential, at, 0.99);
+        let mut locks = lock(&registered, &[]);
+        locks.values_mut().next().unwrap().protected = true;
+        let outcome = run(&[stronger, registered], &locks, &[], 1);
+        assert_eq!(types(&outcome), [E::Account]);
+        assert_eq!(outcome.winners[0].representative.key, registered.key);
+    }
+
+    #[test]
+    fn ext_012_nested_password_candidates_have_one_finding_whichever_depth_is_selected() {
+        let outer = candidate("outer", E::Credential, location("one", 0, 30), 0.7);
+        let mut inner = candidate("inner", E::Credential, location("one", 8, 20), 0.9);
+        inner.dependency = Dependency::Nested {
+            parent: outer.key,
+            relation: NestedRelation::PartOf,
+        };
+
+        for selected in [outer, inner] {
+            let mut locks = lock(&selected, &[]);
+            locks.values_mut().next().unwrap().protected = true;
+            let outcome = run(&[outer, inner], &locks, &[], 1);
+            assert_eq!(outcome.winners.len(), 1);
+        }
+    }
+
+    #[test]
+    fn ext_012_account_password_overlap_keeps_the_selected_account_only() {
+        let at = default_location();
+        let account = candidate("account", E::Account, at, 0.4);
+        let password = candidate("password", E::Credential, at, 0.99);
+        let mut locks = lock(&account, &[]);
+        locks.values_mut().next().unwrap().protected = true;
+        let outcome = run(&[password, account], &locks, &[], 1);
+        assert_eq!(types(&outcome), [E::Account]);
+        assert_eq!(outcome.winners[0].representative.key, account.key);
+    }
+
+    #[test]
     fn ext_012_qualification_before_ranking() {
         let at = default_location();
         let mut invalid: Vec<_> = [

@@ -883,7 +883,27 @@ fn process(
                         finished,
                     )?;
                 }
-                let changed_findings = risk_changes(&tx.query_view(), &before)?;
+                let mut changed_findings = risk_changes(&tx.query_view(), &before)?;
+                let prior_ids: BTreeSet<_> = prepared.prior_findings.iter().collect();
+                for draft in &prepared.detection.findings {
+                    if prior_ids.contains(&draft.id) {
+                        continue;
+                    }
+                    let Some(current) = store::finding(&tx.query_view(), &draft.id)? else {
+                        continue;
+                    };
+                    if !current.active {
+                        continue;
+                    }
+                    let (title, label) = finding_label(&current)?;
+                    changed_findings.push(RiskChange {
+                        id: draft.id.clone(),
+                        title,
+                        from: "新增".to_owned(),
+                        to: label,
+                    });
+                }
+                changed_findings.sort_by(|a, b| a.id.cmp(&b.id));
                 Ok::<_, Error>((changes, more, count_only, changed_findings))
             }))
         })?;

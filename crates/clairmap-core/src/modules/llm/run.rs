@@ -446,23 +446,64 @@ fn group_label(block: &TextBlock, headers: &HashMap<(u32, u32), String>) -> Opti
 
 const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
 
+fn is_near_password_rule(rule: &str) -> bool {
+    rule == NEAR_PASSWORD_RULE || rule.ends_with("/cred.password-near-cn")
+}
+
+struct ShadowHit<'a> {
+    block_id: &'a str,
+    kind: EntityType,
+    rule: &'a str,
+    span: (u32, u32),
+    credential_kind: Option<&'a str>,
+}
+
 fn spans_overlap(left: (u32, u32), right: (u32, u32)) -> bool {
     left.0 < right.1 && right.0 < left.1
 }
 
-fn near_password_is_shadowed(
-    hit: &extract::RuleHitSample,
-    hits: &[extract::RuleHitSample],
+fn says_password_equals_account(text: Option<&str>, span: (u32, u32)) -> bool {
+    let Some(text) = text else { return false };
+    let Some(value) = text.get(span.0 as usize..span.1 as usize) else {
+        return false;
+    };
+    let start = text[..span.0 as usize]
+        .rfind(['\n', '\r'])
+        .map_or(0, |i| i + 1);
+    let end = text[span.1 as usize..]
+        .find(['\n', '\r'])
+        .map_or(text.len(), |i| span.1 as usize + i);
+    let line = &text[start..end];
+    let has_secret = line.contains("口令") || line.contains("密码");
+    let has_account = line.contains("账号")
+        || line.contains("帐号")
+        || line.contains("用户名")
+        || line.contains("登录名");
+    let connector = ["同", "与", "和", "跟", "相同", "一致", "一样"]
+        .iter()
+        .any(|word| line.contains(word));
+    has_secret && has_account && connector && line.matches(value).count() >= 1
+}
+
+fn near_password_is_shadowed_parts(
+    candidate: &ShadowHit<'_>,
+    hits: &[ShadowHit<'_>],
+    text: Option<&str>,
 ) -> bool {
-    if hit.rule != NEAR_PASSWORD_RULE {
+    if !is_near_password_rule(candidate.rule) {
+        return false;
+    }
+    if says_password_equals_account(text, candidate.span) {
         return false;
     }
     let mut overlap = hits.iter().filter(|other| {
-        other.block_id == hit.block_id && other.id != hit.id && spans_overlap(hit.span, other.span)
+        other.block_id == candidate.block_id && spans_overlap(candidate.span, other.span)
     });
-    let has_direct_password = overlap
-        .clone()
-        .any(|other| other.kind == EntityType::Credential && other.rule != NEAR_PASSWORD_RULE);
+    let has_direct_password = overlap.clone().any(|other| {
+        other.kind == EntityType::Credential
+            && !is_near_password_rule(other.rule)
+            && other.credential_kind == Some("password")
+    });
     if has_direct_password {
         return false;
     }
@@ -476,6 +517,31 @@ fn near_password_is_shadowed(
                 | EntityType::WebPath
         )
     })
+}
+
+fn near_password_is_shadowed(
+    hit: &extract::RuleHitSample,
+    hits: &[extract::RuleHitSample],
+) -> bool {
+    let candidate = ShadowHit {
+        block_id: &hit.block_id,
+        kind: hit.kind,
+        rule: &hit.rule,
+        span: hit.span,
+        credential_kind: hit.credential_kind.as_deref(),
+    };
+    let others = hits
+        .iter()
+        .filter(|other| other.id != hit.id)
+        .map(|other| ShadowHit {
+            block_id: &other.block_id,
+            kind: other.kind,
+            rule: &other.rule,
+            span: other.span,
+            credential_kind: other.credential_kind.as_deref(),
+        })
+        .collect::<Vec<_>>();
+    near_password_is_shadowed_parts(&candidate, &others, None)
 }
 
 /// 在本地按规则、键或物理列分组。每组至多三条样例，送原值、键名或列名与前后一小段原文（ADR-0049，D166）；
@@ -577,6 +643,24 @@ fn plan_relaxed(
     else {
         return Ok(None);
     };
+    let strict_hits = extract::rule_hit_samples(view, &document.id, document.input.generation)?;
+    let mut shadow_hits = strict_hits
+        .iter()
+        .map(|hit| ShadowHit {
+            block_id: &hit.block_id,
+            kind: hit.kind,
+            rule: &hit.rule,
+            span: hit.span,
+            credential_kind: hit.credential_kind.as_deref(),
+        })
+        .collect::<Vec<_>>();
+    shadow_hits.extend(rows.iter().map(|row| ShadowHit {
+        block_id: &row.block,
+        kind: row.kind,
+        rule: &row.rule,
+        span: row.span,
+        credential_kind: row.credential_kind.as_deref(),
+    }));
     let blocks: HashMap<_, _> = document
         .blocks
         .iter()
@@ -584,7 +668,24 @@ fn plan_relaxed(
         .collect();
     let headers = header_labels(&document.blocks);
     let mut groups = BTreeMap::<_, Vec<_>>::new();
-    for row in rows {
+    for row in &rows {
+        let candidate = ShadowHit {
+            block_id: &row.block,
+            kind: row.kind,
+            rule: &row.rule,
+            span: row.span,
+            credential_kind: row.credential_kind.as_deref(),
+        };
+        let shadowed = near_password_is_shadowed_parts(
+            &candidate,
+            &shadow_hits,
+            blocks
+                .get(row.block.as_str())
+                .map(|block| block.text.as_str()),
+        );
+        if shadowed {
+            continue;
+        }
         let contextual = row.rule == clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
         if !admitted && !contextual {
             continue;
@@ -607,14 +708,14 @@ fn plan_relaxed(
         let window = sample_window(words, &row.rule, block, row.span, &headers);
         groups
             .entry((
-                row.rule,
+                row.rule.clone(),
                 template::entity_name(row.kind),
                 class,
                 key,
                 unique,
             ))
             .or_default()
-            .push((row.id, row.raw, window, *block, row.kind));
+            .push((row.id.clone(), row.raw.clone(), window, *block, row.kind));
     }
     let works = groups
         .into_iter()
@@ -4025,6 +4126,7 @@ mod sample_tests {
                     kind: EntityType::Credential,
                     rule: NEAR_PASSWORD_RULE.into(),
                     raw: "wrapped-value".into(),
+                    credential_kind: None,
                     span: (0, 30),
                 },
                 RuleHitSample {
@@ -4033,6 +4135,7 @@ mod sample_tests {
                     kind,
                     rule: "other.rule".into(),
                     raw: "inner-value".into(),
+                    credential_kind: None,
                     span: (5, 15),
                 },
             ];
@@ -4049,6 +4152,7 @@ mod sample_tests {
                 kind: EntityType::Credential,
                 rule: NEAR_PASSWORD_RULE.into(),
                 raw: "admin@example.com".into(),
+                credential_kind: Some("password".into()),
                 span: (0, 17),
             },
             RuleHitSample {
@@ -4057,6 +4161,7 @@ mod sample_tests {
                 kind: EntityType::Credential,
                 rule: "cred.password-cn-space".into(),
                 raw: "admin@example.com".into(),
+                credential_kind: Some("password".into()),
                 span: (0, 17),
             },
             RuleHitSample {
@@ -4065,10 +4170,45 @@ mod sample_tests {
                 kind: EntityType::Account,
                 rule: "sys.account-label".into(),
                 raw: "admin@example.com".into(),
+                credential_kind: None,
                 span: (0, 17),
             },
         ];
         assert!(!near_password_is_shadowed(&hits[0], &hits));
+    }
+
+    #[test]
+    fn ext_012_connection_string_overlap_does_not_count_as_direct_password() {
+        let hits = vec![
+            RuleHitSample {
+                id: "near".into(),
+                block_id: "block".into(),
+                kind: EntityType::Credential,
+                rule: NEAR_PASSWORD_RULE.into(),
+                raw: "admin@example.com".into(),
+                credential_kind: None,
+                span: (0, 17),
+            },
+            RuleHitSample {
+                id: "connection".into(),
+                block_id: "block".into(),
+                kind: EntityType::Credential,
+                rule: "cred.conn-oracle-ezconnect".into(),
+                raw: "admin@example.com".into(),
+                credential_kind: None,
+                span: (0, 17),
+            },
+            RuleHitSample {
+                id: "account".into(),
+                block_id: "block".into(),
+                kind: EntityType::Account,
+                rule: "sys.account-label".into(),
+                raw: "admin@example.com".into(),
+                credential_kind: None,
+                span: (0, 17),
+            },
+        ];
+        assert!(near_password_is_shadowed(&hits[0], &hits));
     }
 
     // REQ: LLM-007

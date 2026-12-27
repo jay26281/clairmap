@@ -1443,6 +1443,11 @@ fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
     stage_risk_document(&engine, &session, 1);
     let initial = command(&engine, "finding.run", json!({"all":true}));
     assert!(initial["findings_new"].as_u64().unwrap() > 0);
+    assert_eq!(
+        initial["risk_changes_total"].as_u64(),
+        initial["findings_new"].as_u64(),
+        "新增发现也必须进入风险变化回执"
+    );
 
     change_risk_dictionary(&session);
     let status = command(&engine, "pipeline.status", json!({}));

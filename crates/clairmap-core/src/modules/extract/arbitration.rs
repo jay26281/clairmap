@@ -24,17 +24,51 @@ pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
 const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
 
+fn is_near_password_rule(rule: Option<&str>) -> bool {
+    rule.is_some_and(|rule| rule == NEAR_PASSWORD_RULE || rule.ends_with("/cred.password-near-cn"))
+}
+
 fn spans_overlap(left: (u64, u64), right: (u64, u64)) -> bool {
     left.0 < right.1 && right.0 < left.1
+}
+
+fn says_password_equals_account(text: &str, span: (u64, u64)) -> bool {
+    let Ok(start) = usize::try_from(span.0) else {
+        return false;
+    };
+    let Ok(end) = usize::try_from(span.1) else {
+        return false;
+    };
+    let Some(value) = text.get(start..end) else {
+        return false;
+    };
+    let line_start = text[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let line_end = text[end..]
+        .find(['\n', '\r'])
+        .map_or(text.len(), |i| end + i);
+    let line = &text[line_start..line_end];
+    let secret = line.contains("口令") || line.contains("密码");
+    let account = line.contains("账号")
+        || line.contains("帐号")
+        || line.contains("用户名")
+        || line.contains("登录名");
+    let connector = ["同", "与", "和", "跟", "相同", "一致", "一样"]
+        .iter()
+        .any(|word| line.contains(word));
+    secret && account && connector && line.matches(value).count() >= 1
 }
 
 fn shadowed_near_password(
     index: usize,
     rows: &[store::StoredMention],
     types: &[EntityType],
+    text: &str,
 ) -> bool {
     let row = &rows[index];
-    if row.rule.as_deref() != Some(NEAR_PASSWORD_RULE) || types[index] != EntityType::Credential {
+    if !is_near_password_rule(row.rule.as_deref()) || types[index] != EntityType::Credential {
+        return false;
+    }
+    if says_password_equals_account(text, (row.span_start, row.span_end)) {
         return false;
     }
     let has_direct_password = rows.iter().enumerate().any(|(other_index, other)| {
@@ -45,7 +79,16 @@ fn shadowed_near_password(
                 (other.span_start, other.span_end),
             )
             && types[other_index] == EntityType::Credential
-            && other.rule.as_deref() != Some(NEAR_PASSWORD_RULE)
+            && !is_near_password_rule(other.rule.as_deref())
+            && serde_json::from_str::<Vec<clairmap_contracts::ontology::AttributePair>>(
+                &other.attributes,
+            )
+            .ok()
+            .is_some_and(|attributes| {
+                attributes.iter().any(|attribute| {
+                    attribute.name == "credential_kind" && attribute.value == "password"
+                })
+            })
     });
     if has_direct_password {
         return false;
@@ -283,7 +326,12 @@ pub(crate) fn arbitrate_document(
             example: row.example,
             unsupported: !covered
                 || hint.is_some_and(|h| h.unsupported)
-                || shadowed_near_password(index, &rows, &types),
+                || shadowed_near_password(
+                    index,
+                    &rows,
+                    &types,
+                    texts.get(row.block_id.as_str()).map_or("", String::as_str),
+                ),
             ambiguous,
             low_entropy: hint.is_some_and(|h| h.low_entropy),
             worker_pending: attr("canon_pending") == Some("worker"),

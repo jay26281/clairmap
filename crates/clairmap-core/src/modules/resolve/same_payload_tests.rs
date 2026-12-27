@@ -1291,6 +1291,8 @@ fn ers_005_scored_person_accepts_every_manual_decision() {
     );
     let root = merge(&sheet, &ids[0], &ids[1]);
     sheet.assert_alive(&root, "合并");
+    sheet.rerun();
+    sheet.assert_alive(&root, "合并后重抽");
     assert_order_free(&sheet);
 }
 

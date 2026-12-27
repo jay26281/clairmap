@@ -146,6 +146,65 @@ fn ext_012_direct_password_forms_survive_account_host_and_url_shapes() {
 }
 
 #[test]
+fn ext_012_true_password_sharing_an_account_value_is_still_judged() {
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(&engine, "账号 admin123，口令同账号");
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let sent: Vec<_> = server
+        .seen()
+        .iter()
+        .map(|request| (request.system(), request.user()))
+        .collect();
+    assert!(
+        sent.iter().any(|(_, user)| user.contains("值：admin123")),
+        "真口令没有送审：{sent:?}"
+    );
+    assert!(
+        mentions.items.iter().any(|mention| {
+            mention.entity_type == EntityType::Credential && mention.raw == "admin123"
+        }),
+        "真口令提及没有保留"
+    );
+    assert!(
+        report.results[0]
+            .candidates
+            .iter()
+            .any(|candidate| candidate.label == "true"),
+        "真口令没有被判真"
+    );
+}
+
+#[test]
+fn ext_012_account_value_without_password_statement_is_not_judged() {
+    let (mentions, report, sent) = judge("账号 admin123\n口令见密码库", r#"{"j":"t"}"#);
+    assert!(
+        sent.iter().all(|(_, user)| {
+            !user.contains("类型：credential\n") || !user.contains("值：admin123")
+        }),
+        "未声明为口令的账号值被送审：{sent:?}"
+    );
+    assert!(
+        mentions.items.iter().all(|mention| {
+            !(mention.entity_type == EntityType::Credential && mention.raw == "admin123")
+        }),
+        "未声明为口令的账号值变成凭据提及"
+    );
+    assert!(
+        report.results[0].candidates.len() == 1,
+        "未声明为口令的账号值产生了额外复核结果"
+    );
+}
+
+#[test]
 fn llm_006_hash_types_do_not_list_hashes_as_a_false_positive() {
     let (_, _, sent) = judge(
         &format!("{}\n\npassword: FictionOnly7Z_Kept82", HASHES[0]),

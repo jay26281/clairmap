@@ -154,6 +154,30 @@ pub(in crate::modules) fn load_replay(
     })?;
     for verified in &signed {
         let envelope = verified.envelope();
+        if envelope.source != Source::Human
+            || replay.outcomes.get(&envelope.id) != Some(&replay::Outcome::Applied)
+        {
+            continue;
+        }
+        match &envelope.payload {
+            DecisionPayload::CreateSoft { entity } => {
+                replay.manual_protected.insert(entity.id.clone());
+            }
+            DecisionPayload::Merge { left, right } => {
+                for identity in left.iter().chain(right) {
+                    let canonical = replay
+                        .canonical
+                        .get(&identity.id)
+                        .cloned()
+                        .unwrap_or_else(|| identity.id.clone());
+                    replay.manual_protected.insert(canonical);
+                }
+            }
+            _ => {}
+        }
+    }
+    for verified in &signed {
+        let envelope = verified.envelope();
         match &envelope.payload {
             DecisionPayload::CreateSoft { entity }
                 if replay.outcomes.get(&envelope.id) == Some(&replay::Outcome::Applied) =>
@@ -653,18 +677,26 @@ pub(in crate::modules) fn with_manual_selections<T>(
         .candidate_locks
         .values()
         .filter(|l| l.key.document_id == document)
+        .cloned()
         .collect::<Vec<_>>();
-    retain_same_reading(view, document, &mut locks)?;
+    if let Some(from) = parse::read_as::boundary(view, document)? {
+        locks.retain(|lock| lock.interpretation.evidence.generation >= from);
+    }
     let generation = parse::current_ir(view, document)?.map(|head| head.generation);
     let mut protected = Vec::new();
     if let Some(generation) = generation {
         let mut seen = BTreeSet::new();
         for (basis_id, identity) in &replay.identities {
             let canonical = replay.canonical.get(basis_id).unwrap_or(basis_id);
-            let Some(state) = replay.entity_states.get(canonical).copied() else {
+            // 登记/合并的锁压住自动候选，直到用户明确拆分。拆分后的实体
+            // 由拆分决定自己的支持分区，不能再把旧锁当成不可拆的人工选择。
+            let manually_protected = replay.manual_protected.contains(canonical)
+                && !replay.split_history.contains_key(canonical);
+            let state = replay.entity_states.get(canonical).copied();
+            if state.is_none() && !manually_protected {
                 continue;
-            };
-            let rejected = state == Status::Rejected;
+            }
+            let rejected = state == Some(Status::Rejected);
             for support in &identity.supports {
                 if support.evidence.document_id != document
                     || !seen.insert((support.evidence.mention_id.clone(), rejected))
@@ -694,16 +726,20 @@ pub(in crate::modules) fn with_manual_selections<T>(
                         .find(|contribution| contribution.signal == ConfidenceSignal::Model)
                         .map(|contribution| contribution.delta > 0.0)
                 });
-                let protect = match state {
-                    Status::Confirmed => model_verdict == Some(false),
-                    Status::Rejected => model_verdict == Some(true),
-                    Status::Candidate => false,
-                };
+                let protect = manually_protected
+                    || match state {
+                        Some(Status::Confirmed) => model_verdict == Some(false),
+                        Some(Status::Rejected) => model_verdict == Some(true),
+                        Some(Status::Candidate) | None => false,
+                    };
                 if !protect {
                     continue;
                 }
                 let key = candidate_key(&fact);
-                if locks.iter().any(|lock| lock.key == key) {
+                if let Some(lock) = locks.iter_mut().find(|lock| lock.key == key) {
+                    if rejected {
+                        lock.rejected = true;
+                    }
                     continue;
                 }
                 let interpretation = match candidate(view, ids, &fact, generation) {
@@ -716,13 +752,40 @@ pub(in crate::modules) fn with_manual_selections<T>(
                     interpretation,
                     operation_id: format!("protected:{basis_id}"),
                     pending: false,
-                    rejected,
+                    // 登记/合并的实体即使当前状态是驳回，仍保留一条受保护
+                    // 的图谱证据，供用户显式重新确认。状态本身仍是 rejected，
+                    // 不会进入风险，只有再次确认才恢复。
+                    rejected: rejected && !manually_protected,
                 });
             }
         }
     }
-    locks.extend(protected.iter());
-    manual_selections(view, ids, document, &locks, f)
+    let rejected_canonicals: BTreeSet<_> = replay
+        .entity_states
+        .iter()
+        .filter_map(|(id, state)| (state == &Status::Rejected).then_some(id.clone()))
+        .collect();
+    let rejected_mentions: BTreeSet<_> = replay
+        .identities
+        .iter()
+        .filter(|(basis_id, _)| {
+            rejected_canonicals.contains(replay.canonical.get(*basis_id).unwrap_or(basis_id))
+        })
+        .flat_map(|(_, identity)| {
+            identity
+                .supports
+                .iter()
+                .map(|support| support.evidence.mention_id.clone())
+        })
+        .collect();
+    for lock in &mut locks {
+        if rejected_mentions.contains(&lock.interpretation.evidence.mention_id) {
+            lock.rejected = true;
+        }
+    }
+    locks.extend(protected);
+    let lock_refs = locks.iter().collect::<Vec<_>>();
+    manual_selections(view, ids, document, &lock_refs, f)
 }
 
 fn find_lock<'a>(
@@ -902,7 +965,17 @@ impl Scope<'_> {
                 |r| r.get_i64(0),
             )?
             .is_some();
-        if live {
+        // 驳回的实体仍可能有当前抽取证据，只是被仲裁排除。允许用户在
+        // 这处证据上显式重新确认，随后决定会把它重新发布。
+        let rejected_with_live_evidence = !live
+            && self.replay.entity_states.get(root) == Some(&Status::Rejected)
+            && basis.supports.iter().any(|support| {
+                extract::graph_mention(self.view, &support.evidence.mention_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|fact| !fact.retired)
+            });
+        if live || rejected_with_live_evidence {
             return Ok(basis);
         }
         Err(Error::Retired(RetiredEntity {

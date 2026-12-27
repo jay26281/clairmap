@@ -14,6 +14,7 @@ pub(crate) struct RuleHitSample {
     pub(crate) rule: String,
     /// 命中的原值（ADR-0049，D166：判断任务按原值交给本机与自托管模型）。
     pub(crate) raw: String,
+    pub(crate) credential_kind: Option<String>,
     /// 原值在块文本里的 UTF-8 字节区间，用来截上下文窗口。
     pub(crate) span: (u32, u32),
 }
@@ -44,6 +45,16 @@ pub(crate) fn rule_hit_samples(
     store::rule_hit_rows(view, doc)?
         .into_iter()
         .map(|hit| {
+            let credential_kind = serde_json::from_str::<
+                Vec<clairmap_contracts::ontology::AttributePair>,
+            >(&hit.attributes)
+            .ok()
+            .and_then(|attributes| {
+                attributes
+                    .into_iter()
+                    .find(|attribute| attribute.name == "credential_kind")
+                    .map(|attribute| attribute.value)
+            });
             Ok(RuleHitSample {
                 id: hit.id,
                 block_id: hit.block_id,
@@ -54,6 +65,7 @@ pub(crate) fn rule_hit_samples(
                     u32::try_from(hit.span_end).map_err(|_| SqlError::row_shape(0))?,
                 ),
                 raw: hit.raw,
+                credential_kind,
             })
         })
         .collect()

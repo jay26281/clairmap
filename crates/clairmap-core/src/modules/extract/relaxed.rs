@@ -83,6 +83,7 @@ pub(crate) struct RelaxSample {
     pub(crate) rule: String,
     /// 候选的原值（ADR-0049，D166）。
     pub(crate) raw: String,
+    pub(crate) credential_kind: Option<String>,
     /// 原值在块文本里的 UTF-8 字节区间。
     pub(crate) span: (u32, u32),
 }
@@ -237,6 +238,11 @@ pub(crate) fn samples(
                 rule: payload.rule,
                 span: (row.span.start, row.span.end),
                 raw: payload.raw,
+                credential_kind: payload
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == "credential_kind")
+                    .map(|attribute| attribute.value.clone()),
             })
         })
         .collect::<Result<Vec<_>, SqlError>>()?;
