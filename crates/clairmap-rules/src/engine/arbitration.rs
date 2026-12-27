@@ -12,7 +12,10 @@ use clairmap_contracts::ontology::{
 use clairmap_contracts::rulepack::NestedRelation;
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
-use crate::{ids::entity_type_code, pack::nested_compatible};
+use crate::{
+    ids::entity_type_code,
+    pack::{nested_compatible, sibling_relation},
+};
 
 pub const ARBITRATION_REVISION: u32 = 1;
 /// 计的是支持记录，而不是外层去重后的提及行。
@@ -526,8 +529,11 @@ pub fn arbitrate<'a>(
                 && candidates[p].identity != Identity::Unanchored
                 && let Some((_, relation, _)) = c.dependency.link()
             {
+                let sibling = matches!(c.dependency, Dependency::Sibling { .. });
+                let relation = dependency_relation(&candidates[p], c, relation, sibling)
+                    .expect("已验证父链的关系端点");
                 out.relations
-                    .push(directed(relation, candidates[p].key, c.key));
+                    .push(directed(relation, candidates[p].key, c.key, sibling));
             }
             if state[i].manual != 0 {
                 let entry = out
@@ -681,7 +687,7 @@ fn valid_parent(
     relation: NestedRelation,
     sibling: bool,
 ) -> bool {
-    if !nested_compatible(p.entity_type, c.entity_type, relation) || p.key == c.key {
+    if dependency_relation(p, c, relation, sibling).is_none() || p.key == c.key {
         return false;
     }
     if sibling {
@@ -697,6 +703,23 @@ fn valid_parent(
         || std::iter::once(c.evidence.location).chain(c.evidence.parts.iter().map(part_location));
     child_parts().all(|segment| parent_parts().any(|outer| contains(outer, segment)))
         && parent_parts().any(|outer| !child_parts().any(|inner| contains(inner, outer)))
+}
+
+fn dependency_relation(
+    parent: &Candidate<'_>,
+    child: &Candidate<'_>,
+    declared: NestedRelation,
+    sibling: bool,
+) -> Option<RelationType> {
+    if sibling {
+        return sibling_relation(parent.entity_type, child.entity_type, declared);
+    }
+    let relation = match declared {
+        NestedRelation::PartOf => RelationType::PartOf,
+        NestedRelation::PointsTo => RelationType::PointsTo,
+        NestedRelation::ServedBy => RelationType::ServedBy,
+    };
+    nested_compatible(parent.entity_type, child.entity_type, declared).then_some(relation)
 }
 
 fn selection_key<'a>(c: &Candidate<'a>) -> SelectionKey<'a> {
@@ -799,11 +822,24 @@ fn double_write(a: &Candidate<'_>, b: &Candidate<'_>) -> bool {
         && RelationType::BoundTo.allows(EntityType::SocialAccount, EntityType::Phone)
 }
 
-fn directed<'a>(r: NestedRelation, p: SupportKey<'a>, c: SupportKey<'a>) -> RelationSupport<'a> {
-    let (relation, from, to) = match r {
-        NestedRelation::PartOf => (RelationType::PartOf, c, p),
-        NestedRelation::PointsTo => (RelationType::PointsTo, p, c),
-        NestedRelation::ServedBy => (RelationType::ServedBy, p, c),
+fn directed<'a>(
+    relation: RelationType,
+    parent: SupportKey<'a>,
+    child: SupportKey<'a>,
+    sibling: bool,
+) -> RelationSupport<'a> {
+    let (from, to) = if sibling {
+        match relation {
+            RelationType::UsesCredential => (child, parent),
+            RelationType::PairsWith => (parent, child),
+            _ => (child, parent),
+        }
+    } else {
+        match relation {
+            RelationType::PartOf => (child, parent),
+            RelationType::PointsTo | RelationType::ServedBy => (parent, child),
+            _ => (parent, child),
+        }
     };
     RelationSupport { relation, from, to }
 }
@@ -1395,6 +1431,71 @@ mod tests {
         assert_eq!(result.winners[1].supports, [independent.key]);
         assert_eq!(result.diagnostics.inactive_parent, 1);
         assert!(result.relations.is_empty());
+    }
+
+    #[test]
+    fn ext_012_sibling_credentials_use_pairing_relations_not_part_of() {
+        let mut password = candidate("password", E::Credential, location("one", 0, 16), 0.8);
+        password.sibling_binding = Some(SiblingBinding {
+            group: "cfg",
+            role: "password",
+        });
+        let mut account = candidate("account", E::Account, location("two", 0, 12), 0.8);
+        account.sibling_binding = Some(SiblingBinding {
+            group: "cfg",
+            role: "username",
+        });
+        account.dependency = Dependency::Sibling {
+            parent: password.key,
+            relation: NestedRelation::PartOf,
+        };
+        let result = automatic(&[account, password]);
+        assert_eq!(types(&result), [E::Account, E::Credential]);
+        assert_eq!(
+            result.relations,
+            [RelationSupport {
+                relation: RelationType::UsesCredential,
+                from: account.key,
+                to: password.key,
+            }]
+        );
+        assert_eq!(
+            result
+                .relations
+                .iter()
+                .filter(|edge| edge.relation == RelationType::PartOf)
+                .count(),
+            0
+        );
+        let standalone = candidate("standalone", E::Credential, location("three", 0, 12), 0.8);
+        let standalone_result = automatic(&[standalone]);
+        assert_eq!(types(&standalone_result), [E::Credential]);
+        assert!(standalone_result.relations.is_empty());
+
+        let mut access_key = candidate("access-key", E::AccessKey, location("one", 0, 16), 0.8);
+        access_key.sibling_binding = Some(SiblingBinding {
+            group: "cloud",
+            role: "access_key_id",
+        });
+        let mut secret = candidate("secret", E::Credential, location("two", 0, 12), 0.8);
+        secret.sibling_binding = Some(SiblingBinding {
+            group: "cloud",
+            role: "secret_access_key",
+        });
+        secret.dependency = Dependency::Sibling {
+            parent: access_key.key,
+            relation: NestedRelation::PartOf,
+        };
+        let result = automatic(&[secret, access_key]);
+        assert_eq!(types(&result), [E::AccessKey, E::Credential]);
+        assert_eq!(
+            result.relations,
+            [RelationSupport {
+                relation: RelationType::PairsWith,
+                from: access_key.key,
+                to: secret.key,
+            }]
+        );
     }
 
     #[test]

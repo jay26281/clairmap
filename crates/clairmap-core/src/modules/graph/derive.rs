@@ -400,6 +400,9 @@ fn from_arbitration(
         // 仲裁已经验证父链、完整区间和微信双写；不从落选提及的续接属性重建。
         if match ty {
             RelationType::PartOf | RelationType::PointsTo | RelationType::ServedBy => true,
+            RelationType::UsesCredential | RelationType::PairsWith => {
+                ty.allows(a.mention.entity_type, b.mention.entity_type)
+            }
             RelationType::BoundTo => {
                 a.mention.entity_type == EntityType::SocialAccount
                     && b.mention.entity_type == EntityType::Phone
@@ -1376,6 +1379,35 @@ mod tests {
                 R::UsesCredential
             );
         }
+    }
+
+    #[test]
+    fn grf_001_arbitrated_sibling_credentials_publish_pairing_edges() {
+        let mut account = mention(1, E::Account, "fixture-account");
+        let mut credential = mention(2, E::Credential, "Fixture#2026");
+        bind(&mut account, "username", Some(&credential.id));
+        bind(&mut credential, "password", None);
+        let mentions = vec![account, credential];
+        let assignments = assigned(&mentions);
+        let supports = vec![(
+            R::UsesCredential,
+            mentions[0].id.clone(),
+            mentions[1].id.clone(),
+        )];
+        let edges = derive(&supports, &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].ty, R::UsesCredential);
+
+        let mut access_key = mention(3, E::AccessKey, "fixture-access-key");
+        let mut secret = mention(4, E::Credential, "FixtureSecret#2026");
+        bind(&mut access_key, "access_key_id", Some(&secret.id));
+        bind(&mut secret, "secret_access_key", None);
+        let mentions = vec![access_key, secret];
+        let assignments = assigned(&mentions);
+        let supports = vec![(R::PairsWith, mentions[0].id.clone(), mentions[1].id.clone())];
+        let edges = derive(&supports, &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].ty, R::PairsWith);
     }
 
     // 测试样本·虚拟数据：“主机名 | 账号 | 地址”与“客户姓名 | 证件号码 | 手机号 | 卡号”两类记录。

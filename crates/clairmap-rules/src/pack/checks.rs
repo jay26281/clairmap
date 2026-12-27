@@ -79,6 +79,18 @@ pub(crate) fn static_rule_issues(rule: &Rule, index: usize) -> Vec<PackIssue> {
     {
         issues.push(schema_issue(&rule.id, format!("rules[{index}].matcher")));
     }
+    for (binding_index, binding) in rule.bind_siblings.iter().enumerate() {
+        if rule
+            .produces
+            .and_then(|parent| sibling_relation(parent, binding.entity_type, binding.relation))
+            .is_none()
+        {
+            issues.push(schema_issue(
+                &rule.id,
+                format!("rules[{index}].bind_siblings[{binding_index}]"),
+            ));
+        }
+    }
     issues
 }
 
@@ -102,16 +114,49 @@ pub(crate) fn nested_compatible(
     nested: EntityType,
     relation: NestedRelation,
 ) -> bool {
-    let relation_type = match relation {
-        NestedRelation::PartOf => RelationType::PartOf,
-        NestedRelation::PointsTo => RelationType::PointsTo,
-        NestedRelation::ServedBy => RelationType::ServedBy,
-    };
+    let relation_type = nested_relation_type(relation);
     let (from, to) = match relation {
         NestedRelation::PartOf => (nested, main),
         NestedRelation::PointsTo | NestedRelation::ServedBy => (main, nested),
     };
     relation_type.allows(from, to)
+}
+
+fn nested_relation_type(relation: NestedRelation) -> RelationType {
+    match relation {
+        NestedRelation::PartOf => RelationType::PartOf,
+        NestedRelation::PointsTo => RelationType::PointsTo,
+        NestedRelation::ServedBy => RelationType::ServedBy,
+    }
+}
+
+/// 同级键的声明沿用 `NestedRelation` 字段，但账号和云密钥的秘密半边不是复合值子项。
+/// 只有本体已有的配对关系才能作为同级父子关系发布。
+pub(crate) fn sibling_relation(
+    parent: EntityType,
+    sibling: EntityType,
+    declared: NestedRelation,
+) -> Option<RelationType> {
+    let relation = match (parent, sibling, declared) {
+        (EntityType::Credential, EntityType::Account, NestedRelation::PartOf) => {
+            RelationType::UsesCredential
+        }
+        (EntityType::AccessKey, EntityType::Credential, NestedRelation::PartOf) => {
+            RelationType::PairsWith
+        }
+        _ => nested_relation_type(declared),
+    };
+    let (from, to) = if relation == RelationType::UsesCredential {
+        (sibling, parent)
+    } else if relation == RelationType::PairsWith {
+        (parent, sibling)
+    } else {
+        match declared {
+            NestedRelation::PartOf => (sibling, parent),
+            NestedRelation::PointsTo | NestedRelation::ServedBy => (parent, sibling),
+        }
+    };
+    relation.allows(from, to).then_some(relation)
 }
 
 /// 每个校验器相容的类型；`None` 表示对任何类型都相容。
@@ -263,6 +308,20 @@ mod tests {
         )
         .expect("键值匹配器");
         assert!(static_rule_issues(&key_value, 0).is_empty());
+
+        let mut bad_sibling = rule();
+        bad_sibling.produces = Some(EntityType::Credential);
+        bad_sibling.bind_siblings = serde_json::from_value(serde_json::json!([
+            { "key": "host", "type": "url", "relation": "part_of" }
+        ]))
+        .expect("同级绑定");
+        assert_eq!(
+            static_rule_issues(&bad_sibling, 0)
+                .into_iter()
+                .filter_map(|issue| issue.field)
+                .collect::<Vec<_>>(),
+            ["rules[0].bind_siblings[0]"]
+        );
     }
 
     #[test]
@@ -350,5 +409,17 @@ mod tests {
             E::Credential,
             NestedRelation::ServedBy
         ));
+        assert_eq!(
+            sibling_relation(E::Credential, E::Account, NestedRelation::PartOf),
+            Some(RelationType::UsesCredential)
+        );
+        assert_eq!(
+            sibling_relation(E::AccessKey, E::Credential, NestedRelation::PartOf),
+            Some(RelationType::PairsWith)
+        );
+        assert_eq!(
+            sibling_relation(E::Credential, E::Url, NestedRelation::PartOf),
+            None
+        );
     }
 }

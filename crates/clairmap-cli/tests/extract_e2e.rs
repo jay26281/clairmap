@@ -396,6 +396,11 @@ fn import_code_credentials_and_risks(name: &str, code: &str) -> Option<(Vec<Stri
 #[test]
 fn ext_012_import_datasource_and_connection_formats_reach_findings() {
     let Some(worker) = worker() else {
+        if std::env::var_os("CI").is_some() {
+            panic!(
+                "CI 必须提供 {PROD_WORKER_ENV} 或 {TEST_WORKER_ENV}，不能跳过真实 worker 端到端测试"
+            );
+        }
         return;
     };
     let sandbox = Sandbox::with_worker("datasource-password-formats", &worker);
@@ -452,6 +457,7 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
         let credentials = items(&credentials);
         assert_eq!(credentials.len(), 1, "同一位置的口令只能保留一条提及");
         let credential_id = credentials[0]["id"].as_str().expect("口令提及 ID");
+        let credential = sandbox.json_data(&["mention", "show", credential_id]);
 
         if index < 2 {
             let accounts =
@@ -459,7 +465,6 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
             let accounts = items(&accounts);
             assert_eq!(accounts.len(), 1, "数据源账号提及应保留");
             let account_id = accounts[0]["id"].as_str().expect("账号提及 ID");
-            let credential = sandbox.json_data(&["mention", "show", credential_id]);
             let account = sandbox.json_data(&["mention", "show", account_id]);
             assert_eq!(
                 attribute(&credential, "bind_role").as_deref(),
@@ -473,9 +478,48 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
                 attribute(&credential, "bind_group"),
                 attribute(&account, "bind_group")
             );
-            assert_eq!(account["mention"]["parent"], credential_id);
+            let relations = sandbox.json_data(&[
+                "relation",
+                "list",
+                "--doc",
+                doc,
+                "--type",
+                "uses_credential",
+            ]);
+            let relations = items(&relations);
             assert_eq!(
-                attribute(&account, "nested_rel").as_deref(),
+                relations.len(),
+                1,
+                "数据源账号与口令应有一条 uses_credential"
+            );
+            assert_eq!(relations[0]["from"]["type"], "account");
+            assert_eq!(relations[0]["to"]["type"], "credential");
+            let part_of =
+                sandbox.json_data(&["relation", "list", "--doc", doc, "--type", "part_of"]);
+            assert!(items(&part_of).is_empty(), "同级账号与口令不得发布 part_of");
+        } else {
+            // ADO.NET 与 ODBC 由连接串解析器产出连接串父项和口令子项，不走同级键账号绑定。
+            let accounts =
+                sandbox.json_data(&["mention", "list", "--doc", doc, "--entity-type", "account"]);
+            assert!(items(&accounts).is_empty(), "连接串输入没有独立账号提及");
+            let connection_strings = sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                doc,
+                "--entity-type",
+                "connection_string",
+            ]);
+            assert_eq!(
+                items(&connection_strings).len(),
+                1,
+                "连接串输入应有一个连接串父项"
+            );
+            assert!(attribute(&credential, "bind_group").is_none());
+            assert!(attribute(&credential, "bind_role").is_none());
+            assert!(credential["mention"]["parent"].is_string());
+            assert_eq!(
+                attribute(&credential, "nested_rel").as_deref(),
                 Some("part_of")
             );
         }

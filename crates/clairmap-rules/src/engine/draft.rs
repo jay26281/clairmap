@@ -2004,6 +2004,42 @@ mod tests {
             );
         }
 
+        let structural_high = Shape {
+            confidence: 0.95,
+            ..structural
+        };
+        for (first, second) in [(structural_high, generic), (generic, structural_high)] {
+            let mention = run(first, second);
+            assert_eq!(mention.rule, "structure");
+            assert!(support::read(&mention.attributes).is_some_and(|hint| hint.structure));
+            assert!(!support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+        }
+
+        for (structural_rule, generic_rule, expected_rule) in [
+            ("aaa-structure", "zzz-generic", "aaa-structure"),
+            ("zzz-structure", "aaa-generic", "aaa-generic"),
+        ] {
+            let structural_same = Shape {
+                confidence: 0.90,
+                rule: structural_rule,
+                ..structural
+            };
+            let generic_same = Shape {
+                confidence: 0.90,
+                rule: generic_rule,
+                ..generic
+            };
+            for (first, second) in [
+                (structural_same, generic_same),
+                (generic_same, structural_same),
+            ] {
+                let mention = run(first, second);
+                assert_eq!(mention.rule, expected_rule);
+                assert!(support::read(&mention.attributes).is_some_and(|hint| hint.structure));
+                assert!(!support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+            }
+        }
+
         for (first, second) in [
             (
                 structural,
@@ -2016,6 +2052,13 @@ mod tests {
                 structural,
                 Shape {
                     parent: Some("parent-b"),
+                    ..structural
+                },
+            ),
+            (
+                structural,
+                Shape {
+                    binding: (Some("group-b"), Some("password")),
                     ..structural
                 },
             ),
