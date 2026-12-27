@@ -70,6 +70,20 @@ pub(crate) fn set_recorded_mentions_for_tests(
     Ok(())
 }
 
+/// 让抽取结果写不进库（`on` 为真），或恢复：抽取照常开始、匹配，到提交时出错。
+#[cfg(test)]
+pub(crate) fn fail_commits_for_tests(db: &crate::infra::db::Db, on: bool) {
+    db.tamper_for_tests(if on {
+        "CREATE TRIGGER ext_fixture_fail BEFORE INSERT ON ext_doc_state
+         BEGIN SELECT RAISE(ABORT,'fixture'); END;
+         CREATE TRIGGER ext_fixture_fail_again BEFORE UPDATE OF extract_generation ON ext_doc_state
+         BEGIN SELECT RAISE(ABORT,'fixture'); END"
+    } else {
+        "DROP TRIGGER ext_fixture_fail; DROP TRIGGER ext_fixture_fail_again"
+    })
+    .unwrap();
+}
+
 /// 这份资料里同一个值最多出现多少处。
 pub(crate) fn most_repeated_value(view: &Query<'_>, document: &str) -> Result<u64, SqlError> {
     view.query_i64(

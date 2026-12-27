@@ -10,7 +10,7 @@
 //! ```
 //!
 //! 要在“磁盘写满”“内存吃紧”的条件下跑，把 `TMPDIR` 指向一个占满的小 tmpfs（私有挂载命名空间里挂一个，不改机器设置）
-//! 或同时占用内存即可；磁盘写满时 `project.create` 报的是“数据库操作失败（代码 13）”，不是完整性检查失败。
+//! 或同时占用内存即可；磁盘写满时 `project.create` 写明是磁盘已满，不是完整性检查失败。
 use std::path::{Path, PathBuf};
 
 use clairmap_core::{Engine, PathOverrides};

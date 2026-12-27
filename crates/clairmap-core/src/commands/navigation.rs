@@ -101,7 +101,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                     return Err(CommandError::usage("须给出 doc facets 返回的目录 ID"));
                 }
                 let target = search::read_target(engine, params.project.as_deref())?;
-                let db = target.open()?;
+                let db = target.open_current(engine, search::upgrades_on_read(engine))?;
                 let result = db
                     .read(|view| {
                         if let Some(batch) = &params.batch {

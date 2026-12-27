@@ -25,7 +25,7 @@ use crate::commands::{self, CommandSpec, Effect, Scope};
 use crate::infra::db::{AuditDetail, OpSpec};
 use crate::infra::ids::{is_uuid_v7, uuid_v7};
 use crate::modules::{ingest, project, rsk};
-use crate::{CommandError, Engine, ProgressEvent};
+use crate::{CommandError, Engine, ProgressEvent, runtime};
 
 const IMPORT: &str = "ingest_path";
 const STATUS: &str = "job_status";
@@ -266,7 +266,24 @@ fn fixed_error(code: ErrorCode) -> CommandError {
     )
 }
 
+/// 打不开库的几种情形分开说，客户端才不会一直重试；不带本机路径。
+fn database_error(error: &CommandError) -> Option<CommandError> {
+    let code = error.advice.as_ref()?.code.as_str();
+    let text = match code {
+        runtime::DB_NEWER => "资料库由更新版本的程序打开过，请升级程序再用；资料没有损坏",
+        runtime::DB_BACKUP_FAILED => {
+            "资料库要先升级，升级前的备份没有留成，资料库没有改动；请在本机腾出空间、确认数据目录可以写，再重试"
+        }
+        runtime::DB_DAMAGED => "资料库的完整性检查失败，请在本机运行 clairmap doctor 查看",
+        _ => return None,
+    };
+    Some(CommandError::new(error.code, text).with_advice(CommandAdvice::new(code, text)))
+}
+
 pub(super) fn command_error(name: &str, error: CommandError) -> CommandError {
+    if let Some(error) = database_error(&error) {
+        return error;
+    }
     match (name, error.code, error.message.as_str()) {
         // 固定提示不含游标或资料内容，可以原样送给客户端。
         ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
@@ -290,7 +307,9 @@ fn authorized_project(
     if !is_uuid_v7(id) || !profile.projects.iter().any(|project| project == id) {
         return Err(denied());
     }
-    let runtime = engine.runtime().map_err(|err| fixed_error(err.code))?;
+    let runtime = engine
+        .runtime()
+        .map_err(|err| database_error(&err).unwrap_or_else(|| fixed_error(err.code)))?;
     let current = project::get_record(&runtime.global, id).map_err(|_| denied())?;
     if current.state != project::ProjectState::Active
         && (current.state != project::ProjectState::Archived || effect != Effect::ReadOnly)

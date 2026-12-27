@@ -25,14 +25,14 @@ const MAX_ENVELOPE_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_BYTES: usize = 32 * MAX_ENVELOPE_BYTES;
 const MAX_DECISIONS: usize = 16_384;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::modules) enum DecisionError {
     Scope,
     Invalid,
     Signature,
     Integrity,
     Budget,
-    Storage,
+    Storage(SqlError),
     RandomUnavailable,
 }
 
@@ -44,7 +44,7 @@ impl std::fmt::Display for DecisionError {
             Self::Signature => "决定签名无法验证",
             Self::Integrity => "决定日志完整性校验失败",
             Self::Budget => "决定重放超出预算",
-            Self::Storage => "决定日志访问失败",
+            Self::Storage(_) => "决定日志访问失败",
             Self::RandomUnavailable => "无法分配决定 ID",
         })
     }
@@ -60,15 +60,15 @@ impl OpError for DecisionError {
             Self::Signature => "decision_signature",
             Self::Integrity => "decision_integrity",
             Self::Budget => "decision_budget",
-            Self::Storage => "decision_storage",
+            Self::Storage(_) => "decision_storage",
             Self::RandomUnavailable => "decision_id_unavailable",
         }
     }
 }
 
 impl From<SqlError> for DecisionError {
-    fn from(_: SqlError) -> Self {
-        Self::Storage
+    fn from(error: SqlError) -> Self {
+        Self::Storage(error)
     }
 }
 

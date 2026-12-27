@@ -466,19 +466,22 @@ fn run_project(
     } else {
         params.segment.as_slice()
     };
-    let opening = Instant::now();
     let (project_id, initial) = snapshot(
         engine,
         params.project.as_deref(),
+        true,
         &|| engine.pipeline_should_yield(),
         engine.pipeline_yield.as_ref(),
     )?;
     let Some(initial) = initial else {
         return Ok((project_id, gave_way()));
     };
+    let opening = initial.took;
     #[cfg(test)]
-    std::thread::sleep(TEST_OPENING.get());
-    let opening = opening.elapsed();
+    let opening = {
+        std::thread::sleep(TEST_OPENING.get());
+        opening + TEST_OPENING.get()
+    };
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
             && (s.pending != 0

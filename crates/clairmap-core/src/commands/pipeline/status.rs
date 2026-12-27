@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
@@ -44,6 +45,8 @@ fn wait(row: &mut SegmentStatus, condition: WaitCondition, count: u64) {
 pub(super) struct Snapshot {
     pub(super) status: PipelineStatus,
     pub(super) index_scanning: bool,
+    /// 从头取状态用了多久，不含打开、升级项目库。在已打开的会话里算的为零。
+    pub(super) took: Duration,
 }
 
 /// `stop` 为真就不再往下查，返回空。
@@ -366,6 +369,7 @@ pub(super) fn describe(
             not_read: unread.not_read,
         },
         index_scanning,
+        took: Duration::ZERO,
     }))
 }
 
@@ -378,7 +382,13 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    let (project, snapshot) = snapshot(engine, params.project.as_deref(), &|| false, None)?;
+    let (project, snapshot) = snapshot(
+        engine,
+        params.project.as_deref(),
+        search::upgrades_on_read(engine),
+        &|| false,
+        None,
+    )?;
     let snapshot = snapshot.ok_or_else(|| CommandError::usage("没有算完状态"))?;
     if let Some(hint) = &snapshot.status.reextract {
         advise_reextract(engine, &project, hint);
@@ -389,11 +399,16 @@ pub(super) fn status(
 pub(super) fn snapshot(
     engine: &Engine,
     project: Option<&str>,
+    upgrade: bool,
     stop: &dyn Fn() -> bool,
     wanted: Option<&Arc<AtomicBool>>,
 ) -> Result<(String, Option<Snapshot>), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
-    let mut db = target.open()?;
+    // 各段的查询都按这一版的表结构写，先核版本：旧库照直查会缺表缺列，和真的坏了分不清。
+    let mut db = target.open_current(engine, upgrade)?;
+    target.check_migrations(&db)?;
+    // 升级与核版本要做完，核过以后才能中途停；升级花的时间也不算查状态的。
+    let began = Instant::now();
     // 一条查询在大项目上可能就要半秒多，所以连单条查询也能中途停。
     let cut = Arc::new(AtomicBool::new(false));
     if let Some(wanted) = wanted {
@@ -464,6 +479,7 @@ pub(super) fn snapshot(
             row.eta_secs = Some((60.0 * row.pending as f64 / rate).ceil() as u64);
         }
     }
+    result.took = began.elapsed();
     Ok((target.project, Some(result)))
 }
 

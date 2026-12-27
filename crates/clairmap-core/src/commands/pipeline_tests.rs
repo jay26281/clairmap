@@ -559,7 +559,7 @@ fn plt_019_status_gives_way_at_every_step_and_writes_nothing() {
             asked.set(asked.get() + 1);
             asked.get() == at
         };
-        let (_, status) = snapshot(&engine, None, &stop, None).unwrap();
+        let (_, status) = snapshot(&engine, None, true, &stop, None).unwrap();
         (asked.get(), status.is_some())
     };
     let (steps, finished) = stop_at(0);
@@ -657,7 +657,7 @@ fn plt_019_status_gives_way_inside_a_query() {
     queue_graph_documents(&engine, 6);
     for wanted in [true, false] {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(wanted));
-        let (_, status) = snapshot(&engine, None, &|| false, Some(&flag)).unwrap();
+        let (_, status) = snapshot(&engine, None, true, &|| false, Some(&flag)).unwrap();
         assert_eq!(status.is_none(), wanted);
     }
 }
@@ -694,7 +694,7 @@ fn plt_019_yielded_rows_keep_what_they_are_waiting_for() {
     let engine = env.engine();
     queue_graph_documents(&engine, 1);
     let opening = || {
-        let (_, status) = snapshot(&engine, None, &|| false, None).unwrap();
+        let (_, status) = snapshot(&engine, None, true, &|| false, None).unwrap();
         let mut rows = status.unwrap().status.segments;
         for row in &mut rows {
             row.waiting = vec![WaitCount {
