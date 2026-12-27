@@ -96,16 +96,24 @@
   let findingsFailed = $state(false);
   /** 手里的计数是第几趟读到的。 */
   let findingsMark = $state<number | null>(null);
+  let findingsSent = 0;
+  let findingsLanded = 0;
   async function loadFindings(): Promise<void> {
     if (!findingsShown) {
       return;
     }
     findingsLoading = true;
     const reading = follow.begin();
+    const mine = (findingsSent += 1);
     try {
       // 重读没读到时留着上一次的，不退回“统计中”
       const outcome = await call<FindingStats>("finding.stats", withProject({}));
+      if (mine < findingsLanded) {
+        // 晚发的已经读到了：早发的这时才回来，读没读到都不算
+        return;
+      }
       if (outcome.data) {
+        findingsLanded = mine;
         findings = outcome.data;
         findingsMark = reading.mark;
       }

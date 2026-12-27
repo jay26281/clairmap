@@ -748,6 +748,51 @@ describe("点了重抽以后", () => {
     });
   }
 
+  for (const late of ["读到了", "没读到"] as const) {
+    test(`grf_008 概览：早发的读在新读之后才回来（${late}），不盖掉新的`, async () => {
+      vi.useFakeTimers();
+      let coverage: FindingCoverage = { ...base, risk: "backfill_required", stale_findings: 44, reextracting: 1 };
+      let high = 44;
+      let first = true;
+      call.mockImplementation(async (name: string) => {
+        const data = name === "finding.stats" ? stats(coverage, high) : null;
+        if (name === "finding.stats" && first) {
+          first = false;
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          if (late === "没读到") {
+            return { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] };
+          }
+        }
+        return { ok: true, data, notices: [], suggestions: [] };
+      });
+      app.job = { kind: "extract", projectId: "project" };
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(Overview, { target: root });
+      const pass = async (ms: number): Promise<void> => {
+        await vi.advanceTimersByTimeAsync(ms);
+        await tick();
+      };
+      const high7 = (): boolean => elements(root).some((node) => node.tagName === "BUTTON" && /高\s*7$/u.test(node.textContent?.trim() ?? ""));
+      try {
+        await pass(50);
+        coverage = { ...base };
+        high = 7;
+        app.job = null;
+        await pass(500);
+        expect(high7(), "新读到的").toBe(true);
+        await pass(4000);
+        expect(first, "头一趟读是慢的那次").toBe(false);
+        expect(high7(), "早发的回来以后").toBe(true);
+        expect(root.textContent).not.toMatch(/结果没读到|正在读新结果|重抽/u);
+      } finally {
+        await unmount(view);
+        root.remove();
+        vi.useRealTimers();
+      }
+    });
+  }
+
   test("grf_008 打开就没读到、手里什么都没有：不说回执里的旧步骤，给重新读取，读到了换成新的", async () => {
     app.findingRun = { projectId: "project", ok: true, text: t("findings.run.reextract", { count: "15" }), stamp: 1, reextract: true };
     let broken = true;
