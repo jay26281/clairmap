@@ -91,7 +91,7 @@ describe("概览的风险发现按覆盖状态写", () => {
     const ocr_skipped = { total: 1, documents: [], command: "" };
     for (const coverage of [{ unpublished }, { ocr_skipped }]) {
       expect(text(stats(coverage))).toBe(t("overview.findings.unread"));
-      expect(text(stats(coverage))).toContain("说不上有没有发现");
+      expect(text(stats(coverage))).toBe("读到的资料里没有发现；有资料没读成、没读全或还不支持，结果不全。");
       expect(overviewFindingsText(stats(coverage, 4))).toEqual({ counts: true, key: "overview.findings.partial.unread", vars: {} });
     }
   });

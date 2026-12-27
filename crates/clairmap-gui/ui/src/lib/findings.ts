@@ -360,8 +360,8 @@ export function caveatsOf(data: { caveats?: FindingCaveat[]; unfinished?: number
   return [...waiting, ...unread];
 }
 
-/** 每条缘由的那一句。沙箱的原因已经写在没处理完的那一句里。 */
-function caveatText(caveat: FindingCaveat, count: number, sandbox: number | undefined): string {
+/** 每条缘由的那一句。沙箱的原因已经写在没处理完的那一句里。`none` 为真表示一条发现都没有、缘由也只有这一条：读到的里确实没有。 */
+function caveatText(caveat: FindingCaveat, count: number, sandbox: number | undefined, none: boolean): string {
   switch (caveat) {
     case "unfinished":
       return unfinishedText(count, sandbox);
@@ -374,7 +374,7 @@ function caveatText(caveat: FindingCaveat, count: number, sandbox: number | unde
     case "nothing_read":
       return t("findings.empty.nothing_read");
     case "partly_read":
-      return t("findings.empty.unread");
+      return t(none ? "findings.empty.unread" : "findings.partly_read");
     default:
       return t("findings.empty.partial");
   }
@@ -386,15 +386,16 @@ export function unfinishedText(count: number, sandbox: number | undefined): stri
   return sandbox ? `${text}${t("pipeline.wait.sandbox_unavailable", { count: sandbox.toLocaleString() })}。` : text;
 }
 
-/** 列表是空的时怎么说：有几样缘由写几句，一样都没有才说没有。`left` 是流水线状态里现在的份数，没取到时用覆盖里的。 */
-export function emptyText(coverage: FindingCoverage | null, left: number | null, hand: Hand): string {
+/** `found` 为真表示项目里有发现，只是不符合现在的筛选。列表是空的时怎么说：有几样缘由写几句，一样都没有才说没有。`left` 是流水线状态里现在的份数，没取到时用覆盖里的。 */
+export function emptyText(coverage: FindingCoverage | null, left: number | null, hand: Hand, found = false): string {
   if (!coverage) {
     return t("findings.empty");
   }
   if (hand !== "new") {
     return t("findings.empty.partial");
   }
-  const texts = caveatsOf(coverage).map((caveat) => caveatText(caveat, left ?? coverage.unfinished ?? 0, coverage.unfinished_sandbox));
+  const caveats = caveatsOf(coverage);
+  const texts = caveats.map((caveat) => caveatText(caveat, left ?? coverage.unfinished ?? 0, coverage.unfinished_sandbox, caveats.length === 1 && !found));
   return texts.length === 0 ? t("findings.empty") : texts.join("");
 }
 
@@ -518,7 +519,7 @@ export interface FindingExportResult {
   not_read?: NotReadHint;
 }
 
-/** 导出回执里另说的几句：有几样缘由写几句；一样都没有而导出 0 条时，写确实没有。没读成的哪几份另有一句，不在这里重复。 */
+/** 导出回执里另说的几句：有几样缘由写几句；一样都没有而导出 0 条时，写确实没有。没读成的是哪几份另有一句。 */
 export function exportCaveat(data: Pick<FindingExportResult, "items" | "risk" | "unfinished" | "unfinished_sandbox" | "cleaning" | "caveats" | "not_read">): string {
   if (!data.risk) {
     return "";
@@ -528,8 +529,7 @@ export function exportCaveat(data: Pick<FindingExportResult, "items" | "risk" | 
     return data.items === 0 ? t("findings.empty") : "";
   }
   return caveats
-    .filter((caveat) => caveat !== "partly_read" || data.items === 0)
-    .map((caveat) => caveatText(caveat, data.unfinished ?? 0, data.unfinished_sandbox))
+    .map((caveat) => caveatText(caveat, data.unfinished ?? 0, data.unfinished_sandbox, caveats.length === 1 && data.items === 0))
     .join("");
 }
 

@@ -1325,7 +1325,7 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   const ids = data.count_only ?? [];
   // 没处理完的份数、还在清理，不管这次是怎么停的都写，而且写在最前面
   const queued = `${data.unfinished ? unfinishedText(data.unfinished, data.unfinished_sandbox) : ""}${data.cleaning ? t("findings.cleaning") : ""}`;
-  const text = `${queued}${findingRunProgress(data, backgroundRisk)}`;
+  const text = `${queued}${findingRunProgress(data, backgroundRisk)}${data.caveats?.includes("partly_read") ? t("findings.partly_read") : ""}`;
   return ids.length === 0 ? text : `${text}${t("findings.run.count_only", { count: ids.length, ids: ids.join("、") })}`;
 }
 

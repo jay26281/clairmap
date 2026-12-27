@@ -31,6 +31,7 @@
     type DecideAction,
     type ExportFormat,
     type ExportRows,
+    caveatsOf,
     emptyText,
     exportCaveat,
     type FindingCoverage,
@@ -1185,6 +1186,7 @@
         {#if runRetry && (step === "retry" || step === "wait" || step === "blocked")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
+    {#if caveatsOf(coverage).includes("partly_read") && (list?.items.length ?? 0) > 0}<div class="muted small">{t("findings.partly_read")}</div>{/if}
     {#if coverage.not_read?.nothing_read}<div class="box warn" role="status">{t("findings.empty.nothing_read")}</div>{/if}
     {#if notReadText(coverage.not_read) !== ""}<div class="box warn" role="status">{notReadText(coverage.not_read)}<NotReadList hint={coverage.not_read} /></div>{/if}
     <UnpublishedBox hint={coverage.unpublished} />
@@ -1363,7 +1365,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : emptyText(coverage, unfinishedLeft(currentStatus()), follow.hand)}</div>
+          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : emptyText(coverage, unfinishedLeft(currentStatus()), follow.hand, (statTotal ?? 0) > 0)}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">

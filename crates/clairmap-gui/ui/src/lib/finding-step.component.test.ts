@@ -296,6 +296,15 @@ describe("资料还没处理完", () => {
 
   // 照表的几行：核心给的样子、列出的缘由、这一行在发现页与概览上认得出的字
   const NONE = /(?<!有)没有(?:符合条件的)?发现|没有匹配/u;
+  const HALF = "有资料没读成、没读全或还不支持，结果不全。";
+  const WHOLE = `读到的资料里没有发现；${HALF}`;
+  /** 先核整句该有几处，再把整句去掉：剩下的字里不许再说没有。 */
+  function noNone(text: string, whole = 0): void {
+    expect(text.split(WHOLE).length - 1, `整句\n${text}`).toBe(whole);
+    const rest = text.replaceAll(WHOLE, "");
+    expect(rest).not.toMatch(NONE);
+    expect(rest).not.toContain("读到的资料里");
+  }
   const TABLE = [
     ["删掉的还在清理", { risk: "pending", cleaning: true }, "cleaning", "删掉的资料还在清理", "删掉的资料还在清理"],
     ["抽取规则变了", { risk: "pending", reextract_first: 2 }, "reextract", "先重抽", "先重抽"],
@@ -305,13 +314,13 @@ describe("资料还没处理完", () => {
     ["被上游挡住", { risk: "pending", waiting_upstream: 3, upstream_failed: { extract: 1, graph: 0 } }, "blocked", "抽取失败", "抽取失败"],
     ["有分析失败的", { risk: "pending", failed: 1 }, "failed", "重试失败的", "分析失败"],
     ["一份都没读成", { risk: "current", not_read: { total: 1, parse_failed: 1, nothing_read: true } }, "nothing_read", "一份资料都没读成", "一份资料都没读成"],
-    ["有一份没读成", { risk: "current", not_read: { total: 1, parse_failed: 1 } }, "partly_read", "说不上有没有", "说不上有没有"],
-    ["有一份不支持", { risk: "current", not_read: { total: 0, unsupported: 1 } }, "partly_read", "说不上有没有", "说不上有没有"],
+    ["有一份没读成", { risk: "current", not_read: { total: 1, parse_failed: 1 } }, "partly_read", HALF, HALF],
+    ["有一份不支持", { risk: "current", not_read: { total: 0, unsupported: 1 } }, "partly_read", HALF, HALF],
   ] as const;
-  async function both(patch: object, check: (text: string, page: typeof Findings | typeof Overview) => void): Promise<void> {
+  async function both(patch: object, check: (text: string, page: typeof Findings | typeof Overview) => void, high = 0): Promise<void> {
     const coverage = { ...base, ...patch } as FindingCoverage;
     call.mockImplementation((command: string) =>
-      Promise.resolve({ ok: true, data: command === "finding.stats" ? stats(coverage, 0) : command === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] }),
+      Promise.resolve({ ok: true, data: command === "finding.stats" ? stats(coverage, high) : command === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] }),
     );
     for (const page of [Findings, Overview]) {
       const root = document.createElement("div");
@@ -333,7 +342,7 @@ describe("资料还没处理完", () => {
     test(`grf_008 照表：只有${name}`, async () => {
       await both({ ...patch, caveats: [caveat] }, (text, page) => {
         expect(text).toContain(page === Findings ? onFindings : onOverview);
-        expect(text).not.toMatch(NONE);
+        noNone(text, caveat === "partly_read" ? 1 : 0);
         expect(text).not.toContain("没处理完");
       });
     });
@@ -341,13 +350,46 @@ describe("资料还没处理完", () => {
       await both({ ...patch, risk: patch.risk === "current" ? "pending" : patch.risk, unfinished: 8, caveats: ["unfinished", caveat] }, (text, page) => {
         const said = text.indexOf("还有 8 份资料没处理完，现在还不能下结论");
         expect(said).toBeGreaterThanOrEqual(0);
-        expect(text).not.toMatch(NONE);
-        if (caveat !== "partly_read" || page === Findings) {
-          expect(text).toContain(page === Findings ? onFindings : onOverview);
-        }
+        noNone(text);
+        expect(text).toContain(page === Findings ? onFindings : onOverview);
       });
     });
   }
+
+  // 第 5 行（没读成、不支持）不跟着步骤走：和第 1、2、4 行哪一行同时有都要写，有没有算出过发现都一样
+  const UNREAD_ROWS = TABLE.filter(([, , caveat]) => caveat === "nothing_read" || caveat === "partly_read");
+  const OTHER_ROWS = [["没处理完", { risk: "pending", unfinished: 8 }, "unfinished", "还有 8 份资料没处理完", "还有 8 份资料没处理完"], ...TABLE.filter(([, , caveat]) => caveat !== "nothing_read" && caveat !== "partly_read")] as const;
+  for (const [unread, hint, last, onFindings, onOverview] of UNREAD_ROWS) {
+    for (const [name, patch, first, stepOnFindings, stepOnOverview] of OTHER_ROWS) {
+      for (const high of [0, 3]) {
+        test(`grf_008 照表：${unread}，同时${name}，${high > 0 ? "算出过发现" : "没有发现"}，两行都写`, async () => {
+          await both(
+            { ...patch, not_read: "not_read" in hint ? hint.not_read : undefined, caveats: [first, last] },
+            (text, page) => {
+              // 已经算出过发现时，这两步的说法不一样
+              const found = high > 0 && (first === "backfill_required" || (first === "failed" && page === Overview));
+              const other = found ? (page === Findings ? "全部重算" : "还没分析完") : page === Findings ? stepOnFindings : stepOnOverview;
+              expect(text).toContain(other);
+              const said = page === Findings ? onFindings : high > 0 ? t("overview.findings.partial.unread") : onOverview;
+              expect(text).toContain(said);
+              noNone(text);
+              if (page === Overview) {
+                expect(text.indexOf(other), "接在后面").toBeLessThan(text.indexOf(said));
+              }
+            },
+            high,
+          );
+        });
+      }
+    }
+  }
+
+  test("grf_008 照表：只差读不了的，而发现只是不符合筛选：不说读到的里没有", async () => {
+    await both({ risk: "current", not_read: { total: 1, parse_failed: 1 }, caveats: ["partly_read"] }, (text) => {
+      expect(text).toContain(HALF);
+      noNone(text);
+    }, 3);
+  });
 
   test("grf_008 照表：六行都没有才说没有", async () => {
     await both({ risk: "current", caveats: [] }, (text) => expect(text).toMatch(NONE));
@@ -419,7 +461,13 @@ describe("资料还没处理完", () => {
         expect(one, caveat).not.toMatch(NONE);
       }
     }
-    expect(exportCaveat({ items: 0, risk: "current", caveats: ["partly_read"] })).not.toMatch(NONE);
+    expect(exportCaveat({ items: 0, risk: "current", caveats: ["partly_read"] })).toBe(WHOLE);
+    expect(exportCaveat({ items: 3, risk: "current", caveats: ["partly_read"] })).toBe(HALF);
+    for (const items of [0, 3]) {
+      const text = exportCaveat({ items, risk: "pending", unfinished: 8, caveats: ["unfinished", "partly_read"] });
+      expect(text).toContain(HALF);
+      noNone(text);
+    }
     expect(exportCaveat({ items: 0, risk: "current", caveats: [] })).toMatch(NONE);
     expect(exportCaveat({ items: 3, risk: "current", caveats: [] })).toBe("");
   });
