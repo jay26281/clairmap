@@ -364,6 +364,10 @@ if base := os.environ.get("SHARD_DIFF_BASE"):
         names = "、".join(f"{path}::{name}" for path, name in sorted(unmeasured)[:8])
         shard_warning(f"新增 {len(unmeasured)} 条未逐例定权的测试（{names}）。按名称规则定片，请核对耗时并更新分配表。")
 PY
+  local script_dir
+  script_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  python3 -I "$script_dir/estimate-test-shards.py" --self-test
+  echo "估算脚本 --self-test 已由门禁自测实际运行"
 }
 
 # 自测：每一行是“期望（pass / fail）| 事件 | docs_only | gui_only | 各任务的结果”。
