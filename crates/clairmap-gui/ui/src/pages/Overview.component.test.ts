@@ -197,29 +197,29 @@ test("grf_001 总数还在往下数：先写数到的，不空着；手里有数
   setStatus(null);
 });
 
-test("nfr_002 后台做完重读时不等实体总数：总数没数完，风险那块照样算读完", async () => {
+test("nfr_002 后台做完重读时不等实体总数：总数还在数，风险没读到的照样过一会儿自己再读", async () => {
   const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
   const risk = (state: string, pending = 0) => ({ caught_up: state === "idle", segments: [{ segment: "risk", state, total: 2, done: 2 - pending, running: 0, pending, failed: 0 }] });
-  call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: { ...findings, by_severity: [], coverage: { up_to_date: true } } } : failure));
-  const settle = async (): Promise<void> => {
-    for (let turn = 0; turn < 30; turn += 1) {
-      await tick();
-      await Promise.resolve();
-    }
-  };
-  const shown: string[] = [];
-  for (const slow of [false, true]) {
-    entityTotals.mockImplementation(() => (slow ? new Promise(() => {}) : Promise.resolve({ total: 7, byType: new Map(), complete: true })));
+  const asked = (): number => call.mock.calls.filter(([name]) => name === "finding.stats").length;
+  vi.useFakeTimers();
+  try {
+    call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: findings } : failure));
+    entityTotals.mockImplementation(() => new Promise(() => {}));
     setStatus(risk("running", 1));
-    await show(async (root) => {
-      await settle();
+    await show(async () => {
+      call.mockResolvedValue(failure);
+      const before = asked();
       setStatus(risk("idle"));
-      await settle();
-      shown.push(block(root, "风险发现")!.textContent!);
+      await vi.advanceTimersByTimeAsync(0);
+      await tick();
+      expect(asked()).toBe(before + 1);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(asked(), "没读到，自己再读一次").toBe(before + 2);
     });
+  } finally {
+    vi.useRealTimers();
     setStatus(null);
   }
-  expect(shown[1]).toBe(shown[0]);
 });
 
 test("grf_001 停在概览不动：解析做完、只剩索引，实体总数自己换成准的", async () => {

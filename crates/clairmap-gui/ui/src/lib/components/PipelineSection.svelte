@@ -167,7 +167,7 @@
 
 <div class="pipe-head">
   {#if total}
-    {@const message = overallMessage(total, false)}
+    {@const message = overallMessage(total, allPaused())}
     <span>{t(message.key, message.vars)}</span>
     {#if total.failed > 0}<span class="tag warn">{t("pipeline.failed", { count: total.failed })}</span>{/if}
   {:else if app.opening}

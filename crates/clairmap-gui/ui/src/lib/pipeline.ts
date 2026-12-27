@@ -463,7 +463,7 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
-  /** 除了等同意，还有别的在等用户处理（口令、沙箱、模型服务这些）：写等同意时一并说到。没有时不带。 */
+  /** 除了等同意，还有别的在等用户处理（口令、沙箱、模型停住、有资料的风险没有更新这些）：写等同意时一并说到。没有时不带。 */
   others?: true;
   /** 上面有人工登记、还没补做文字识别的资料数，而识别现在做不了：眼下没有要同意的，但也不能写“已全部处理完”。没有时不带。 */
   unread?: number;
@@ -579,15 +579,18 @@ export function overall(status: PipelineStatus, halt: Halt = {}): Overall {
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
   const riskRules = status.segments.some((segment) => isRisk(segment) && segment.waiting?.some((wait) => wait.condition === "rules_changed"));
   const working = busy || upkeep.length > 0 || status.segments.some((segment) => isRisk(segment) && (segment.state === "queued" || segment.state === "running"));
+  // 有资料的图谱放不下、风险没有更新，也要用户处理
+  const others =
+    Boolean(status.unpublished) ||
+    segments.some((segment) => segment.state !== "disabled" && segment.waiting?.some((wait) => wait.count > 0 && !CONSENT_WAITS.includes(wait.condition) && !QUIET_WAITS.includes(wait.condition)));
   if (status.unpublished && !working) {
-    return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
+    return { done, total, failed, active: false, consent, ...(others ? { others } : {}), ...(riskRules ? { riskRules } : {}), upkeep, held: true };
   }
   const risk = riskCounts(status, halt);
   const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
   // 换新版以前图谱就没做完的旧项目：核心不报追平，可在等人点重抽，没有一段在做、也没有可做的
   // 全部暂停时照旧写已暂停
   const resting = !working && !halt.allPaused && consent > 0 && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
-  const others = segments.some((segment) => segment.state !== "disabled" && segment.waiting?.some((wait) => wait.count > 0 && !CONSENT_WAITS.includes(wait.condition) && !QUIET_WAITS.includes(wait.condition)));
   return { done, total, failed, active: !status.caught_up && !resting, consent, ...(others ? { others } : {}), ...(riskRules ? { riskRules } : {}), upkeep, ...(risk ? { risk } : {}), ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
 }
 
