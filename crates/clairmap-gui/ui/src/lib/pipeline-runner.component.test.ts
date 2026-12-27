@@ -1,7 +1,7 @@
 // 后台推进：项目还在升级时不发，放出来以后接上。
 // REQ: PRJ-004、PLT-019
 import { expect, test, vi } from "vitest";
-import { currentStall, pipeline, setPaused, startRunner } from "./pipeline-state.svelte";
+import { currentStall, pipeline, setAllPaused, setPaused, startRunner } from "./pipeline-state.svelte";
 
 const { app, sent, answer, core } = vi.hoisted(() => {
   const sent: string[] = [];
@@ -88,6 +88,27 @@ test("plt_019 只剩跨资料的风险：后台真的去做；白跑就记下原
     setPaused("index", false);
     stop();
     core.status = core.run = null;
+    vi.useRealTimers();
+  }
+});
+
+test("plt_019 全部暂停时登记了的风险一直排着，恢复以后不用再点，后台自己接着做", async () => {
+  vi.useFakeTimers();
+  const runs = (): number => sent.filter((name) => name === "pipeline.run").length;
+  sent.length = 0;
+  core.status = { ok: true, data: { caught_up: false, segments: [{ segment: "risk", state: "queued", total: 9, done: 5, running: 0, pending: 4, failed: 0 }] } };
+  setAllPaused(true);
+  const stop = startRunner();
+  try {
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(runs()).toBe(0);
+    setAllPaused(false);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(runs()).toBeGreaterThan(0);
+  } finally {
+    setAllPaused(false);
+    stop();
+    core.status = null;
     vi.useRealTimers();
   }
 });

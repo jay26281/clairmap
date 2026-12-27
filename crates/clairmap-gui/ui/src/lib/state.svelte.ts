@@ -1287,6 +1287,10 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
   if (app.job) {
     return null;
   }
+  if (app.findingRun?.projectId === app.currentId) {
+    // 上一次风险分析的回执说的是重抽之前的事
+    app.findingRun = null;
+  }
   const { outcome, projectId } = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
   const summary = outcome.data;
   if (summary) {
