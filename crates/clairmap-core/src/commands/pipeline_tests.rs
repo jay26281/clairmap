@@ -555,11 +555,11 @@ fn plt_019_status_gives_way_at_every_step_and_writes_nothing() {
     // 第 `at` 次问要不要让行时说要。返回一共问了几次，与有没有算完。
     let stop_at = |at: u32| {
         let asked = Cell::new(0);
-        let (_, status) = snapshot(&engine, None, &|| {
+        let stop = || {
             asked.set(asked.get() + 1);
             asked.get() == at
-        })
-        .unwrap();
+        };
+        let (_, status) = snapshot(&engine, None, &stop, None).unwrap();
         (asked.get(), status.is_some())
     };
     let (steps, finished) = stop_at(0);
@@ -649,6 +649,44 @@ fn plt_019_yielding_run_skips_the_closing_status_and_resumes_to_the_same_result(
     }
 }
 
+// 步与步之间不问，只靠打断正在跑的那条查询，也停得下来；没人要就照常算完。
+#[test]
+fn plt_019_status_gives_way_inside_a_query() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    for wanted in [true, false] {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(wanted));
+        let (_, status) = snapshot(&engine, None, &|| false, Some(&flag)).unwrap();
+        assert_eq!(status.is_none(), wanted);
+    }
+}
+
+// 开工前读人工决定时要让行：什么也不做，各段照开头的状态报。
+#[test]
+fn plt_019_run_gives_way_while_reading_registered_decisions() {
+    use std::cell::Cell;
+    let env = Env::new();
+    let engine = env.engine();
+    let params = graph::sample_graph_command(&engine, "create");
+    command(&engine, "entity.create", params);
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let read = |at: u32| {
+        let asked = Cell::new(0);
+        let before = crate::commands::registered::Before::read_unless(&session, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() == at
+        })
+        .unwrap();
+        (asked.get(), before.is_some())
+    };
+    let (steps, finished) = read(0);
+    assert!(finished && steps >= 4, "{steps}");
+    for at in 1..=steps {
+        assert_eq!(read(at), (at, false));
+    }
+}
+
 // 动过的段做完了手上的，还有在等的：照实写在等，不写成空闲。
 #[test]
 fn plt_019_yielded_rows_keep_what_they_are_waiting_for() {
@@ -656,7 +694,7 @@ fn plt_019_yielded_rows_keep_what_they_are_waiting_for() {
     let engine = env.engine();
     queue_graph_documents(&engine, 1);
     let opening = || {
-        let (_, status) = snapshot(&engine, None, &|| false).unwrap();
+        let (_, status) = snapshot(&engine, None, &|| false, None).unwrap();
         let mut rows = status.unwrap().status.segments;
         for row in &mut rows {
             row.waiting = vec![WaitCount {

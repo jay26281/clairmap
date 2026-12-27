@@ -786,7 +786,11 @@ pub(crate) struct Losses {
 }
 
 impl Standing {
-    pub(crate) fn read(view: &Query<'_>) -> Result<Self, SqlError> {
+    /// 大项目上读一遍要半秒到两秒。`stop` 为真就不再往下读，返回空。
+    pub(crate) fn read(
+        view: &Query<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, SqlError> {
         let mut standing = Self {
             generations: BTreeMap::new(),
             found: People {
@@ -799,10 +803,16 @@ impl Standing {
         if !has_tables(view)?
             || view.query_i64("SELECT EXISTS(SELECT 1 FROM ers_decision)", &[])? == 0
         {
-            return Ok(standing);
+            return Ok(Some(standing));
+        }
+        if stop() {
+            return Ok(None);
         }
         // 这次可能换代的：还有解析没做完，或解析已经提交、图谱还没换代。
         let parsed = parse::settled_generations(view)?;
+        if stop() {
+            return Ok(None);
+        }
         let unfinished: BTreeSet<_> = jobs::unfinished_parses(view)?.into_iter().collect();
         for (document, generation) in graph::published_generations(view)? {
             if unfinished.contains(&document) || parsed.get(&document) != Some(&generation) {
@@ -810,8 +820,17 @@ impl Standing {
             }
         }
         let documents = standing.generations.keys().cloned().collect();
+        if stop() {
+            return Ok(None);
+        }
         standing.found = People::read(view, &documents, Current::Published)?;
+        if stop() {
+            return Ok(None);
+        }
         standing.registrations = registrations(view)?;
+        if stop() {
+            return Ok(None);
+        }
         for person in &standing.found.people {
             for written in &person.written {
                 if let WrittenKind::AliasRemoved(id) = &written.what
@@ -821,7 +840,7 @@ impl Standing {
                 }
             }
         }
-        Ok(standing)
+        Ok(Some(standing))
     }
 
     /// 和现在比。没有资料换代、登记也一处没少时什么都不说；图谱没换代之前不说，换代那一次说。

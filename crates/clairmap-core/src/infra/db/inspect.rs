@@ -193,6 +193,28 @@ impl ReadOnlyDb {
         Ok(())
     }
 
+    /// `wanted` 置起就中断当前读语句，并在 `cut` 记下：`wanted` 可能随后又放下，断过没有以 `cut` 为准。
+    pub(crate) fn give_way_when(
+        &mut self,
+        wanted: Arc<std::sync::atomic::AtomicBool>,
+        cut: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), DbError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.conn
+            .progress_handler(
+                1000,
+                Some(move || {
+                    let now = wanted.load(Relaxed);
+                    if now {
+                        cut.store(true, Relaxed);
+                    }
+                    now
+                }),
+            )
+            .map_err(SqlError::from)?;
+        Ok(())
+    }
+
     /// 收尾与读事务的其他使用恢复正常。
     pub(crate) fn clear_deadline(&mut self) -> Result<(), DbError> {
         self.conn

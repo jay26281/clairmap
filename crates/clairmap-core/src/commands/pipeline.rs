@@ -467,9 +467,12 @@ fn run_project(
         params.segment.as_slice()
     };
     let opening = Instant::now();
-    let (project_id, initial) = snapshot(engine, params.project.as_deref(), &|| {
-        engine.pipeline_should_yield()
-    })?;
+    let (project_id, initial) = snapshot(
+        engine,
+        params.project.as_deref(),
+        &|| engine.pipeline_should_yield(),
+        engine.pipeline_yield.as_ref(),
+    )?;
     let Some(initial) = initial else {
         return Ok((project_id, gave_way()));
     };
@@ -1200,7 +1203,18 @@ fn drive(
     let archived = project::registry_state(&env, &session.id)
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
-    let before = super::registered::Before::read(session).map_err(db_error)?;
+    let Some(before) =
+        super::registered::Before::read_unless(session, &|| engine.pipeline_should_yield())
+            .map_err(db_error)?
+    else {
+        return Ok(ResultData {
+            run: gave_way(),
+            parse: None,
+            parse_error: None,
+            closing: Duration::ZERO,
+            unsettled: true,
+        });
+    };
     let mut results = IMPLEMENTED_SEGMENTS.map(|s| SegmentRun {
         state: SegmentState::Idle,
         ..untouched(s)

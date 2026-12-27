@@ -1,6 +1,8 @@
 //! 只读汇总使用同一数据库快照。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
@@ -376,7 +378,7 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    let (project, snapshot) = snapshot(engine, params.project.as_deref(), &|| false)?;
+    let (project, snapshot) = snapshot(engine, params.project.as_deref(), &|| false, None)?;
     let snapshot = snapshot.ok_or_else(|| CommandError::usage("没有算完状态"))?;
     if let Some(hint) = &snapshot.status.reextract {
         advise_reextract(engine, &project, hint);
@@ -388,9 +390,16 @@ pub(super) fn snapshot(
     engine: &Engine,
     project: Option<&str>,
     stop: &dyn Fn() -> bool,
+    wanted: Option<&Arc<AtomicBool>>,
 ) -> Result<(String, Option<Snapshot>), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
-    let db = target.open()?;
+    let mut db = target.open()?;
+    // 一条查询在大项目上可能就要半秒多，所以连单条查询也能中途停。
+    let cut = Arc::new(AtomicBool::new(false));
+    if let Some(wanted) = wanted {
+        db.give_way_when(wanted.clone(), cut.clone())
+            .map_err(db_error)?;
+    }
     let archived = target.state == Some(ProjectState::Archived);
     let local = crate::config::resolve(
         &target.locations.data_dir.path,
@@ -416,8 +425,12 @@ pub(super) fn snapshot(
                 )
             }))
         })
-        .map_err(db_error)?
         .map_err(db_error)?;
+    db.clear_deadline().map_err(db_error)?;
+    if cut.load(Ordering::Relaxed) {
+        return Ok((target.project, None));
+    }
+    let result = result.map_err(db_error)?;
     let Some(mut result) = result else {
         return Ok((target.project, None));
     };
