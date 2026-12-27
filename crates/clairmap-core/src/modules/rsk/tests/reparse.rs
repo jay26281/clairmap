@@ -171,6 +171,10 @@ pub(super) fn recurred(count: u64) -> (String, u64) {
     ("recurred".into(), count)
 }
 
+fn private_key_body() -> &'static str {
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----"
+}
+
 #[test]
 fn grf_008_renumbered_evidence_keeps_every_disposition_and_first_seen() {
     let w = World::new();
@@ -217,6 +221,32 @@ fn grf_008_renumbered_evidence_keeps_every_disposition_and_first_seen() {
             assert_eq!(times(&now), times(rows), "首次出现时间应沿用");
             assert_eq!(&w.id(doc, kind), id);
         }
+    }
+}
+
+#[test]
+fn grf_008_private_key_mention_anchor_keeps_all_dispositions_after_reparse() {
+    for (action, expected) in [
+        ("confirmed", "confirmed"),
+        ("false_positive", "false_positive"),
+        ("fixed", "fixed"),
+        ("accepted", "accepted"),
+    ] {
+        let w = World::new();
+        let doc = w.add("私钥提及锚点换版");
+        w.parse(&doc, 1, &[private_key_body()]);
+        w.settle();
+        let old = w.id(&doc, "plaintext_credential");
+        let reason = match action {
+            "false_positive" => Some("not_secret"),
+            "fixed" => Some("access_restricted"),
+            "accepted" => Some("business_need"),
+            _ => None,
+        };
+        w.decide(&old, action, reason);
+        w.parse(&doc, 2, &["换版前置段", private_key_body()]);
+        w.settle();
+        assert_eq!(w.state(&old).0, expected, "{action} 处置应接回");
     }
 }
 

@@ -1184,10 +1184,11 @@ fn apply(
                 }),
         );
     }
-    let selected: Vec<_> = selected
+    let mut selected: Vec<_> = selected
         .into_iter()
-        .map(|index| &prepared.detection.findings[index])
+        .map(|index| prepared.detection.findings[index].clone())
         .collect();
+    store::augment_mention_aliases(&tx.query_view(), &mut selected, tx.hlc_packed())?;
     // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
     let counted: BTreeSet<_> = ready
         .iter()
@@ -1224,10 +1225,15 @@ fn apply(
         &tx.query_view(),
         &written.iter().map(String::as_str).collect(),
     )?;
-    let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
+    let fresh: BTreeSet<String> = {
+        let selected_refs: Vec<_> = selected.iter().collect();
+        store::fresh_ids(&tx.query_view(), &selected_refs)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
     let fresh_drafts: Vec<_> = selected
         .iter()
-        .copied()
         .filter(|draft| fresh.contains(draft.id.as_str()))
         .collect();
     store::persist_fresh(tx, &fresh_drafts, fp)?;
@@ -1241,7 +1247,7 @@ fn apply(
         for id in &draft.aliases {
             affected.remove(id);
         }
-        let (created, changed) = store::persist_known(tx, draft, fp, &history)?;
+        let (created, changed) = store::persist_known(tx, &draft, fp, &history)?;
         if !created && !changed && draft.aliases.is_empty() {
             written.remove(&draft.id);
         }

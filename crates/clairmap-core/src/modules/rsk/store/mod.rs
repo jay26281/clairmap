@@ -3,7 +3,7 @@
 mod carry;
 mod counted;
 mod query;
-pub(super) use carry::{History, mark_absent};
+pub(super) use carry::{History, augment_mention_aliases, mark_absent};
 pub(super) use counted::{count_document, count_project, forget_document};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,

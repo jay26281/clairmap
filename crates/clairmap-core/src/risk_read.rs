@@ -570,14 +570,18 @@ mod tests {
 
     #[test]
     fn grf_002_private_key_pending_gate_keeps_competing_and_non_private_rows_out() {
-        let mut key = support("pending", "doc", "pending", "").row;
-        key.entity_type = EntityType::PrivateKey;
-        key.normalized = None;
-        key.canon_v = None;
-        key.attributes = vec![AttributePair {
-            name: "canon_pending".into(),
-            value: "worker".into(),
-        }];
+        let pending = || {
+            let mut key = support("pending", "doc", "pending", "").row;
+            key.entity_type = EntityType::PrivateKey;
+            key.normalized = None;
+            key.canon_v = None;
+            key.attributes = vec![AttributePair {
+                name: "canon_pending".into(),
+                value: "worker".into(),
+            }];
+            key
+        };
+        let key = pending();
         let winners = BTreeSet::new();
         assert!(eligible_mention(&key, false, &winners, &[], false));
         assert!(!eligible_mention(&key, false, &winners, &[], true));
@@ -597,12 +601,79 @@ mod tests {
             false,
         ));
 
-        let mut public_key = key;
+        let mut public_key = pending();
         public_key.entity_type = EntityType::PublicKey;
         assert!(!eligible_mention(&public_key, false, &winners, &[], false));
-        public_key.entity_type = EntityType::PrivateKey;
-        public_key.canon_v = Some(1);
-        assert!(!eligible_mention(&public_key, false, &winners, &[], false));
+        let mut canonical = pending();
+        canonical.canon_v = Some(1);
+        assert!(!eligible_mention(&canonical, false, &winners, &[], false));
+
+        for (retired, partial, unbound) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut blocked = pending();
+            blocked.retired = retired;
+            blocked.partial = partial;
+            blocked.unbound = unbound;
+            assert!(!eligible_mention(&blocked, false, &winners, &[], false));
+        }
+        for pending_marker in [None, Some("model"), Some("worker")] {
+            let mut blocked = pending();
+            blocked.attributes.clear();
+            if let Some(value) = pending_marker {
+                blocked.attributes.push(AttributePair {
+                    name: "canon_pending".into(),
+                    value: value.into(),
+                });
+            }
+            assert_eq!(
+                eligible_mention(&blocked, false, &winners, &[], false),
+                pending_marker == Some("worker")
+            );
+        }
+        for kind in [EntityType::Certificate, EntityType::FilePath] {
+            let mut unrelated = pending();
+            unrelated.entity_type = kind;
+            assert!(!eligible_mention(&unrelated, false, &winners, &[], false));
+        }
+    }
+
+    #[test]
+    fn grf_002_rejected_private_key_mention_uses_database_gate() {
+        let project = crate::modules::ingest::test_support::TestProject::new();
+        let document = "doc-rejected";
+        let mention = "mention-rejected";
+        let entity = "ent-rejected";
+        project
+            .session
+            .db
+            .tamper_for_tests(&format!(
+                "INSERT INTO ers_entity(id,entity_type,identity_kind,canon_v,normalized,canonical_id,label,state,confidence,created_by,created_hlc) VALUES ('{entity}','private_key','private_key',1,'fingerprint','{entity}',NULL,'rejected',1.0,'test',1);\
+                 INSERT INTO ers_entity_mention(basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,source,created_by,created_hlc,effective_entity_id) VALUES ('{entity}','{mention}','subject','{document}',1,1,'rule','test',1,'{entity}');"
+            ))
+            .unwrap();
+        let rejected = project
+            .session
+            .db
+            .read(|view| resolve::rejected_mentions(view, document))
+            .unwrap();
+        assert!(rejected.contains(mention));
+        let mut key = support(mention, document, mention, "").row;
+        key.entity_type = EntityType::PrivateKey;
+        key.canon_v = None;
+        key.attributes = vec![AttributePair {
+            name: "canon_pending".into(),
+            value: "worker".into(),
+        }];
+        assert!(!eligible_mention(
+            &key,
+            false,
+            &BTreeSet::new(),
+            &[],
+            rejected.contains(mention),
+        ));
     }
 }
 
