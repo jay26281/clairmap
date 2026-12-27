@@ -8,6 +8,8 @@
 # 第 9 片把 infra、commands、bridge、modules::project 和两条已知慢测移到第 8 片，剩余片估 60 分钟，新增测试继续落在末片。
 # modules::rsk::tests::counted 留在第 7 片，按同一算法约 59 分钟。第 8 片含迁移项和原有 modules::search，按 65 分钟保守估算。其他片沿用 51986524740 真跑的慢值。
 # 第 6 片加旧库换新版的一组（upgrade::first_command），按 infra::db 同名老测试折成流水线的用时，四线程约 7 分钟，不少于最长一条的 8.1 分钟，30 分钟改为 39。
+# 第 4 片连着两轮真跑 88.4、87.2 分钟，51986524740 的 64 分钟是碰上了快机器，平常约 78。把 modules::note、commands::log_tests、
+# commands::ingest_tests、doctor::tests 移到第 5 片（真跑 25.8、31.4 分钟），约 15 分钟：第 4 片按平常机器写 63，第 5 片 47 改 62。
 # 每片都用同一算法：取 logs-r4 的测试事件墙时加固定开销，固定开销包含检出、装环境、编译、链接和尾部步骤；首片另列共用检查。
 windows = [
   [
@@ -22,10 +24,12 @@ windows = [
   ],
   [
     "modules::resolve::split_successor_tests", "modules::extract",
-    "commands::tests::", "commands::log_tests::", "commands::config_tests::",
-    "doctor::tests", "modules::note::", "commands::ingest_tests::", "commands::extract_tests::",
+    "commands::tests::", "commands::config_tests::", "commands::extract_tests::",
   ],
-  ["modules::graph"],
+  [
+    "modules::graph", "modules::note::",
+    "commands::log_tests::", "commands::ingest_tests::", "doctor::tests",
+  ],
   [
     "slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset",
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
@@ -82,7 +86,7 @@ linux_full = [
 
 [estimates]
 # estimate-test-shards.py 直接读取这组表头，先列举清单确认片不为空，再逐片输出同一组数。
-windows_full_minutes = [20.0, 52.0, 48.0, 65.0, 47.0, 39.0, 59.0, 65.0, 60.0]
+windows_full_minutes = [20.0, 52.0, 48.0, 63.0, 62.0, 39.0, 59.0, 65.0, 60.0]
 linux_full_minutes = [22.0, 69.0, 55.0, 68.0, 57.0, 61.0]
 first_shared_minutes = 34.0
 
