@@ -39,13 +39,22 @@ windows = [
 ]
 
 
-# Ubuntu 快档保持原来的两片过滤器。
+# Ubuntu 快档保留旧的两片表，并为 PR 使用三片表。
 linux_two = [
   [
     "modules::ingest", "modules::extract", "doctor::tests", "modules::project",
     "infra::sandbox", "commands::rule_tests", "modules::graph", "modules::llm",
     "modules::parse", "modules::search", "commands::log_tests::",
   ],
+]
+
+linux_three = [
+  [
+    "modules::ingest", "modules::extract", "doctor::tests", "modules::project",
+    "infra::sandbox", "commands::rule_tests", "modules::llm", "modules::parse",
+    "modules::search", "commands::log_tests::",
+  ],
+  ["modules::rsk", "modules::resolve", "modules::graph"],
 ]
 
 # Ubuntu 全档改为 6 片，依据 51945836525 的 Ubuntu 22.04 真跑和 51986524740 的 24.04 真跑。
