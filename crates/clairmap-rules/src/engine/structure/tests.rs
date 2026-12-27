@@ -265,6 +265,131 @@ fn ext_012_path_literals_do_not_act_as_nested_configuration_keys() {
     );
 }
 
+fn config_group(kind: clairmap_contracts::ir::FieldRecordKind, path: &[&str]) -> String {
+    use clairmap_contracts::ir::{FieldPathSegment, FieldRecord, FieldStructure};
+
+    let field = FieldStructure {
+        version: 1,
+        label: None,
+        record: FieldRecord { kind, start: 0 },
+        path: path
+            .iter()
+            .map(|name| FieldPathSegment::Key {
+                name: (*name).to_owned(),
+            })
+            .collect(),
+    };
+    super::ConfigField::new(
+        &field,
+        path.last().copied().unwrap_or_default(),
+        "doc_fixture",
+    )
+    .group
+}
+
+#[test]
+fn ext_006_section_records_share_the_same_parent_key_group() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    let same_database = [
+        config_group(FieldRecordKind::Section, &["app", "db", "host"]),
+        config_group(FieldRecordKind::Section, &["app", "db", "username"]),
+        config_group(FieldRecordKind::Section, &["app", "db", "password"]),
+    ];
+    assert!(
+        same_database
+            .windows(2)
+            .all(|groups| groups[0] == groups[1])
+    );
+
+    let root = [
+        config_group(FieldRecordKind::Section, &["host"]),
+        config_group(FieldRecordKind::Section, &["username"]),
+        config_group(FieldRecordKind::Section, &["password"]),
+    ];
+    assert!(root.windows(2).all(|groups| groups[0] == groups[1]));
+}
+
+#[test]
+fn ext_006_section_records_keep_different_parent_key_groups() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["ds", "master", "host"]),
+        config_group(FieldRecordKind::Section, &["ds", "slave", "host"])
+    );
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["app", "db", "host"]),
+        config_group(FieldRecordKind::Section, &["notify", "smtp", "host"])
+    );
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["app", "db", "password"]),
+        config_group(FieldRecordKind::Section, &["app", "host"])
+    );
+}
+
+#[test]
+fn ext_006_section_records_strip_only_credential_wrappers() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    for wrapper in ["credentials", "credential", "auth"] {
+        for key in ["username", "password"] {
+            assert_eq!(
+                config_group(FieldRecordKind::Section, &["app", "db", wrapper, key]),
+                config_group(FieldRecordKind::Section, &["app", "db", "host"])
+            );
+        }
+    }
+}
+
+#[test]
+fn ext_006_section_records_strip_only_connection_pool_wrappers() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    for wrapper in ["hikari", "druid", "dbcp2", "tomcat"] {
+        for key in ["username", "password"] {
+            assert_eq!(
+                config_group(FieldRecordKind::Section, &["app", "db", wrapper, key]),
+                config_group(FieldRecordKind::Section, &["app", "db", "host"])
+            );
+        }
+    }
+}
+
+#[test]
+fn ext_006_section_records_pair_datasource_url_with_pool_credentials() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    assert_eq!(
+        config_group(
+            FieldRecordKind::Section,
+            &["spring", "datasource", "hikari", "username"]
+        ),
+        config_group(FieldRecordKind::Section, &["spring", "datasource", "url"])
+    );
+}
+
+#[test]
+fn ext_006_section_records_keep_jdbc_url_separate_from_unrelated_host() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["jdbc", "url"]),
+        config_group(FieldRecordKind::Section, &["notify", "smtp", "host"])
+    );
+}
+
+#[test]
+fn ext_006_non_section_records_keep_record_start_grouping() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    // JSON / YAML / XML 的记录种类不按键路径改组，保持记录起点语义。
+    assert_eq!(
+        config_group(FieldRecordKind::Object, &["app", "db", "password"]),
+        config_group(FieldRecordKind::Object, &["notify", "smtp", "host"])
+    );
+}
+
 #[test]
 fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
     let kind = || BlockKind::Code { language: None };

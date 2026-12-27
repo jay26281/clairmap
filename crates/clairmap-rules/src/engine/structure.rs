@@ -423,13 +423,20 @@ impl ConfigField {
         if matches!(relation_role, Some(ConfigRelationRole::WxPayMerchant)) {
             push(&mut keys, "wxpay_mch_id");
         }
+        let group_path = (field.record.kind == clairmap_contracts::ir::FieldRecordKind::Section)
+            .then(|| config_group_path(field));
+        let group_key = group_path.as_deref().map_or_else(
+            || format!("config:{:?}:{}", field.record.kind, field.record.start),
+            |path| {
+                format!(
+                    "config:{:?}:{}:{path}",
+                    field.record.kind, field.record.start
+                )
+            },
+        );
         Self {
             record: field.record,
-            group: bind_group_id(
-                doc,
-                None,
-                &format!("config:{:?}:{}", field.record.kind, field.record.start),
-            ),
+            group: bind_group_id(doc, None, &group_key),
             keys,
             label: declared,
             relation_role,
@@ -457,6 +464,40 @@ impl ConfigField {
             hidden: false,
         })
     }
+}
+
+/// Section 记录来自 properties / ini / toml 的键值段。按键路径父段分组，
+/// 并只去掉规则明确允许的包装层，使包装后的账号口令仍能和外层主机配对。
+fn config_group_path(field: &FieldStructure) -> String {
+    const WRAPPER_SEGMENTS: [&str; 7] = [
+        "credentials",
+        "credential",
+        "auth",
+        "hikari",
+        "druid",
+        "dbcp2",
+        "tomcat",
+    ];
+
+    let mut parent: Vec<String> = field
+        .path
+        .iter()
+        .take(field.path.len().saturating_sub(1))
+        .map(|segment| match segment {
+            FieldPathSegment::Key { name }
+            | FieldPathSegment::Element { name, .. }
+            | FieldPathSegment::Attribute { name } => name.clone(),
+            FieldPathSegment::Index { index } => format!("[{index}]"),
+        })
+        .collect();
+    if parent.last().is_some_and(|segment| {
+        WRAPPER_SEGMENTS
+            .iter()
+            .any(|wrapper| segment.eq_ignore_ascii_case(wrapper))
+    }) {
+        parent.pop();
+    }
+    parent.join(".")
 }
 
 impl Field {
