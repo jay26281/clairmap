@@ -709,7 +709,7 @@ pub(super) fn publication_winners(
 }
 
 pub(super) fn indexed_profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    // pipeline status 可在升级前以只读方式打开旧项目。
+    // 命令先核项目库的版本，旧库到不了这里；直接调用时没有这一列就当还没有结果。
     if !crate::infra::db::has_migration(view, "rsk", 2)? {
         return Ok(Vec::new());
     }
@@ -752,7 +752,7 @@ pub(super) fn documents_by_other_rules(
     fingerprint: &str,
     stale_findings: u64,
 ) -> Result<BTreeSet<String>, SqlError> {
-    // 升级前以只读方式打开的旧项目没有这一列，都是旧结果。
+    // 命令先核项目库的版本，旧库到不了这里；直接调用时没有这一列，都算旧结果。
     if !crate::infra::db::has_migration(view, "rsk", 9)? {
         return Ok(indexed_profiles(view)?.into_iter().collect());
     }
@@ -771,6 +771,30 @@ pub(super) fn documents_by_other_rules(
         documents.extend(query::stale_current_documents(view, fingerprint)?);
     }
     Ok(documents)
+}
+
+/// 已不在用、却还留着旧版记录或旧规则发现的资料，已在排队的除外。上次没算成的算在内，再点一次就重来。
+pub(super) fn left_behind(view: &Query<'_>, fingerprint: &str) -> Result<Vec<String>, SqlError> {
+    let mut documents = documents_by_other_rules(view, fingerprint, 0)?;
+    documents.extend(view.query_all(
+        "SELECT document_id FROM rsk_doc_profile WHERE indexed=0
+         UNION SELECT document_id FROM rsk_value_ref WHERE indexed=0",
+        &[],
+        |row| row.get_text(0),
+    )?);
+    documents.extend(stale_documents(view, fingerprint)?);
+    let mut output = Vec::new();
+    for document in documents {
+        if !crate::modules::ingest::search_document(view, &document)?
+            && view.query_i64(
+                "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='document' AND scope_id=?1 AND error_class IS NULL)",
+                &[document.as_str().into()],
+            )? == 0
+        {
+            output.push(document);
+        }
+    }
+    Ok(output)
 }
 
 /// 贡献个人信息的资料都按这一版规则算过，项目级的大量个人信息却没有。

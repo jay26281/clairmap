@@ -219,8 +219,9 @@ pub(super) fn failures(
     }) {
         return Err(cursor_error());
     }
-    let (items, next) = target
-        .open()?
+    let db = target.open_current(engine, search::upgrades_on_read(engine))?;
+    target.check_migrations(&db)?;
+    let (items, next) = db
         .read(|view| {
             let mut rows = failure_rows(view, segment)?;
             rows.retain(|r| {

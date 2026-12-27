@@ -57,6 +57,8 @@ pub(crate) use backups::remove_migration_backups;
 pub(crate) use detail::{
     AuditDetail, DetailError, MAX_SAFE_INTEGER, check_target, enum_text, is_safe_token, parse_enum,
 };
+#[cfg(test)]
+pub(crate) use error::failures_for_tests;
 #[allow(unused_imports)]
 pub(crate) use error::{
     AuditError, DbError, DbWarning, DbWarningKind, MigrationError, OpError, SqlError, SqlErrorKind,
@@ -141,6 +143,15 @@ impl Db {
     ) -> Result<Db, DbError> {
         validate_options(&opts)?;
         open::choose_memory_protection(path, &opts.kind);
+        // 打开空文件就会写进文件头，所以要在打开之前看。没有权限看的不算空，留给打开那一步报。
+        let empty = match std::fs::metadata(path) {
+            // 文件夹的长度也可能是 0。
+            Ok(meta) => meta.is_file() && meta.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if opts.existing && empty {
+            return Err(MigrationError::Empty.into());
+        }
         // 测试：从写连接打开的那一刻起计数（迁移与启动恢复期间也算开着），打开失败时随之减去。
         #[cfg(test)]
         let live = live::LiveHandle::enter(&opts.kind);
@@ -149,7 +160,7 @@ impl Db {
             key,
             opts.secure_delete,
             opts.busy_timeout,
-            opts.search_maintenance,
+            opts.search_maintenance || opts.existing,
             false,
         )?;
         #[cfg(test)]
@@ -168,11 +179,15 @@ impl Db {
             backup_dir: opts.backup_dir,
             busy_timeout: opts.busy_timeout,
             statement_cache: engine::DEFAULT_STATEMENT_CACHE.into(),
+            keep_files: false.into(),
+            existing: opts.existing,
             writer: Mutex::new(Writer {
                 conn: writer_conn,
                 clock,
             }),
         };
+
+        core.keep_files(true)?;
 
         // 用新的独占连接挡住仍打开的旧程序，保留到密文备份与迁移审计提交后。
         // 关闭普通 writer 本身后才可抢独占锁；另一个迁移进程抢先完成时 run 会复核版本。
@@ -186,6 +201,7 @@ impl Db {
             drop(std::mem::replace(&mut writer.conn, placeholder()?));
             writer.conn =
                 open::open_writer(path, key, opts.secure_delete, opts.busy_timeout, true, true)?;
+            core.keep_files(true)?;
             let applied = migrate::run(&core, migrations)?;
             let writer = core
                 .writer
@@ -204,6 +220,7 @@ impl Db {
         } else {
             migrate::run(&core, migrations)?
         };
+        core.keep_files(false)?;
         let ready = {
             let guard = core.lock_writer();
             core.auditor.ready(&Query::on_writer(&guard.conn))?
@@ -228,6 +245,31 @@ impl Db {
     /// 只报告本次打开实际提交的步骤，其他连接先完成的迁移不重复报回执。
     pub(crate) fn applied_migration(&self, module: &str, version: u32) -> bool {
         self.migrations_applied.contains(&(module, version))
+    }
+
+    /// 本次打开升级了一个原来就有的库；新建的库从头建表，不算。
+    pub(crate) fn upgraded(&self) -> bool {
+        !self.migrations_applied.is_empty() && !self.applied_migration(SYS.module, 1)
+    }
+
+    /// 这次升级之前的那份完整备份，退回旧版程序用它。备份目录里可能还有别的版本留下的，不能只取最新的一份。
+    pub(crate) fn rollback_backup(&self, modules: &[&ModuleMigrations]) -> Option<PathBuf> {
+        let start = self
+            .read(
+                |view| match migrate::rollback_version(view, modules).ok().flatten() {
+                    Some(start) => Ok(start),
+                    // 起点没有记录（旧版程序不记），按这次动手之前的版本找。
+                    None => migrate::version_before(view, &self.migrations_applied),
+                },
+            )
+            .ok()?;
+        let backups = backups::list_migration_backups(self.path(), || None);
+        let complete = || backups.iter().filter(|backup| !backup.partial);
+        complete()
+            .find(|backup| backup.version.as_deref() == Some(start.as_str()))
+            // 上次升级断在半路、这次接着做完的：最初那份就是最新的完整备份。
+            .or_else(|| complete().next())
+            .map(|backup| backup.path.clone())
     }
 
     /// 唯一的单事务写入口：业务写入与审计事件在同一个事务里提交，或一起回滚（ADR-0028 第 2 条）。
@@ -428,6 +470,25 @@ impl Db {
         let guard = self.core.lock_writer();
         authorizer::internal(|| guard.conn.execute_batch(sql))?;
         Ok(())
+    }
+
+    /// 测试：把版本记录改成比程序新。
+    #[cfg(test)]
+    pub(crate) fn pretend_newer_for_tests(&self) {
+        self.tamper_for_tests(
+            "UPDATE sys_migration SET version=99 WHERE module='aud'
+             AND version=(SELECT max(version) FROM sys_migration WHERE module='aud')",
+        )
+        .unwrap();
+    }
+
+    /// 测试：把第一条版本记录的校验和改得对不上。
+    #[cfg(test)]
+    pub(crate) fn break_version_record_for_tests(&self) {
+        self.tamper_for_tests(
+            "UPDATE sys_migration SET checksum=printf('%064d', 0) WHERE module='aud' AND version=1",
+        )
+        .unwrap();
     }
 
     /// 测试：在读连接上绕过授权回调执行 SQL，验证只读连接自己（`READ_ONLY` 与 `query_only`）也拒绝写入。

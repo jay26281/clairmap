@@ -206,8 +206,8 @@ export interface ProjectOpening {
   projectId: string;
   /** `waiting`：别的程序正占着项目库，过一会儿自动再试。 */
   phase: "checking" | "upgrading" | "waiting" | "failed";
-  /** 没打开的原因：项目库比程序新、项目已被删除、其余。 */
-  reason?: "newer" | "gone" | "error";
+  /** 没打开的原因：项目库比程序新、升级前的备份没留成、项目库坏了、项目已被删除、其余。 */
+  reason?: "newer" | "backup" | "damaged" | "gone" | "error";
   error: { code: string; message: string; hint?: string } | null;
 }
 
@@ -953,6 +953,15 @@ function enterProject(id: string | null): void {
 /** 最近一次打开项目；又换了项目时，前一次的结果作废。 */
 let opening: Promise<void> = Promise.resolve();
 let openSeq = 0;
+/** 核心用提示代码区分打不开项目库的几种情形，不按错误码或说明文字猜。 */
+const OPEN_FAILURES: Record<string, NonNullable<ProjectOpening["reason"]>> = {
+  "database.newer": "newer",
+  "database.backup_failed": "backup",
+  "database.damaged": "damaged",
+};
+function openFailure(error: NonNullable<Outcome<unknown>["error"]> | undefined): NonNullable<ProjectOpening["reason"]> | undefined {
+  return error?.advice && OPEN_FAILURES[error.advice.code];
+}
 /** 核版本用的资料编号：不对应任何资料。 */
 const NO_DOCUMENT = `doc_${"0".repeat(32)}`;
 /** 项目库被别的程序占着时：先隔 2 秒试几次，之后每半分钟一次，直到打开或换走。 */
@@ -999,12 +1008,20 @@ async function openProject(id: string | null): Promise<void> {
     if (mine !== openSeq) {
       return;
     }
+    const reason = openFailure(checked.error);
+    if (checked.error && reason) {
+      // 升级帮不上：照实说，不去试。
+      app.opening = { projectId: id, phase: "failed", reason, error: checked.error };
+      closeBlockedOverlay();
+      app.ready = true;
+      return;
+    }
     if (checked.ok || checked.error?.code !== "CONFLICT") {
       app.opening = null;
       return;
     }
-    // 能升级的才带“怎么升级”的建议；没有建议的是库比程序新或正忙，不先写“正在升级”。
-    phase = checked.error.hint === undefined ? "checking" : "upgrading";
+    // 版本旧才是要升级；其余冲突是正忙，不先写“正在升级”。
+    phase = checked.error.advice?.code === "database.behind" ? "upgrading" : "checking";
   }
   app.opening = { projectId: id, phase, error: null };
   closeBlockedOverlay();
@@ -1029,7 +1046,8 @@ async function openProject(id: string | null): Promise<void> {
     }
     const error = upgraded.error ?? { code: "INTERNAL", message: t("error.ipc") };
     // 冲突有两种：被别的程序占着，或项目正在别处删除。看项目清单分清，不按说明文字猜。
-    const gone = error.code === "NOT_FOUND" || (error.code === "CONFLICT" && !(await stillListed(id)));
+    const reason = openFailure(error);
+    const gone = error.code === "NOT_FOUND" || (error.code === "CONFLICT" && !reason && !(await stillListed(id)));
     if (mine !== openSeq) {
       return;
     }
@@ -1037,10 +1055,8 @@ async function openProject(id: string | null): Promise<void> {
       app.opening = { projectId: id, phase: "failed", reason: "gone", error: null };
       return;
     }
-    if (error.code !== "CONFLICT") {
-      // 核版本时校验和对得上，打开却报完整性：库里有这个程序不认识的版本，不是损坏，不附“运行 doctor”的建议。
-      const newer = error.code === "INTEGRITY";
-      app.opening = { projectId: id, phase: "failed", reason: newer ? "newer" : "error", error: newer ? { code: error.code, message: error.message } : error };
+    if (reason || error.code !== "CONFLICT") {
+      app.opening = { projectId: id, phase: "failed", reason: reason ?? "error", error };
       return;
     }
     app.opening = { projectId: id, phase: "waiting", error: null };
@@ -1150,7 +1166,8 @@ export async function start(): Promise<void> {
   await refreshMask();
   const projects = await refreshProjects();
   if (!projects.ok) {
-    app.fatal = projects.error?.message ?? t("error.start");
+    const { message, hint } = projects.error ?? { message: t("error.start") };
+    app.fatal = hint ? `${message}。${hint}` : message;
     return;
   }
   // 统计先等项目打开完。
@@ -1286,6 +1303,10 @@ export async function startParse(params: object = {}): Promise<Outcome<ParseRun>
 export async function startExtract(params: object = {}): Promise<Outcome<ExtractRun> | null> {
   if (app.job) {
     return null;
+  }
+  if (app.findingRun?.projectId === app.currentId) {
+    // 上一次风险分析的回执说的是重抽之前的事
+    app.findingRun = null;
   }
   const { outcome, projectId } = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
   const summary = outcome.data;

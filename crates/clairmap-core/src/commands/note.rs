@@ -278,7 +278,7 @@ fn history(engine: &Engine, params: NoteHistoryParams) -> Result<Reply<NoteHisto
         return Err(CommandError::usage("笔记历史游标无效"));
     }
     let mut target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, super::search::upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let ids = HmacIds::new(target.keys()?.id_key());
     let writing = target.live_operation();
@@ -327,7 +327,7 @@ fn show(engine: &Engine, params: NoteShowParams) -> Result<Reply<NoteVersion>, C
         return Err(CommandError::usage("原文字节偏移超出笔记大小上限"));
     }
     let target = read_target(engine, params.project.as_deref())?;
-    let mut db = target.open()?;
+    let mut db = target.open_current(engine, super::search::upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let keys = target.keys()?;
     let dir = target.dir();
@@ -392,7 +392,7 @@ fn clipboard_failure(error: ClipboardError) -> CommandError {
 }
 
 /// 随手记的错误转为命令错误：输入不合规是 `USAGE`，其余按导入的映射。信息里没有正文与来源。
-fn note_error(error: NoteError) -> CommandError {
+pub(super) fn note_error(error: NoteError) -> CommandError {
     if error.is_usage() {
         let hint = match &error {
             NoteError::TooLarge => "较大的文本请先存成文件，再用 clairmap import 导入",
@@ -413,6 +413,9 @@ fn note_error(error: NoteError) -> CommandError {
         NoteError::Db(db) => project_command_error(ProjectError::Db(db)),
         NoteError::Integrity { .. } => CommandError::new(ErrorCode::Integrity, error.to_string())
             .with_hint("运行 clairmap doctor 查看详情与修复建议"),
+        NoteError::Sql(sql) if sql.is_integrity() || sql.environment().is_some() => {
+            project_command_error(ProjectError::Sql(sql))
+        }
         NoteError::Sql(_) | NoteError::Audit(_) | NoteError::Id(_) => {
             CommandError::new(ErrorCode::Internal, error.to_string())
                 .with_hint("运行 clairmap doctor 查看详情与修复建议")
