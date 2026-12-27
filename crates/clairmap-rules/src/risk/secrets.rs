@@ -363,8 +363,17 @@ fn split_target_authority(value: &str) -> (&str, Option<u16>) {
     (value, None)
 }
 
-fn target_proof(entity: super::facts::Entity<'_>) -> TargetProof {
-    let raw = entity.value.unwrap_or(entity.canonical_id).trim();
+fn target_proof(index: &Index<'_>, entity: super::facts::Entity<'_>) -> TargetProof {
+    let raw = entity
+        .value
+        .or_else(|| {
+            index
+                .supported(entity.kind, entity.canonical_id)
+                .into_iter()
+                .find_map(|mention| mention.value)
+        })
+        .unwrap_or(entity.canonical_id)
+        .trim();
     let authority = raw
         .split_once("://")
         .map_or(raw, |(_, rest)| rest)
@@ -408,8 +417,11 @@ fn target_same(left: &TargetProof, right: &TargetProof) -> bool {
             })
 }
 
-fn proven_distinct_targets<'a>(targets: impl Iterator<Item = super::facts::Entity<'a>>) -> bool {
-    let proofs: Vec<_> = targets.map(target_proof).collect();
+fn proven_distinct_targets<'a>(
+    index: &Index<'_>,
+    targets: impl Iterator<Item = super::facts::Entity<'a>>,
+) -> bool {
+    let proofs: Vec<_> = targets.map(|entity| target_proof(index, entity)).collect();
     proofs.iter().enumerate().any(|(left, proof)| {
         proofs
             .iter()
@@ -431,7 +443,7 @@ fn password_reuse_impact<'a>(
         .targets
         .values()
         .copied()
-        .map(|entity| (entity, target_proof(entity)))
+        .map(|entity| (entity, target_proof(index, entity)))
         .collect();
     let mut references: Vec<_> = impact
         .accounts
@@ -458,14 +470,14 @@ fn password_reuse_impact<'a>(
                 }
             });
         if keep {
-            references.push(super::graph::impact(*entity, ImpactRole::Target));
+            references.push(super::graph::impact(entity, ImpactRole::Target));
         }
     }
     references.extend(
         impact
             .secrets
             .values()
-            .map(|entity| super::graph::impact(*entity, ImpactRole::Secret)),
+            .map(|entity| super::graph::impact(entity, ImpactRole::Secret)),
     );
     references
 }
@@ -492,7 +504,7 @@ pub(super) fn password_reuse<'a, Error>(
         let impact = bind(index, id, &mentions);
         let accounts: Vec<_> = impact.client_accounts(index).collect();
         let documents: BTreeSet<_> = mentions.iter().map(|m| m.document).collect();
-        let cross = proven_distinct_targets(impact.client_targets())
+        let cross = proven_distinct_targets(index, impact.client_targets())
             || proven_distinct_accounts(accounts.iter().filter_map(|id| index.entity(id)?.value));
         let suspected = !cross && documents.len() >= 2 && {
             let bound_documents: BTreeSet<_> = accounts

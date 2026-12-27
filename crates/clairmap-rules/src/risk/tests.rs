@@ -2051,3 +2051,67 @@ fn grf_002_password_reuse_rotated_credentials_on_one_host_do_not_create_two_find
         );
     }
 }
+
+#[test]
+fn grf_002_password_reuse_reads_target_support_when_entity_value_is_missing() {
+    let properties = attrs(&[("credential_kind", "password")]);
+    let entities = [
+        entity("secret", E::Credential),
+        EntityFact {
+            value: None,
+            ..entity("target-a", E::Host)
+        },
+        EntityFact {
+            value: None,
+            ..entity("target-b", E::Host)
+        },
+    ];
+    let mentions = [
+        MentionFact {
+            attributes: &properties,
+            ..mention(
+                "secret-primary",
+                "ledger.properties",
+                "secret",
+                E::Credential,
+            )
+        },
+        MentionFact {
+            attributes: &properties,
+            ..mention(
+                "secret-backup",
+                "ledger-copy.properties",
+                "secret",
+                E::Credential,
+            )
+        },
+        MentionFact {
+            value: Some("db1.corp.lanchuan.net"),
+            ..mention("host-primary", "ledger.properties", "target-a", E::Host)
+        },
+        MentionFact {
+            value: Some("DB1.CORP.LANCHUAN.NET."),
+            ..mention("host-backup", "ledger-copy.properties", "target-b", E::Host)
+        },
+    ];
+    let relations = [
+        relation("target-primary", R::AuthenticatesTo, "secret", "target-a"),
+        relation("target-backup", R::AuthenticatesTo, "secret", "target-b"),
+    ];
+    let finding = one(
+        FindingType::PasswordReuse,
+        Facts {
+            entities: &entities,
+            mentions: &mentions,
+            relations: &relations,
+            ..Default::default()
+        },
+        "suspected",
+    );
+    let targets: Vec<_> = finding
+        .impact
+        .iter()
+        .filter(|reference| reference.role == ImpactRole::Target)
+        .collect();
+    assert_eq!(targets.len(), 1);
+}
