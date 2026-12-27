@@ -304,7 +304,7 @@ impl TestShard {
             let plan = match (self.n, os) {
                 (2, _) => "linux_two",
                 (_, sandbox_matrix::Os::Windows) => "windows",
-                (3, _) => "linux_three",
+                (3, sandbox_matrix::Os::Linux) => "linux_three",
                 _ => "linux_full",
             };
             TIMED_SHARD_FILTERS[plan]
@@ -803,6 +803,44 @@ mod tests {
             assert_eq!(shard_args(1, 3, full, Os::Linux, true), first);
             assert_eq!(shard_args(2, 3, full, Os::Linux, true), second);
             assert_eq!(shard_args(3, 3, full, Os::Linux, true), third);
+        }
+    }
+
+    #[test]
+    fn arc_010_ci_three_shards_keep_windows_and_other_plans() {
+        use super::sandbox_matrix::Os;
+
+        fn expected_timed_args(plan: &str, k: usize, full: bool) -> Vec<String> {
+            let groups = super::TIMED_SHARD_FILTERS[plan]
+                .get(..2)
+                .expect("三片预期表应有两组过滤词");
+            let mut args = Vec::new();
+            if let Some(words) = groups.get(k - 1) {
+                args.extend(words.iter().cloned());
+            }
+            for word in groups[..k - 1].iter().flatten() {
+                args.extend(["--skip".to_string(), word.clone()]);
+            }
+            if !full {
+                args.extend(["--skip".to_string(), "slow_ci_".to_string()]);
+            }
+            args.insert(0, "--".to_string());
+            args
+        }
+
+        for full in [false, true] {
+            for k in 1..=3 {
+                assert_eq!(
+                    shard_args(k, 3, full, Os::Windows, true),
+                    expected_timed_args("windows", k.into(), full),
+                    "Windows 三片不得改用 Linux 表"
+                );
+                assert_eq!(
+                    shard_args(k, 3, full, Os::Other, true),
+                    expected_timed_args("linux_full", k.into(), full),
+                    "其他系统三片不得改用 Linux 快档表"
+                );
+            }
         }
     }
 
