@@ -432,7 +432,16 @@ pub(in crate::modules::rsk) fn move_inline_payloads(tx: &mut Tx<'_>) -> Result<b
         return Ok(false);
     }
     let page = tx.query_all(
-        "SELECT id,payload FROM rsk_finding WHERE id>?1 AND payload<>'{}' ORDER BY id LIMIT ?2",
+        "SELECT id,payload FROM rsk_finding
+         WHERE id>?1 AND payload<>'{}'
+           AND NOT (
+             anchor_kind='project' AND finding_type='bulk_pii_exposure'
+             AND EXISTS(SELECT 1 FROM rsk_finding_evidence e
+                        WHERE e.finding_id=rsk_finding.id AND e.deleted=0 AND e.absent IS NULL)
+             AND EXISTS(SELECT 1 FROM rsk_finding_evidence e
+                        WHERE e.finding_id=rsk_finding.id AND e.deleted=1)
+           )
+         ORDER BY id LIMIT ?2",
         &[after.as_str().into(), (PAGE as i64).into()],
         |row| Ok((row.get_text(0)?, row.get_text(1)?)),
     )?;

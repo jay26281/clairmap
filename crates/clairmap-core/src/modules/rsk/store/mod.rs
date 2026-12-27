@@ -1097,6 +1097,29 @@ fn evidence_key(evidence: &FindingEvidence) -> Result<String, SqlError> {
 pub(super) fn retire(tx: &mut Tx<'_>, id: &str) -> Result<bool, Error> {
     let now = tx.hlc_packed();
     let client = tx.client_id().to_owned();
+    if let Some(payload) = tx.query_opt(
+        "SELECT payload FROM rsk_finding WHERE id=?1 AND payload<>'{}'",
+        &[id.into()],
+        |row| row.get_text(0),
+    )? {
+        tx.execute(
+            "INSERT INTO rsk_finding_body(finding_id,payload,created_by,created_hlc)
+             VALUES (?1,?2,?3,?4)
+             ON CONFLICT(finding_id) DO UPDATE SET payload=excluded.payload,
+               updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0
+             WHERE rsk_finding_body.deleted<>0",
+            &[
+                id.into(),
+                payload.as_str().into(),
+                client.as_str().into(),
+                now.into(),
+            ],
+        )?;
+        tx.execute(
+            "UPDATE rsk_finding SET payload='{}' WHERE id=?1",
+            &[id.into()],
+        )?;
+    }
     let live = tx.query_view().query_i64(
         "SELECT EXISTS(SELECT 1 FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0 AND absent IS NULL)",
         &[id.into()],
