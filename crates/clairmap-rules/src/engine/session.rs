@@ -178,6 +178,8 @@ pub struct ExtractSession<'r> {
     pub(crate) pending_keys: Vec<PendingKey>,
     /// 解析器算好的密钥指纹：`(原文块的到达序号, 元数据块的名字)` → 指纹。
     fingerprints: HashMap<(u32, &'static str), String>,
+    /// OpenSSH 复合私钥中任一把带口令时，原文块的到达序号。
+    encrypted_private_key_blocks: HashSet<u32>,
     /// 解析器从 PEM 前置说明识别出的示例对象。
     example_blocks: HashSet<u32>,
     tags: Vec<DocTagHit>,
@@ -225,6 +227,7 @@ impl<'r> ExtractSession<'r> {
             max_mentions: budget.max_mentions as usize,
             pending_keys: Vec::new(),
             fingerprints: HashMap::new(),
+            encrypted_private_key_blocks: HashSet::new(),
             example_blocks: HashSet::new(),
             tags: Vec::new(),
             tag_seen: HashSet::new(),
@@ -357,6 +360,17 @@ impl<'r> ExtractSession<'r> {
             && block.text.trim().eq_ignore_ascii_case("true")
         {
             self.example_blocks.insert(parent);
+        }
+        if let (BlockKind::Metadata { name }, Some(parent)) = (&block.kind, block.parent_seq)
+            && name
+                .strip_prefix("private_key[")
+                .and_then(|name| name.strip_suffix("].encrypted"))
+                .is_some_and(|index| {
+                    !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            && block.text.trim().eq_ignore_ascii_case("true")
+        {
+            self.encrypted_private_key_blocks.insert(parent);
         }
         // 先处理上一单元，再把新块放进缓冲：处理上一单元可能压缩缓冲（丢掉已处理的前缀），
         // 压缩之后才取新块的下标。否则新单元会记着压缩前的下标，处理它时越界。
@@ -724,10 +738,11 @@ impl<'r> ExtractSession<'r> {
         entity_type: EntityType,
     ) {
         if entity_type != EntityType::PrivateKey
-            || !self
+            || !(self
                 .fingerprints
                 .get(&(block_seq, "private_key.encrypted"))
                 .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                || self.encrypted_private_key_blocks.contains(&block_seq))
         {
             return;
         }

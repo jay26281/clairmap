@@ -564,10 +564,25 @@ fn pem_end_label(line: &str) -> Option<&str> {
 fn pem_example_marker(text: &str) -> bool {
     text.lines().rev().take(3).any(|line| {
         let line = line.trim().to_ascii_lowercase();
-        line.contains("example")
-            || line.contains("sample")
-            || line.contains("示例")
-            || line.contains("样例")
+        if line.contains("@")
+            || line.contains("://")
+            || line.contains('/')
+            || line.contains('\\')
+            || line.contains("generated from")
+            || line.contains("command")
+        {
+            return false;
+        }
+        [
+            "example key",
+            "sample private key",
+            "dummy key",
+            "示例私钥",
+            "样例密钥",
+            "演示用私钥",
+        ]
+        .iter()
+        .any(|marker| line.contains(marker))
     })
 }
 
@@ -1577,6 +1592,28 @@ pub(crate) mod tests {
                    -----END PRIVATE KEY-----\n";
         let (blocks, _) = run(pem.as_bytes(), Some(TextEncoding::Utf8));
         assert_eq!(metadata(&blocks, "private_key.example"), Some("true"));
+    }
+
+    // REQ: PRS-007
+    #[test]
+    fn prs_007_pem_example_marker_requires_a_key_phrase() {
+        for text in [
+            "sample private key",
+            "dummy key",
+            "示例私钥",
+            "样例密钥",
+            "演示用私钥",
+        ] {
+            assert!(pem_example_marker(text), "{text}");
+        }
+        for text in [
+            "generated from example command",
+            "https://example.com/example key",
+            "# test key",
+            "测试私钥",
+        ] {
+            assert!(!pem_example_marker(text), "{text}");
+        }
     }
 
     // REQ: PRS-003

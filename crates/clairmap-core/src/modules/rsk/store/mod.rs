@@ -1252,7 +1252,14 @@ pub(super) fn persist_known(
         }
         plan
     } else {
-        carry::plan(&tx.query_view(), draft, &aliases, now)?
+        if draft.finding_type == FindingType::PlaintextCredential
+            && draft.subkind == "private_key"
+            && draft.anchor.kind == AnchorKind::Mention
+        {
+            carry::plan_returning(&tx.query_view(), draft, &aliases, now)?
+        } else {
+            carry::plan(&tx.query_view(), draft, &aliases, now)?
+        }
     };
     if !same {
         let listed: Vec<_> = current
