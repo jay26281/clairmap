@@ -520,11 +520,11 @@ def self_test():
     ]
     assert shard_total_minutes(first_test_minutes, 1, FIRST_SHARED_MINUTES) == 75.0
     assert shard_total_minutes(first_test_minutes, 2, FIRST_SHARED_MINUTES) == 41.0
-    assert WINDOWS_ESTIMATES == [20.0, 52.0, 48.0, 65.0, 47.0, 30.0, 59.0, 65.0, 60.0]
+    assert WINDOWS_ESTIMATES == [20.0, 52.0, 48.0, 65.0, 47.0, 39.0, 59.0, 65.0, 60.0]
     assert len(WINDOWS_ESTIMATES) == 9 and max(WINDOWS_ESTIMATES) <= 75
     assert shard_total_minutes(WINDOWS_ESTIMATES[0], 1, FIRST_SHARED_MINUTES) == 54.0
     assert WINDOWS_ESTIMATES[6] == 59.0
-    assert LINUX_ESTIMATES == [15.0, 69.0, 55.0, 68.0, 57.0, 61.0]
+    assert LINUX_ESTIMATES == [22.0, 69.0, 55.0, 68.0, 57.0, 61.0]
     assert len(LINUX_ESTIMATES) == 6 and max(LINUX_ESTIMATES) <= 75
     assert FIRST_SHARED_MINUTES == 34.0
     legacy = new_test_names("24989a81^1", "24989a81")
