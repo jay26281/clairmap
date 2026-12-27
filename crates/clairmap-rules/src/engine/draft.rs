@@ -486,11 +486,7 @@ fn carry_parent(target: &mut CandidateMention, parent: Option<&str>, nested_rel:
     }
 }
 
-fn carry_structure(
-    target: &mut CandidateMention,
-    parent: Option<&str>,
-    nested_rel: Option<&str>,
-) {
+fn carry_structure(target: &mut CandidateMention, parent: Option<&str>, nested_rel: Option<&str>) {
     carry_parent(target, parent, nested_rel);
     let mut hint = support::read(&target.attributes).unwrap_or_default();
     hint.structure = true;
@@ -1886,28 +1882,29 @@ mod tests {
             hint: support::Hint,
         }
 
-        static RULES: std::sync::LazyLock<crate::engine::Ruleset> = std::sync::LazyLock::new(|| {
-            let packs = crate::builtin::packs()
-                .iter()
-                .map(|(_, source)| {
-                    (
-                        crate::pack::parse_pack(source, &crate::pack::LoadLimits::BUILTIN)
-                            .expect("内置规则包"),
-                        crate::pack::PackOrigin::Builtin,
-                    )
-                })
-                .collect();
-            let (rules, report) = crate::engine::compile(crate::engine::RulesetInput {
-                packs,
-                disabled: &Default::default(),
-                dictionaries: Vec::new(),
-                registry: None,
-                vocabulary: &toml::from_str(crate::builtin::vocabulary()).expect("内置词表"),
-                limits_user: crate::pack::LoadLimits::USER,
+        static RULES: std::sync::LazyLock<crate::engine::Ruleset> =
+            std::sync::LazyLock::new(|| {
+                let packs = crate::builtin::packs()
+                    .iter()
+                    .map(|(_, source)| {
+                        (
+                            crate::pack::parse_pack(source, &crate::pack::LoadLimits::BUILTIN)
+                                .expect("内置规则包"),
+                            crate::pack::PackOrigin::Builtin,
+                        )
+                    })
+                    .collect();
+                let (rules, report) = crate::engine::compile(crate::engine::RulesetInput {
+                    packs,
+                    disabled: &Default::default(),
+                    dictionaries: Vec::new(),
+                    registry: None,
+                    vocabulary: &toml::from_str(crate::builtin::vocabulary()).expect("内置词表"),
+                    limits_user: crate::pack::LoadLimits::USER,
+                });
+                assert!(report.errors.is_empty());
+                rules
             });
-            assert!(report.errors.is_empty());
-            rules
-        });
 
         let run = |first: Shape, second: Shape| {
             let mut session = RULES.begin(
@@ -1947,13 +1944,7 @@ mod tests {
                     confidence,
                     rule.clone(),
                     binding,
-                    (
-                        shape.hint,
-                        parent.clone(),
-                        nested_rel,
-                        false,
-                        None,
-                    ),
+                    (shape.hint, parent.clone(), nested_rel, false, None),
                     move |id, selected_rule| CandidateMention {
                         id,
                         block_id: "block_fixture".into(),
@@ -2032,8 +2023,7 @@ mod tests {
             for order in [(first, second), (second, first)] {
                 let mention = run(order.0, order.1);
                 assert!(
-                    support::read(&mention.attributes)
-                        .is_some_and(|hint| hint.ambiguous),
+                    support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous),
                     "两个不同结构无论到达顺序都应歧义"
                 );
             }
