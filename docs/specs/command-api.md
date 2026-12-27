@@ -1570,7 +1570,7 @@ clairmap pipeline retry --segment parse --all
 - **幂等与续跑**：只消费已登记的待办；重跑不重复处理已完成的工作。失败项不自动重试（各段原有的一次性重试除外），等 `pipeline retry`。
 - **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。导航摘要补齐属于可自动推进的派生维护，抽取段累计已提交的摘要到 `processed`。
 - **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
-- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。风险段的 `remaining` 与 `pipeline status` 的 `pending` 同口径，只计当前可推进的资料。文本输出每段一行摘要；停下时还有排着的，写明哪一段还有几份，并提示再运行一次；再跑也做不了的在该段给 `blocked`（`project_newer`、`classify_rules_too_large`），文本写明原因与该做什么，不提示重跑；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
+- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`、`status_secs`（开头和结尾算状态用的时间，整秒，舍去零头，不算在预算里；只在给了预算时有，不足 2 秒不写）。风险段的 `remaining` 与 `pipeline status` 的 `pending` 同口径，只计当前可推进的资料。文本输出每段一行摘要；停下时还有排着的，写明哪一段还有几份，并提示再运行一次；再跑也做不了的在该段给 `blocked`（`project_newer`、`classify_rules_too_large`），文本写明原因与该做什么，不提示重跑；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
 - **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、风险分析、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
 - **Ctrl+C（CLI）**：第一次在当前批结束后收尾，记各段的 done（标被中断）并输出到目前的结果，退出码 130；第二次立即结束（崩溃路径，未收尾的长操作下次打开项目库时补记 `interrupted`）。重跑同一条命令接着做。
 - 退出码：处理中有失败项不算命令失败（失败已记录、可重试），退出码 0；项目不存在、参数错误等按第 3 节。
