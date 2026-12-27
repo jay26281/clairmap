@@ -1365,7 +1365,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : emptyText(coverage, unfinishedLeft(currentStatus()), follow.hand, (statTotal ?? 0) > 0)}</div>
+          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : emptyText(coverage, unfinishedLeft(currentStatus()), follow.hand)}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">

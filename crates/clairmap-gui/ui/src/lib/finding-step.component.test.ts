@@ -297,11 +297,16 @@ describe("资料还没处理完", () => {
   // 照表的几行：核心给的样子、列出的缘由、这一行在发现页与概览上认得出的字
   const NONE = /(?<!有)没有(?:符合条件的)?发现|没有匹配/u;
   const HALF = "有资料没读成、没读全或还不支持，结果不全。";
+  /** 概览不带筛选；发现页与导出可能带着，说法带没带都对。 */
   const WHOLE = `读到的资料里没有发现；${HALF}`;
-  /** 先核整句该有几处，再把整句去掉：剩下的字里不许再说没有。 */
-  function noNone(text: string, whole = 0): void {
-    expect(text.split(WHOLE).length - 1, `整句\n${text}`).toBe(whole);
-    const rest = text.replaceAll(WHOLE, "");
+  const NO_MATCH = `读到的资料里没有符合条件的发现；${HALF}`;
+  /** 先核该有的那一整句正好一处、别的整句没有，再把整句去掉：剩下的字里不许再说没有。 */
+  function noNone(text: string, whole = ""): void {
+    let rest = text;
+    for (const sentence of [WHOLE, NO_MATCH]) {
+      expect(text.split(sentence).length - 1, `${sentence}\n${text}`).toBe(sentence === whole ? 1 : 0);
+      rest = rest.replaceAll(sentence, "");
+    }
     expect(rest).not.toMatch(NONE);
     expect(rest).not.toContain("读到的资料里");
   }
@@ -342,7 +347,7 @@ describe("资料还没处理完", () => {
     test(`grf_008 照表：只有${name}`, async () => {
       await both({ ...patch, caveats: [caveat] }, (text, page) => {
         expect(text).toContain(page === Findings ? onFindings : onOverview);
-        noNone(text, caveat === "partly_read" ? 1 : 0);
+        noNone(text, caveat !== "partly_read" ? "" : page === Findings ? NO_MATCH : WHOLE);
         expect(text).not.toContain("没处理完");
       });
     });
@@ -384,11 +389,38 @@ describe("资料还没处理完", () => {
     }
   }
 
-  test("grf_008 照表：只差读不了的，而发现只是不符合筛选：不说读到的里没有", async () => {
-    await both({ risk: "current", not_read: { total: 1, parse_failed: 1 }, caveats: ["partly_read"] }, (text) => {
+  test("grf_008 照表：只差读不了的，而发现只是不符合筛选：空列表说没有符合条件的，概览只写结果不全", async () => {
+    await both({ risk: "current", not_read: { total: 1, parse_failed: 1 }, caveats: ["partly_read"] }, (text, page) => {
       expect(text).toContain(HALF);
-      noNone(text);
+      noNone(text, page === Findings ? NO_MATCH : "");
     }, 3);
+  });
+
+  test("grf_008 照表：发现页有条目、又有没读成的：写结果不全那半句", async () => {
+    const coverage = { ...base, not_read: { total: 1, parse_failed: 1 }, caveats: ["partly_read"] } as FindingCoverage;
+    const item = {
+      id: "fnd_1", type: "password_reuse", subkind: "same_password", rule: "r", title: "虚构标题", severity: "high", score: 1, confidence: 0.9, band: "high",
+      state: "new", subject: { kind: "project" }, evidence_count: 1, document_count: 1, impact_count: 0, first_seen: { time: "2026-12-20T00:00:00Z" }, last_seen: { time: "2026-12-20T00:00:00Z" }, model_only: false, stale: false,
+    };
+    call.mockImplementation((command: string) =>
+      Promise.resolve({ ok: true, data: command === "finding.stats" ? stats(coverage, 1) : { items: [item], coverage }, notices: [], suggestions: [] }),
+    );
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(Findings, { target: root });
+    try {
+      for (let turn = 0; turn < 12; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+      const text = root.textContent ?? "";
+      expect(text).toContain("虚构标题");
+      expect(text.split(HALF).length - 1, "正好一处").toBe(1);
+      noNone(text);
+    } finally {
+      await unmount(view);
+      root.remove();
+    }
   });
 
   test("grf_008 照表：六行都没有才说没有", async () => {
@@ -461,7 +493,7 @@ describe("资料还没处理完", () => {
         expect(one, caveat).not.toMatch(NONE);
       }
     }
-    expect(exportCaveat({ items: 0, risk: "current", caveats: ["partly_read"] })).toBe(WHOLE);
+    expect(exportCaveat({ items: 0, risk: "current", caveats: ["partly_read"] })).toBe(NO_MATCH);
     expect(exportCaveat({ items: 3, risk: "current", caveats: ["partly_read"] })).toBe(HALF);
     for (const items of [0, 3]) {
       const text = exportCaveat({ items, risk: "pending", unfinished: 8, caveats: ["unfinished", "partly_read"] });

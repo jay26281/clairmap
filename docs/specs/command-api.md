@@ -1623,7 +1623,7 @@ clairmap finding run --all
   | 2 | `cleaning` | 删掉的资料还在清理，结果可能还会变。它们不算进 N |
   | 3 | `sandbox_unavailable` | 沙箱用不了，其中几份暂不能解析；不叫人去跑 `pipeline run`。暂停只有界面知道，由界面加一句 |
   | 4 | `reextract`、`rules_changed`、`backfill_required`、`blocked`、`failed`、`behind` 至多一样 | 现在该做的那一步，按这个先后取一样；`behind` 是风险没算完、而前面都没有说到的 |
-  | 5 | `nothing_read` 或 `partly_read` | 一份都没读成，说不上有没有发现；或有资料没读成、没读全或还不支持，结果不全。后一样前四行都没有、又没有发现时，前面加“读到的资料里没有发现；” |
+  | 5 | `nothing_read` 或 `partly_read` | 一份都没读成，说不上有没有发现；或有资料没读成、没读全或还不支持，结果不全。后一样前四行都没有、又没有发现时，前面加“读到的资料里没有发现；”；清单与导出可能带着筛选，加“读到的资料里没有匹配的风险发现；”（界面写“没有符合条件的发现”），带没带都对 |
   | 6 | 空 | 没有发现（不带“读到的资料里”） |
 
   归档项目不给 `unfinished`、`cleaning`，也不给步骤；归档时没算完的只列 `archived`（没读成的照列），写“归档时还没处理完，结果不全”，`pipeline status` 另以 `archived_unfinished` 为真表示。

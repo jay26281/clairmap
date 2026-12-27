@@ -386,8 +386,8 @@ export function unfinishedText(count: number, sandbox: number | undefined): stri
   return sandbox ? `${text}${t("pipeline.wait.sandbox_unavailable", { count: sandbox.toLocaleString() })}。` : text;
 }
 
-/** `found` 为真表示项目里有发现，只是不符合现在的筛选。列表是空的时怎么说：有几样缘由写几句，一样都没有才说没有。`left` 是流水线状态里现在的份数，没取到时用覆盖里的。 */
-export function emptyText(coverage: FindingCoverage | null, left: number | null, hand: Hand, found = false): string {
+/** 列表是空的时怎么说：有几样缘由写几句，一样都没有才说没有。`left` 是流水线状态里现在的份数，没取到时用覆盖里的。 */
+export function emptyText(coverage: FindingCoverage | null, left: number | null, hand: Hand): string {
   if (!coverage) {
     return t("findings.empty");
   }
@@ -395,7 +395,7 @@ export function emptyText(coverage: FindingCoverage | null, left: number | null,
     return t("findings.empty.partial");
   }
   const caveats = caveatsOf(coverage);
-  const texts = caveats.map((caveat) => caveatText(caveat, left ?? coverage.unfinished ?? 0, coverage.unfinished_sandbox, caveats.length === 1 && !found));
+  const texts = caveats.map((caveat) => caveatText(caveat, left ?? coverage.unfinished ?? 0, coverage.unfinished_sandbox, caveats.length === 1));
   return texts.length === 0 ? t("findings.empty") : texts.join("");
 }
 

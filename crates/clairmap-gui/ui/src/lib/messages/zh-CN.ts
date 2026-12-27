@@ -1859,7 +1859,7 @@ export const zhCN = {
   "findings.empty.processing": "这份资料还在处理，说不上有没有发现。",
   "findings.empty.not_read": "这份资料没有读到内容，说不上有没有发现。",
   "findings.empty.nothing_read": "一份资料都没读成，说不上有没有发现。",
-  "findings.empty.unread": "读到的资料里没有发现；有资料没读成、没读全或还不支持，结果不全。",
+  "findings.empty.unread": "读到的资料里没有符合条件的发现；有资料没读成、没读全或还不支持，结果不全。",
   "findings.partly_read": "有资料没读成、没读全或还不支持，结果不全。",
   "findings.empty.partial": "风险分析还没追平，说不上有没有符合条件的发现。",
   "findings.select": "选一条发现查看证据与处置。",

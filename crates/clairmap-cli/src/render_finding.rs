@@ -136,15 +136,17 @@ const NOTHING_READ: &str = "一份资料都没读成";
 const PARTLY_READ: &str = "有资料没读成、没读全或还不支持，结果不全";
 /// 只差读不了的、又一条都没有时，写在上面那句前面。别处不许写。
 const READ_NONE: &str = "读到的资料里没有发现；";
+/// 清单与导出可能带着筛选，换一种说法，带没带都对。
+const READ_NO_MATCH: &str = "读到的资料里没有匹配的风险发现；";
 
 /// 每条缘由的那一句。有哪几条、谁先谁后在 [`FindingCaveat::of`]，这里只管说法。
-/// `empty` 为真表示一条发现都没有，`only` 为真表示缘由只有这一条。沙箱的原因已经写在没处理完的那一句里，不另起一行。
+/// `empty` 为真表示一条发现都没有，`none` 是缘由只有没读全这一条时写在前面的（[`READ_NONE`] 或 [`READ_NO_MATCH`]），不该写的为空。沙箱的原因已经写在没处理完的那一句里，不另起一行。
 fn caveat(
     row: FindingCaveat,
     count: u64,
     sandbox: Option<u64>,
     empty: bool,
-    only: bool,
+    none: &str,
 ) -> Option<String> {
     let text = match row {
         FindingCaveat::Unfinished => return Some(unfinished(count, sandbox)),
@@ -159,7 +161,6 @@ fn caveat(
         FindingCaveat::Behind => "风险分析还没做完",
         FindingCaveat::NothingRead => NOTHING_READ,
         FindingCaveat::PartlyRead => {
-            let none = if empty && only { READ_NONE } else { "" };
             return Some(format!("{none}{PARTLY_READ}"));
         }
     };
@@ -199,12 +200,17 @@ fn queued(out: &mut String, item: &FindingCoverage, said: Option<FindingCaveat>,
 /// `said` 是上面已经写过的那一条，这里不重复，只给下一步。
 fn coverage(out: &mut String, item: &FindingCoverage, said: Option<FindingCaveat>, found: bool) {
     let rows = item.caveats.clone().unwrap_or_else(|| item.caveats());
+    let none = if !found && rows.len() == 1 {
+        READ_NONE
+    } else {
+        ""
+    };
     // 没读成的那一行：有别的缘由时也写。
     let unread_row = |out: &mut String| {
         for row in [FindingCaveat::NothingRead, FindingCaveat::PartlyRead] {
             if rows.contains(&row)
                 && said != Some(row)
-                && let Some(text) = caveat(row, 0, None, !found, rows.len() == 1)
+                && let Some(text) = caveat(row, 0, None, !found, none)
             {
                 let _ = writeln!(out, "  {text}");
             }
@@ -355,9 +361,10 @@ fn list(value: &Value) -> Option<String> {
             out.push_str("这份资料没有读到内容，说不上有没有发现\n");
         } else if let Some(row) = rows.first() {
             // 最要紧的一条写在最前面，其余的在下面的覆盖里。
+            let none = if rows.len() == 1 { READ_NO_MATCH } else { "" };
             let count = item.and_then(|item| item.unfinished).unwrap_or_default();
             let sandbox = item.and_then(|item| item.unfinished_sandbox);
-            if let Some(text) = caveat(*row, count, sandbox, true, rows.len() == 1) {
+            if let Some(text) = caveat(*row, count, sandbox, true, none) {
                 let _ = writeln!(out, "{text}");
             }
             said = Some(*row);
@@ -366,7 +373,8 @@ fn list(value: &Value) -> Option<String> {
         }
     }
     if let Some(item) = &value.coverage {
-        coverage(&mut out, item, said, !value.items.is_empty());
+        // 只问一份资料、那份还在处理或没读到的，上面另说过了，这里也不说读到的里没有。
+        coverage(&mut out, item, said, said.is_none());
     }
     if let Some(next) = value.next_cursor {
         let _ = writeln!(out, "下一页 --cursor {}", safe_display(&next));
@@ -577,8 +585,13 @@ fn export(value: &Value) -> Option<String> {
         rows => {
             for row in rows.iter().flatten() {
                 let only = rows.as_ref().is_some_and(|rows| rows.len() == 1);
+                let none = if only && value.items == 0 {
+                    READ_NO_MATCH
+                } else {
+                    ""
+                };
                 let empty = value.items == 0;
-                let text = caveat(*row, count, value.unfinished_sandbox, empty, only);
+                let text = caveat(*row, count, value.unfinished_sandbox, empty, none);
                 if let Some(text) = text {
                     let _ = writeln!(out, "{text}");
                 }
@@ -656,7 +669,7 @@ fn run(value: &Value) -> Option<String> {
     // 这里不知道整个项目有没有发现，只说结果不全。
     for row in value.caveats.iter().flatten() {
         if matches!(row, FindingCaveat::NothingRead | FindingCaveat::PartlyRead)
-            && let Some(text) = caveat(*row, 0, None, false, false)
+            && let Some(text) = caveat(*row, 0, None, false, "")
         {
             let _ = writeln!(out, "  {text}");
         }
@@ -815,15 +828,16 @@ mod tests {
         ]
     }
 
-    /// 只差读不了的那一整句去掉以后，剩下的字里不许再说没有。`whole` 是该不该有这一整句。
-    fn assert_no_none(text: &str, whole: bool) {
-        let sentence = format!("{READ_NONE}{PARTLY_READ}");
-        assert_eq!(
-            text.matches(&sentence).count(),
-            usize::from(whole),
-            "{text}"
-        );
-        let rest = text.replace(&sentence, "").replace("有没有发现", "");
+    /// 只差读不了的那一整句去掉以后，剩下的字里不许再说没有。
+    /// `whole` 是该有的那一整句的前半句（不带筛选的与可能带筛选的说法不同），不该有整句的为空。
+    fn assert_no_none(text: &str, whole: &str) {
+        let mut rest = text.replace("有没有发现", "");
+        for none in [READ_NONE, READ_NO_MATCH] {
+            let sentence = format!("{none}{PARTLY_READ}");
+            let count = text.matches(&sentence).count();
+            assert_eq!(count, usize::from(none == whole), "{sentence}：{text}");
+            rest = rest.replace(&sentence, "");
+        }
         for none in [
             "没有发现",
             "没有匹配",
@@ -872,7 +886,12 @@ mod tests {
             for (place, text) in told(&covered(&row, json!({}))).iter().enumerate() {
                 assert!(text.contains(said), "{said}：{text}");
                 // 空清单与没有发现的统计写整句，有内容的清单只写后半句。
-                assert_no_none(text, said == PARTLY_READ && place != 1);
+                let whole = if said == PARTLY_READ {
+                    [READ_NO_MATCH, "", READ_NONE][place]
+                } else {
+                    ""
+                };
+                assert_no_none(text, whole);
                 assert!(!text.contains("没处理完"), "{said}：{text}");
             }
             // 同时还有没处理完的：这一句总在最前面，别的那一行照样写。
@@ -889,7 +908,7 @@ mod tests {
                     assert!(place(QUEUED) < place(said), "{said}：{text}");
                     assert!(place(said) != usize::MAX, "{said}：{text}");
                     assert_eq!(text.matches("没处理完").count(), 1, "不说两遍：{text}");
-                    assert_no_none(&text, false);
+                    assert_no_none(&text, "");
                     assert_eq!(text.contains("沙箱不可用"), sandbox, "{text}");
                     if sandbox {
                         assert!(!text.contains("clairmap pipeline run"), "{text}");
@@ -900,6 +919,19 @@ mod tests {
                 }
             }
         }
+        // 只问一份资料、那份还没读到的：不能说读到的里没有。
+        for flag in ["document_processing", "document_not_read"] {
+            let hint = json!({"total": 1, "parse_failed": 1, "command": "c"});
+            let mut value = json!({"items": [],
+                "coverage": covered(&json!({"risk": "current"}), json!({"not_read": hint}))});
+            value[flag] = json!(true);
+            let text = list(&value).unwrap();
+            assert!(
+                text.contains("说不上有没有发现") && text.contains(PARTLY_READ),
+                "{text}"
+            );
+            assert_no_none(&text, "");
+        }
         // 没读成的那一行和第 2、4 行同时有：两行都写，只写结果不全那半句。
         for (said, row) in table() {
             if row.get("not_read").is_some() {
@@ -909,7 +941,7 @@ mod tests {
                 let hint = json!({"total": 1, "parse_failed": 1, "nothing_read": nothing_read, "command": "c"});
                 for text in told(&covered(&row, json!({"not_read": hint}))) {
                     assert!(text.contains(said) && text.contains(last), "{said}：{text}");
-                    assert_no_none(&text, false);
+                    assert_no_none(&text, "");
                 }
             }
         }
@@ -962,13 +994,18 @@ mod tests {
             for items in [0, 3] {
                 let text = exported(items, json!({"caveats": [row]}));
                 assert!(text.contains(said), "{text}");
-                assert_no_none(&text, row == "partly_read" && items == 0);
+                let whole = if row == "partly_read" && items == 0 {
+                    READ_NO_MATCH
+                } else {
+                    ""
+                };
+                assert_no_none(&text, whole);
                 let both = json!({"unfinished": 8, "unfinished_sandbox": 8,
                     "caveats": ["unfinished", "sandbox_unavailable", row]});
                 let text = exported(items, both);
                 assert!(text.find(QUEUED) < text.find(said), "{text}");
                 assert!(text.contains("沙箱不可用"), "{text}");
-                assert_no_none(&text, false);
+                assert_no_none(&text, "");
             }
         }
         for (said, row) in table() {
@@ -991,7 +1028,7 @@ mod tests {
                 said
             };
             assert!(backfill || text.contains(said), "{said}：{text}");
-            assert_no_none(&text, false);
+            assert_no_none(&text, "");
             value["unfinished"] = json!(8);
             let text = run(&run_result(value.clone())).unwrap();
             assert!(text.contains(QUEUED), "{text}");
