@@ -1450,7 +1450,7 @@ mod tests {
             relation: NestedRelation::PartOf,
         };
         let result = automatic(&[account, password]);
-        assert_eq!(types(&result), [E::Account, E::Credential]);
+        assert_eq!(types(&result), [E::Credential, E::Account]);
         assert_eq!(
             result.relations,
             [RelationSupport {
