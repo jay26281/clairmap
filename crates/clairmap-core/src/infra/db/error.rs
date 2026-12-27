@@ -18,7 +18,7 @@ use crate::infra::ids::IdError;
 pub(crate) enum SqlErrorKind {
     /// 约束冲突：唯一、非空、检查、外键，以及触发器用 `RAISE` 拒绝的写入。
     Constraint,
-    /// 库被另一个连接锁住，等待超时。
+    /// 库被另一个连接锁住，等待超时；或几十次都没抢到开事务的锁（`SQLITE_PROTOCOL`）。
     Busy,
     /// 在只读连接上写入。
     ReadOnly,
@@ -26,6 +26,8 @@ pub(crate) enum SqlErrorKind {
     NoRows,
     /// 被本层拒绝的用法：事务控制、DDL、PRAGMA、多条语句、参数个数不符等。
     Misuse,
+    /// 读回的内容不合契约，见 [`SqlError::row_shape`]：错误里的数字是列号，不是 SQLite 结果码。
+    Shape,
     /// 其他。
     Other,
 }
@@ -50,13 +52,26 @@ const AUTHORIZER_DENIED: &str = "语句被数据库层的授权规则拒绝";
 
 impl SqlError {
     /// 读回的一列不合契约（库被改过或程序有缺陷）：业务模块在读取的映射里报它，只带列号，不带行内容；
-    /// 分类为 `Other`，命令层按完整性或内部错误处理。
+    /// 命令层按完整性或内部错误处理。
     pub(crate) fn row_shape(column: usize) -> Self {
         Self {
-            kind: SqlErrorKind::Other,
+            kind: SqlErrorKind::Shape,
             code: i32::try_from(column).unwrap_or(i32::MAX),
             message: None,
         }
+    }
+
+    /// 查询途中要另读的文件（客户端记录、对象）没读成：按原因说，不是库里的记录对不上。
+    pub(crate) fn reading_file(kind: io::ErrorKind) -> Self {
+        use rusqlite::ffi;
+        let code = match kind {
+            io::ErrorKind::ResourceBusy => ffi::SQLITE_BUSY,
+            io::ErrorKind::StorageFull => ffi::SQLITE_FULL,
+            io::ErrorKind::FileTooLarge => ffi::SQLITE_TOOBIG,
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => ffi::SQLITE_CANTOPEN,
+            _ => ffi::SQLITE_IOERR,
+        };
+        rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()
     }
 
     #[allow(
@@ -94,6 +109,12 @@ impl SqlError {
         }
     }
 
+    /// 测试：语句用错了，没有碰到库里的内容。
+    #[cfg(test)]
+    pub(crate) fn misused_for_tests() -> Self {
+        rusqlite::Error::InvalidQuery.into()
+    }
+
     /// 错误分类。
     pub(crate) fn kind(&self) -> SqlErrorKind {
         self.kind
@@ -104,17 +125,59 @@ impl SqlError {
         self.kind == SqlErrorKind::Other && (self.code & 0xff) == rusqlite::ffi::SQLITE_FULL
     }
 
-    /// 是否超出 SQLite 对单个值或结果行的上限。
-    pub(crate) fn is_too_large(&self) -> bool {
-        self.code & 0xff == rusqlite::ffi::SQLITE_TOOBIG
+    /// `conn` 上一条语句没成。
+    ///
+    /// 解不开一页之后，SQLCipher 把那个连接记成出错，它从此写不了，再写报“只读”或“内存不足”：那是库坏了，
+    /// 不是权限或内存的事。连接自己记着，问一句就知道，先前那次坏页报给了谁、有没有被吞掉都一样。
+    pub(super) fn on(conn: &rusqlite::Connection, error: rusqlite::Error) -> Self {
+        use rusqlite::ffi;
+        let error = Self::from(error);
+        let refused = matches!(
+            error.sqlite_code() & 0xff,
+            ffi::SQLITE_READONLY | ffi::SQLITE_NOMEM
+        );
+        if refused && super::open::met_damaged_page(conn) {
+            return Self {
+                kind: SqlErrorKind::Other,
+                code: ffi::SQLITE_CORRUPT,
+                message: None,
+            };
+        }
+        error
     }
 
-    /// 是否为数据库页损坏或验密失败。
+    /// SQLite 的结果码；读回的内容不合契约时没有，那个数字是列号，会和结果码撞上。
+    fn sqlite_code(&self) -> i32 {
+        if self.kind == SqlErrorKind::Shape {
+            rusqlite::ffi::SQLITE_OK
+        } else {
+            self.code
+        }
+    }
+
+    /// 权限、空间、介质或内存的问题，给出写死的原因；不说明库坏了。
+    pub(crate) fn environment(&self) -> Option<&'static str> {
+        environment_reason(self.sqlite_code())
+    }
+
+    /// 语句要的表、列、索引或那一行不在，读回的内容不合契约，或读到坏页：是库和记录的版本对不上。
+    pub(crate) fn is_structural_damage(&self) -> bool {
+        matches!(self.kind, SqlErrorKind::Shape | SqlErrorKind::NoRows)
+            || self.is_integrity()
+            || self.code == rusqlite::ffi::SQLITE_ERROR
+    }
+
+    /// 是否超出 SQLite 对单个值或结果行的上限。
+    pub(crate) fn is_too_large(&self) -> bool {
+        self.sqlite_code() & 0xff == rusqlite::ffi::SQLITE_TOOBIG
+    }
+
+    /// 是否为数据库页损坏、验密失败，或文件被截断。
     pub(crate) fn is_integrity(&self) -> bool {
-        matches!(
-            self.code & 0xff,
-            rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB
-        )
+        use rusqlite::ffi;
+        let code = self.sqlite_code();
+        code == ffi::SQLITE_IOERR_SHORT_READ
+            || matches!(code & 0xff, ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB)
     }
 
     /// 是否为约束冲突（含触发器拒绝）。
@@ -147,7 +210,9 @@ impl From<rusqlite::Error> for SqlError {
             rusqlite::Error::SqliteFailure(failure, message) => {
                 let kind = match failure.code {
                     ErrorCode::ConstraintViolation => SqlErrorKind::Constraint,
-                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => SqlErrorKind::Busy,
+                    ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::FileLockingProtocolFailed => SqlErrorKind::Busy,
                     ErrorCode::ReadOnly => SqlErrorKind::ReadOnly,
                     _ => SqlErrorKind::Other,
                 };
@@ -175,12 +240,36 @@ impl From<rusqlite::Error> for SqlError {
             rusqlite::Error::MultipleStatement => Self::misuse("一次只能执行一条语句"),
             rusqlite::Error::InvalidParameterCount(..) => Self::misuse("参数个数与语句不符"),
             rusqlite::Error::ExecuteReturnedResults => Self::misuse("execute 不能用于返回行的语句"),
+            // 读回的列类型、编码或数值范围不对。
+            rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::Utf8Error(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..) => Self::row_shape(0),
+            // 其余是用法不对，和库里的内容无关。
             _ => Self {
                 kind: SqlErrorKind::Other,
                 code: 0,
                 message: None,
             },
         }
+    }
+}
+
+/// 库文件只读，或没有写它的权限。
+pub(super) const READ_ONLY: &str = "没有写入权限，或所在介质是只读的";
+
+/// 结果码属于权限、空间、介质或内存的问题时，给出写死的原因；这些都不说明库坏了。打开时与查询途中都按这一份分。
+fn environment_reason(code: i32) -> Option<&'static str> {
+    use rusqlite::ffi;
+    match code & 0xff {
+        // 文件比一页还短：被截断的库，与损坏同类。
+        _ if code == ffi::SQLITE_IOERR_SHORT_READ => None,
+        ffi::SQLITE_IOERR => Some("磁盘读写出错"),
+        ffi::SQLITE_FULL => Some("磁盘已满"),
+        ffi::SQLITE_READONLY | ffi::SQLITE_PERM => Some(READ_ONLY),
+        ffi::SQLITE_CANTOPEN => Some("无法打开要读写的文件，路径或权限不对"),
+        ffi::SQLITE_NOMEM => Some("内存不足"),
+        _ => None,
     }
 }
 
@@ -192,7 +281,9 @@ impl fmt::Display for SqlError {
             SqlErrorKind::ReadOnly => "只读连接不能写入",
             SqlErrorKind::NoRows => "查询没有返回行",
             SqlErrorKind::Misuse => "不允许的用法",
-            SqlErrorKind::Other => "数据库操作失败",
+            SqlErrorKind::Shape => "读回的记录不合格式",
+            SqlErrorKind::Other if self.is_integrity() => "库文件里有读不出的页",
+            SqlErrorKind::Other => self.environment().unwrap_or("数据库操作失败"),
         };
         match &self.message {
             Some(message) => write!(f, "{what}：{message}（代码 {}）", self.code),
@@ -261,6 +352,10 @@ pub(crate) enum MigrationError {
     },
     /// 库里有本程序不认识的模块。
     UnknownModule { module: String },
+    /// 库里该有的记录、表或索引缺了，和版本记录对不上：不当成新库，也不往上迁移。`missing` 只含程序自己的名字。
+    Incomplete { missing: String },
+    /// 早就建好的库里什么都没有：文件没了、被清空、截短，或只剩一个空壳。不当成新库从头建。
+    Empty,
     /// 已应用的迁移与程序内嵌的内容不一致（已发布的迁移被改动）。
     ChecksumMismatch { module: String, version: u32 },
     /// 迁移步骤执行失败，该步骤已回滚。
@@ -305,6 +400,12 @@ impl fmt::Display for MigrationError {
             ),
             Self::UnknownModule { module } => {
                 write!(f, "数据库中有本程序不认识的模块 {module}，请升级程序")
+            }
+            Self::Incomplete { missing } => {
+                write!(f, "数据库不完整：缺{missing}，和版本记录对不上")
+            }
+            Self::Empty => {
+                f.write_str("数据库是空的，原来的内容没有了：文件被清空、截短，或没有拷全")
             }
             Self::ChecksumMismatch { module, version } => write!(
                 f,
@@ -358,6 +459,12 @@ pub(crate) enum DbError {
     WrongDatabase { path: PathBuf },
     /// 迁移失败。
     Migration(MigrationError),
+    /// 升级前的备份没有留成，升级因此没有开始。`needed` 是备份大约要占的字节数。
+    BackupFailed {
+        dir: PathBuf,
+        needed: u64,
+        source: io::Error,
+    },
     /// SQL 失败。
     Sql(SqlError),
     /// 审计写入失败。
@@ -414,6 +521,9 @@ impl fmt::Display for DbError {
                 write!(f, "数据库 {} 的类别或项目与打开参数不符", path.display())
             }
             Self::Migration(err) => write!(f, "{err}"),
+            Self::BackupFailed { dir, source, .. } => {
+                write!(f, "升级前的备份没有留成（{}）：{source}", dir.display())
+            }
             Self::Sql(err) => write!(f, "{err}"),
             Self::Audit(err) => write!(f, "{err}"),
             Self::Hlc(err) => write!(f, "{err}"),
@@ -519,37 +629,68 @@ impl DbError {
             return Self::Integrity { path };
         };
         match failure.code {
-            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Self::Busy { path },
+            ErrorCode::DatabaseBusy
+            | ErrorCode::DatabaseLocked
+            | ErrorCode::FileLockingProtocolFailed => Self::Busy { path },
             ErrorCode::CannotOpen => Self::CannotOpen { path },
-            ErrorCode::SystemIoFailure
-                if failure.extended_code == rusqlite::ffi::SQLITE_IOERR_SHORT_READ =>
-            {
-                // 文件比一页还短：被截断的库，与损坏同类。
-                Self::Integrity { path }
-            }
-            ErrorCode::SystemIoFailure => Self::Storage {
-                path,
-                reason: "磁盘读写出错",
-            },
-            ErrorCode::DiskFull => Self::Storage {
-                path,
-                reason: "磁盘已满",
-            },
-            ErrorCode::ReadOnly | ErrorCode::PermissionDenied => Self::Storage {
-                path,
-                reason: "没有写入权限，或所在介质是只读的",
-            },
-            ErrorCode::OutOfMemory => Self::Storage {
-                path,
-                reason: "内存不足",
-            },
             ErrorCode::AuthorizationForStatementDenied => Self::OpenEngine {
                 path,
                 stage: AUTHORIZER_DENIED,
                 code: Some(failure.extended_code),
             },
-            _ => Self::Integrity { path },
+            _ => match environment_reason(failure.extended_code) {
+                Some(reason) => Self::Storage { path, reason },
+                None => Self::Integrity { path },
+            },
         }
+    }
+
+    /// 打不开、读写不了，问题在权限、空间、介质或内存：给出写死的原因，不带路径。不说明库坏了。
+    pub(crate) fn environment(&self) -> Option<&'static str> {
+        match self {
+            Self::CannotOpen { .. } => environment_reason(rusqlite::ffi::SQLITE_CANTOPEN),
+            Self::Storage { reason, .. } => Some(*reason),
+            Self::Sql(error) => error.environment(),
+            _ => None,
+        }
+    }
+}
+
+/// 测试：六种环境问题（连同要说出的原因）与真坏（坏页、验密失败、被截断）的 SQLite 结果码，以及由它们造出的失败。
+#[cfg(test)]
+pub(crate) mod failures_for_tests {
+    use rusqlite::ffi;
+
+    use super::{DbError, Path, SqlError};
+
+    pub(crate) const ENVIRONMENT: [(i32, &str); 6] = [
+        (ffi::SQLITE_PERM, "没有写入权限"),
+        (ffi::SQLITE_READONLY_DIRECTORY, "只读"),
+        (ffi::SQLITE_FULL, "磁盘已满"),
+        (ffi::SQLITE_CANTOPEN, "无法打开"),
+        (ffi::SQLITE_IOERR_WRITE, "磁盘读写出错"),
+        (ffi::SQLITE_NOMEM, "内存不足"),
+    ];
+    pub(crate) const DAMAGE: [i32; 3] = [
+        ffi::SQLITE_CORRUPT,
+        ffi::SQLITE_NOTADB,
+        ffi::SQLITE_IOERR_SHORT_READ,
+    ];
+    /// 抢锁没抢到：正忙，既不是环境问题，也不是坏了。
+    pub(crate) const LOST_LOCK: i32 = ffi::SQLITE_PROTOCOL;
+
+    fn failure(code: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)
+    }
+
+    /// 查询途中的失败。
+    pub(crate) fn query(code: i32) -> SqlError {
+        failure(code).into()
+    }
+
+    /// 打开时的失败。
+    pub(crate) fn open(code: i32) -> DbError {
+        DbError::from_open_failure(&failure(code), Path::new("D:/虚构/project.db"))
     }
 }
 
@@ -575,7 +716,7 @@ impl OpError for SqlError {
             SqlErrorKind::ReadOnly => "sql_read_only",
             SqlErrorKind::NoRows => "sql_no_rows",
             SqlErrorKind::Misuse => "sql_misuse",
-            SqlErrorKind::Other => "sql_error",
+            SqlErrorKind::Other | SqlErrorKind::Shape => "sql_error",
         }
     }
 }

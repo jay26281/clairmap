@@ -3,14 +3,16 @@
 //! - 每个模块、每个库文件各自一条版本线，版本从 1 连续；迁移 SQL 用 `include_str!` 嵌入程序。
 //! - `sys_migration(module, version, checksum, …)` 记录已应用的迁移与 SHA-256 校验和（换行统一为 LF 后计算）。
 //!   已应用迁移的校验和变了、库内版本高于程序、库里有程序不认识的模块，都拒绝打开。
-//! - 有待迁移项且库里已有数据时，先把密文库文件复制一份备份（命名见 docs/specs/storage.md）：检查点必须完成（别的连接
+//! - 有待迁移项且库里已有数据时，依次：确认备份留得成（[`ensure_backup_possible`]），核对该有的记录、表与索引都在
+//!   （[`check_structure`]），逐页核对校验值（[`check_pages`]）。任何一项不过就停，主库文件与日志原样不动。
+//! - 然后把密文库文件复制一份备份（命名见 docs/specs/storage.md）：检查点必须完成（别的连接
 //!   暂时占着时重试到 `busy_timeout`）、复制期间持有写锁、先写临时文件再改名，同一状态已有备份时不重复生成
 //!   （见 `backup_before_migration`）。另一个打开者在本次读取版本后已经推进迁移时，跳过备份。
 //! - 每一步一个写事务，在写锁内复查版本（两个进程同时启动时只有一个真正执行），每步记一条 `db_migrate` 审计事件。
 //! - 审计表由审计模块自己的迁移建立。建好之前的步骤（`sys` 的第一版）与建表那一步放在同一个事务里，
 //!   事件在建表之后补记，所以一个事件也不会丢；若全部迁移完成后审计链仍不可用（没有提供审计模块的迁移），整个事务回滚、拒绝打开。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -366,12 +368,21 @@ fn check_applied(modules: &[&ModuleMigrations], applied: &Applied) -> Result<(),
     Ok(())
 }
 
-/// 库的身份：类别与项目必须与打开参数一致，否则不得对它执行任何迁移。
-fn check_identity(core: &Core) -> Result<(), DbError> {
+/// 库的身份：类别与项目必须与打开参数一致，否则不得对它执行任何迁移。返回库里是不是已经有表。
+///
+/// 建库的头一步在同一个事务里写下表、版本记录与身份。有表而缺了后两样的是记录丢了，不能当成新库从头建。
+fn check_identity(core: &Core) -> Result<bool, DbError> {
     let wrong = || DbError::WrongDatabase {
         path: core.path.clone(),
     };
-    let meta = core.inspect(|view| {
+    let incomplete = |missing: &str| MigrationError::Incomplete {
+        missing: missing.to_string(),
+    };
+    let meta = core.inspect_snapshot(|view| {
+        if objects(view)?.is_empty() {
+            return Ok(None);
+        }
+        let recorded = !read_applied_view(view)?.is_empty();
         let exists = view
             .query_opt(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_meta'",
@@ -380,7 +391,7 @@ fn check_identity(core: &Core) -> Result<(), DbError> {
             )?
             .is_some();
         if !exists {
-            return Ok(None);
+            return Ok(Some((recorded, None, None)));
         }
         let kind = view.query_opt(
             "SELECT value FROM sys_meta WHERE key = 'kind'",
@@ -392,19 +403,148 @@ fn check_identity(core: &Core) -> Result<(), DbError> {
             &[],
             |row| row.get_text(0),
         )?;
-        Ok(Some((kind, project)))
+        Ok(Some((recorded, kind, project)))
     })?;
-    let Some((kind, project)) = meta else {
-        return Ok(()); // 新库
+    let Some((recorded, kind, project)) = meta else {
+        return if core.existing {
+            Err(MigrationError::Empty.into())
+        } else {
+            Ok(false) // 新库
+        };
     };
-    if kind.as_deref() != Some(core.kind.name()) {
+    if !recorded {
+        return Err(incomplete("版本记录").into());
+    }
+    let Some(kind) = kind else {
+        return Err(incomplete("库的身份记录").into());
+    };
+    if kind != core.kind.name() || project.as_deref() != core.kind.project_id() {
         return Err(wrong());
     }
-    if project.as_deref() != core.kind.project_id() {
-        return Err(wrong());
+    Ok(true)
+}
+
+/// 库里的表、索引与触发器：`<种类> <名称>`。SQLite 自己建的不算。
+fn objects(view: &Query<'_>) -> Result<BTreeSet<String>, SqlError> {
+    Ok(view
+        .query_all(OBJECTS, &[], |row| row.get_text(0))?
+        .into_iter()
+        .collect())
+}
+
+const OBJECTS: &str =
+    "SELECT type || ' ' || name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'";
+
+/// 已应用的步骤建出来的表、索引与触发器都要在，还没应用的步骤要建的都不能在。不然就是库坏了，或版本记录掉了几行，
+/// 照着记录往上迁移只会坏得更厉害。
+fn check_structure(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbError> {
+    let (applied, actual) =
+        core.inspect_snapshot(|view| Ok((read_applied_view(view)?, objects(view)?)))?;
+    let expected = expected_objects(modules, &applied).map_err(SqlError::from)?;
+    let incomplete = |missing: String| Err(MigrationError::Incomplete { missing }.into());
+    if let Some(name) = expected.present.difference(&actual).next() {
+        return incomplete(sanitize_object(name));
+    }
+    if let Some(name) = expected.absent.intersection(&actual).next() {
+        return incomplete(format!("{} 的版本记录", sanitize_object(name)));
     }
     Ok(())
 }
+
+/// 停在某个版本的库里该有、不该有的表、索引与触发器。
+#[derive(Clone)]
+struct ExpectedObjects {
+    present: BTreeSet<String>,
+    absent: BTreeSet<String>,
+}
+
+/// 用同样的迁移语句在内存里的空库上重放得出，不另记一份清单。
+fn expected_objects(
+    modules: &[&ModuleMigrations],
+    applied: &Applied,
+) -> rusqlite::Result<ExpectedObjects> {
+    let (done, pending): (Vec<_>, Vec<_>) = modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .steps
+                .iter()
+                .map(|step| (module.module, step.version, step.sql))
+        })
+        .partition(|(module, version, _)| {
+            applied
+                .get(*module)
+                .is_some_and(|versions| versions.contains_key(version))
+        });
+    // 未优化的 SQLite 重放一次要几秒，测试里同一个旧版本要升很多遍。
+    #[cfg(test)]
+    let key = (done.clone(), pending.clone());
+    #[cfg(test)]
+    if let Some(known) = tests::KNOWN_OBJECTS.lock().unwrap().get(&key) {
+        return Ok(known.clone());
+    }
+
+    let replay = rusqlite::Connection::open_in_memory()?;
+    let names = || {
+        replay
+            .prepare(OBJECTS)?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<BTreeSet<String>>>()
+    };
+    for (_, _, sql) in &done {
+        replay.execute_batch(sql)?;
+    }
+    let present = names()?;
+    for (_, _, sql) in &pending {
+        // 还没做的步骤自己有毛病，留给真正执行它的时候报。
+        if replay.execute_batch(sql).is_err() {
+            break;
+        }
+    }
+    let absent = names()?.difference(&present).cloned().collect();
+    let expected = ExpectedObjects { present, absent };
+    #[cfg(test)]
+    tests::KNOWN_OBJECTS
+        .lock()
+        .unwrap()
+        .insert(key, expected.clone());
+    Ok(expected)
+}
+
+/// 只会是迁移语句里的名字；种类换成中文。
+fn sanitize_object(object: &str) -> String {
+    let (kind, name) = object.split_once(' ').unwrap_or(("", object));
+    let kind = match kind {
+        "table" => "表",
+        "index" => "索引",
+        "trigger" => "触发器",
+        _ => "",
+    };
+    format!("{kind} {}", sanitize_for_error(name))
+}
+
+/// 逐页核对密文的校验值：坏页要在留备份、写迁移记录之前查出来，不能升到一半才碰上，也不能把坏库备份了当好的。
+///
+/// `bad` 查一遍并返回坏页。核对时直接读文件，别的进程恰好在把日志并进主库，会读到写了一半的页，所以查出坏页再核对两遍，
+/// 都坏才算。
+pub(super) fn check_pages(
+    path: &Path,
+    bad: impl Fn() -> Result<Vec<String>, DbError>,
+) -> Result<(), DbError> {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if bad()?.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(DbError::Integrity {
+        path: path.to_path_buf(),
+    })
+}
+
+pub(super) const CHECK_PAGES: &str = "PRAGMA cipher_integrity_check";
 
 /// 本库要执行的全部模块：`sys` 在最前，其余按调用方给的顺序。
 ///
@@ -438,6 +578,21 @@ pub(super) fn needs_search_fence(
 /// 本次打开提交的模块键与版本。
 pub(super) type AppliedMigration = (&'static str, u32);
 
+/// 这次打开动手之前，库停在哪个版本：已应用的步骤去掉这次提交的。
+pub(super) fn version_before(
+    view: &Query<'_>,
+    applied_here: &[AppliedMigration],
+) -> Result<String, SqlError> {
+    let mut applied = read_applied_view(view)?;
+    for (module, version) in applied_here {
+        if let Some(versions) = applied.get_mut(*module) {
+            versions.remove(version);
+        }
+    }
+    applied.retain(|_, versions| !versions.is_empty());
+    Ok(applied_version(&applied))
+}
+
 /// 执行全部待迁移的步骤。`modules` 不含 `sys`（测试构建见 [`with_sys`]）。
 pub(super) fn run(
     core: &Core,
@@ -445,7 +600,7 @@ pub(super) fn run(
 ) -> Result<Vec<AppliedMigration>, DbError> {
     let all = with_sys(modules);
     validate_definitions(&all)?;
-    check_identity(core)?;
+    let existing = check_identity(core)?;
     let applied = read_applied(core)?;
     check_applied(&all, &applied)?;
 
@@ -471,8 +626,19 @@ pub(super) fn run(
     let backup = BackupLocation::for_core(core);
     #[cfg(test)]
     pause_at(PausePoint::BeforeBackup);
-    if !applied.is_empty()
-        && backup_before_migration(core, &pending, &all, &backup)? == BackupStatus::UpToDate
+    if existing {
+        ensure_writable(core)?;
+        ensure_backup_possible(core, &backup)?;
+        check_structure(core, &all)?;
+        check_pages(&core.path, || {
+            let guard = core.lock_writer();
+            super::open::pragma_rows(&guard.conn, CHECK_PAGES)
+                .map_err(|err| core.db_error(err.into()))
+        })?;
+    }
+    // 到这里才动主库文件与日志。
+    core.keep_files(false)?;
+    if existing && backup_before_migration(core, &pending, &all, &backup)? == BackupStatus::UpToDate
     {
         return Ok(Vec::new());
     }
@@ -724,6 +890,124 @@ impl<'a> BackupLocation<'a> {
     }
 }
 
+/// 备份大约要占多少：日志并进主库以后，最多是两个文件加起来那么大。
+fn backup_size(core: &Core) -> io::Result<u64> {
+    Ok(fs::metadata(&core.path)?.len() + wal_len(&core.path)?)
+}
+
+fn backup_failed(
+    core: &Core,
+    backup: &BackupLocation<'_>,
+) -> impl Fn(io::Error) -> DbError + use<> {
+    let dir = backup.dir.clone();
+    let needed = backup_size(core).unwrap_or_default();
+    move |source| DbError::BackupFailed {
+        dir: dir.clone(),
+        needed,
+        source,
+    }
+}
+
+/// 库文件只读时，写事务照样开得成，头一条写语句才失败，那时备份已经留下了。所以先问一句。
+fn ensure_writable(core: &Core) -> Result<(), DbError> {
+    let read_only = core
+        .lock_writer()
+        .conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(SqlError::from)?;
+    if read_only {
+        return Err(DbError::Storage {
+            path: core.path.clone(),
+            reason: super::error::READ_ONLY,
+        });
+    }
+    Ok(())
+}
+
+/// 备份留不成就不升级，也不碰主库与日志：目录要建得出、写得进，盘上要放得下。
+fn ensure_backup_possible(core: &Core, backup: &BackupLocation<'_>) -> Result<(), DbError> {
+    let failed = backup_failed(core, backup);
+    fs::create_dir_all(&backup.dir).map_err(&failed)?;
+    let stamp = compact_utc(now_unix_ms());
+    let (file, path) = create_unique(&backup.dir, &backup.file_name, &stamp, BACKUP_TEMP_SUFFIX)
+        .map_err(|(_, source)| failed(source))?;
+    drop(file);
+    // 同时在升级的另一个进程可能先一步把它当成残留清掉了。
+    remove_if_present(&path).map_err(&failed)?;
+
+    // 查不出剩余空间的盘不拦，复制时写不下再停。
+    let Ok(free) = free_space(&backup.dir) else {
+        return Ok(());
+    };
+    let needed = backup_size(core).map_err(&failed)?;
+    // 上次写到一半被杀留下的，复制之前会清掉，占的地方算得回来。
+    let leftover: u64 = unfinished_backups(backup)
+        .map_err(&failed)?
+        .iter()
+        .map(|(_, bytes)| bytes)
+        .sum();
+    if free + leftover >= needed {
+        return Ok(());
+    }
+    // 上次已经留好同样的一份（留完备份后升级失败，又来一次），不用再占一份的地方。
+    if wal_len(&core.path).map_err(&failed)? == 0
+        && find_identical_backup(&backup.dir, &backup.file_name, &core.path)?.is_some()
+    {
+        return Ok(());
+    }
+    Err(failed(io::Error::new(
+        io::ErrorKind::StorageFull,
+        format!(
+            "盘上只剩 {} MB，备份约需 {} MB",
+            free >> 20,
+            (needed >> 20) + 1
+        ),
+    )))
+}
+
+/// 写到一半就被杀、断电的备份：只有临时名字，从来不算备份。
+fn unfinished_backups(backup: &BackupLocation<'_>) -> io::Result<Vec<(PathBuf, u64)>> {
+    let prefix = format!("{}.", backup.file_name);
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&backup.dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&prefix)
+            && name.ends_with(BACKUP_TEMP_SUFFIX)
+            && entry.file_type()?.is_file()
+        {
+            // 列出来以后又没了的，是同时在升级的另一个进程自己清掉的。
+            let bytes = entry.metadata().map_or(0, |meta| meta.len());
+            found.push((entry.path(), bytes));
+        }
+    }
+    Ok(found)
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+fn free_space(dir: &Path) -> io::Result<u64> {
+    #[cfg(test)]
+    if let Some(free) = TEST_FREE_SPACE.get() {
+        return Ok(free);
+    }
+    clairmap_platform::source::free_space(dir)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试：假装备份所在的盘只剩这么多字节。
+    pub(in crate::infra::db) static TEST_FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// 测试：下一次复制备份写到最后才失败。
+    pub(in crate::infra::db) static TEST_COPY_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// 迁移前备份：把 WAL 并入主文件后复制密文文件，不产生明文（NFR-006）。
 ///
 /// 备份必须是一份一致的库，所以：
@@ -790,6 +1074,10 @@ fn backup_before_migration(
                     path: backup.dir.clone(),
                     source,
                 })?;
+                // 写锁在自己手里，没有别的进程在复制：临时名字的都是上次没写完的残留，清不掉也不耽误留备份。
+                for (path, _) in unfinished_backups(backup).unwrap_or_default() {
+                    let _ = fs::remove_file(path);
+                }
                 let stamp = compact_utc(now_unix_ms());
                 // 待办尚未提交且库里没有进行中的升级记录时，直接按快照版本命名。
                 let (snapshot, previous) = upgrade_snapshot(&view, modules)?;
@@ -805,7 +1093,11 @@ fn backup_before_migration(
                     &stamp,
                     &version_tag,
                     &core.path,
-                )?;
+                )
+                .map_err(|error| match error {
+                    DbError::Io { source, .. } => backup_failed(core, backup)(source),
+                    other => other,
+                })?;
                 Ok(BackupAttempt::Done(BackupStatus::Continue))
             })
             .map_err(|err| core.db_error(err))??;
@@ -831,8 +1123,13 @@ fn publish_backup(
         return Ok(existing);
     }
     publish_with(dir, file_name, stamp, version_tag, |destination| {
-        let mut input = fs::File::open(source)?;
-        io::copy(&mut input, destination)?;
+        with_database_file(source, |input| io::copy(input, destination))?;
+        #[cfg(test)]
+        if TEST_COPY_FAILS.take() {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        #[cfg(test)]
+        pause_at(PausePoint::BackupUnpublished);
         Ok(())
     })
     .map_err(|(path, source)| DbError::Io { path, source })
@@ -913,14 +1210,53 @@ fn create_unique(
     ))
 }
 
-/// 两个文件的内容是否逐字节相同。
-fn same_content(left: &Path, right: &Path) -> io::Result<bool> {
-    use std::io::Read;
-    let (mut left, mut right) = (fs::File::open(left)?, fs::File::open(right)?);
+/// 直接读一个 SQLite 可能正开着的库文件。
+///
+/// Unix 的文件锁按进程算：关掉指向同一个文件的任何一个句柄，SQLite 在这个进程里占着的主库锁就没了。独占升级
+/// （[`needs_search_fence`]）全靠这把锁挡住别的进程，锁一掉两边同时写，库就坏了。所以在 Unix 上打开过的留着不关，
+/// 同一个文件只留一个，进程退出时才放。
+/// Windows 的锁按句柄算，用完就关。
+fn with_database_file<R>(
+    path: &Path,
+    read: impl FnOnce(&mut &fs::File) -> io::Result<R>,
+) -> io::Result<R> {
+    #[cfg(unix)]
+    {
+        use std::io::Seek;
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::{Mutex, PoisonError};
+        static OPENED: Mutex<Vec<((u64, u64), &'static fs::File)>> = Mutex::new(Vec::new());
+
+        let meta = fs::metadata(path)?;
+        let id = (meta.dev(), meta.ino());
+        let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut file = match opened.iter().find(|(known, _)| *known == id) {
+            Some((_, file)) => *file,
+            None => {
+                let file: &'static fs::File = Box::leak(Box::new(fs::File::open(path)?));
+                opened.push((id, file));
+                file
+            }
+        };
+        file.rewind()?;
+        read(&mut file)
+    }
+    #[cfg(not(unix))]
+    read(&mut &fs::File::open(path)?)
+}
+
+/// 库文件与一份备份的内容是否逐字节相同。
+fn same_content(database: &Path, backup: &Path) -> io::Result<bool> {
+    with_database_file(database, |left| {
+        same_bytes(left, &mut fs::File::open(backup)?)
+    })
+}
+
+fn same_bytes(left: &mut impl io::Read, right: &mut impl io::Read) -> io::Result<bool> {
     let (mut a, mut b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
     loop {
-        let read_a = read_full(&mut left, &mut a)?;
-        let read_b = read_full(&mut right, &mut b)?;
+        let read_a = read_full(left, &mut a)?;
+        let read_b = read_full(right, &mut b)?;
         if read_a != read_b || a[..read_a] != b[..read_b] {
             return Ok(false);
         }
@@ -929,7 +1265,7 @@ fn same_content(left: &Path, right: &Path) -> io::Result<bool> {
         }
     }
 
-    fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    fn read_full(reader: &mut impl io::Read, buffer: &mut [u8]) -> io::Result<usize> {
         let mut filled = 0;
         while filled < buffer.len() {
             match reader.read(&mut buffer[filled..])? {
@@ -983,6 +1319,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    type Steps = Vec<(&'static str, u32, &'static str)>;
+    /// 重放过的（已做的步骤，待做的步骤）。
+    pub(super) static KNOWN_OBJECTS: std::sync::Mutex<BTreeMap<(Steps, Steps), ExpectedObjects>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
     use crate::infra::db::default_backup_dir;
     use crate::infra::db::tests::{Env, TST_V2};
     use crate::modules::audit::SqlAuditor;

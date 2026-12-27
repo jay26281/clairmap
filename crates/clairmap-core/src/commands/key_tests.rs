@@ -66,8 +66,9 @@ fn global_events(env: &Env, action: &str) -> Vec<EventSummary> {
 fn events_at(key_dir: &Path, data_dir: &Path, action: &str) -> Vec<EventSummary> {
     let master = load_master_key(key_dir).expect("读主密钥");
     let client = load_client(data_dir, &master).expect("读客户端记录");
-    let global = crate::runtime::open_global_db(data_dir, &master, client.client_id(), Via::Cli)
-        .expect("打开全局库");
+    let global =
+        crate::runtime::open_global_db(data_dir, &master, client.client_id(), Via::Cli, false)
+            .expect("打开全局库");
     list_events(&global)
         .expect("读事件")
         .into_iter()

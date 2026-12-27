@@ -429,7 +429,7 @@ impl Engine {
     /// `doctor`：只读自检（PLT-011）。有错误级发现时由命令层转为 `CHECK_FAILED`。
     pub fn doctor(&self) -> Result<DoctorReport, CommandError> {
         let locations = self.locations()?;
-        let mut report = doctor::diagnose_system(&locations);
+        let mut report = doctor::diagnose_system(&locations, self.via != Via::Gui);
         doctor::add_high_throughput(&mut report, &locations.data_dir.path);
         doctor::add_env_findings(&mut report, &self.env.clairmap_names());
         Ok(report)

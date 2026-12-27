@@ -91,6 +91,18 @@ fn ers_005_new_envelope_revision_is_authenticated_but_not_interpreted() {
     assert!(decision.is_none());
 }
 
+/// 读写决定日志时库出了什么错，原样带出去：盘满、只读与坏页的说法不同。
+#[test]
+fn sec_005_a_storage_failure_keeps_its_cause() {
+    use crate::infra::db::failures_for_tests::{DAMAGE, ENVIRONMENT, query};
+    use crate::modules::resolve::{EntityDecisionError, decision_error};
+
+    for code in ENVIRONMENT.map(|(code, _)| code).into_iter().chain(DAMAGE) {
+        let kept = decision_error(DecisionError::from(query(code)));
+        assert!(matches!(kept, EntityDecisionError::Sql(error) if error == query(code)));
+    }
+}
+
 #[test]
 fn ers_005_decision_sequence_append_and_failed_projection_are_atomic() {
     let project = TestProject::new();

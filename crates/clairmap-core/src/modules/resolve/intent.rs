@@ -182,6 +182,7 @@ impl EntityDecisionError {
             Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
                 SqlErrorKind::Busy => ErrorCode::Conflict,
                 SqlErrorKind::Constraint => ErrorCode::Integrity,
+                _ if error.is_integrity() => ErrorCode::Integrity,
                 _ => ErrorCode::Internal,
             },
             Self::Db(DbError::Busy { .. } | DbError::OpConflict) => ErrorCode::Conflict,

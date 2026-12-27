@@ -267,7 +267,7 @@ pub(super) fn command_error(error: &ConfigError) -> CommandError {
 }
 
 /// 写事务的失败转为命令错误：业务错误按配置错误处理；审计写入失败说明操作未生效。
-fn write_failure(error: WriteError<ConfigError>) -> CommandError {
+pub(super) fn write_failure(error: WriteError<ConfigError>) -> CommandError {
     match error {
         WriteError::Op(op) => command_error(&op),
         WriteError::OpAndAudit { op, .. } => command_error(&op),
@@ -275,8 +275,7 @@ fn write_failure(error: WriteError<ConfigError>) -> CommandError {
             CommandError::new(ErrorCode::Internal, format!("{audit}；配置没有改变"))
                 .with_hint("运行 clairmap doctor 检查全局库")
         }
-        WriteError::Db(db) => CommandError::new(ErrorCode::Internal, db.to_string())
-            .with_hint("运行 clairmap doctor 检查全局库"),
+        WriteError::Db(db) => crate::runtime::database_error(&db, "全局库"),
     }
 }
 

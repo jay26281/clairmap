@@ -288,7 +288,8 @@ fn bind<'p>(params: &'p [Param<'p>]) -> impl Iterator<Item = &'p dyn ToSql> + 'p
 
 /// 取（或编译）语句。语句文本是业务代码里的常量，不含数据，可以放进语句缓存。
 fn prepare<'c>(conn: &'c Connection, sql: &str) -> Result<CachedStatement<'c>, SqlError> {
-    Ok(conn.prepare_cached(sql)?)
+    conn.prepare_cached(sql)
+        .map_err(|error| SqlError::on(conn, error))
 }
 
 /// 执行一条不返回行的语句，返回受影响的行数。
@@ -300,7 +301,9 @@ pub(super) fn execute(
 ) -> Result<usize, SqlError> {
     check_statement(sql, guard)?;
     let mut statement = prepare(conn, sql)?;
-    Ok(statement.execute(rusqlite::params_from_iter(bind(params)))?)
+    statement
+        .execute(rusqlite::params_from_iter(bind(params)))
+        .map_err(|error| SqlError::on(conn, error))
 }
 
 /// 恰好一行。
@@ -325,8 +328,11 @@ pub(super) fn query_opt<T>(
 ) -> Result<Option<T>, SqlError> {
     check_statement(sql, guard)?;
     let mut statement = prepare(conn, sql)?;
-    let mut rows = statement.query(rusqlite::params_from_iter(bind(params)))?;
-    match rows.next()? {
+    let failed = |error| SqlError::on(conn, error);
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(bind(params)))
+        .map_err(failed)?;
+    match rows.next().map_err(failed)? {
         Some(row) => Ok(Some(map(&Row { inner: row })?)),
         None => Ok(None),
     }
@@ -342,8 +348,11 @@ pub(super) fn for_each(
 ) -> Result<(), SqlError> {
     check_statement(sql, guard)?;
     let mut statement = prepare(conn, sql)?;
-    let mut rows = statement.query(rusqlite::params_from_iter(bind(params)))?;
-    while let Some(row) = rows.next()? {
+    let failed = |error| SqlError::on(conn, error);
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(bind(params)))
+        .map_err(failed)?;
+    while let Some(row) = rows.next().map_err(failed)? {
         if !visit(&Row { inner: row })? {
             break;
         }

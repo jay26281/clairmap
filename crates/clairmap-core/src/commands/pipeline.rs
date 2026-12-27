@@ -386,7 +386,7 @@ fn run_project(
     } else {
         params.segment.as_slice()
     };
-    let (project_id, initial) = snapshot(engine, params.project.as_deref())?;
+    let (project_id, initial) = snapshot(engine, params.project.as_deref(), true)?;
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
             && (s.pending != 0

@@ -632,7 +632,7 @@ pub(crate) fn locate(
                         }
                     }
                     Err(VaultError::Missing | VaultError::Locked) => missing(&mut out, !current),
-                    Err(_) => return Err(SqlError::row_shape(0).into()),
+                    Err(error) => return Err(SqlError::from(error).into()),
                 }
             }
         }

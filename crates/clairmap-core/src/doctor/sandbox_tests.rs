@@ -1267,6 +1267,7 @@ fn plt_011_diagnose_adds_the_sandbox_section_without_writing_anything() {
             crash_dump_config: &Vec::new,
             sandbox: Some(&sandbox_probes),
             ocr: Some(&ocr_probes),
+            database_pages: true,
         },
     );
     let sandbox = report.sandbox.as_ref().expect("有沙箱一节");
