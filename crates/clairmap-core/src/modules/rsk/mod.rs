@@ -257,23 +257,24 @@ pub(crate) fn enqueue_document(
     store::enqueue(tx, "document", document, reason)
 }
 
-/// 有没有 [`enqueue_left_behind`] 要登记的，先看一眼，没有就不开写事务。
-pub(crate) fn has_left_behind(
+/// 旧版里注销、当时没给风险登记待办的资料。在写锁外面找，找到了再交给 [`enqueue_left_behind`]。
+pub(crate) fn left_behind(
     view: &crate::infra::db::Query<'_>,
     fingerprint: &str,
-) -> Result<bool, SqlError> {
-    Ok(!store::left_behind(view, fingerprint)?.is_empty())
+) -> Result<Vec<String>, SqlError> {
+    store::left_behind(view, fingerprint)
 }
 
-/// 用户点了重抽时，把旧版里注销、当时没给风险登记待办的资料补登记上，返回份数。
+/// 用户点了重抽时，把 [`left_behind`] 找到的那几份补登记上，返回份数。登记以前在同一事务里只对这几份再核一遍。
 ///
 /// 重抽、图谱与按资料更新风险都只管在用的资料。不补登记，这些资料留下的旧记录与旧发现没有人算，
 /// 项目级的复核也一直等着它们，用户还得再点一次全部重算。
 pub(crate) fn enqueue_left_behind(
     tx: &mut crate::infra::db::Tx<'_>,
     fingerprint: &str,
+    found: &[String],
 ) -> Result<u64, SqlError> {
-    let documents = store::left_behind(&tx.query_view(), fingerprint)?;
+    let documents = store::still_left_behind(&tx.query_view(), fingerprint, found)?;
     for document in &documents {
         store::enqueue(tx, "document", document, "visibility")?;
     }

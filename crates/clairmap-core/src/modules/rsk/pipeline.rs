@@ -139,7 +139,7 @@ pub(crate) fn unfinished(view: &Query<'_>, ready: &[String]) -> Result<Unfinishe
     if queued.is_empty() {
         return Ok(Unfinished::default());
     }
-    let gone = ingest::gone_among(view, &queued)?;
+    let gone = ingest::gone_among(view, &queued)?.len() as u64;
     Ok(Unfinished {
         count: queued.len() as u64 - gone,
         cleaning: gone != 0,
