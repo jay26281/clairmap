@@ -283,8 +283,14 @@ fn grf_002_password_reuse_positive_and_negative() {
             value: Some("bob@db1"),
             ..entity("b", E::Account)
         },
-        entity("t1", E::Host),
-        entity("t2", E::Service),
+        EntityFact {
+            value: Some("db1.corp.lanchuan.net"),
+            ..entity("t1", E::Host)
+        },
+        EntityFact {
+            value: Some("cache1.corp.lanchuan.net"),
+            ..entity("t2", E::Service)
+        },
     ];
     for (credential, bindings, expected) in [
         ("password", &[][..], "suspected"),
@@ -2132,4 +2138,216 @@ fn grf_002_password_reuse_reads_target_support_when_entity_value_is_missing() {
         .filter(|reference| reference.role == ImpactRole::Target)
         .collect();
     assert_eq!(targets.len(), 1);
+}
+
+#[test]
+fn grf_002_password_reuse_unknown_targets_do_not_prove_cross_target() {
+    let properties = attrs(&[("credential_kind", "password")]);
+    let entities = [
+        entity("secret", E::Credential),
+        entity("target-a", E::Host),
+        entity("target-b", E::Host),
+    ];
+    let mentions = [
+        MentionFact {
+            attributes: &properties,
+            ..mention(
+                "secret-primary",
+                "ledger.properties",
+                "secret",
+                E::Credential,
+            )
+        },
+        MentionFact {
+            attributes: &properties,
+            ..mention(
+                "secret-backup",
+                "ledger-copy.properties",
+                "secret",
+                E::Credential,
+            )
+        },
+    ];
+    let relation_documents = ["ledger.properties", "ledger-copy.properties"];
+    let relations = [
+        RelationFact {
+            documents: &relation_documents,
+            ..relation("target-primary", R::AuthenticatesTo, "secret", "target-a")
+        },
+        RelationFact {
+            documents: &relation_documents,
+            ..relation("target-backup", R::AuthenticatesTo, "secret", "target-b")
+        },
+    ];
+    let finding = one(
+        FindingType::PasswordReuse,
+        Facts {
+            entities: &entities,
+            mentions: &mentions,
+            relations: &relations,
+            ..Default::default()
+        },
+        "suspected",
+    );
+    assert_eq!(
+        finding
+            .impact
+            .iter()
+            .filter(|reference| reference.role == ImpactRole::Target)
+            .count(),
+        2
+    );
+
+    let entities = [
+        entity("secret", E::Credential),
+        EntityFact {
+            value: Some("db1.corp.lanchuan.net"),
+            ..entity("target-a", E::Host)
+        },
+        entity("target-b", E::Host),
+    ];
+    let finding = one(
+        FindingType::PasswordReuse,
+        Facts {
+            entities: &entities,
+            mentions: &mentions,
+            relations: &relations,
+            ..Default::default()
+        },
+        "suspected",
+    );
+    assert_eq!(
+        finding
+            .impact
+            .iter()
+            .filter(|reference| reference.role == ImpactRole::Target)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn grf_002_password_reuse_conflicting_target_support_is_unknown() {
+    let properties = attrs(&[("credential_kind", "password")]);
+    let entities = [
+        entity("secret", E::Credential),
+        entity("target-a", E::Host),
+        EntityFact {
+            value: Some("db1.corp.lanchuan.net"),
+            ..entity("target-b", E::Host)
+        },
+    ];
+    let mentions = [
+        MentionFact {
+            attributes: &properties,
+            ..mention(
+                "secret-primary",
+                "ledger.properties",
+                "secret",
+                E::Credential,
+            )
+        },
+        MentionFact {
+            attributes: &properties,
+            ..mention(
+                "secret-backup",
+                "ledger-copy.properties",
+                "secret",
+                E::Credential,
+            )
+        },
+        MentionFact {
+            value: Some("db1.corp.lanchuan.net"),
+            ..mention("host-primary", "ledger.properties", "target-a", E::Host)
+        },
+        MentionFact {
+            value: Some("db2.corp.lanchuan.net"),
+            ..mention(
+                "host-primary-copy",
+                "ledger-copy.properties",
+                "target-a",
+                E::Host,
+            )
+        },
+        MentionFact {
+            value: Some("db1.corp.lanchuan.net"),
+            ..mention("host-backup", "ledger-copy.properties", "target-b", E::Host)
+        },
+    ];
+    let relation_documents = ["ledger.properties", "ledger-copy.properties"];
+    let relations = [
+        RelationFact {
+            documents: &relation_documents,
+            ..relation("target-primary", R::AuthenticatesTo, "secret", "target-a")
+        },
+        RelationFact {
+            documents: &relation_documents,
+            ..relation("target-backup", R::AuthenticatesTo, "secret", "target-b")
+        },
+    ];
+    let finding = one(
+        FindingType::PasswordReuse,
+        Facts {
+            entities: &entities,
+            mentions: &mentions,
+            relations: &relations,
+            ..Default::default()
+        },
+        "suspected",
+    );
+    assert_eq!(
+        finding
+            .impact
+            .iter()
+            .filter(|reference| reference.role == ImpactRole::Target)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn grf_002_password_reuse_url_credentials_do_not_hide_host_difference() {
+    for (document, backup) in [
+        ("ledger.properties", "ledger-copy.properties"),
+        ("ledger.yml", "ledger-copy.yml"),
+    ] {
+        assert_password_reuse_targets(
+            document,
+            backup,
+            &[
+                (
+                    "target-a",
+                    E::Url,
+                    "https://operator:NorthLake%23Ledger@db1.corp.lanchuan.net/admin",
+                ),
+                (
+                    "target-b",
+                    E::Url,
+                    "https://operator:NorthLake%23Ledger@db2.corp.lanchuan.net/metrics",
+                ),
+            ],
+            &[],
+            Some("cross_account"),
+            &["target-a", "target-b"],
+        );
+        assert_password_reuse_targets(
+            document,
+            backup,
+            &[
+                (
+                    "target-a",
+                    E::Url,
+                    "https://operator:NorthLake%23Ledger@db1.corp.lanchuan.net/admin",
+                ),
+                (
+                    "target-b",
+                    E::Url,
+                    "https://operator:NorthLake%23Ledger@DB1.CORP.LANCHUAN.NET/metrics",
+                ),
+            ],
+            &[],
+            Some("suspected"),
+            &["target-a"],
+        );
+    }
 }

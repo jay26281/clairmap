@@ -1,7 +1,7 @@
 //! 明文凭据、口令复用、高权限账号、默认或弱口令，以及口令哈希。
 
+use core::net::IpAddr;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
 
 use clairmap_contracts::finding::{
     EvidenceRef, EvidenceRole, ExclusionReason as X, FindingSignal as S, ImpactRole,
@@ -339,6 +339,7 @@ fn proven_distinct_accounts<'a>(values: impl Iterator<Item = &'a str>) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TargetProof {
     host: String,
+    known: bool,
     ip: bool,
     short_name: bool,
     port: Option<u16>,
@@ -364,16 +365,41 @@ fn split_target_authority(value: &str) -> (&str, Option<u16>) {
 }
 
 fn target_proof(index: &Index<'_>, entity: super::facts::Entity<'_>) -> TargetProof {
-    let raw = entity
+    // 支持值只有在所有非空值一致时才足以证明主机。空值忽略，冲突值和全空都保持未知，
+    // 不能把内部实体编号当作“不同主机”的证据。
+    let entity_value = entity
         .value
-        .or_else(|| {
-            index
-                .supported(entity.kind, entity.canonical_id)
-                .into_iter()
-                .find_map(|mention| mention.value)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let support_values: Vec<_> = index
+        .supported(entity.kind, entity.canonical_id)
+        .into_iter()
+        .filter_map(|mention| {
+            mention
+                .value
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
         })
-        .unwrap_or(entity.canonical_id)
-        .trim();
+        .collect();
+    let mut values = Vec::new();
+    if let Some(value) = entity_value {
+        values.push(value);
+    }
+    values.extend(support_values.iter().copied());
+    let known_value = values
+        .first()
+        .copied()
+        .filter(|first| values.iter().all(|value| value == first));
+    let Some(raw) = known_value else {
+        return TargetProof {
+            host: String::new(),
+            known: false,
+            ip: false,
+            short_name: false,
+            port: None,
+        };
+    };
+    let raw = raw.trim();
     let authority = raw
         .split_once("://")
         .map_or(raw, |(_, rest)| rest)
@@ -396,6 +422,7 @@ fn target_proof(index: &Index<'_>, entity: super::facts::Entity<'_>) -> TargetPr
     };
     TargetProof {
         short_name: !ip && !host.contains('.'),
+        known: true,
         host,
         ip,
         port,
@@ -403,6 +430,9 @@ fn target_proof(index: &Index<'_>, entity: super::facts::Entity<'_>) -> TargetPr
 }
 
 fn target_same(left: &TargetProof, right: &TargetProof) -> bool {
+    if !left.known || !right.known {
+        return false;
+    }
     let ports_match = left.port.is_none() || right.port.is_none() || left.port == right.port;
     if !ports_match || left.ip != right.ip {
         return false;
@@ -426,7 +456,7 @@ fn proven_distinct_targets<'a>(
         proofs
             .iter()
             .skip(left + 1)
-            .any(|other| !target_same(proof, other))
+            .any(|other| proof.known && other.known && !target_same(proof, other))
     })
 }
 
