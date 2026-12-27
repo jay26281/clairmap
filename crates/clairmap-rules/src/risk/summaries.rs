@@ -184,7 +184,7 @@ fn same_record_identities(index: &Index<'_>, document: &str) -> usize {
                     index.qualified(m)
                         && (m.confidence >= 0.50
                             || index
-                                .entity(entity_key(*m))
+                                .entity(entity_key(m))
                                 .is_some_and(|entity| entity.confirmed))
                 })
                 .fold(0, |roles, m| {
@@ -267,7 +267,7 @@ pub fn pii_profiles(facts: super::Facts<'_>) -> BTreeMap<String, (PiiSummary, Pi
                         category,
                         m.confidence >= 0.80
                             || index
-                                .entity(entity_key(*m))
+                                .entity(entity_key(m))
                                 .is_some_and(|entity| entity.confirmed),
                     )
                 })
@@ -518,7 +518,7 @@ pub fn counted_values(facts: super::Facts<'_>) -> BTreeMap<String, Vec<CountedVa
                 index.qualified(m)
                     && (m.confidence >= 0.50
                         || index
-                            .entity(entity_key(*m))
+                            .entity(entity_key(m))
                             .is_some_and(|entity| entity.confirmed))
             }) {
                 let category = m

@@ -977,6 +977,8 @@ fn process(
     Ok(outcome)
 }
 
+type ProjectPiiRefresh = (u64, u64, u64, Option<RiskChange>);
+
 fn refresh_project_pii(
     tx: &mut Tx<'_>,
     global: &Query<'_>,
@@ -985,7 +987,7 @@ fn refresh_project_pii(
     ids: &HmacIds,
     rules: &RiskRules,
     stale: bool,
-) -> Result<Option<(u64, u64, u64, Option<RiskChange>)>, Error> {
+) -> Result<Option<ProjectPiiRefresh>, Error> {
     let sign =
         |label: &str, input: &[&[u8]]| ids.labelled(label, input).map_err(|_| Error::Integrity);
     let id = stable_finding_id(
@@ -1029,8 +1031,7 @@ fn refresh_project_pii(
         if !created {
             decision::refresh(tx, &session.id, &draft.id, signer)?;
         }
-        let current =
-            store::finding(&tx.query_view(), &draft.id)?.ok_or_else(|| Error::Integrity)?;
+        let current = store::finding(&tx.query_view(), &draft.id)?.ok_or(Error::Integrity)?;
         let (_, new_label) = finding_label(&current)?;
         let change = prior
             .as_ref()

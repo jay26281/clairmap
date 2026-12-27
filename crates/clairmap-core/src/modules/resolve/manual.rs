@@ -724,10 +724,7 @@ pub(in crate::modules) fn with_manual_selections<T>(
                     continue;
                 }
                 let key = candidate_key(&fact);
-                if let Some(lock) = locks.iter_mut().find(|lock| lock.key == key) {
-                    if rejected {
-                        lock.rejected = true;
-                    }
+                if locks.iter().any(|lock| lock.key == key) {
                     continue;
                 }
                 let interpretation = match candidate(view, ids, &fact, generation) {
@@ -740,35 +737,11 @@ pub(in crate::modules) fn with_manual_selections<T>(
                     interpretation,
                     operation_id: format!("protected:{basis_id}"),
                     pending: false,
-                    // 登记/合并的实体即使当前状态是驳回，仍保留一条受保护
-                    // 的图谱证据，供用户显式重新确认。状态本身仍是 rejected，
-                    // 不会进入风险，只有再次确认才恢复。
-                    rejected: rejected && !manually_protected,
+                    // 驳回状态由实体状态控制风险资格。候选仍要保留为受保护
+                    // 的图谱证据，供用户显式重新确认，不能把证据本身标成退役。
+                    rejected: false,
                 });
             }
-        }
-    }
-    let rejected_canonicals: BTreeSet<_> = replay
-        .entity_states
-        .iter()
-        .filter_map(|(id, state)| (state == &Status::Rejected).then_some(id.clone()))
-        .collect();
-    let rejected_mentions: BTreeSet<_> = replay
-        .identities
-        .iter()
-        .filter(|(basis_id, _)| {
-            rejected_canonicals.contains(replay.canonical.get(*basis_id).unwrap_or(basis_id))
-        })
-        .flat_map(|(_, identity)| {
-            identity
-                .supports
-                .iter()
-                .map(|support| support.evidence.mention_id.clone())
-        })
-        .collect();
-    for lock in &mut locks {
-        if rejected_mentions.contains(&lock.interpretation.evidence.mention_id) {
-            lock.rejected = true;
         }
     }
     locks.extend(protected);
