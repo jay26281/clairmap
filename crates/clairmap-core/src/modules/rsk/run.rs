@@ -49,6 +49,46 @@ struct ProcessOutcome {
     scan_advanced: bool,
 }
 
+#[derive(Default)]
+struct BatchTiming {
+    selection_ms: u64,
+    verify_ms: u64,
+    findings_ms: u64,
+    evidence_ms: u64,
+    count_ms: u64,
+    commit_ms: u64,
+    selected_rows: usize,
+    checked_rows: usize,
+    finding_rows: usize,
+    evidence_rows: usize,
+    count_rows: usize,
+}
+
+fn batch_timing_enabled() -> bool {
+    std::env::var_os("CLAIRMAP_RISK_TIMING").is_some_and(|value| value == "1")
+}
+
+fn report_batch_timing(batch: u64, ready: &[store::Pending], timing: &BatchTiming, lock_ms: u64) {
+    if !batch_timing_enabled() {
+        return;
+    }
+    eprintln!(
+        "风险批次分段 batch={batch} docs={} lock_ms={lock_ms} 选行={}ms/{}行 核对={}ms/{}行 改发现={}ms/{}行 改证据={}ms/{}行 改计数={}ms/{}行 提交={}ms",
+        ready.len(),
+        timing.selection_ms,
+        timing.selected_rows,
+        timing.verify_ms,
+        timing.checked_rows,
+        timing.findings_ms,
+        timing.finding_rows,
+        timing.evidence_ms,
+        timing.evidence_rows,
+        timing.count_ms,
+        timing.count_rows,
+        timing.commit_ms,
+    );
+}
+
 pub(crate) struct RunOutcome {
     pub(crate) summary: FindingRun,
     pub(crate) scan_advanced: bool,
@@ -633,6 +673,7 @@ fn process(
     let mut batches = Vec::new();
     let mut upstream_waits = Vec::new();
     let mut wrote = false;
+    let mut timing_batch = 0u64;
     loop {
         splitting.set(!wrote && !batches.is_empty());
         if stopped(result) {
@@ -746,13 +787,29 @@ fn process(
         }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
+        timing_batch += 1;
+        let selection_started = Instant::now();
         let selection = select(session, &ready, &prepared, stale)?;
+        let mut timing = BatchTiming {
+            selection_ms: elapsed_ms(selection_started),
+            selected_rows: selection.drafts.len(),
+            finding_rows: selection.drafts.len() + selection.affected.len(),
+            evidence_rows: selection
+                .drafts
+                .iter()
+                .map(|draft| draft.evidence.len())
+                .sum(),
+            count_rows: selection.counted.len(),
+            ..BatchTiming::default()
+        };
         let wide = prepared.prior_findings.len() > WIDE_FINDINGS;
         if wide {
             session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
         }
+        let lock_started = Instant::now();
         let batch = global.read(|global| {
             Ok(op.write(|tx| {
+                let verify_started = Instant::now();
                 let view = tx.query_view();
                 if graph::publication_generation(&view)? != planned_generation
                     || !store::pending_unchanged(&view, &ready)?
@@ -767,6 +824,8 @@ fn process(
                 {
                     return Err(Error::Busy);
                 }
+                timing.verify_ms = elapsed_ms(verify_started);
+                timing.checked_rows = ready.len();
                 store::clear_legacy_exclusions(tx)?;
                 store::initialize_totals(tx)?;
                 let mut count_only = BTreeSet::new();
@@ -778,6 +837,7 @@ fn process(
                     selection,
                     &rules.fingerprint,
                     &mut count_only,
+                    &mut timing,
                 )?;
                 store::add_count_only_notice(tx, &count_only)?;
                 for item in &ready {
@@ -852,14 +912,19 @@ fn process(
                         finished,
                     )?;
                 }
-                Ok::<_, Error>((changes, more, count_only))
+                Ok::<_, Error>((changes, more, count_only, timing))
             }))
         });
+        let lock_ms = elapsed_ms(lock_started);
         if wide {
             session.db.set_writer_page_cache_kib(WRITER_CACHE_KIB);
         }
         match batch? {
-            Ok(((created, changed, gone), more, count_only)) => {
+            Ok(((created, changed, gone), more, count_only, mut timing)) => {
+                timing.commit_ms = lock_ms.saturating_sub(
+                    timing.verify_ms + timing.findings_ms + timing.evidence_ms + timing.count_ms,
+                );
+                report_batch_timing(timing_batch, &ready, &timing, lock_ms);
                 result.count_only.extend(count_only);
                 wrote = true;
                 checkpoint.after = ready.last().map(store::Pending::position);
@@ -1140,6 +1205,7 @@ fn prepare(
 }
 
 /// 成批更新已有发现，连同显示状态。要拆分归属、证据换过编号的不在返回值里，由调用方逐条写。
+#[cfg(test)]
 pub(super) fn update_known<'a>(
     tx: &mut Tx<'_>,
     project: &str,
@@ -1148,7 +1214,33 @@ pub(super) fn update_known<'a>(
     encoded: BTreeMap<&'a str, store::Encoded>,
     fp: &str,
 ) -> Result<BTreeMap<&'a str, store::Updated>, Error> {
+    update_known_timed(
+        tx,
+        project,
+        signer,
+        drafts,
+        encoded,
+        fp,
+        &mut BatchTiming::default(),
+    )
+}
+
+fn update_known_timed<'a>(
+    tx: &mut Tx<'_>,
+    project: &str,
+    signer: &ClientIdentity,
+    drafts: &[&'a FindingDraft],
+    encoded: BTreeMap<&'a str, store::Encoded>,
+    fp: &str,
+    timing: &mut BatchTiming,
+) -> Result<BTreeMap<&'a str, store::Updated>, Error> {
+    let started = Instant::now();
     let updated = store::persist_many(tx, drafts, encoded, fp)?;
+    timing.evidence_ms += elapsed_ms(started);
+    timing.evidence_rows += drafts
+        .iter()
+        .map(|draft| draft.evidence.len())
+        .sum::<usize>();
     // 没有人工处置的都显示为“新”，一次写完；有处置的要核对签名，逐条重算。
     let undecided = updated
         .iter()
@@ -1295,6 +1387,7 @@ fn apply(
     selection: Selection<'_>,
     fp: &str,
     count_only: &mut BTreeSet<String>,
+    timing: &mut BatchTiming,
 ) -> Result<(u64, u64, u64), Error> {
     let Selection {
         mut affected,
@@ -1309,15 +1402,18 @@ fn apply(
         .collect();
     // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
     // 名单的读取和匹配已在拿锁前完成，锁内只应用写入计划。
+    let count_started = Instant::now();
     for (doc, plan) in counted {
         count_only.extend(store::apply_count(tx, &doc, plan)?);
     }
+    timing.count_ms = elapsed_ms(count_started);
     // 可能撤下过证据的发现。新写的、证据没变的随后去掉。
     let mut written: BTreeSet<String> = affected.iter().cloned().collect();
     for draft in &selected {
         written.insert(draft.id.clone());
         written.extend(draft.aliases.iter().cloned());
     }
+    let findings_started = Instant::now();
     let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
     let fresh_drafts: Vec<_> = selected
         .iter()
@@ -1325,13 +1421,14 @@ fn apply(
         .filter(|draft| fresh.contains(draft.id.as_str()))
         .collect();
     store::persist_fresh(tx, &fresh_drafts, fp)?;
+    timing.findings_ms += elapsed_ms(findings_started);
     let mut changes = (fresh_drafts.len() as u64, 0, 0);
     let known: Vec<_> = selected
         .iter()
         .copied()
         .filter(|draft| !fresh.contains(draft.id.as_str()))
         .collect();
-    let updated = update_known(tx, &session.id, signer, &known, encoded, fp)?;
+    let updated = update_known_timed(tx, &session.id, signer, &known, encoded, fp, timing)?;
     // 只剩逐条写的要看旧证据的来历。成批写的不碰它们，这时取与动手之前取相同。
     let single: BTreeSet<_> = known
         .iter()
@@ -1339,6 +1436,7 @@ fn apply(
         .flat_map(|draft| std::iter::once(&draft.id).chain(&draft.aliases))
         .map(String::as_str)
         .collect();
+    let findings_started = Instant::now();
     let history = store::History::load(&tx.query_view(), &single)?;
     for draft in selected {
         affected.remove(&draft.id);
@@ -1368,6 +1466,7 @@ fn apply(
     }
     changes.2 += store::retire_many(tx, &affected)?;
     store::mark_absent(tx, &docs, &written.iter().map(String::as_str).collect())?;
+    timing.findings_ms += elapsed_ms(findings_started);
     Ok(changes)
 }
 
