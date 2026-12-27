@@ -12,14 +12,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: [ubuntu-22.04, ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     # 近期实测约 9–14 分钟，给缓存未命中的构建留出余量。
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      TEST_INVENTORY_BASE: 24989a81
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:

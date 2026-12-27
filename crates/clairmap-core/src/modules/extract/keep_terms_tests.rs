@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     ExtractRequest, ExtractScope, RulesetOptions, active_ruleset_with_options,
-    collect_model_dictionary_fixture, run_extract, set_dict_source_for_test,
+    collect_model_dictionary_fixture, run_extract_committing, set_dict_source_for_test,
 };
 use crate::Engine;
 use crate::infra::db::hex_lower;
@@ -128,8 +128,8 @@ impl Case {
     }
 
     /// 不带词表抽取，与自动抽取的选项相同。
-    fn extract_plain(&self, scope: ExtractScope) {
-        run_extract(
+    fn extract_plain(&self, scope: ExtractScope) -> Value {
+        let summary = run_extract_committing(
             &self.p.session,
             &self.p.runtime.global,
             &ExtractRequest {
@@ -143,8 +143,10 @@ impl Case {
                 sandbox: None,
             },
             None,
+            Some(&crate::modules::graph::invalidate_document),
         )
         .unwrap();
+        serde_json::to_value(summary).unwrap()
     }
 }
 
@@ -305,7 +307,8 @@ fn llm_006_unreadable_dictionary_stops_reextraction_and_keeps_results() {
 
     // 自动抽取本来就不读词表，新资料照常。
     let next = case.add(2);
-    case.extract_plain(ExtractScope::Queued);
+    let second_extract = case.extract_plain(ExtractScope::Queued);
+    assert_eq!(second_extract["failed"], 0, "{second_extract}");
     assert_eq!(case.people(&next), 0);
     // 状态照样看得到，新资料照样进图谱。
     case.run("pipeline.status", json!({}));
@@ -320,6 +323,16 @@ fn llm_006_unreadable_dictionary_stops_reextraction_and_keeps_results() {
             break;
         }
     }
+    assert!(
+        case.p
+            .session
+            .db
+            .read(|view| crate::modules::graph::published_generation(view, &next))
+            .unwrap()
+            .is_some(),
+        "第二份没有发布：{graph}"
+    );
+    assert_eq!(graph["total"], 2, "{graph}");
     assert!(graph["done"].as_u64().unwrap() >= 1, "{graph}");
     assert_eq!(graph["pending"], 0, "{graph}");
     // 整层撤销是出路。
