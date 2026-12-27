@@ -637,12 +637,7 @@ fn llm_error(error: LlmError) -> CommandError {
                 "llm.test_quick",
                 "确认模型服务已启动且地址与模型名正确，再做快速测试。",
             )),
-        LlmError::Sql(error) if error.is_integrity() => {
-            super::project::command_error(project::ProjectError::Sql(error))
-        }
-        LlmError::Sql(error) => {
-            CommandError::new(ErrorCode::Internal, format!("数据库操作失败：{error}"))
-        }
+        LlmError::Store(error) => crate::runtime::database_error(&error, "数据库"),
         LlmError::Db(message) => CommandError::new(ErrorCode::Internal, message),
     }
 }
@@ -1100,7 +1095,7 @@ fn column_revoke(
         DbError::OpConflict => {
             LlmError::Conflict("项目的语义分析队列正在消费，请结束或暂停后再撤销".into())
         }
-        other => LlmError::Db(other.to_string()),
+        other => LlmError::Store(other),
     })?;
     // 写入与收尾审计同一事务。
     let mut retired = 0;

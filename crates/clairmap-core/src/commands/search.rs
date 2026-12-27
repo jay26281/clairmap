@@ -266,13 +266,21 @@ pub(super) fn fixed_error(error: DbError) -> CommandError {
         DbError::Io { .. } | DbError::Audit(_) => {
             CommandError::new(ErrorCode::Internal, "索引或审计操作未完成")
         }
-        // 打不开、写不进是权限、空间或介质的事，不是库坏了。
-        DbError::CannotOpen { .. } | DbError::Storage { .. } | DbError::OpenEngine { .. } => {
-            CommandError::new(ErrorCode::Internal, "项目库打不开，没有判定为损坏")
-                .with_hint("检查数据目录的读写权限、磁盘剩余空间与是否只读，再重试。")
-        }
-        _ => CommandError::new(ErrorCode::Integrity, "项目库或索引的完整性检查失败"),
+        error => crate::runtime::fixed_database_error(
+            &error,
+            "项目库或索引的完整性检查失败",
+            "项目库操作没有完成",
+        ),
     }
+}
+
+/// 跨项目检索要在全局库记账，记不成就不给结果。
+fn all_projects_error(error: &DbError) -> CommandError {
+    crate::runtime::fixed_database_error(
+        error,
+        "全局库的完整性检查失败",
+        "无法完成跨项目检索或全局审计",
+    )
 }
 
 /// 别的进程占着项目库，等不到锁。
@@ -697,7 +705,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
             params.mask,
             &mut work,
         )
-        .map_err(|_| CommandError::new(ErrorCode::Internal, "无法完成跨项目检索或全局审计"))?;
+        .map_err(|error| all_projects_error(&error))?;
         if partial {
             return Ok(Reply::failed(
                 output,
@@ -714,7 +722,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
         engine.env(),
         Some(&target.config),
     )
-    .map_err(|_| CommandError::new(ErrorCode::Integrity, "无法确认项目遮挡设置"))?;
+    .map_err(|error| super::config::command_error(&error))?;
     let masked = params.mask || config.config.display.mask_secrets;
     let mut db = target.open_current(engine, upgrades_on_read(engine))?;
     // 预算从打开项目库之后才计：初始化、迁移与解锁不占检索的时间。
@@ -929,7 +937,7 @@ fn filter_search(
             &selectors,
             &mut work,
         )
-        .map_err(|_| CommandError::new(ErrorCode::Internal, "无法完成跨项目检索或全局审计"))?;
+        .map_err(|error| all_projects_error(&error))?;
         return Ok(if partial {
             Reply::failed(
                 output,

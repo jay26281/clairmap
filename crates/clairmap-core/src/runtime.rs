@@ -309,23 +309,55 @@ pub(crate) fn newer_database(what: &str) -> CommandError {
     ))
 }
 
-/// 读到坏页：打开时不逐页核对，用到那一处才知道。各命令都用这一句，不能答成“没有”或“内部错误”。不是坏页的返回 `None`。
-pub(crate) fn damaged_page(error: &SqlError, what: &str) -> Option<CommandError> {
-    error.is_integrity().then(|| {
-        CommandError::new(
-            ErrorCode::Integrity,
-            format!("{what}的完整性检查失败，文件里有读不出的页"),
-        )
-        .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT))
-    })
+const STORAGE_HINT: &str = "检查数据目录所在磁盘的剩余空间、读写权限与是否只读（内存不足时先关掉别的程序），再重试；文件没有被判定为损坏";
+
+/// 打不开、读写不了：写明原因（写死的文字，不带路径）和怎么办，不说成库坏了。
+pub(crate) fn unreadable(what: &str, reason: &str) -> CommandError {
+    CommandError::new(ErrorCode::Internal, format!("{what}读写不了：{reason}"))
+        .with_hint(STORAGE_HINT)
+}
+
+/// 查询途中读到坏页，或读写不了。各命令都用这一句，不能答成“没有”或“内部错误”。别的失败返回 `None`。
+pub(crate) fn query_problem(error: &SqlError, what: &str) -> Option<CommandError> {
+    // 打开时不逐页核对，用到那一处才知道。
+    if error.is_integrity() {
+        return Some(
+            CommandError::new(
+                ErrorCode::Integrity,
+                format!("{what}的完整性检查失败，文件里有读不出的页"),
+            )
+            .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT)),
+        );
+    }
+    error.environment().map(|reason| unreadable(what, reason))
+}
+
+/// 库坏了没有。[`db_error_code`] 认得的之外，命令跑到一半才露出来的也算：要的表、索引或那一行不在，读回的记录不合格式。
+pub(crate) fn database_damaged(error: &DbError) -> bool {
+    db_error_code(error) == ErrorCode::Integrity
+        || matches!(error, DbError::Sql(sql) if sql.is_structural_damage())
+}
+
+/// 同 [`database_error`]，文字写死、不带库的路径。`damaged` 是真坏了的说法，`other` 是认不出来的。
+pub(crate) fn fixed_database_error(error: &DbError, damaged: &str, other: &str) -> CommandError {
+    match error {
+        // 会顺带升级的命令：比程序新、备份没留成、升级停下了，各有各的说法。
+        DbError::Migration(_) | DbError::BackupFailed { .. } => database_error(error, "项目库"),
+        DbError::OpenEngine { stage, .. } => unreadable("数据库", stage),
+        _ if database_damaged(error) => CommandError::new(ErrorCode::Integrity, damaged),
+        _ => match error.environment() {
+            Some(reason) => unreadable("数据库", reason),
+            None => CommandError::new(ErrorCode::Internal, other).with_hint(DOCTOR_HINT),
+        },
+    }
 }
 
 /// 打开（必要时升级）一个库没成：错误码、原因与下一步。命令行、MCP 与桌面都从这里取说法。`what` 同上。
 pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
     if let DbError::Sql(sql) = error
-        && let Some(damaged) = damaged_page(sql, what)
+        && let Some(problem) = query_problem(sql, what)
     {
-        return damaged;
+        return problem;
     }
     let code = db_error_code(error);
     let plain = |hint: &str| CommandError::new(code, error.to_string()).with_hint(hint);
@@ -350,7 +382,7 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
             ),
         )),
         DbError::Migration(MigrationError::StepFailed { source, .. })
-            if code == ErrorCode::Internal && source.is_environment() =>
+            if code == ErrorCode::Internal && source.environment().is_some() =>
         {
             CommandError::new(code, format!("{what}升级到一半停下了：{error}")).with_hint(
                 "资料没有损坏。检查磁盘剩余空间与读写权限，再运行一次会接着做；升级前的备份还在库文件旁的 backups 里",
@@ -379,9 +411,7 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
             ))
         }
         DbError::OpConflict => plain("等检索索引维护结束后重试"),
-        DbError::Storage { .. } | DbError::CannotOpen { .. } => plain(
-            "检查数据目录所在磁盘的剩余空间、读写权限与是否只读，再重试；文件没有被判定为损坏",
-        ),
+        DbError::Storage { .. } | DbError::CannotOpen { .. } => plain(STORAGE_HINT),
         _ => plain(DOCTOR_HINT),
     }
 }

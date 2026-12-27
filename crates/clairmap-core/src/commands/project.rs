@@ -461,9 +461,9 @@ pub(super) fn command_error(error: ProjectError) -> CommandError {
         return crate::runtime::database_error(error, "项目库");
     }
     if let ProjectError::Sql(error) = &error
-        && let Some(damaged) = crate::runtime::damaged_page(error, "项目库")
+        && let Some(problem) = crate::runtime::query_problem(error, "项目库")
     {
-        return damaged;
+        return problem;
     }
     let hint = match &error {
         ProjectError::Duplicate { .. } => {

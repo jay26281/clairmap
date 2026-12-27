@@ -25,9 +25,9 @@ use super::{
 };
 use crate::Engine;
 use crate::infra::crypto::keystore::{
-    ClientIdentity, MasterKey, Secret32, load_client, open_project_keys,
+    ClientIdentity, KeyError, MasterKey, Secret32, load_client, open_project_keys,
 };
-use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
+use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlError, SqlErrorKind};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
     self, audit, graph,
@@ -705,13 +705,24 @@ pub(super) fn read_split_signer(
     loc: &Locations,
     master: &MasterKey,
 ) -> resolve::ReadResult<ClientIdentity> {
-    load_client(&loc.data_dir.path, master)
-        .map_err(|_| crate::infra::db::SqlError::row_shape(0).into())
+    load_client(&loc.data_dir.path, master).map_err(|error| {
+        match error {
+            KeyError::Io { .. } | KeyError::Permission { .. } => SqlError::unreadable_file(),
+            _ => SqlError::row_shape(0),
+        }
+        .into()
+    })
 }
 
 pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
-    if let EntityDecisionError::SplitId(split) = error {
-        return split_id_error(split);
+    let reason = match error {
+        EntityDecisionError::SplitId(split) => return split_id_error(split),
+        EntityDecisionError::Sql(ref sql) => sql.environment(),
+        EntityDecisionError::Db(ref db) => db.environment(),
+        _ => None,
+    };
+    if let Some(reason) = reason {
+        return crate::runtime::unreadable("项目库", reason);
     }
     let mut out = CommandError::new(error.code(), error.to_string());
     // 建议的文字与错误相同；命令行按参数补上能照抄的命令。
@@ -1009,7 +1020,7 @@ fn scope_of(
     Ok(crate::infra::db::hex_lower(&Sha256::digest(bytes)))
 }
 
-fn fixed_error(error: DbError) -> CommandError {
+pub(super) fn fixed_error(error: DbError) -> CommandError {
     match error {
         DbError::Busy { .. } | DbError::OpConflict => {
             CommandError::new(ErrorCode::Conflict, "项目库正忙，稍后重试")
@@ -1017,8 +1028,11 @@ fn fixed_error(error: DbError) -> CommandError {
         DbError::Sql(e) if e.kind() == SqlErrorKind::Busy => {
             CommandError::new(ErrorCode::Conflict, "项目库正忙，稍后重试")
         }
-        DbError::Io { .. } => graph_error(),
-        _ => CommandError::new(ErrorCode::Integrity, "项目或图谱的完整性检查失败"),
+        error => crate::runtime::fixed_database_error(
+            &error,
+            "项目或图谱的完整性检查失败",
+            "无法完成图谱查询",
+        ),
     }
 }
 

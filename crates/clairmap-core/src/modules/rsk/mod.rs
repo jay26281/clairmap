@@ -110,6 +110,8 @@ pub(crate) enum Error {
     Damaged,
     Busy,
     RelationLimit,
+    /// 打不开、读写不了，带写死的原因。
+    Unreadable(&'static str),
     Internal,
 }
 
@@ -124,7 +126,7 @@ impl OpError for Error {
             Self::Integrity | Self::Damaged => "integrity",
             Self::Busy => "busy",
             Self::RelationLimit => "relation_limit",
-            Self::Internal | Self::ListCursorStalled => "internal",
+            Self::Internal | Self::ListCursorStalled | Self::Unreadable(_) => "internal",
         }
     }
 }
@@ -134,7 +136,7 @@ impl From<SqlError> for Error {
         match error.kind() {
             SqlErrorKind::Busy => Self::Busy,
             _ if error.is_structural_damage() => Self::Damaged,
-            _ => Self::Internal,
+            _ => error.environment().map_or(Self::Internal, Self::Unreadable),
         }
     }
 }
@@ -145,7 +147,7 @@ impl From<DbError> for Error {
             DbError::Busy { .. } | DbError::OpConflict => Self::Busy,
             DbError::Sql(error) => error.into(),
             DbError::Integrity { .. } => Self::Damaged,
-            _ => Self::Internal,
+            _ => error.environment().map_or(Self::Internal, Self::Unreadable),
         }
     }
 }

@@ -164,6 +164,7 @@ pub(super) fn error(error: Error) -> CommandError {
         ),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
         Error::RelationLimit => (ErrorCode::Conflict, "风险证据的平行关系超过读取上限"),
+        Error::Unreadable(reason) => return crate::runtime::unreadable("项目库", reason),
         Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),
     };
     CommandError::new(code, message)

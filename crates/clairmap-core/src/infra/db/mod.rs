@@ -57,6 +57,8 @@ pub(crate) use backups::remove_migration_backups;
 pub(crate) use detail::{
     AuditDetail, DetailError, MAX_SAFE_INTEGER, check_target, enum_text, is_safe_token, parse_enum,
 };
+#[cfg(test)]
+pub(crate) use error::failures_for_tests;
 #[allow(unused_imports)]
 pub(crate) use error::{
     AuditError, DbError, DbWarning, DbWarningKind, MigrationError, OpError, SqlError, SqlErrorKind,
@@ -141,8 +143,12 @@ impl Db {
     ) -> Result<Db, DbError> {
         validate_options(&opts)?;
         open::choose_memory_protection(path, &opts.kind);
-        // 打开空文件就会写进文件头，所以要在打开之前看。
-        if opts.existing && std::fs::metadata(path).map_or(true, |meta| meta.len() == 0) {
+        // 打开空文件就会写进文件头，所以要在打开之前看。没有权限看的不算空，留给打开那一步报。
+        let empty = match std::fs::metadata(path) {
+            Ok(meta) => meta.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if opts.existing && empty {
             return Err(MigrationError::Empty.into());
         }
         // 测试：从写连接打开的那一刻起计数（迁移与启动恢复期间也算开着），打开失败时随之减去。

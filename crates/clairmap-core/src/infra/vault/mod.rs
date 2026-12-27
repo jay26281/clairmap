@@ -116,6 +116,18 @@ pub(crate) enum VaultError {
     Locked,
 }
 
+/// 查询途中要读对象的原文：对象坏了、不见了是和记录对不上；读不了（权限、磁盘、被占用）不是。
+impl From<VaultError> for super::db::SqlError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::Integrity | VaultError::Missing | VaultError::TooLarge => {
+                Self::row_shape(0)
+            }
+            _ => Self::unreadable_file(),
+        }
+    }
+}
+
 impl VaultError {
     /// 把对象存储自己的读写错误归类：磁盘与配额不足、被别的程序占用（Windows 共享冲突、锁冲突）各单独一类。
     pub(crate) fn from_io(error: &io::Error) -> Self {

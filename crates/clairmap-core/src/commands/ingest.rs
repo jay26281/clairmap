@@ -918,7 +918,7 @@ pub(super) fn ingest_error(error: IngestError) -> CommandError {
         }
         // 数据库层的其他失败沿用项目命令的映射（完整性问题为 INTEGRITY，其余为内部错误）。
         IngestError::Db(db) => return project_command_error(ProjectError::Db(db)),
-        IngestError::Sql(sql) if sql.is_integrity() => {
+        IngestError::Sql(sql) if sql.is_integrity() || sql.environment().is_some() => {
             return project_command_error(ProjectError::Sql(sql));
         }
         IngestError::Sql(_)

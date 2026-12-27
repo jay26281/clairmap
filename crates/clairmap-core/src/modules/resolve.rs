@@ -86,8 +86,9 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 pub(super) fn decision_error(error: DecisionError) -> EntityDecisionError {
     match error {
         DecisionError::Budget => EntityDecisionError::Budget,
-        DecisionError::Storage | DecisionError::RandomUnavailable => {
-            EntityDecisionError::Sql(crate::infra::db::SqlError::row_shape(0))
+        DecisionError::Storage(error) => EntityDecisionError::Sql(error),
+        DecisionError::RandomUnavailable => {
+            EntityDecisionError::Sql(crate::infra::db::SqlError::id_unavailable())
         }
         _ => EntityDecisionError::Integrity,
     }

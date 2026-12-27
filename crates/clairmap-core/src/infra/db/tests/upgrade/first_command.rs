@@ -1218,6 +1218,135 @@ fn nfr_006_a_read_only_project_directory_is_not_called_damage() {
     assert!(data.database(&data.project) == before);
 }
 
+/// 说的是读写不了，写明原因和怎么办，不说库坏了。
+fn assert_unreadable(result: Result<CommandReply, CommandError>, reason: &str, name: &str) {
+    let error = result
+        .err()
+        .unwrap_or_else(|| panic!("{name} 读不了库，不能照常答"));
+    assert_eq!(error.code, ErrorCode::Internal, "{name}：{error:?}");
+    let said = format!("{} {}", error.message, error.hint.unwrap_or_default());
+    assert!(
+        said.contains(reason) && said.contains("检查") && !said.contains("完整性"),
+        "{name}：{said}"
+    );
+}
+
+/// 日志文件建不出来，每条只读命令都说读写不了，不说库坏了；换成一份真的读不出来的库，每条都报完整性失败。
+/// 日志的位置用同名的文件夹占住，不靠文件权限，哪个账号、哪个系统上都一样。
+#[test]
+fn nfr_006_every_read_only_command_tells_an_unusable_log_from_damage() {
+    let source = Old::half_published();
+    let log_blocked = |file: fn(&Data) -> PathBuf| {
+        let data = source.copy();
+        let log = PathBuf::from(format!("{}-wal", file(&data).display()));
+        let _ = fs::remove_file(&log);
+        fs::create_dir(&log).unwrap();
+        data
+    };
+    let project_log = log_blocked(Data::project_file);
+    let global_log = log_blocked(Data::global_file);
+    let damaged = source.copy();
+    let mut bytes = fs::read(damaged.project_file()).unwrap();
+    bytes[..64].fill(0x5a);
+    fs::write(damaged.project_file(), bytes).unwrap();
+
+    let commands = every_read_only_command()
+        .into_iter()
+        .filter_map(|(name, how)| match how {
+            FirstRead::Upgrades(params) => Some((name, params)),
+            _ => None,
+        })
+        .chain([("log.query", json!({}))]);
+    let mut count = 0;
+    for (name, params) in commands {
+        for data in [&project_log, &global_log] {
+            let result = data.run_on(&data.env.engine(), name, params.clone());
+            assert_unreadable(result, "无法打开", name);
+        }
+        let error = damaged
+            .run_on(&damaged.env.engine(), name, params)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Integrity, "{name}：{error:?}");
+        assert!(error.message.contains("完整性"), "{name}：{error:?}");
+        count += 1;
+    }
+    assert!(count > FIRST_READS.len(), "只跑了 {count} 条");
+
+    let global = |name| global_log.env.engine().run_command(name, json!({}));
+    for name in ["log.verify", "project.list"] {
+        assert_unreadable(global(name), "无法打开", name);
+    }
+    for (data, issue) in [(&project_log, "cannot_open"), (&damaged, "integrity")] {
+        let report = data
+            .env
+            .engine()
+            .run_command("log.verify", json!({}))
+            .unwrap();
+        let chains = report.data["chains"].as_array().unwrap();
+        let scope = format!("project:{}", data.project);
+        let chain = chains.iter().find(|chain| chain["scope"] == scope).unwrap();
+        assert_eq!(chain["issue"], issue, "{chain}");
+        let found = data.env.engine().doctor().unwrap().findings;
+        assert_eq!(
+            found.iter().any(|finding| {
+                finding.code == crate::doctor::codes::PROJECT_DB_INTEGRITY
+                    && finding.message.contains(&data.project)
+            }),
+            issue == "integrity",
+            "自检：{found:?}"
+        );
+    }
+}
+
+/// 库文件只读：旧库升级不了，说没有写入权限，没有留备份，库一个字节不动。项目库与全局库一样。
+#[test]
+fn nfr_006_a_read_only_database_file_is_not_called_damage() {
+    let source = Old::half_published();
+    for (what, file, names) in [
+        (
+            "项目库",
+            Data::project_file as fn(&Data) -> PathBuf,
+            &[
+                "pipeline.status",
+                "pipeline.run",
+                "entity.list",
+                "finding.list",
+                "project.stats",
+            ][..],
+        ),
+        (
+            "全局库",
+            Data::global_file,
+            &["pipeline.status", "entity.list", "finding.list", "doc.list"],
+        ),
+    ] {
+        for name in names {
+            let data = source.copy();
+            let file = file(&data);
+            let writable = fs::metadata(&file).unwrap().permissions();
+            let mut read_only = writable.clone();
+            read_only.set_readonly(true);
+            fs::set_permissions(&file, read_only).unwrap();
+            if fs::OpenOptions::new().write(true).open(&file).is_ok() {
+                fs::set_permissions(&file, writable).unwrap();
+                println!("跳过：这个账号不受文件权限限制");
+                return;
+            }
+            let before = fs::read(&file).unwrap();
+            let result = data.run(name);
+            fs::set_permissions(&file, writable).unwrap();
+            assert_unreadable(result, "没有写入权限", &format!("{what}只读，{name}"));
+            assert!(fs::read(&file).unwrap() == before, "{what}：{name} 改了库");
+            assert!(
+                data.no_backup_files(file.parent().unwrap()),
+                "{what}：{name}"
+            );
+            data.run(name)
+                .unwrap_or_else(|error| panic!("{what}改回可写，{name}：{error:?}"));
+        }
+    }
+}
+
 fn assert_newer(result: Result<CommandReply, CommandError>, what: &str, name: &str) {
     let error = result
         .err()

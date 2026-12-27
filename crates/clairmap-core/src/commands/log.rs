@@ -300,14 +300,13 @@ fn issue_of(error: &ProjectError) -> ChainIssue {
     }
 }
 
-fn issue_of_db(error: &DbError) -> ChainIssue {
+pub(super) fn issue_of_db(error: &DbError) -> ChainIssue {
     match error {
-        DbError::Integrity { .. } | DbError::WrongDatabase { .. } => ChainIssue::Integrity,
         DbError::Busy { .. } => ChainIssue::Busy,
         DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy => ChainIssue::Busy,
-        DbError::CannotOpen { .. } | DbError::Storage { .. } | DbError::Io { .. } => {
-            ChainIssue::CannotOpen
-        }
+        _ if crate::runtime::database_damaged(error) => ChainIssue::Integrity,
+        DbError::Io { .. } => ChainIssue::CannotOpen,
+        _ if error.environment().is_some() => ChainIssue::CannotOpen,
         _ => ChainIssue::Other,
     }
 }
