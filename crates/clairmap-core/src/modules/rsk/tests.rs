@@ -2812,6 +2812,14 @@ fn grf_008_entity_failure_is_visible_and_retryable_in_pipeline() {
 
 #[test]
 fn grf_008_pipeline_isolates_failed_decision_and_audits_partial_batch() {
+    // 坏的那份排在前、排在后都要对；机器慢时一片一开始就到点，也一样。
+    for (broken_at, slow) in [(0, false), (0, true), (1, true)] {
+        isolates_failed_decision(broken_at, slow);
+    }
+}
+
+fn isolates_failed_decision(broken_at: usize, slow: bool) {
+    use crate::commands::pipeline::with_expired_slices;
     use serde_json::json;
 
     let env = Env::new();
@@ -2820,8 +2828,10 @@ fn grf_008_pipeline_isolates_failed_decision_and_audits_partial_batch() {
     let session =
         project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
             .unwrap();
-    let broken = stage_risk_document(&engine, &session, 4);
-    let healthy = stage_risk_document(&engine, &session, 5);
+    let mut documents = [4, 5].map(|n| stage_risk_document(&engine, &session, n));
+    // 队列先看登记时刻，再看资料编号：照编号从小到大登记，两样都对得上。
+    documents.sort();
+    let broken = &documents[broken_at];
     command(&engine, "finding.run", json!({"all":true}));
     let rows = command(&engine, "finding.list", json!({"doc":broken}));
     let id = rows["items"][0]["id"].as_str().unwrap();
@@ -2836,32 +2846,46 @@ fn grf_008_pipeline_isolates_failed_decision_and_audits_partial_batch() {
             "UPDATE rsk_decision SET envelope=json_set(envelope,'$.signature','invalid') WHERE finding_id=?1",
             &[id.into()],
         )?;
-        store::enqueue(tx, "document", &broken, "graph_project")?;
-        store::enqueue(tx, "document", &healthy, "graph_project")
+        for document in &documents {
+            store::enqueue(tx, "document", document, "graph_project")?;
+        }
+        Ok::<_, SqlError>(())
     }).unwrap();
 
-    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    let earlier = crate::modules::audit::list_events(&session.db)
+        .unwrap()
+        .len();
+    let run = || command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    if slow {
+        with_expired_slices(run);
+    } else {
+        run();
+    }
     let failures = command(&engine, "pipeline.failures", json!({"segment":"risk"}));
     assert_eq!(failures["items"].as_array().unwrap().len(), 1);
-    assert_eq!(failures["items"][0]["document_id"], broken);
+    assert_eq!(failures["items"][0]["document_id"], broken.as_str());
     assert_eq!(failures["items"][0]["reason"], "integrity");
     assert_eq!(risk_row(&engine)["done"], 1);
-    let detail = crate::modules::audit::list_events(&session.db)
+    // 机器慢时好的先做成、坏的留给下一片，审计就分成两笔：看这次运行的各笔加起来。
+    let mut audited = (0, 0);
+    for event in crate::modules::audit::list_events(&session.db)
         .unwrap()
         .into_iter()
-        .rev()
+        .skip(earlier)
         .filter(|event| event.action == "risk_analyze")
-        .filter_map(|event| event.detail)
-        .find(|detail| detail["phase"] == "done")
-        .unwrap();
-    assert!(matches!(
-        serde_json::from_value::<clairmap_contracts::audit::RiskAnalyzeDetail>(detail).unwrap(),
-        clairmap_contracts::audit::RiskAnalyzeDetail::Done {
-            documents: 1,
-            failed: Some(1),
-            ..
+    {
+        let Some(detail) = event.detail.filter(|detail| detail["phase"] == "done") else {
+            continue;
+        };
+        if let clairmap_contracts::audit::RiskAnalyzeDetail::Done {
+            documents, failed, ..
+        } = serde_json::from_value(detail).unwrap()
+        {
+            audited.0 += documents;
+            audited.1 += failed.unwrap_or(0);
         }
-    ));
+    }
+    assert_eq!(audited, (1, 1), "坏的在第 {broken_at} 位，慢：{slow}");
 }
 
 #[test]
