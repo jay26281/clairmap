@@ -53,6 +53,8 @@ pub use prompts::{LongTreeDecision, LongTreePrompt, NonInteractivePrompts, Parse
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
+mod database_error_tests;
+#[cfg(test)]
 mod dict_tests;
 #[cfg(test)]
 mod extract_tests;

@@ -793,8 +793,14 @@ pub(super) fn parse_failure(error: ParseError) -> CommandError {
         ParseError::Db(DbError::Integrity { .. } | DbError::WrongDatabase { path: _ }) => {
             CommandError::new(ErrorCode::Integrity, "项目库完整性检查失败")
         }
-        ParseError::Db(_) => CommandError::new(ErrorCode::Internal, "解析失败：项目库读写错误")
-            .with_hint("运行 clairmap doctor 查看数据目录与项目库的状态"),
+        ParseError::Db(DbError::Sql(error)) if error.is_integrity() => {
+            CommandError::new(ErrorCode::Integrity, "项目库完整性检查失败")
+        }
+        ParseError::Db(error) => match error.environment() {
+            Some(reason) => crate::runtime::unreadable("项目库", reason),
+            None => CommandError::new(ErrorCode::Internal, "解析失败：项目库读写错误")
+                .with_hint("运行 clairmap doctor 查看数据目录与项目库的状态"),
+        },
         #[cfg(test)]
         ParseError::Crashed => CommandError::new(ErrorCode::Internal, "模拟的进程中断"),
     }

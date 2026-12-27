@@ -116,6 +116,22 @@ pub(crate) enum VaultError {
     Locked,
 }
 
+/// 查询途中要读对象的原文。
+impl From<VaultError> for super::db::SqlError {
+    fn from(error: VaultError) -> Self {
+        Self::reading_file(match error {
+            // 坏了、不见了：和库里的记录对不上。
+            VaultError::Integrity | VaultError::Missing => return Self::row_shape(0),
+            VaultError::TooLarge => io::ErrorKind::FileTooLarge,
+            VaultError::Locked => io::ErrorKind::ResourceBusy,
+            VaultError::StorageFull => io::ErrorKind::StorageFull,
+            VaultError::ProjectGone => io::ErrorKind::NotFound,
+            VaultError::Io { kind, .. } | VaultError::SourceRead { kind, .. } => kind,
+            VaultError::SourceChanged => io::ErrorKind::Other,
+        })
+    }
+}
+
 impl VaultError {
     /// 把对象存储自己的读写错误归类：磁盘与配额不足、被别的程序占用（Windows 共享冲突、锁冲突）各单独一类。
     pub(crate) fn from_io(error: &io::Error) -> Self {

@@ -128,6 +128,9 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完，`graph.totals_unavailable` 这一版图谱数不出总数（跑流水线也没用，文本不写命令）。后两条只在 CLI 给出。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 项目库 | `project.upgraded`：这次打开升级了旧版留下的项目库，写明旧版程序以后打不开这个项目、旧版窗口还开着的要关掉换新版再打开、退回去要用哪份备份（MCP 不给本机路径），带 `params.project`。升级那一次给出，之后不再提。 |
+| 全局库 | `data.upgraded`：这次打开升级了旧版留下的全局库，写明旧版程序以后打不开整个数据目录、退回去要用哪份备份（MCP 不给本机路径）。升级那一次给出。 |
+| 打不开库 | 错误里的 `advice`，全局库与项目库同一套：`database.newer`（`CONFLICT`，库比程序新，请升级程序，资料没有损坏）、`database.backup_failed`（`INTERNAL`，升级前的备份没有留成，库没有升级也没有改动，写明备份放在哪、约需多大）、`database.damaged`（`INTEGRITY`，坏页、缺表、版本记录或身份缺了、已应用的迁移被改动）、`database.behind`（`CONFLICT`，桌面上只读命令碰到还没升级的项目库，写明怎么升级）。界面按代码区分，不看说明文字；MCP 带同样的代码，说明换成不含本机路径的固定文字。 |
 | 项目问答 | `qa.citation_out_of_scope`（`params.segments`）、`qa.scope_insufficient`、`qa.history_retired`（`params.turns`）、`qa.history_trimmed`（`params.turns`、`params.records`）、`qa.not_searched`，含义见第 17 节。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding stats`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`、`reextracting`、`judgements_at_risk`（为真时文本先叫人配好模型并测过；不想配的，用 `extract status --outdated-judgements` 看是哪几份，其余的逐份 `extract run --doc`，因为 `--stale` 没有排除几份的办法），文本另写先 `extract run --stale`、再 `pipeline run` 两条命令。资料已经在重抽时改用 `extract.reextracting`，只叫人用 `pipeline run` 接着做。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
@@ -233,14 +236,14 @@ $ clairmap project create --short-name 临澜科技
 - 级别：`error` 表示保护目标未达成，`warning` 需要人工判断，`info` 只是提示（如尚未初始化）。没有 `error` 级发现时退出码为 0；有则以 `CHECK_FAILED`（退出码 11）结束，`--json` 的信封 `ok` 为 `false`，`data` 仍是完整报告。
 - 检查项：
   - 密钥目录的位置与权限（Windows ACL、Unix 模式位，SEC-002，由 `clairmap-platform` 检查并连同其下每个文件）；`master.key` 是否存在、是否是普通文件且非空（只读元数据）；数据目录里已有数据却找不到 `master.key`（`MASTER_KEY_LOST`，错误）；
-  - 状态检查（有主密钥时进行；密钥目录本身有错误级问题时不去读主密钥，只给一条 `DEEP_CHECK_SKIPPED`）：`master.key` 能读且 `key_id` 与内容一致（`MASTER_KEY_UNREADABLE`，错误）；`client.json` 能用主密钥解开并通过全部交叉校验（`CLIENT_RECORD_INVALID`，错误；已有数据却缺失为 `CLIENT_RECORD_MISSING`，错误）；`global.db` 能以只读方式打开，密钥不对或文件损坏同样报告为完整性错误、不区分原因（`GLOBAL_DB_INTEGRITY`，错误；其他打不开的原因为 `GLOBAL_DB_UNREADABLE`；有项目目录却没有全局库为 `GLOBAL_DB_MISSING`）；有无待执行的迁移（`MIGRATIONS_PENDING`，警告；库比程序新或有不认识的模块为 `DB_TOO_NEW`，已应用的迁移被改动为 `DB_MIGRATION_MISMATCH`，均为错误）；注册表里处于 `creating`（`PROJECT_CREATING`）、`deleting`（`PROJECT_DELETING`）或不认识的状态（`PROJECT_STATE_UNKNOWN`）的项目（警告；`deleting` 的报告里说明项目密钥是否已销毁），已登记的项目缺少 `project.key`（`PROJECT_KEY_MISSING`）或 `project.db`（`PROJECT_DB_MISSING`），项目 ID 不是合法的 UUIDv7（`PROJECT_ID_INVALID`）（错误）；**项目注册表丢失**：全局库里没有任何项目登记（空库，或 `prj` 还没迁移，如只拷了没带 `-wal` 的 `global.db`），而 `projects/` 下有项目目录（`GLOBAL_DB_EMPTY`，错误）；注册表非空但某个项目目录没有登记（`PROJECT_ORPHAN_DIR`，错误，每个目录一条）；初始化只做了一部分（`INIT_INCOMPLETE`，提示，建议运行 `clairmap init` 补齐）；
+  - 状态检查（有主密钥时进行；密钥目录本身有错误级问题时不去读主密钥，只给一条 `DEEP_CHECK_SKIPPED`）：`master.key` 能读且 `key_id` 与内容一致（`MASTER_KEY_UNREADABLE`，错误）；`client.json` 能用主密钥解开并通过全部交叉校验（`CLIENT_RECORD_INVALID`，错误；已有数据却缺失为 `CLIENT_RECORD_MISSING`，错误）；`global.db` 能以只读方式打开，密钥不对或文件损坏同样报告为完整性错误、不区分原因（`GLOBAL_DB_INTEGRITY`，错误；其他打不开的原因为 `GLOBAL_DB_UNREADABLE`；有项目目录却没有全局库为 `GLOBAL_DB_MISSING`）；有无待执行的迁移（`MIGRATIONS_PENDING`，警告；库比程序新或有不认识的模块为 `DB_TOO_NEW`，已应用的迁移被改动、有表却缺版本记录或身份为 `DB_MIGRATION_MISMATCH`，均为错误）；逐页核对全局库与每个项目库的文件（坏页在全局库报 `GLOBAL_DB_INTEGRITY`；项目库打不开、有坏页、版本记录缺了或库是空的，报 `PROJECT_DB_INTEGRITY`，错误，带项目 ID）。核对的用时随库的大小增加，几百 MB 要几秒；桌面一进设置页就自检，不逐页核对，其余照查；注册表里处于 `creating`（`PROJECT_CREATING`）、`deleting`（`PROJECT_DELETING`）或不认识的状态（`PROJECT_STATE_UNKNOWN`）的项目（警告；`deleting` 的报告里说明项目密钥是否已销毁），已登记的项目缺少 `project.key`（`PROJECT_KEY_MISSING`）或 `project.db`（`PROJECT_DB_MISSING`），项目 ID 不是合法的 UUIDv7（`PROJECT_ID_INVALID`）（错误）；**项目注册表丢失**：全局库里没有任何项目登记（空库，或 `prj` 还没迁移，如只拷了没带 `-wal` 的 `global.db`），而 `projects/` 下有项目目录（`GLOBAL_DB_EMPTY`，错误）；注册表非空但某个项目目录没有登记（`PROJECT_ORPHAN_DIR`，错误，每个目录一条）；初始化只做了一部分（`INIT_INCOMPLETE`，提示，建议运行 `clairmap init` 补齐）；
   - 密钥目录与数据目录重合或互相包含、位于云同步目录（PLT-007，警告）；进程加固读回与系统转储配置（SEC-008，ADR-0026 第 5、6 条）。OCR 组件见本节末尾（切片 6）；模型服务连通性随对应模块落地后加入。
   - 沙箱（D43、sandbox.md 第 15 节）：检查只读；两个平台都做不写任何东西的试启动，Windows 上另做网络与各卷的沙箱内自检；发现项的编码见本节末尾的表。
   - 密钥目录或数据目录在不能限制访问的位置上（FAT32、exFAT、NFS、SMB、FUSE 等，ADR-0033 的补充，2026-12-02）：各一条 `NO_ACL_SUPPORT`，**警告级**（此前一版是错误级）。
     密钥目录的说明是主密钥可能被别人读到，数据目录的说明是内容加密、但文件可能被别人改动或删除；修复建议是换到本机能限制访问的磁盘（`--key-dir`、`--data-dir`）。
     目录还不存在时按最近的已存在上级预先判断，`init` 之前就能看到。只有警告时退出码为 0。
 - **doctor 始终只读**：不迁移、不做启动恢复、不初始化、不写任何审计事件。库以只读方式打开；WAL 模式的库即使只读打开，SQLite 也可能在库旁创建 `-wal`、`-shm` 辅助文件，它们不改变库的内容（测试逐字节比较密钥目录与数据目录里的全部文件，确认不变）。待迁移与待恢复的事项只报告：待迁移的修复建议是运行任意需要数据的命令（如 `clairmap client info`），由它触发迁移；待恢复的 `creating` / `deleting` 项目，下次运行需要数据的命令时启动恢复会重试，**建议里同时说明重试失败时怎么办**（常见原因是 Windows 上文件被杀毒软件、索引服务、资源管理器占用：关闭占用，或手动删除该项目目录），而不是只写“再运行一次”这种会卡在同一处的话。
-- 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_ID_INVALID`（error）；规则包与抽取（切片 8）：`RULE_PACK_INVALID`、`EXTRACT_STALE`（warning）、`RULE_PACK_UNSIGNED`（info）、`EXTRACT_META_NEWER`（error）。
+- 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_DB_INTEGRITY`、`PROJECT_ID_INVALID`（error）；规则包与抽取（切片 8）：`RULE_PACK_INVALID`、`EXTRACT_STALE`（warning）、`RULE_PACK_UNSIGNED`（info）、`EXTRACT_META_NEWER`（error）。
 - 主密钥导入的待补记标记（SEC-014，第 8.1 节）：`KEY_IMPORT_PENDING`（info，有一条待补记的导入记录）、`KEY_IMPORT_PENDING_MISMATCH`（warning，标记属于另一把主密钥或读不出）、`KEY_IMPORT_INTERRUPTED`（warning，有标记而没有 `master.key`）。doctor 只报告，不补记。
 - 配置的环境变量层（ARC-013，第 11.7 节）：`CONFIG_ENV_UNKNOWN`（warning，以 `CLAIRMAP_` 开头、本程序不认识的环境变量，多半是拼错的配置键；只给变量名、不读值）。
 - 高吞吐模式（D178，第 11.2 节）：`HIGH_THROUGHPUT_ON`（warning，全局配置文件打开了高吞吐模式，说明固定为“高吞吐模式：开（数据库内存保护已关闭）”，修复建议 `clairmap config unset performance.high_throughput`）；`HIGH_THROUGHPUT_ENV`（warning，存在环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT`，不生效）。
@@ -762,7 +765,7 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
   - D201 将派发提示与 IR 声明扩展名分别传递。对显式指定的文本，给 worker 的 `format_hint` 是 `tsv`，核心用最早有效出处文件名的真实扩展名填 `declared_extension`，无扩展名时留空。实际读成 TSV 时 `detected = tsv`，显式指定本身不触发 `extension_mismatch`。worker 按收到的格式提示比对，所以显式指定的由核心按真实扩展名与识别出的格式重新比对，规则与 worker 相同：真的 `x.zip` 不算不符，`x.pdf` 实为文本仍算不符。与同内容 `.tsv` 的 TSV 结果相比，编码、解析器、表格块、提及定位与发现等价，IR 的 `format.declared_extension` 可不同，详情和回执还会反映各自的文件名、出处及用户选择。
   - 资料列表的 `--type` 仍筛真实扩展名，例如 `--type txt`，无扩展名用 `--type -`。`--format-group` 和桌面格式分面按识别结果分组，成功读成 TSV 的资料进入表格组（`spreadsheet`）。缺解析结果时沿用真实扩展名归组。
 - **`doc provenance <文档>`**：全部出处，按导入时间排列（首次在前），`--limit`、`--offset` 分页；每条有 `path`、`rel_path`、`file_name`、`size`、`file_modified_at`、`file_created_at`、`source`、`client_id`、`imported_at`，`appended_duplicate` 标出“内容重复时追加的出处”，随手记的出处没有路径。Windows 上有 Zone.Identifier 的信息（ING-008，D31）：`zone_id`（安全区域数字）、`origin_url`（下载地址，`HostUrl`）、`referrer_url`（引用页）与 `zone_raw_b64`（原始字节，至多 4096 字节，原样保存作为证据）。核心导入时按 ingest.md 第 9 节的边界解析，格式异常时解析字段为空而 `zone_raw_b64` 仍在；用户没填 `source` 而有下载地址时，输出里的 `source` 取 `origin_url` 且 `source_auto` 为 `true`（库里的 `source` 仍是 `NULL`）。文本输出显示下载地址、引用页与安全区域（数字加含义：0 本机、1 本地 Intranet、2 受信任的站点、3 Internet、4 受限制的站点），原始数据只显示字节数，内容在 `--json` 的 `zone_raw_b64`。URL 常带令牌，不渲染成可点击的链接，遮挡随 SEC-012（切片 9）。路径不是合法 Unicode 时 `path_lossy` 为真，无损字节在 `path_raw_b64`。
-- 三个只读命令都不写库、不记审计事件；归档项目可读。
+- 三个只读命令都不写业务数据、不记审计事件；归档项目可读。项目库是旧版留下的，先照正常打开升级（见第 18.3 节）。
 
 ### 12.4 `note add`
 
@@ -969,7 +972,7 @@ clairmap doc gc --dry-run --limit 100
 
 - 两者都需要全局状态（全新环境会自动初始化），都**不记审计事件**。
 - 两者的缺省范围不同：`log query` 只查当前项目，`log verify` 校验全部链。帮助与输出里都写明了范围。
-- 项目链一律**只读打开**：不迁移、不做启动恢复、不写任何事件。全局链读运行时里已打开的全局库。
+- 全局库与项目库一律**只读打开**：不迁移、不做启动恢复、不写任何事件，旧版留下的库照样能查。只有数据目录还没有全局库时，照常自动初始化一次。
 - 枚举本机全部审计链的函数（`commands::log::local_chains`）两者共用：全局链在前，随后是状态为正常或已归档的项目，按项目 ID 排序；创建中与删除中的项目不在其列。
 
 ### 13.2 `log query`
@@ -1527,6 +1530,13 @@ clairmap pipeline retry --segment parse --all
 - 命令组 `pipeline` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行；同一份定义驱动 CLI、MCP、界面（ARC-007）。`pipeline status` 与 `pipeline run` 进简要帮助的“常用命令”，`pipeline failures`、`pipeline retry` 只在完整帮助里（第 7 节）。
 
 ### 18.3 `pipeline status` 与 `pipeline failures`
+
+- **旧版留下的项目库**：只读命令要按这一版的表结构查时，先照正常打开升级这一个项目（留备份、记审计、给出 `project.upgraded`），再重新只读打开来查；`doc list` 这类命令一直如此，流水线、发现、实体与关系、按条件检索、原文定位、笔记历史、问答历史也一样，MCP 相同。
+  - 升级不了就停下，按第 4 节“打不开库”的几种说法分开报。备份留不下时主库与日志两个文件一个字节不动，旧版程序照常能打开；别的程序正在写时报 `CONFLICT`，说明稍后重试，只是开着、没在写的不耽误升级。只读打开来查的那些（流水线、发现、实体与关系、检索、原文定位、笔记历史、问答历史）碰上另一条命令正在升级，等它做完再答，版本一直没动的最多等 30 秒；`doc list` 这类自己打开项目库的和写命令照旧等几秒，等不到报 `CONFLICT`、稍后重试。升到一半被打断、再接着升的，会留两份备份，提示指最初那份完整的，不指文件名带 `-partial` 的那份。
+  - 缺表、缺索引、有坏页、版本记录或身份缺了的旧库，在留备份、动文件之前就查出来（storage.md 第 6.2 节），报 `INTEGRITY`，不当成空库或新库。
+  - 项目登记和项目层配置在全局库里。全局库也是旧版的，先照正常打开升级它再读登记，给出 `data.upgraded`；全局库比程序新、坏了、升不成时，同样照“打不开库”的说法报。
+  - 全程只读、两个库都不升级的只有 `doctor`、`log query`、`log verify`：旧库上照样答得对。其余只读命令要看项目库的都先升级，登记新的只读命令时要写明属于哪一种，漏了测试不过。
+  - 桌面打开项目时有单独的升级一步（gui.md 第 6.2 节），只读命令在桌面上不自己升级项目库：要新表结构的报 `CONFLICT`（`database.behind`），`search text`、`search index-status`、`doc facets` 直接查。
 
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。

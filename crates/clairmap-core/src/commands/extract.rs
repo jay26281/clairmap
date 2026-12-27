@@ -537,6 +537,9 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
                 CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
             )
         }
+        DbError::Sql(error) if error.is_integrity() => {
+            super::project::command_error(crate::modules::project::ProjectError::Sql(error))
+        }
         DbError::Sql(error) if error.message() == Some(extract::MODEL_DICTIONARY_BROKEN) => {
             CommandError::new(
                 ErrorCode::Integrity,
@@ -547,9 +550,12 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
                 "由更新的程序写入时，请升级后再抽取。确认损坏时，可整层撤销词表再重新收集，撤销后重抽会去掉词表认出的结果。",
             ))
         }
-        _ => CommandError::new(ErrorCode::Internal, "项目库读写错误").with_advice(
-            CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
-        ),
+        _ => match error.environment() {
+            Some(reason) => crate::runtime::unreadable("项目库", reason),
+            None => CommandError::new(ErrorCode::Internal, "项目库读写错误").with_advice(
+                CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
+            ),
+        },
     }
 }
 

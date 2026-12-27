@@ -176,26 +176,24 @@ fn password_error(error: PasswordError) -> CommandError {
         .with_hint(
             "运行 clairmap password list 查看全部条目，clairmap password remove <序号> 删除",
         ),
-        PasswordError::Sql(error) => {
-            CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
-        }
+        PasswordError::Sql(error) => read_error(error.into()),
     }
 }
 
-/// 写入口的失败：业务错误按 [`password_error`] 映射；审计与数据库层的失败是 `INTERNAL`。
-fn write_error(error: WriteError<PasswordError>) -> CommandError {
+/// 写入口的失败：业务错误按 [`password_error`] 映射；审计失败是 `INTERNAL`。
+pub(super) fn write_error(error: WriteError<PasswordError>) -> CommandError {
     match error {
         WriteError::Op(error) | WriteError::OpAndAudit { op: error, .. } => password_error(error),
         WriteError::Audit(error) => {
             CommandError::new(ErrorCode::Internal, format!("{error}；操作未生效"))
         }
-        WriteError::Db(error) => CommandError::new(ErrorCode::Internal, format!("{error}")),
+        WriteError::Db(error) => read_error(error),
     }
 }
 
-/// 只读查询的数据库失败。
+/// 数据库层的失败。
 fn read_error(error: DbError) -> CommandError {
-    CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
+    crate::runtime::database_error(&error, "项目库")
 }
 
 /// 把一条口令加进口令本（`password add` 与解析结束前的口令提示共用）：单事务写，成功时记 `password_add`（细节只有序号与个数，

@@ -123,7 +123,8 @@ export function refreshPipeline(after = false): Promise<Outcome<PipelineStatus> 
 async function readPipeline(after: boolean): Promise<Outcome<PipelineStatus> | null> {
   const source = pipelineSource();
   const project = app.currentId;
-  if (!source || project === null) {
+  // 项目库还在升级：这时取状态只会报版本不匹配，或和升级抢同一把锁。
+  if (!source || project === null || app.opening) {
     return null;
   }
   if (inflight) {
@@ -228,6 +229,8 @@ export function startRunner(): () => void {
   const watcher = $effect.root(() => {
     $effect(() => {
       const project = app.currentId;
+      // 升级完放出页面时也醒，不等下一轮定时。
+      void app.opening;
       void JSON.stringify(pipeline.paused);
       if (current && current.project !== project) {
         void cancelCall(current.token);

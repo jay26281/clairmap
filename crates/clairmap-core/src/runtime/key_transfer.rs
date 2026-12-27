@@ -539,7 +539,7 @@ fn record_now(
         return deferred_or_lost();
     };
     // 只读判断与打开写连接之间库被换成旧版本，只可能是有人在这一瞬间手工替换文件，不防。
-    let Ok(global) = open_global_db(data_dir, master, client.client_id(), via) else {
+    let Ok(global) = open_global_db(data_dir, master, client.client_id(), via, true) else {
         return deferred_or_lost();
     };
     let settled = settle(&global, master, key_dir, via, false);

@@ -68,7 +68,9 @@ use crate::config::write_atomic;
 use crate::infra::crypto::keystore::{
     CLIENT_RECORD_FILE, ClientIdentity, KeyError, MasterKey, create_client, load_client,
 };
-use crate::infra::db::{AuditDetail, Db, DbError, DbKind, MigrationError, OpSpec, OpenOptions};
+use crate::infra::db::{
+    AuditDetail, Db, DbError, DbKind, MigrationError, OpSpec, OpenOptions, SqlError, SqlErrorKind,
+};
 use crate::modules::audit::{CheckpointSigner, SqlAuditor};
 use crate::modules::project::{
     self, DefaultProject, LifecycleLock, ProjectEnv, ProjectError, RecoveryReport,
@@ -264,26 +266,153 @@ fn db_error_code(error: &DbError) -> ErrorCode {
         DbError::Integrity { .. }
         | DbError::WrongDatabase { .. }
         | DbError::Migration(
-            MigrationError::TooNew { .. }
-            | MigrationError::UnknownModule { .. }
+            MigrationError::Incomplete { .. }
+            | MigrationError::Empty
             | MigrationError::ChecksumMismatch { .. },
         ) => ErrorCode::Integrity,
+        // 打开时不逐页核对，读到坏页才知道。
+        DbError::Sql(error) if error.is_integrity() => ErrorCode::Integrity,
+        // 库没有坏，是程序旧了。
+        DbError::Migration(
+            MigrationError::TooNew { .. } | MigrationError::UnknownModule { .. },
+        ) => ErrorCode::Conflict,
         // 被别的进程占着：暂时的，稍后重试即可，是冲突而不是内部错误。
         DbError::Busy { .. } | DbError::OpConflict => ErrorCode::Conflict,
+        DbError::Migration(MigrationError::StepFailed { source, .. }) => {
+            if source.kind() == SqlErrorKind::Busy {
+                ErrorCode::Conflict
+            } else if source.is_structural_damage() {
+                ErrorCode::Integrity
+            } else {
+                ErrorCode::Internal
+            }
+        }
         _ => ErrorCode::Internal,
     }
 }
 
-/// 数据库错误的下一步建议：只有完整性失败才让人去核对密钥与备份，占用与存储问题不是损坏。
-fn db_hint(error: &DbError) -> &'static str {
+/// 打不开一个库时，适配层分得清的几种情形（`cli.command-advice` 的代码）。
+pub(crate) const DB_NEWER: &str = "database.newer";
+pub(crate) const DB_BEHIND: &str = "database.behind";
+pub(crate) const DB_BACKUP_FAILED: &str = "database.backup_failed";
+pub(crate) const DB_DAMAGED: &str = "database.damaged";
+
+/// 库比程序新的说明。`what` 是“全局库”或“项目库”。
+pub(crate) fn newer_database(what: &str) -> CommandError {
+    CommandError::new(
+        ErrorCode::Conflict,
+        format!("{what}由更新版本的程序打开过，请升级程序再用；资料没有损坏"),
+    )
+    .with_advice(CommandAdvice::new(
+        DB_NEWER,
+        "换成最后打开过它的那个版本，或更新的版本",
+    ))
+}
+
+const STORAGE_HINT: &str = "检查数据目录所在磁盘的剩余空间、是否只读，以及库文件和旁边 -wal、-shm 文件的读写权限（内存不足时先关掉别的程序），再重试；文件没有被判定为损坏。照做了还不行，就运行 clairmap doctor 检查";
+
+/// 打不开、读写不了：写明原因（写死的文字，不带路径）和怎么办，不说成库坏了。
+pub(crate) fn unreadable(what: &str, reason: &str) -> CommandError {
+    CommandError::new(ErrorCode::Internal, format!("{what}读写不了：{reason}"))
+        .with_hint(STORAGE_HINT)
+}
+
+/// 查询途中读到坏页，或读写不了。各命令都用这一句，不能答成“没有”或“内部错误”。别的失败返回 `None`。
+pub(crate) fn query_problem(error: &SqlError, what: &str) -> Option<CommandError> {
+    // 打开时不逐页核对，用到那一处才知道。
+    if error.is_integrity() {
+        return Some(
+            CommandError::new(
+                ErrorCode::Integrity,
+                format!("{what}的完整性检查失败，文件里有读不出的页"),
+            )
+            .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT)),
+        );
+    }
+    error.environment().map(|reason| unreadable(what, reason))
+}
+
+/// 库坏了没有。[`db_error_code`] 认得的之外，命令跑到一半才露出来的也算：要的表、索引或那一行不在，读回的记录不合格式。
+pub(crate) fn database_damaged(error: &DbError) -> bool {
+    db_error_code(error) == ErrorCode::Integrity
+        || matches!(error, DbError::Sql(sql) if sql.is_structural_damage())
+}
+
+/// 同 [`database_error`]，文字写死、不带库的路径。`damaged` 是真坏了的说法，`other` 是认不出来的。
+pub(crate) fn fixed_database_error(error: &DbError, damaged: &str, other: &str) -> CommandError {
     match error {
-        DbError::Busy { .. } => {
-            "数据库正被其他进程占用（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试，或关闭占用它的程序"
+        // 会顺带升级的命令：比程序新、备份没留成、升级停下了，各有各的说法。
+        DbError::Migration(_) | DbError::BackupFailed { .. } => database_error(error, "项目库"),
+        DbError::OpenEngine { stage, .. } => unreadable("数据库", stage),
+        _ if database_damaged(error) => CommandError::new(ErrorCode::Integrity, damaged),
+        _ => match error.environment() {
+            Some(reason) => unreadable("数据库", reason),
+            None => CommandError::new(ErrorCode::Internal, other).with_hint(DOCTOR_HINT),
+        },
+    }
+}
+
+/// 打开（必要时升级）一个库没成：错误码、原因与下一步。命令行、MCP 与桌面都从这里取说法。`what` 同上。
+pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
+    if let DbError::Sql(sql) = error
+        && let Some(problem) = query_problem(sql, what)
+    {
+        return problem;
+    }
+    let code = db_error_code(error);
+    let plain = |hint: &str| CommandError::new(code, error.to_string()).with_hint(hint);
+    match error {
+        DbError::Migration(MigrationError::TooNew { .. } | MigrationError::UnknownModule { .. }) => {
+            newer_database(what)
         }
-        DbError::Storage { .. } | DbError::CannotOpen { .. } => {
-            "检查数据目录所在磁盘的剩余空间、读写权限与是否只读，再重试；文件没有被判定为损坏"
+        DbError::BackupFailed {
+            dir,
+            needed,
+            source,
+        } => CommandError::new(
+            code,
+            format!("{what}要先升级，升级前的备份没有留成：{source}"),
+        )
+        .with_advice(CommandAdvice::new(
+            DB_BACKUP_FAILED,
+            format!(
+                "{what}没有升级，里面的内容也没有改动，旧版程序照常能用。备份放在 {}，约需 {} MB：腾出空间，确认目录可以写，再运行一次",
+                dir.display(),
+                (needed >> 20) + 1
+            ),
+        )),
+        DbError::Migration(MigrationError::StepFailed { source, .. })
+            if code == ErrorCode::Internal && source.environment().is_some() =>
+        {
+            CommandError::new(code, format!("{what}升级到一半停下了：{error}")).with_hint(
+                "资料没有损坏。检查磁盘剩余空间与读写权限，再运行一次会接着做；升级前的备份还在库文件旁的 backups 里",
+            )
         }
-        _ => DOCTOR_HINT,
+        DbError::Migration(MigrationError::StepFailed { .. }) if code == ErrorCode::Integrity => {
+            CommandError::new(code, format!("{what}的完整性检查失败，不能升级：{error}"))
+                .with_advice(CommandAdvice::new(
+                    DB_DAMAGED,
+                    "升级前的备份还在库文件旁的 backups 里，没有删；运行 clairmap doctor 查看详情与修复建议",
+                ))
+        }
+        DbError::Migration(MigrationError::Incomplete { .. } | MigrationError::Empty) => {
+            CommandError::new(code, format!("{what}不完整，没有升级，也没有改动它：{error}"))
+                .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT))
+        }
+        _ if code == ErrorCode::Integrity => {
+            CommandError::new(code, error.to_string())
+                .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT))
+        }
+        DbError::Busy { .. } | DbError::Migration(MigrationError::StepFailed { .. })
+            if code == ErrorCode::Conflict =>
+        {
+            plain(&format!(
+                "另一个进程正在写{what}（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试，或关闭占用它的程序；没有任何内容被判定为损坏"
+            ))
+        }
+        DbError::OpConflict => plain("等检索索引维护结束后重试"),
+        DbError::Storage { .. } | DbError::CannotOpen { .. } => plain(STORAGE_HINT),
+        _ => plain(DOCTOR_HINT),
     }
 }
 
@@ -309,6 +438,7 @@ pub(crate) fn project_error_code(error: &ProjectError) -> ErrorCode {
         | ProjectError::DefaultProtected
         | ProjectError::Denied { .. } => ErrorCode::Denied,
         ProjectError::PromotedWithoutDefault { source } => project_error_code(source),
+        ProjectError::Sql(error) if error.is_integrity() => ErrorCode::Integrity,
         ProjectError::Sql(_) | ProjectError::Audit(_) | ProjectError::Io { .. } => {
             ErrorCode::Internal
         }
@@ -323,7 +453,7 @@ impl From<RuntimeError> for CommandError {
                 let (code, hint) = key_error_code(key);
                 CommandError::new(code, message).with_hint(hint)
             }
-            RuntimeError::Db(db) => CommandError::new(db_error_code(db), message).with_hint(db_hint(db)),
+            RuntimeError::Db(db) => database_error(db, "全局库"),
             RuntimeError::Project(project) => {
                 CommandError::new(project_error_code(project), message).with_hint(DOCTOR_HINT)
             }
@@ -531,16 +661,58 @@ pub(crate) fn open_global_db(
     master: &MasterKey,
     client_id: &str,
     via: Via,
+    existing: bool,
 ) -> Result<Db, DbError> {
     let key = master.global_db_key();
     let modules = project::global_db_modules();
     Db::open(
         &data_dir.join(GLOBAL_DB_FILE),
         &key,
-        OpenOptions::new(DbKind::Global, client_id).via(via),
+        OpenOptions::new(DbKind::Global, client_id)
+            .via(via)
+            .existing(existing),
         Arc::new(SqlAuditor::new()),
         &modules,
     )
+}
+
+/// 主密钥或客户端记录读不出来时的说法，和加载运行时给的一样。只看文件在不在，不初始化、不碰全局库；
+/// 已有全局库的数据目录才用得着。
+pub(crate) fn identity_error(locations: &Locations, error: KeyError) -> RuntimeError {
+    let data_dir = &locations.data_dir.path;
+    let master_key = locations.master_key_path();
+    let client_record = data_dir.join(CLIENT_RECORD_FILE);
+    if !exists(&master_key) {
+        RuntimeError::MasterKeyLost {
+            master_key,
+            data_dir: data_dir.clone(),
+        }
+    } else if !exists(&client_record) {
+        RuntimeError::ClientRecordLost {
+            client_record,
+            data_dir: data_dir.clone(),
+            global_db_missing: false,
+        }
+    } else {
+        error.into()
+    }
+}
+
+/// 全局库这次升级了：旧版程序从此打不开整个数据目录，写明退回去要用哪份备份。
+fn global_upgrade_advice(global: &Db, via: Via) -> Vec<CommandAdvice> {
+    if !global.upgraded() {
+        return Vec::new();
+    }
+    let place = match global.rollback_backup(&project::global_db_modules()) {
+        Some(backup) if via != Via::Mcp => backup.display().to_string(),
+        _ => "它在数据目录的 backups 文件夹里".to_owned(),
+    };
+    vec![CommandAdvice::new(
+        "data.upgraded",
+        format!(
+            "全局库已升级，旧版程序以后打不开这个数据目录。旧版窗口还开着的话，请关掉，换新版再打开。要退回旧版，全局库用升级前的这份备份：{place}"
+        ),
+    )]
 }
 
 /// 加载全局状态；缺什么就补什么（见模块文档）。返回运行时与要提示用户的消息。
@@ -554,10 +726,12 @@ pub(crate) fn open(
         && exists(&data_dir.join(CLIENT_RECORD_FILE))
         && exists(&data_dir.join(GLOBAL_DB_FILE))
         && !exists(&data_dir.join(INIT_PENDING_FILE));
-    if ready && let Some(runtime) = fast_open(locations, via)? {
+    // 快路径升级了全局库又转到慢路径的，提示也要带过去。
+    let mut upgrades = Vec::new();
+    if ready && let Some(runtime) = fast_open(locations, via, &mut upgrades)? {
         return Ok((runtime, Vec::new()));
     }
-    slow_open(locations, via)
+    slow_open(locations, via, upgrades)
 }
 
 fn step(step: InitStep, status: InitStatus) -> InitStepResult {
@@ -781,11 +955,20 @@ fn existing_steps() -> Vec<InitStepResult> {
 }
 
 /// 快路径：三个文件都在，且已有可用的默认项目、没有待恢复的项目时直接加载；否则返回 `None`，由慢路径补齐。
-fn fast_open(locations: &Locations, via: Via) -> Result<Option<Runtime>, RuntimeError> {
+fn fast_open(
+    locations: &Locations,
+    via: Via,
+    upgrades: &mut Vec<CommandAdvice>,
+) -> Result<Option<Runtime>, RuntimeError> {
     let data_dir = &locations.data_dir.path;
     let master = key_dir::load_master(locations)?;
     let client = load_client(data_dir, &master)?;
-    let global = open_global_db(data_dir, &master, client.client_id(), via)?;
+    let global = match open_global_db(data_dir, &master, client.client_id(), via, true) {
+        // 慢路径会看项目还在不在，说清是登记表丢了。
+        Err(DbError::Migration(MigrationError::Empty)) => return Ok(None),
+        opened => opened?,
+    };
+    *upgrades = global_upgrade_advice(&global, via);
     if project::has_pending(&global)? {
         return Ok(None);
     }
@@ -802,7 +985,7 @@ fn fast_open(locations: &Locations, via: Via) -> Result<Option<Runtime>, Runtime
         default_project_id,
         recovered_projects: 0,
         warnings: Vec::new(),
-        project_advice: Mutex::default(),
+        project_advice: Mutex::new(std::mem::take(upgrades)),
     }))
 }
 
@@ -905,7 +1088,11 @@ pub(crate) fn wal_notice() -> String {
 }
 
 /// 慢路径：在生命周期锁内逐步补齐。
-fn slow_open(locations: &Locations, via: Via) -> Result<(Runtime, Vec<String>), RuntimeError> {
+fn slow_open(
+    locations: &Locations,
+    via: Via,
+    mut upgrades: Vec<CommandAdvice>,
+) -> Result<(Runtime, Vec<String>), RuntimeError> {
     let data_dir = &locations.data_dir.path;
     let master_path = locations.master_key_path();
     let mut notices = Vec::new();
@@ -996,7 +1183,23 @@ fn slow_open(locations: &Locations, via: Via) -> Result<(Runtime, Vec<String>), 
         pending.global_db_created = true;
         pending.save(data_dir);
     }
-    let global = open_global_db(data_dir, &master, client.client_id(), via)?;
+    // 初始化过的数据目录里总有默认项目：有项目目录而全局库是空的，是登记表丢了。
+    let has_projects =
+        project::project_dirs_on_disk(data_dir).map_or(true, |dirs| !dirs.is_empty());
+    let global = open_global_db(
+        data_dir,
+        &master,
+        client.client_id(),
+        via,
+        global_existed && has_projects,
+    )
+    .map_err(|error| match error {
+        DbError::Migration(MigrationError::Empty) => refuse_if_registry_lost(data_dir)
+            .err()
+            .unwrap_or(RuntimeError::Db(error)),
+        error => error.into(),
+    })?;
+    upgrades.extend(global_upgrade_advice(&global, via));
     let global_status = if global_existed {
         InitStatus::Existing
     } else {
@@ -1112,7 +1315,7 @@ fn slow_open(locations: &Locations, via: Via) -> Result<(Runtime, Vec<String>), 
         steps,
         recovered_projects: recovery.total(),
         warnings,
-        project_advice: Mutex::default(),
+        project_advice: Mutex::new(upgrades),
     };
     Ok((runtime, notices))
 }
