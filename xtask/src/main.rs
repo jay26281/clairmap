@@ -304,6 +304,7 @@ impl TestShard {
             let plan = match (self.n, os) {
                 (2, _) => "linux_two",
                 (_, sandbox_matrix::Os::Windows) => "windows",
+                (3, _) => "linux_three",
                 _ => "linux_full",
             };
             TIMED_SHARD_FILTERS[plan]
@@ -761,6 +762,47 @@ mod tests {
                 assert_eq!(shard_args(1, 2, full, os, false), first);
                 assert_eq!(shard_args(2, 2, full, os, false), second);
             }
+        }
+    }
+
+    #[test]
+    fn arc_010_ci_three_linux_shards_use_the_fast_filters() {
+        use super::sandbox_matrix::Os;
+
+        let first_words = [
+            "modules::ingest",
+            "modules::extract",
+            "doctor::tests",
+            "modules::project",
+            "infra::sandbox",
+            "commands::rule_tests",
+            "modules::llm",
+            "modules::parse",
+            "modules::search",
+            "commands::log_tests::",
+        ];
+        let second_words = ["modules::rsk", "modules::resolve", "modules::graph"];
+        for full in [false, true] {
+            let mut first = vec!["--"];
+            first.extend(first_words);
+            let mut second = vec!["--"];
+            second.extend(second_words);
+            second.extend(first_words.iter().flat_map(|word| ["--skip", *word]));
+            let mut third = vec!["--"];
+            third.extend(
+                first_words
+                    .iter()
+                    .chain(second_words.iter())
+                    .flat_map(|word| ["--skip", *word]),
+            );
+            if !full {
+                first.extend(["--skip", "slow_ci_"]);
+                second.extend(["--skip", "slow_ci_"]);
+                third.extend(["--skip", "slow_ci_"]);
+            }
+            assert_eq!(shard_args(1, 3, full, Os::Linux, true), first);
+            assert_eq!(shard_args(2, 3, full, Os::Linux, true), second);
+            assert_eq!(shard_args(3, 3, full, Os::Linux, true), third);
         }
     }
 
