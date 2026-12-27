@@ -418,6 +418,21 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
         ),
         write_file(
             &sandbox.src(),
+            "access.properties",
+            b"cloud.access_key_id=AKIA7Q9M4X2P8L6N3R5T\ncloud.secret_access_key=Jt8vP3mQ7xL2nR9cW5kH1sZ6\n",
+        ),
+        write_file(
+            &sandbox.src(),
+            "access.yml",
+            b"cloud:\n  access_key_id: AKIA4H8K2N6P9Q3R7S5V\n  secret_access_key: Yw6dK2pM9rT4xN8cJ3vL7sQ5\n",
+        ),
+        write_file(
+            &sandbox.src(),
+            "access.json",
+            br#"{"cloud":{"access_key_id":"AKIA9C4F7M2Q8N6R3T5V","secret_access_key":"Gh5pL8sW2xR7nD4kQ9mC6vT3"}}"#,
+        ),
+        write_file(
+            &sandbox.src(),
             "web.config",
             br#"<?xml version="1.0"?><configuration><connectionStrings><add name="DEMO" connectionString="Server=10.20.30.40;Database=DEMO;User Id=demo_sa;Password=Synthetic#ado53;" providerName="System.Data.SqlClient"/></connectionStrings></configuration>"#,
         ),
@@ -430,8 +445,8 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
     let paths: Vec<&Path> = files.iter().map(|path| path.as_path()).collect();
     let report = sandbox.import_ok(&paths, &["--no-ocr", "--until", "graph"]);
     assert_eq!(
-        report["parse"]["done"], 4,
-        "四种输入都必须由真实 worker 解析"
+        report["parse"]["done"], 7,
+        "七种输入都必须由真实 worker 解析"
     );
     sandbox.json_data(&["finding", "run", "--all"]);
 
@@ -497,6 +512,43 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
             let part_of =
                 sandbox.json_data(&["relation", "list", "--doc", doc, "--type", "part_of"]);
             assert!(items(&part_of).is_empty(), "同级账号与口令不得发布 part_of");
+        } else if index < 5 {
+            let access_keys = sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                doc,
+                "--entity-type",
+                "access_key",
+            ]);
+            assert_eq!(items(&access_keys).len(), 1, "云密钥编号应保留");
+            let credentials = sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                doc,
+                "--entity-type",
+                "credential",
+            ]);
+            assert_eq!(items(&credentials).len(), 1, "云密钥秘密应保留");
+            let relations =
+                sandbox.json_data(&["relation", "list", "--doc", doc, "--type", "pairs_with"]);
+            let relations = items(&relations);
+            assert_eq!(relations.len(), 1, "云密钥应有一条 pairs_with");
+            assert_eq!(relations[0]["from"]["type"], "access_key");
+            assert_eq!(relations[0]["to"]["type"], "credential");
+            let findings = sandbox.json_data(&[
+                "finding",
+                "list",
+                "--doc",
+                doc,
+                "--type",
+                "plaintext_credential",
+            ]);
+            let findings = items(&findings);
+            assert_eq!(findings.len(), 1, "云密钥应只有一条凭据发现");
+            assert_eq!(findings[0]["subkind"], "cloud_key");
+            assert_eq!(findings[0]["severity"], "high");
         } else {
             // ADO.NET 与 ODBC 由连接串解析器产出连接串父项和口令子项，不走同级键账号绑定。
             let accounts =

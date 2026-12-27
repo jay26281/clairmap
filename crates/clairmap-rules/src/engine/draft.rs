@@ -1969,6 +1969,73 @@ mod tests {
             session.mentions.into_iter().next().expect("合并后的提及")
         };
 
+        let run_three = |order: [Shape; 3]| {
+            let mut session = RULES.begin(
+                crate::engine::DocInput {
+                    document_id: "doc_fixture_three".into(),
+                },
+                crate::engine::Budget {
+                    deadline: None,
+                    max_mentions: 16,
+                },
+            );
+            let key = MentionKey::new(
+                "block_fixture_three",
+                Span { start: 0, end: 6 },
+                &[],
+                EntityType::Credential,
+            );
+            for shape in order {
+                let mut attributes = Vec::new();
+                if let Some(group) = shape.binding.0 {
+                    push_attribute(&mut attributes, "bind_group", group);
+                }
+                if let Some(role) = shape.binding.1 {
+                    push_attribute(&mut attributes, "bind_role", role);
+                }
+                if let Some(relation) = shape.nested_rel {
+                    push_attribute(&mut attributes, "nested_rel", relation);
+                }
+                support::write(&mut attributes, shape.hint);
+                let parent = shape.parent.map(str::to_owned);
+                let nested_rel = shape.nested_rel.map(str::to_owned);
+                let binding = shape.binding;
+                let confidence = shape.confidence;
+                let rule = shape.rule.to_owned();
+                session.insert_mention(
+                    key.clone(),
+                    confidence,
+                    rule.clone(),
+                    binding,
+                    (shape.hint, parent.clone(), nested_rel, false, None),
+                    move |id, selected_rule| CandidateMention {
+                        id,
+                        block_id: "block_fixture_three".into(),
+                        span: Span { start: 0, end: 6 },
+                        parts: Vec::new(),
+                        entity_type: EntityType::Credential,
+                        raw: "secret".into(),
+                        normalized: Some("secret".into()),
+                        canon_v: Some(1),
+                        rule: selected_rule,
+                        pack_version: "1".into(),
+                        confidence,
+                        attributes,
+                        description: None,
+                        example: false,
+                        partial: false,
+                        unbound: false,
+                        parent,
+                    },
+                );
+            }
+            session
+                .mentions
+                .into_iter()
+                .next()
+                .expect("三条合并后的提及")
+        };
+
         let structural = Shape {
             confidence: 0.60,
             rule: "structure",
@@ -2070,6 +2137,51 @@ mod tests {
                     "两个不同结构无论到达顺序都应歧义"
                 );
             }
+        }
+
+        let same_binding = Shape {
+            confidence: 0.80,
+            rule: "same-binding",
+            parent: Some("parent-a"),
+            nested_rel: Some("part_of"),
+            binding: (Some("group-a"), Some("password")),
+            hint: support::Hint {
+                structure: true,
+                ..support::Hint::default()
+            },
+        };
+        let other_binding = Shape {
+            parent: Some("parent-b"),
+            binding: (Some("group-b"), Some("password")),
+            rule: "other-binding",
+            ..same_binding
+        };
+        let same_binding_c = Shape {
+            rule: "same-binding-c",
+            ..same_binding
+        };
+        let unbound = generic;
+        for order in [
+            [same_binding, unbound, same_binding_c],
+            [same_binding, same_binding_c, unbound],
+            [unbound, same_binding, same_binding_c],
+            [same_binding_c, unbound, same_binding],
+            [same_binding_c, same_binding, unbound],
+            [unbound, same_binding_c, same_binding],
+        ] {
+            let mention = run_three(order);
+            assert!(!support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+        }
+        for order in [
+            [same_binding, unbound, other_binding],
+            [same_binding, other_binding, unbound],
+            [unbound, same_binding, other_binding],
+            [unbound, other_binding, same_binding],
+            [other_binding, same_binding, unbound],
+            [other_binding, unbound, same_binding],
+        ] {
+            let mention = run_three(order);
+            assert!(support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
         }
     }
 }

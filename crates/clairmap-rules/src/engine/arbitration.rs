@@ -14,7 +14,7 @@ use clairmap_contracts::rulepack::NestedRelation;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use crate::{
     ids::entity_type_code,
-    pack::{nested_compatible, sibling_relation},
+    pack::{RelationMapping, nested_relation, sibling_relation},
 };
 
 pub const ARBITRATION_REVISION: u32 = 1;
@@ -530,10 +530,10 @@ pub fn arbitrate<'a>(
                 && let Some((_, relation, _)) = c.dependency.link()
             {
                 let sibling = matches!(c.dependency, Dependency::Sibling { .. });
-                let relation = dependency_relation(&candidates[p], c, relation, sibling)
+                let mapping = dependency_relation(&candidates[p], c, relation, sibling)
                     .expect("已验证父链的关系端点");
                 out.relations
-                    .push(directed(relation, candidates[p].key, c.key, sibling));
+                    .push(directed(mapping, candidates[p].key, c.key));
             }
             if state[i].manual != 0 {
                 let entry = out
@@ -710,16 +710,11 @@ fn dependency_relation(
     child: &Candidate<'_>,
     declared: NestedRelation,
     sibling: bool,
-) -> Option<RelationType> {
+) -> Option<RelationMapping> {
     if sibling {
         return sibling_relation(parent.entity_type, child.entity_type, declared);
     }
-    let relation = match declared {
-        NestedRelation::PartOf => RelationType::PartOf,
-        NestedRelation::PointsTo => RelationType::PointsTo,
-        NestedRelation::ServedBy => RelationType::ServedBy,
-    };
-    nested_compatible(parent.entity_type, child.entity_type, declared).then_some(relation)
+    nested_relation(parent.entity_type, child.entity_type, declared)
 }
 
 fn selection_key<'a>(c: &Candidate<'a>) -> SelectionKey<'a> {
@@ -823,25 +818,20 @@ fn double_write(a: &Candidate<'_>, b: &Candidate<'_>) -> bool {
 }
 
 fn directed<'a>(
-    relation: RelationType,
+    mapping: RelationMapping,
     parent: SupportKey<'a>,
     child: SupportKey<'a>,
-    sibling: bool,
 ) -> RelationSupport<'a> {
-    let (from, to) = if sibling {
-        match relation {
-            RelationType::UsesCredential => (child, parent),
-            RelationType::PairsWith => (parent, child),
-            _ => (child, parent),
-        }
+    let (from, to) = if mapping.main_to_nested {
+        (parent, child)
     } else {
-        match relation {
-            RelationType::PartOf => (child, parent),
-            RelationType::PointsTo | RelationType::ServedBy => (parent, child),
-            _ => (parent, child),
-        }
+        (child, parent)
     };
-    RelationSupport { relation, from, to }
+    RelationSupport {
+        relation: mapping.relation,
+        from,
+        to,
+    }
 }
 
 fn relation_code(r: RelationType) -> &'static str {
@@ -1118,7 +1108,14 @@ mod tests {
         preview: &[E],
         fingerprint: u8,
     ) -> Outcome<'a> {
-        let blocks = BTreeMap::from([("one", 100), ("two", 100), ("three", 100)]);
+        let blocks = BTreeMap::from([
+            ("one", 100),
+            ("two", 100),
+            ("three", 100),
+            ("parent", 100),
+            ("child", 100),
+            ("nested", 100),
+        ]);
         // 输出不借用块索引与预览数组；将它们限制在单次仲裁调用内。
         arbitrate(
             DocumentInput {
@@ -1510,6 +1507,96 @@ mod tests {
         assert_eq!(types(&result), [E::Credential]);
         assert_eq!(result.diagnostics.invalid_parent, 1);
         assert!(result.relations.is_empty());
+    }
+
+    #[test]
+    fn ext_012_all_relation_directions_publish_ontology_valid_edges() {
+        let declarations = [
+            NestedRelation::PartOf,
+            NestedRelation::PointsTo,
+            NestedRelation::ServedBy,
+        ];
+        let mut sequence = 0usize;
+        let mut published = 0usize;
+        for &parent_type in E::ALL.iter() {
+            for &child_type in E::ALL.iter() {
+                for &declared in &declarations {
+                    for sibling in [false, true] {
+                        let mapping = if sibling {
+                            sibling_relation(parent_type, child_type, declared)
+                        } else {
+                            nested_relation(parent_type, child_type, declared)
+                        };
+                        let Some(mapping) = mapping else {
+                            continue;
+                        };
+
+                        let parent_id =
+                            Box::leak(format!("direction-parent-{sequence}").into_boxed_str());
+                        let child_id =
+                            Box::leak(format!("direction-child-{sequence}").into_boxed_str());
+                        sequence += 1;
+                        let parent_location = if sibling {
+                            location("parent", 0, 100)
+                        } else {
+                            location("nested", 0, 100)
+                        };
+                        let child_location = if sibling {
+                            location("child", 0, 10)
+                        } else {
+                            location("nested", 10, 20)
+                        };
+                        let mut parent = candidate(parent_id, parent_type, parent_location, 0.8);
+                        let mut child = candidate(child_id, child_type, child_location, 0.8);
+                        if sibling {
+                            parent.sibling_binding = Some(SiblingBinding {
+                                group: "direction-group",
+                                role: "parent",
+                            });
+                            child.sibling_binding = Some(SiblingBinding {
+                                group: "direction-group",
+                                role: "child",
+                            });
+                            child.dependency = Dependency::Sibling {
+                                parent: parent.key,
+                                relation: declared,
+                            };
+                        } else {
+                            child.dependency = Dependency::Nested {
+                                parent: parent.key,
+                                relation: declared,
+                            };
+                        }
+                        let candidates = [parent, child];
+                        let result = automatic(&candidates);
+                        for edge in result.relations {
+                            let from = candidates
+                                .iter()
+                                .find(|candidate| candidate.key == edge.from)
+                                .expect("关系起点应来自候选")
+                                .entity_type;
+                            let to = candidates
+                                .iter()
+                                .find(|candidate| candidate.key == edge.to)
+                                .expect("关系终点应来自候选")
+                                .entity_type;
+                            assert!(
+                                edge.relation.allows(from, to),
+                                "{parent_type:?} {declared:?} {child_type:?} sibling={sibling} 发布了非法方向 {from:?}->{to:?}"
+                            );
+                            assert_eq!(edge.relation, mapping.relation, "仲裁和声明的关系不一致");
+                            assert_eq!(
+                                (from, to),
+                                mapping.endpoints(parent_type, child_type),
+                                "{parent_type:?} {declared:?} {child_type:?} sibling={sibling} 方向不一致"
+                            );
+                            published += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(published > 0, "穷举没有放行任何关系");
     }
 
     #[test]

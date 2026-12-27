@@ -1410,6 +1410,33 @@ mod tests {
         assert_eq!(edges[0].ty, R::PairsWith);
     }
 
+    #[test]
+    fn grf_001_points_to_and_served_by_arbitration_edges_keep_direction() {
+        let connection = mention(5, E::ConnectionString, "jdbc:fixture");
+        let service = mention(6, E::Service, "db.fixture:5432/tcp");
+        let mentions = vec![connection, service];
+        let assignments = assigned(&mentions);
+        let supports = vec![(R::PointsTo, mentions[0].id.clone(), mentions[1].id.clone())];
+        let edges = derive(&supports, &mentions, &assignments, 1).unwrap();
+        assert!(edges.iter().any(|edge| {
+            edge.ty == R::PointsTo
+                && edge.from.as_deref() == Some("ent_00000000000000000000000000000001")
+                && edge.to.as_deref() == Some("ent_00000000000000000000000000000002")
+        }));
+
+        let url = mention(7, E::Url, "https://fixture");
+        let service = mention(8, E::Service, "fixture:443/tcp");
+        let mentions = vec![url, service];
+        let assignments = assigned(&mentions);
+        let supports = vec![(R::ServedBy, mentions[0].id.clone(), mentions[1].id.clone())];
+        let edges = derive(&supports, &mentions, &assignments, 1).unwrap();
+        assert!(edges.iter().any(|edge| {
+            edge.ty == R::ServedBy
+                && edge.from.as_deref() == Some("ent_00000000000000000000000000000001")
+                && edge.to.as_deref() == Some("ent_00000000000000000000000000000002")
+        }));
+    }
+
     // 测试样本·虚拟数据：“主机名 | 账号 | 地址”与“客户姓名 | 证件号码 | 手机号 | 卡号”两类记录。
     #[test]
     fn grf_001_host_address_and_person_fields_link_by_unique_roles() {

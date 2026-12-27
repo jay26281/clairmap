@@ -18,7 +18,8 @@ mod checks;
 mod regex_style;
 
 pub(crate) use checks::{
-    nested_compatible, sibling_relation, static_rule_issues, validator_compatible,
+    RelationMapping, nested_compatible, nested_relation, sibling_relation, static_rule_issues,
+    validator_compatible,
 };
 pub(crate) use regex_style::{MAX_GATE_LITERALS, MIN_LITERAL_BYTES};
 pub(crate) use regex_style::{Parsed, StyleProblem, check_style, parse_pattern, required_literals};

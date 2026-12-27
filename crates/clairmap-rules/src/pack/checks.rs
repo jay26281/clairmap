@@ -114,20 +114,59 @@ pub(crate) fn nested_compatible(
     nested: EntityType,
     relation: NestedRelation,
 ) -> bool {
-    let relation_type = nested_relation_type(relation);
-    let (from, to) = match relation {
-        NestedRelation::PartOf => (nested, main),
-        NestedRelation::PointsTo | NestedRelation::ServedBy => (main, nested),
-    };
-    relation_type.allows(from, to)
+    nested_relation(main, nested, relation).is_some()
 }
 
-fn nested_relation_type(relation: NestedRelation) -> RelationType {
-    match relation {
-        NestedRelation::PartOf => RelationType::PartOf,
-        NestedRelation::PointsTo => RelationType::PointsTo,
-        NestedRelation::ServedBy => RelationType::ServedBy,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RelationMapping {
+    pub relation: RelationType,
+    /// `true` means the edge goes from the main/parent candidate to the sibling/child candidate.
+    pub main_to_nested: bool,
+}
+
+impl RelationMapping {
+    pub(crate) fn endpoints(
+        self,
+        main: EntityType,
+        nested: EntityType,
+    ) -> (EntityType, EntityType) {
+        if self.main_to_nested {
+            (main, nested)
+        } else {
+            (nested, main)
+        }
     }
+
+    fn allows(self, main: EntityType, nested: EntityType) -> bool {
+        let (from, to) = self.endpoints(main, nested);
+        self.relation.allows(from, to)
+    }
+}
+
+fn relation_mapping(relation: NestedRelation) -> RelationMapping {
+    match relation {
+        NestedRelation::PartOf => RelationMapping {
+            relation: RelationType::PartOf,
+            main_to_nested: false,
+        },
+        NestedRelation::PointsTo => RelationMapping {
+            relation: RelationType::PointsTo,
+            main_to_nested: true,
+        },
+        NestedRelation::ServedBy => RelationMapping {
+            relation: RelationType::ServedBy,
+            main_to_nested: true,
+        },
+    }
+}
+
+pub(crate) fn nested_relation(
+    main: EntityType,
+    nested: EntityType,
+    declared: NestedRelation,
+) -> Option<RelationMapping> {
+    let mapping = relation_mapping(declared);
+    mapping.allows(main, nested).then_some(mapping)
 }
 
 /// 同级键的声明沿用 `NestedRelation` 字段，但账号和云密钥的秘密半边不是复合值子项。
@@ -136,27 +175,21 @@ pub(crate) fn sibling_relation(
     parent: EntityType,
     sibling: EntityType,
     declared: NestedRelation,
-) -> Option<RelationType> {
-    let relation = match (parent, sibling, declared) {
-        (EntityType::Credential, EntityType::Account, NestedRelation::PartOf) => {
-            RelationType::UsesCredential
-        }
+) -> Option<RelationMapping> {
+    let mapping = match (parent, sibling, declared) {
+        (EntityType::Credential, EntityType::Account, NestedRelation::PartOf) => RelationMapping {
+            relation: RelationType::UsesCredential,
+            main_to_nested: false,
+        },
         (EntityType::AccessKey, EntityType::Credential, NestedRelation::PartOf) => {
-            RelationType::PairsWith
+            RelationMapping {
+                relation: RelationType::PairsWith,
+                main_to_nested: true,
+            }
         }
-        _ => nested_relation_type(declared),
+        _ => relation_mapping(declared),
     };
-    let (from, to) = if relation == RelationType::UsesCredential {
-        (sibling, parent)
-    } else if relation == RelationType::PairsWith {
-        (parent, sibling)
-    } else {
-        match declared {
-            NestedRelation::PartOf => (sibling, parent),
-            NestedRelation::PointsTo | NestedRelation::ServedBy => (parent, sibling),
-        }
-    };
-    relation.allows(from, to).then_some(relation)
+    mapping.allows(parent, sibling).then_some(mapping)
 }
 
 /// 每个校验器相容的类型；`None` 表示对任何类型都相容。
@@ -410,11 +443,13 @@ mod tests {
             NestedRelation::ServedBy
         ));
         assert_eq!(
-            sibling_relation(E::Credential, E::Account, NestedRelation::PartOf),
+            sibling_relation(E::Credential, E::Account, NestedRelation::PartOf)
+                .map(|mapping| mapping.relation),
             Some(RelationType::UsesCredential)
         );
         assert_eq!(
-            sibling_relation(E::AccessKey, E::Credential, NestedRelation::PartOf),
+            sibling_relation(E::AccessKey, E::Credential, NestedRelation::PartOf)
+                .map(|mapping| mapping.relation),
             Some(RelationType::PairsWith)
         );
         assert_eq!(
