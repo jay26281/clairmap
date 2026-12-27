@@ -2026,11 +2026,29 @@ fn grf_002_password_reuse_rotated_credentials_on_one_host_do_not_create_two_find
             },
             RelationFact {
                 documents: &relation_documents,
+                ..relation(
+                    "old-target-copy",
+                    R::AuthenticatesTo,
+                    "old-secret",
+                    "target-b",
+                )
+            },
+            RelationFact {
+                documents: &relation_documents,
                 ..relation("old-account", R::UsesCredential, "account", "old-secret")
             },
             RelationFact {
                 documents: &relation_documents,
                 ..relation("new-target", R::AuthenticatesTo, "new-secret", "target-b")
+            },
+            RelationFact {
+                documents: &relation_documents,
+                ..relation(
+                    "new-target-copy",
+                    R::AuthenticatesTo,
+                    "new-secret",
+                    "target-a",
+                )
             },
             RelationFact {
                 documents: &relation_documents,
