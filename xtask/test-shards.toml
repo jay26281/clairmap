@@ -45,14 +45,12 @@ windows = [
 ]
 
 
-# Ubuntu 快档两片。PR 221 那轮第 1 片 70.8 分钟、第 2 片 97.8 分钟（机器慢 1.3 倍），把 infra::db 和 modules::rsk::tests::counted
-# 移到第 1 片，平常各约 68 分钟，慢机器各约 88 分钟；旧库换新版的一组（upgrade::first_command）也在第 1 片，另加约 3 分钟。
+# Ubuntu 快档保持原来的两片过滤器。
 linux_two = [
   [
     "modules::ingest", "modules::extract", "doctor::tests", "modules::project",
     "infra::sandbox", "commands::rule_tests", "modules::graph", "modules::llm",
-    "modules::parse", "modules::search", "commands::log_tests::", "upgrade::first_command",
-    "infra::db::", "modules::rsk::tests::counted",
+    "modules::parse", "modules::search", "commands::log_tests::",
   ],
 ]
 
