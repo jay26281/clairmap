@@ -1586,7 +1586,7 @@ pub(crate) mod tests {
     // REQ: PRS-007
     #[test]
     fn prs_007_pem_example_preamble_is_attached_to_the_object() {
-        let pem = "Example and test key, for documentation only.\n\
+        let pem = "Example key, for documentation only.\n\
                    -----BEGIN PRIVATE KEY-----\n\
                    AAAA\n\
                    -----END PRIVATE KEY-----\n";
