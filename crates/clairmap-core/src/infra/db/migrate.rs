@@ -627,6 +627,7 @@ pub(super) fn run(
     #[cfg(test)]
     pause_at(PausePoint::BeforeBackup);
     if existing {
+        ensure_writable(core)?;
         ensure_backup_possible(core, &backup)?;
         check_structure(core, &all)?;
         check_pages(&core.path, || {
@@ -905,6 +906,22 @@ fn backup_failed(
         needed,
         source,
     }
+}
+
+/// 库文件只读时，写事务照样开得成，头一条写语句才失败，那时备份已经留下了。所以先问一句。
+fn ensure_writable(core: &Core) -> Result<(), DbError> {
+    let read_only = core
+        .lock_writer()
+        .conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(SqlError::from)?;
+    if read_only {
+        return Err(DbError::Storage {
+            path: core.path.clone(),
+            reason: super::error::READ_ONLY,
+        });
+    }
+    Ok(())
 }
 
 /// 备份留不成就不升级，也不碰主库与日志：目录要建得出、写得进，盘上要放得下。

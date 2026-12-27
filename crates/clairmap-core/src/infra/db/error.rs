@@ -115,6 +115,27 @@ impl SqlError {
         self.kind == SqlErrorKind::Other && (self.code & 0xff) == rusqlite::ffi::SQLITE_FULL
     }
 
+    /// `conn` 上一条语句没成。
+    ///
+    /// 解不开一页之后，SQLCipher 把那个连接记成出错，它从此写不了，再写报“只读”或“内存不足”：那是库坏了，
+    /// 不是权限或内存的事。连接自己记着，问一句就知道，先前那次坏页报给了谁、有没有被吞掉都一样。
+    pub(super) fn on(conn: &rusqlite::Connection, error: rusqlite::Error) -> Self {
+        use rusqlite::ffi;
+        let error = Self::from(error);
+        let refused = matches!(
+            error.sqlite_code() & 0xff,
+            ffi::SQLITE_READONLY | ffi::SQLITE_NOMEM
+        );
+        if refused && super::open::met_damaged_page(conn) {
+            return Self {
+                kind: SqlErrorKind::Other,
+                code: ffi::SQLITE_CORRUPT,
+                message: None,
+            };
+        }
+        error
+    }
+
     /// SQLite 的结果码；读回的内容不合契约时没有，那个数字是列号，会和结果码撞上。
     fn sqlite_code(&self) -> i32 {
         if self.kind == SqlErrorKind::Shape {
@@ -133,10 +154,7 @@ impl SqlError {
     pub(crate) fn is_structural_damage(&self) -> bool {
         matches!(self.kind, SqlErrorKind::Shape | SqlErrorKind::NoRows)
             || self.is_integrity()
-            || matches!(
-                self.code,
-                rusqlite::ffi::SQLITE_ERROR | rusqlite::ffi::SQLITE_IOERR_SHORT_READ
-            )
+            || self.code == rusqlite::ffi::SQLITE_ERROR
     }
 
     /// 是否超出 SQLite 对单个值或结果行的上限。
@@ -144,12 +162,12 @@ impl SqlError {
         self.sqlite_code() & 0xff == rusqlite::ffi::SQLITE_TOOBIG
     }
 
-    /// 是否为数据库页损坏或验密失败。
+    /// 是否为数据库页损坏、验密失败，或文件被截断。
     pub(crate) fn is_integrity(&self) -> bool {
-        matches!(
-            self.sqlite_code() & 0xff,
-            rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB
-        )
+        use rusqlite::ffi;
+        let code = self.sqlite_code();
+        code == ffi::SQLITE_IOERR_SHORT_READ
+            || matches!(code & 0xff, ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB)
     }
 
     /// 是否为约束冲突（含触发器拒绝）。
@@ -215,6 +233,9 @@ impl From<rusqlite::Error> for SqlError {
     }
 }
 
+/// 库文件只读，或没有写它的权限。
+pub(super) const READ_ONLY: &str = "没有写入权限，或所在介质是只读的";
+
 /// 结果码属于权限、空间、介质或内存的问题时，给出写死的原因；这些都不说明库坏了。打开时与查询途中都按这一份分。
 fn environment_reason(code: i32) -> Option<&'static str> {
     use rusqlite::ffi;
@@ -223,7 +244,7 @@ fn environment_reason(code: i32) -> Option<&'static str> {
         _ if code == ffi::SQLITE_IOERR_SHORT_READ => None,
         ffi::SQLITE_IOERR => Some("磁盘读写出错"),
         ffi::SQLITE_FULL => Some("磁盘已满"),
-        ffi::SQLITE_READONLY | ffi::SQLITE_PERM => Some("没有写入权限，或所在介质是只读的"),
+        ffi::SQLITE_READONLY | ffi::SQLITE_PERM => Some(READ_ONLY),
         ffi::SQLITE_CANTOPEN => Some("无法打开要读写的文件，路径或权限不对"),
         ffi::SQLITE_NOMEM => Some("内存不足"),
         _ => None,
@@ -239,6 +260,7 @@ impl fmt::Display for SqlError {
             SqlErrorKind::NoRows => "查询没有返回行",
             SqlErrorKind::Misuse => "不允许的用法",
             SqlErrorKind::Shape => "读回的记录不合格式",
+            SqlErrorKind::Other if self.is_integrity() => "库文件里有读不出的页",
             SqlErrorKind::Other => self.environment().unwrap_or("数据库操作失败"),
         };
         match &self.message {

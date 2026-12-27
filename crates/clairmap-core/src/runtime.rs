@@ -309,7 +309,7 @@ pub(crate) fn newer_database(what: &str) -> CommandError {
     ))
 }
 
-const STORAGE_HINT: &str = "检查数据目录所在磁盘的剩余空间、读写权限与是否只读（内存不足时先关掉别的程序），再重试；文件没有被判定为损坏";
+const STORAGE_HINT: &str = "检查数据目录所在磁盘的剩余空间、是否只读，以及库文件和旁边 -wal、-shm 文件的读写权限（内存不足时先关掉别的程序），再重试；文件没有被判定为损坏。照做了还不行，就运行 clairmap doctor 检查";
 
 /// 打不开、读写不了：写明原因（写死的文字，不带路径）和怎么办，不说成库坏了。
 pub(crate) fn unreadable(what: &str, reason: &str) -> CommandError {

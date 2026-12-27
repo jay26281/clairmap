@@ -207,6 +207,11 @@ fn pragma_first(conn: &Connection, sql: &str) -> rusqlite::Result<String> {
         .unwrap_or_default())
 }
 
+/// 这个连接读到过解不开的页，见 [`SqlError::on`](super::error::SqlError::on)。
+pub(super) fn met_damaged_page(conn: &Connection) -> bool {
+    pragma_first(conn, "PRAGMA cipher_status").is_ok_and(|status| status == "0")
+}
+
 /// `PRAGMA wal_checkpoint(TRUNCATE)` 的结果：三列分别是 `busy`、WAL 里的帧数、已检查点的帧数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Checkpoint {

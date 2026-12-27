@@ -138,8 +138,7 @@ impl Drop for TxGuard<'_> {
 
 /// 事务控制语句：连接上的授权回调拒绝一切事务控制，只有数据库层自己在特权范围里执行。
 fn control(conn: &Connection, sql: &str) -> Result<(), SqlError> {
-    authorizer::internal(|| conn.execute_batch(sql))?;
-    Ok(())
+    authorizer::internal(|| conn.execute_batch(sql)).map_err(|error| SqlError::on(conn, error))
 }
 
 /// 持有写锁（`BEGIN IMMEDIATE`，等待时间受 `busy_timeout` 限制）期间执行 `f`，随后回滚——期间没有写入，
@@ -188,7 +187,9 @@ fn persist_hlc(conn: &Connection, packed: i64, bootstrap: bool) -> Result<(), Sq
     let mut statement = conn.prepare_cached(
         "UPDATE sys_hlc_state SET last_hlc = ?1 WHERE name = 'main' AND last_hlc < ?1",
     )?;
-    statement.execute([packed])?;
+    statement
+        .execute([packed])
+        .map_err(|error| SqlError::on(conn, error))?;
     Ok(())
 }
 

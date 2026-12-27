@@ -1298,13 +1298,13 @@ fn nfr_006_every_read_only_command_tells_an_unusable_log_from_damage() {
     }
 }
 
-/// 库文件只读：旧库升级不了，说没有写入权限，没有留备份，库一个字节不动。项目库与全局库一样。
+/// 库文件只读：旧库升级不了，说没有写入权限，没有留备份，库一个字节不动；照提示改回可写就能用。项目库与全局库一样。
 #[test]
 fn nfr_006_a_read_only_database_file_is_not_called_damage() {
-    let source = Old::half_published();
-    for (what, file, names) in [
+    for (what, source, file, names) in [
         (
             "项目库",
+            Old::half_published(),
             Data::project_file as fn(&Data) -> PathBuf,
             &[
                 "pipeline.status",
@@ -1316,8 +1316,9 @@ fn nfr_006_a_read_only_database_file_is_not_called_damage() {
         ),
         (
             "全局库",
+            Old::at("first_commit", None),
             Data::global_file,
-            &["pipeline.status", "entity.list", "finding.list", "doc.list"],
+            &["pipeline.status", "doc.list"],
         ),
     ] {
         for name in names {
@@ -1334,7 +1335,13 @@ fn nfr_006_a_read_only_database_file_is_not_called_damage() {
             }
             let before = fs::read(&file).unwrap();
             let result = data.run(name);
-            fs::set_permissions(&file, writable).unwrap();
+            // Linux 上日志与共享内存文件的权限跟着库文件走：库只读时建出来的也只读，照提示一起改回来。
+            for suffix in ["", "-wal", "-shm"] {
+                let path = format!("{}{suffix}", file.display());
+                if fs::exists(&path).unwrap() {
+                    fs::set_permissions(&path, writable.clone()).unwrap();
+                }
+            }
             assert_unreadable(result, "没有写入权限", &format!("{what}只读，{name}"));
             assert!(fs::read(&file).unwrap() == before, "{what}：{name} 改了库");
             assert!(
@@ -1435,9 +1442,14 @@ fn assert_reported_as_damaged(data: &Data, what: &str) {
     );
 }
 
-/// 把一张表连同它的索引占的头几页改坏。
+/// 把项目库里一张表连同它的索引占的头几页改坏。
 fn damage(data: &Data, versions: &[(&str, u32)], table: &str) {
     let db = data.open_at(&data.project, versions);
+    damage_file(db, &data.project_file(), table);
+}
+
+/// 同 [`damage`]。`db` 是开着的那个库，改之前先关掉。
+fn damage_file(db: Db, file: &Path, table: &str) {
     let pages = db
         .read(|view| {
             view.query_all(
@@ -1451,14 +1463,100 @@ fn damage(data: &Data, versions: &[(&str, u32)], table: &str) {
         .unwrap();
     drop(db);
     assert!(!pages.is_empty(), "{table}");
-    let mut bytes = fs::read(data.project_file()).unwrap();
+    let mut bytes = fs::read(file).unwrap();
     for page in pages {
         let start = usize::try_from(page - 1).unwrap() * PAGE_SIZE;
         for byte in &mut bytes[start + 64..start + 128] {
             *byte ^= 0x5a;
         }
     }
-    fs::write(data.project_file(), bytes).unwrap();
+    fs::write(file, bytes).unwrap();
+}
+
+/// 库真的坏了：可以说坏了，也可以只说这一步没做成，不能说成权限、空间的事而没有判定为损坏。
+fn assert_not_called_sound(result: &Result<CommandReply, CommandError>, what: &str) {
+    let said = match result {
+        Ok(reply) => format!("{} {:?}", reply.data, reply.error),
+        Err(error) => format!("{error:?}"),
+    };
+    assert!(!said.contains("没有被判定为损坏"), "{what}：{said}");
+}
+
+/// 解不开一页之后，那个连接从此写不了，SQLCipher 报的却是“只读”或“内存不足”。同一个窗口里先碰到坏页、再接着写，
+/// 说的还得是库坏了。
+#[test]
+fn nfr_006_writing_after_a_damaged_page_is_still_called_damage() {
+    let source = Old::half_published();
+    let upgraded = source.copy();
+    drop(upgraded.open_at(&upgraded.project, latest()));
+
+    // 全局库一直开着：配置写进它的审计，模型配置是另一张表。
+    let data = upgraded.copy_with_log();
+    let (_, _, global) = data.env.open_parts();
+    damage_file(global, &data.global_file(), "llm_config");
+    let engine = data.env.engine().with_via(Via::Gui);
+    let set = |value: &str| {
+        let params = json!({"key": "display.mask_secrets", "value": value});
+        engine.run_command("config.set", params)
+    };
+    let add = || {
+        engine.run_command(
+            "llm.config-add",
+            json!({"name": "local-test", "protocol": "openai", "base_url": "http://127.0.0.1:9/v1",
+                   "model": "虚构", "kind": "local"}),
+        )
+    };
+    set("true").expect("还没碰到坏的那一页，照常写");
+    for value in ["false", "true", "false"] {
+        for (name, result) in [("llm.config-add", add()), ("config.set", set(value))] {
+            assert_not_called_sound(&result, name);
+            // 审计事件写不进去的，错误码是内部错误，也要写明是读不出的页。
+            let error = result.err().unwrap_or_else(|| panic!("{name} 写不了"));
+            assert!(error.message.contains("读不出的页"), "{name}：{error:?}");
+        }
+    }
+
+    // 项目库每条命令各开各的：碰到坏页之后，随手记照常能写。
+    let data = upgraded.copy_with_log();
+    damage(&data, latest(), "ext_ruleset");
+    let engine = data.env.engine().with_via(Via::Gui);
+    let error = data
+        .run_on(&engine, "extract.run", json!({"all": true}))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Integrity, "{error:?}");
+    let note = json!({"text": "虚构的一句", "no_parse": true});
+    assert_not_called_sound(&data.run_on(&engine, "note.add", note), "note.add");
+}
+
+/// 流水线一段碰到坏页，收尾和后面的段还用那个连接接着写，说的也得是库坏了。各段的表各坏一次。
+#[test]
+fn nfr_006_a_run_that_meets_a_damaged_page_still_says_so() {
+    let source = Old::half_published();
+    let upgraded = source.copy();
+    // 新进来一份，每一段都有活。
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("new.txt");
+    fs::write(&file, "测试样本·虚拟数据").unwrap();
+    let import = json!({"paths": [file], "until": "none"});
+    upgraded
+        .run_on(&upgraded.env.engine(), "import", import)
+        .unwrap();
+    for (table, name) in [
+        ("prs_result", "pipeline.run"),
+        ("ext_doc_state", "pipeline.run"),
+        ("grf_doc_projection", "pipeline.run"),
+        ("rsk_doc_profile", "finding.run"),
+        ("sch_block_map", "pipeline.run"),
+    ] {
+        let data = upgraded.copy_with_log();
+        damage(&data, latest(), table);
+        let result = data.run(name);
+        assert_not_called_sound(&result, &format!("{table} 坏了，{name}"));
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("{table} 坏了，{name} 不能当作正常"));
+        assert_eq!(error.code, ErrorCode::Integrity, "{table}：{error:?}");
+    }
 }
 
 /// 自检报得出这个项目的库坏了。桌面一进设置页就自检，不逐页核对。
