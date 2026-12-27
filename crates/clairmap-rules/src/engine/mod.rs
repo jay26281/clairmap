@@ -945,6 +945,77 @@ text = "none"
             "前面的规则照常命中，坏规则不产出"
         );
     }
+
+    #[test]
+    fn prs_007_private_key_example_metadata_marks_the_pending_mention() {
+        let pack = pack(
+            r#"
+format_version = 1
+id = "example.private-key"
+name = "private key"
+version = "1.0.0"
+[[rules]]
+id = "pem"
+name = "pem"
+category = "credential"
+severity = "critical"
+produces = "private_key"
+[rules.matcher]
+type = "regex"
+pattern = '(?P<value>-----BEGIN PRIVATE KEY-----.*?-----END PRIVATE KEY-----)'
+value_group = "value"
+"#,
+        );
+        let (ruleset, report) = ruleset(&[pack]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_private_key".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 10,
+            },
+        );
+        let locator = Locator::default();
+        session
+            .feed(&BlockInput {
+                seq: 0,
+                block_id: "blk_private_key",
+                parent_seq: None,
+                kind: &BlockKind::Paragraph,
+                text: "-----BEGIN PRIVATE KEY----- body -----END PRIVATE KEY-----",
+                locator: &locator,
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("喂私钥块");
+        session
+            .feed(&BlockInput {
+                seq: 1,
+                block_id: "meta_private_key_example",
+                parent_seq: Some(0),
+                kind: &BlockKind::Metadata {
+                    name: "private_key.example".into(),
+                },
+                text: "true",
+                locator: &locator,
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("喂示例元数据");
+        let extraction = session.finish().expect("结束");
+        assert_eq!(extraction.mentions.len(), 1);
+        assert!(extraction.mentions[0].example);
+        assert!(
+            extraction.mentions[0]
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name == "example" && attribute.value == "true")
+        );
+    }
 }
 
 /// 粗测吞吐用的规则：形态接近内置包（地址、域名、邮箱、URL、号码、令牌、密钥、路径、哈希），写法按裁决 V2。

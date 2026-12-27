@@ -560,6 +560,17 @@ fn pem_end_label(line: &str) -> Option<&str> {
     (!label.is_empty() && !label.contains("-----")).then_some(label)
 }
 
+/// PEM 前紧挨着的说明明确写了示例或样例时，给这个对象带上示例元数据。
+fn pem_example_marker(text: &str) -> bool {
+    text.lines().rev().take(3).any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        line.contains("example")
+            || line.contains("sample")
+            || line.contains("示例")
+            || line.contains("样例")
+    })
+}
+
 /// RFC 1421 头部行（`名字: 值`）。
 fn split_pem_header(line: &str) -> Option<(&str, &str)> {
     let (name, value) = line.split_once(':')?;
@@ -610,6 +621,7 @@ fn parse_pem<Sink: IrSink>(
             acc.flag(QualityFlag::PartialFailure);
             break;
         };
+        let example = line_start > plain_from && pem_example_marker(&text[plain_from..line_start]);
         if line_start > plain_from {
             let (chunks, _) = emit_region(
                 emitter,
@@ -670,6 +682,17 @@ fn parse_pem<Sink: IrSink>(
             sink,
             acc,
         )?;
+        if example {
+            emit_metadata(
+                emitter,
+                sink,
+                "private_key.example",
+                "true",
+                lines.locator(line_start, raw_end),
+                first,
+                acc,
+            )?;
+        }
         objects = objects.saturating_add(1);
         plain_from = raw_end;
         i = end_index.saturating_add(1);
@@ -1543,6 +1566,17 @@ pub(crate) mod tests {
         );
         // 原文照常保留（切片 8 的规则才找私钥）
         assert!(texts(&blocks).join("").contains("Proc-Type: 4,ENCRYPTED"));
+    }
+
+    // REQ: PRS-007
+    #[test]
+    fn prs_007_pem_example_preamble_is_attached_to_the_object() {
+        let pem = "Example and test key, for documentation only.\n\
+                   -----BEGIN PRIVATE KEY-----\n\
+                   AAAA\n\
+                   -----END PRIVATE KEY-----\n";
+        let (blocks, _) = run(pem.as_bytes(), Some(TextEncoding::Utf8));
+        assert_eq!(metadata(&blocks, "private_key.example"), Some("true"));
     }
 
     // REQ: PRS-003

@@ -51,6 +51,7 @@ pub fn stable_finding_id<Error>(
     .map(|digest| format!("fnd_{}", hex_prefix(&digest)))
 }
 
+#[derive(Clone)]
 pub struct FindingDraft {
     pub id: String,
     pub aliases: Vec<String>,

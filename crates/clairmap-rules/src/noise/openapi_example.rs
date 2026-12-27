@@ -78,6 +78,16 @@ mod tests {
         })
     }
 
+    fn judge_private_key(value: &str, line: &str) -> NoiseVerdict {
+        OPENAPI_EXAMPLE.judge(&NoiseContext {
+            entity_type: EntityType::PrivateKey,
+            value,
+            line,
+            block_kind: &BlockKind::Paragraph,
+            exclusions: &[],
+        })
+    }
+
     #[test]
     fn ext_008_openapi_example_marks_example_fields() {
         // REQ: EXT-008
@@ -119,6 +129,20 @@ mod tests {
         assert_eq!(
             judge("示例口令", "example: 示例口令"),
             NoiseVerdict::Example
+        );
+    }
+
+    #[test]
+    fn ext_008_openapi_example_marks_private_key_example_and_keeps_real_key() {
+        // REQ: EXT-008
+        let value = "-----BEGIN RSA PRIVATE KEY-----\nexample\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(
+            judge_private_key(value, &format!("example: {value}")),
+            NoiseVerdict::Example
+        );
+        assert_eq!(
+            judge_private_key(value, "private_key: <真实资料中的私钥>"),
+            NoiseVerdict::Keep
         );
     }
 }
