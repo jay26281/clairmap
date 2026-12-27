@@ -13,7 +13,7 @@ const replies = new Map<string, unknown>();
 /** 挂起的命令发出时带的参数。 */
 const sentParams = new Map<string, unknown>();
 /** 挂起到测试放行的命令；启动时取项目、统计等其余调用立即返回。 */
-const HELD = new Set(["finding.run", "import", "doc.delete", "pipeline.run", "doc.list"]);
+const HELD = new Set(["finding.run", "extract.run", "import", "doc.delete", "pipeline.run", "doc.list"]);
 
 vi.mock("./ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./ipc")>()),
@@ -103,7 +103,7 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     pending.clear();
     replies.clear();
     sentParams.clear();
-    manifest = [entry("project.list", "read_only"), entry("finding.run", "write"), entry("import", "write")];
+    manifest = [entry("project.list", "read_only"), entry("finding.run", "write"), entry("extract.run", "write"), entry("import", "write")];
     await state.start();
     state.app.activity = [];
     state.app.findingRun = null;
@@ -153,6 +153,19 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     await run;
     expect(state.app.findingRun?.ok).toBe(true);
     expect(state.app.findingRun?.text).toContain("停止");
+  });
+
+  it("grf_008 点了重抽，上一次说要先重抽的回执就清掉", async () => {
+    replies.set("finding.run", { ok: true, data: { ...result, documents: 0, caught_up: false, reextract_first: 15 }, notices: [], suggestions: [] });
+    const run = state.startFindingRun({});
+    await settle("finding.run");
+    await run;
+    expect(state.app.findingRun?.reextract).toBe(true);
+    const extract = state.startExtract({ stale: true });
+    expect(state.app.findingRun).toBeNull();
+    await settle("extract.run");
+    await extract;
+    expect(state.app.findingRun).toBeNull();
   });
 
   it("plt_019 停下后照实写保存了几份、还剩几份，并且能继续（BUG-11 复验问题 A）", async () => {
