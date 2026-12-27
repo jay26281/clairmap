@@ -486,6 +486,17 @@ fn carry_parent(target: &mut CandidateMention, parent: Option<&str>, nested_rel:
     }
 }
 
+fn carry_structure(
+    target: &mut CandidateMention,
+    parent: Option<&str>,
+    nested_rel: Option<&str>,
+) {
+    carry_parent(target, parent, nested_rel);
+    let mut hint = support::read(&target.attributes).unwrap_or_default();
+    hint.structure = true;
+    support::write(&mut target.attributes, hint);
+}
+
 /// 绑定信息不丢：留下的提及没有 `bind_group` / `bind_role` 时从被丢掉的那条带过来。
 fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role: Option<&str>) {
     for (name, value) in [("bind_group", bind_group), ("bind_role", bind_role)] {
@@ -1432,7 +1443,7 @@ impl ExtractSession<'_> {
                     let old = std::mem::replace(&mut self.mentions[at], mention);
                     carry_bind_attributes(&mut self.mentions[at], &old);
                     if old_bound && !new_bound && prefer_nested.is_none() {
-                        carry_parent(
+                        carry_structure(
                             &mut self.mentions[at],
                             old_parent.as_deref(),
                             old_nested_rel.as_deref(),
@@ -1441,7 +1452,7 @@ impl ExtractSession<'_> {
                 } else {
                     carry_bind(&mut self.mentions[at], binding.0, binding.1);
                     if new_bound && !old_bound && prefer_nested.is_none() {
-                        carry_parent(&mut self.mentions[at], parent.as_deref(), new_nested_rel);
+                        carry_structure(&mut self.mentions[at], parent.as_deref(), new_nested_rel);
                     }
                     if self.mentions[at].description.is_none() {
                         self.mentions[at].description = description;
@@ -1860,6 +1871,172 @@ mod tests {
             [bound, other_binding, unbound],
         ] {
             assert!(fold(order));
+        }
+    }
+
+    #[test]
+    fn ext_012_insert_mention_carries_structure_hint_and_keeps_real_ambiguity() {
+        #[derive(Clone, Copy)]
+        struct Shape {
+            confidence: f32,
+            rule: &'static str,
+            parent: Option<&'static str>,
+            nested_rel: Option<&'static str>,
+            binding: (Option<&'static str>, Option<&'static str>),
+            hint: support::Hint,
+        }
+
+        static RULES: std::sync::LazyLock<crate::engine::Ruleset> = std::sync::LazyLock::new(|| {
+            let packs = crate::builtin::packs()
+                .iter()
+                .map(|(_, source)| {
+                    (
+                        crate::pack::parse_pack(source, &crate::pack::LoadLimits::BUILTIN)
+                            .expect("内置规则包"),
+                        crate::pack::PackOrigin::Builtin,
+                    )
+                })
+                .collect();
+            let (rules, report) = crate::engine::compile(crate::engine::RulesetInput {
+                packs,
+                disabled: &Default::default(),
+                dictionaries: Vec::new(),
+                registry: None,
+                vocabulary: &toml::from_str(crate::builtin::vocabulary()).expect("内置词表"),
+                limits_user: crate::pack::LoadLimits::USER,
+            });
+            assert!(report.errors.is_empty());
+            rules
+        });
+
+        let run = |first: Shape, second: Shape| {
+            let mut session = RULES.begin(
+                crate::engine::DocInput {
+                    document_id: "doc_fixture".into(),
+                },
+                crate::engine::Budget {
+                    deadline: None,
+                    max_mentions: 16,
+                },
+            );
+            let key = MentionKey::new(
+                "block_fixture",
+                Span { start: 0, end: 6 },
+                &[],
+                EntityType::Credential,
+            );
+            for shape in [first, second] {
+                let mut attributes = Vec::new();
+                if let Some(group) = shape.binding.0 {
+                    push_attribute(&mut attributes, "bind_group", group);
+                }
+                if let Some(role) = shape.binding.1 {
+                    push_attribute(&mut attributes, "bind_role", role);
+                }
+                if let Some(relation) = shape.nested_rel {
+                    push_attribute(&mut attributes, "nested_rel", relation);
+                }
+                support::write(&mut attributes, shape.hint);
+                let parent = shape.parent.map(str::to_owned);
+                let nested_rel = shape.nested_rel.map(str::to_owned);
+                let binding = shape.binding;
+                let confidence = shape.confidence;
+                let rule = shape.rule.to_owned();
+                session.insert_mention(
+                    key.clone(),
+                    confidence,
+                    rule.clone(),
+                    binding,
+                    (
+                        shape.hint,
+                        parent.clone(),
+                        nested_rel,
+                        false,
+                        None,
+                    ),
+                    move |id, selected_rule| CandidateMention {
+                        id,
+                        block_id: "block_fixture".into(),
+                        span: Span { start: 0, end: 6 },
+                        parts: Vec::new(),
+                        entity_type: EntityType::Credential,
+                        raw: "secret".into(),
+                        normalized: Some("secret".into()),
+                        canon_v: Some(1),
+                        rule: selected_rule,
+                        pack_version: "1".into(),
+                        confidence,
+                        attributes,
+                        description: None,
+                        example: false,
+                        partial: false,
+                        unbound: false,
+                        parent,
+                    },
+                );
+            }
+            session.mentions.into_iter().next().expect("合并后的提及")
+        };
+
+        let structural = Shape {
+            confidence: 0.60,
+            rule: "structure",
+            parent: Some("parent-a"),
+            nested_rel: Some("part_of"),
+            binding: (Some("group-a"), Some("password")),
+            hint: support::Hint {
+                structure: true,
+                ..support::Hint::default()
+            },
+        };
+        let generic = Shape {
+            confidence: 0.90,
+            rule: "generic",
+            parent: None,
+            nested_rel: None,
+            binding: (None, None),
+            hint: support::Hint::default(),
+        };
+        for (first, second) in [(structural, generic), (generic, structural)] {
+            let mention = run(first, second);
+            let hint = support::read(&mention.attributes).expect("合并后保留仲裁提示");
+            assert!(hint.structure);
+            assert!(!hint.ambiguous);
+            assert_eq!(mention.parent.as_deref(), Some("parent-a"));
+            assert_eq!(
+                mention
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == "bind_group")
+                    .map(|attribute| attribute.value.as_str()),
+                Some("group-a")
+            );
+        }
+
+        for (first, second) in [
+            (
+                structural,
+                Shape {
+                    nested_rel: Some("contains"),
+                    ..structural
+                },
+            ),
+            (
+                structural,
+                Shape {
+                    parent: Some("parent-b"),
+                    ..structural
+                },
+            ),
+        ] {
+            for order in [(first, second), (second, first)] {
+                let mention = run(order.0, order.1);
+                assert!(
+                    support::read(&mention.attributes)
+                        .is_some_and(|hint| hint.ambiguous),
+                    "两个不同结构无论到达顺序都应歧义"
+                );
+            }
         }
     }
 }

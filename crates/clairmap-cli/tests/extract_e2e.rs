@@ -11,7 +11,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Sandbox, path_arg, write_file};
 use serde_json::Value;
@@ -391,6 +391,102 @@ fn import_code_credentials_and_risks(name: &str, code: &str) -> Option<(Vec<Stri
     let findings = sandbox.json_data(&["finding", "list"]);
     let plaintext = by_type(items(&findings), "plaintext_credential").len();
     Some((raws, plaintext))
+}
+
+#[test]
+fn ext_012_import_datasource_and_connection_formats_reach_findings() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("datasource-password-formats", &worker);
+    sandbox.init();
+    let files = [
+        write_file(
+            &sandbox.src(),
+            "datasource.xml",
+            br#"<datasources><datasource name="demo"><username>demo_xml</username><password>Synthetic#xml53</password></datasource></datasources>"#,
+        ),
+        write_file(
+            &sandbox.src(),
+            "datasource.json",
+            br#"{"datasource":{"username":"demo_json","password":"Synthetic#json53"}}"#,
+        ),
+        write_file(
+            &sandbox.src(),
+            "web.config",
+            br#"<?xml version="1.0"?><configuration><connectionStrings><add name="DEMO" connectionString="Server=10.20.30.40;Database=DEMO;User Id=demo_sa;Password=Synthetic#ado53;" providerName="System.Data.SqlClient"/></connectionStrings></configuration>"#,
+        ),
+        write_file(
+            &sandbox.src(),
+            "odbc.txt",
+            b"Server=dbhost01;Database=DEMO;User Id=demo_odbc;Password=Synthetic#odbc53;",
+        ),
+    ];
+    let paths: Vec<&Path> = files.iter().map(|path| path.as_path()).collect();
+    let report = sandbox.import_ok(&paths, &["--no-ocr", "--until", "graph"]);
+    assert_eq!(report["parse"]["done"], 4, "四种输入都必须由真实 worker 解析");
+    sandbox.json_data(&["finding", "run", "--all"]);
+
+    let attribute = |detail: &Value, name: &str| {
+        detail["mention"]["attributes"]
+            .as_array()
+            .expect("提及属性")
+            .iter()
+            .find(|attribute| attribute["name"] == name)
+            .and_then(|attribute| attribute["value"].as_str())
+            .map(str::to_owned)
+    };
+    for (index, item) in report["items"].as_array().unwrap().iter().enumerate() {
+        let doc = item["document_id"].as_str().expect("文档 ID");
+        let credentials = sandbox.json_data(&[
+            "mention",
+            "list",
+            "--doc",
+            doc,
+            "--entity-type",
+            "credential",
+        ]);
+        let credentials = items(&credentials);
+        assert_eq!(credentials.len(), 1, "同一位置的口令只能保留一条提及");
+        let credential_id = credentials[0]["id"].as_str().expect("口令提及 ID");
+
+        if index < 2 {
+            let accounts = sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                doc,
+                "--entity-type",
+                "account",
+            ]);
+            let accounts = items(&accounts);
+            assert_eq!(accounts.len(), 1, "数据源账号提及应保留");
+            let account_id = accounts[0]["id"].as_str().expect("账号提及 ID");
+            let credential = sandbox.json_data(&["mention", "show", credential_id]);
+            let account = sandbox.json_data(&["mention", "show", account_id]);
+            assert_eq!(attribute(&credential, "bind_role").as_deref(), Some("password"));
+            assert_eq!(attribute(&account, "bind_role").as_deref(), Some("username"));
+            assert_eq!(
+                attribute(&credential, "bind_group"),
+                attribute(&account, "bind_group")
+            );
+            assert_eq!(account["mention"]["parent"], credential_id);
+            assert_eq!(attribute(&account, "nested_rel").as_deref(), Some("part_of"));
+        }
+
+        let findings = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        let findings = items(&findings);
+        assert_eq!(findings.len(), 1, "每份输入应有一条明文凭据发现");
+        let detail = sandbox.json_data(&["finding", "show", findings[0]["id"].as_str().unwrap()]);
+        assert!(!detail["evidence"].as_array().unwrap().is_empty(), "发现必须带证据");
+    }
 }
 
 #[test]
