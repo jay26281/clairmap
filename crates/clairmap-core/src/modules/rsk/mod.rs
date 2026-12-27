@@ -257,6 +257,29 @@ pub(crate) fn enqueue_document(
     store::enqueue(tx, "document", document, reason)
 }
 
+/// 有没有 [`enqueue_left_behind`] 要登记的，先看一眼，没有就不开写事务。
+pub(crate) fn has_left_behind(
+    view: &crate::infra::db::Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    Ok(!store::left_behind(view, fingerprint)?.is_empty())
+}
+
+/// 用户点了重抽时，把旧版里注销、当时没给风险登记待办的资料补登记上，返回份数。
+///
+/// 重抽、图谱与按资料更新风险都只管在用的资料。不补登记，这些资料留下的旧记录与旧发现没有人算，
+/// 项目级的复核也一直等着它们，用户还得再点一次全部重算。
+pub(crate) fn enqueue_left_behind(
+    tx: &mut crate::infra::db::Tx<'_>,
+    fingerprint: &str,
+) -> Result<u64, SqlError> {
+    let documents = store::left_behind(&tx.query_view(), fingerprint)?;
+    for document in &documents {
+        store::enqueue(tx, "document", document, "visibility")?;
+    }
+    Ok(documents.len() as u64)
+}
+
 /// 资料注销或随手记改掉时，同一事务里记下它离开过，再回来按新增算。
 pub(crate) fn forget_document(
     tx: &mut crate::infra::db::Tx<'_>,

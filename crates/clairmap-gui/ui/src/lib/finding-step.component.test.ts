@@ -154,6 +154,14 @@ describe("重抽以后，或抽取规则没变", () => {
     });
   });
 
+  test("grf_008 重抽以后仍有算不成的：写有几份、给重试，不再叫人重抽", async () => {
+    await show({ risk: "pending", failed: 1, stale_findings: 2 }, 3, (text, buttons) => {
+      expect(text).toContain("1 项风险分析失败");
+      expect(text).not.toMatch(/先重抽|按新规则重抽|全部重算/u);
+      expect(buttons.map((button) => button.textContent?.trim())).toEqual([t("findings.run.retry")]);
+    });
+  });
+
   test("grf_008 在等图谱：不给按钮，不写 0 份", async () => {
     await show({ risk: "pending", waiting_upstream: 2 }, 3, (text, buttons) => {
       expect(text).toContain("2 份资料在等图谱");
@@ -498,7 +506,7 @@ describe("点了重抽以后", () => {
       const before = call.mock.calls.length;
       app.job = null;
       await settle();
-      expect(root.textContent, "新状态还没取到").toContain("后台正在更新风险");
+      expect(root.textContent, "新状态还没取到").toContain("正在读新结果");
       expect(root.textContent).not.toContain("全部重算");
       answer!();
       await settle();
@@ -509,6 +517,312 @@ describe("点了重抽以后", () => {
       await unmount(view);
       root.remove();
       setStatus(null);
+    }
+  });
+
+  for (const [name, page] of [["发现页", Findings], ["概览", Overview]] as const) {
+    test(`grf_008 重抽一结束，${name}不再闪出已经点过的那句`, async () => {
+      const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+      const segment = (id: string, pending: number) => ({ segment: id, state: pending > 0 ? "queued" : "idle", total: 9, done: 0, running: 0, pending, failed: 0 });
+      let coverage: FindingCoverage = { ...base, risk: "backfill_required", stale_findings: 44, reextract_first: 15 };
+      let held: (() => void)[] | null = null;
+      call.mockImplementation(async (command: string) => {
+        if (held) {
+          await new Promise<void>((resolve) => held?.push(resolve));
+        }
+        return { ok: true, data: command === "finding.stats" ? stats(coverage, 44) : command === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] };
+      });
+      app.job = { kind: "extract", projectId: "project" };
+      setStatus({ caught_up: false, segments: [segment("graph", 9), segment("risk", 0)] });
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(page, { target: root });
+      const settle = async (): Promise<void> => {
+        for (let turn = 0; turn < 12; turn += 1) {
+          await Promise.resolve();
+          await tick();
+        }
+      };
+      try {
+        await settle();
+        expect(root.textContent).toContain("正在重抽");
+        held = [];
+        app.job = null;
+        await settle();
+        expect(held.length, "正在读新结果").toBeGreaterThan(0);
+        expect(root.textContent, "手里还是点之前的覆盖").not.toMatch(/先重抽|按新规则重抽/u);
+        expect(root.textContent).toMatch(/正在(?:更新风险|处理资料)|还剩 9 份/u);
+        // 读回来仍说要重抽（例如中途停了）：照常再给
+        const late = held;
+        held = null;
+        late.forEach((go) => go());
+        await settle();
+        expect(root.textContent).toMatch(/先重抽|按新规则重抽/u);
+        coverage = { ...base };
+        app.job = { kind: "extract", projectId: "project" };
+        await settle();
+        app.job = null;
+        setStatus({ caught_up: true, segments: [segment("graph", 0), segment("risk", 0)] });
+        await settle();
+        expect(root.textContent).not.toContain("重抽");
+      } finally {
+        await unmount(view);
+        root.remove();
+        setStatus(null);
+      }
+    });
+  }
+
+  // 重抽一结束，手里的就是旧的；在那以后才开始的一趟读成功了才算新的。三种起始、五种读法，两页都走，每 0.1 秒看一次。
+  const OLD_STEPS = /先重抽|按新规则重抽|正在重抽|重试失败的|风险分析失败|全部重算|还没按新规则|开始风险分析|还没做过/u;
+  type Mode = "ok" | "bad" | "slow" | "slow-bad";
+  interface Walk {
+    text: () => string;
+    /** 走这么久，每 0.1 秒看一次：不许有旧的步骤，要写 `says`。 */
+    pass: (ms: number, says: RegExp) => Promise<void>;
+    mode: (next: Mode) => void;
+    end: () => void;
+    click: () => void;
+    background: (left: number) => void;
+  }
+  const UNREAD = /结果没读到/u;
+  const READING = /正在读新结果/u;
+  const FRESH = /没有符合条件的发现|没有发现/u;
+
+  async function walk(page: typeof Findings | typeof Overview, before: Partial<FindingCoverage>, steps: (at: Walk) => Promise<void>): Promise<void> {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    vi.useFakeTimers();
+    let coverage: FindingCoverage = { ...base, risk: "failed" in before ? "pending" : "backfill_required", ...before };
+    let mode: Mode = "ok";
+    app.findingRun = { projectId: "project", ok: true, text: t("findings.run.reextract", { count: "15" }), stamp: 1, reextract: true };
+    call.mockImplementation(async (name: string) => {
+      // 读到什么在发出的那一刻就定了
+      const data = name === "finding.stats" ? stats(coverage, 0) : name === "finding.list" ? { items: [], coverage } : null;
+      const bad = mode === "bad" || mode === "slow-bad";
+      if (mode === "slow" || mode === "slow-bad") {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      return bad ? { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] } : { ok: true, data, notices: [], suggestions: [] };
+    });
+    const segment = (id: string, pending: number) => ({ segment: id, state: pending > 0 ? "queued" : "idle", total: 99, done: 99 - pending, running: 0, pending, failed: 0 });
+    const background = (left: number): void => setStatus({ caught_up: left === 0, segments: [segment("graph", left), segment("risk", 0)] });
+    background(0);
+    app.job = { kind: "extract", projectId: "project" };
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(page, { target: root });
+    const text = (): string => root.textContent ?? "";
+    const reread = (): HTMLElement | undefined => elements(root).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === t("findings.halt.reread"));
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      await tick();
+      expect(text()).toContain("正在重抽");
+      await steps({
+        text,
+        async pass(ms, says) {
+          for (let at = 0; at < ms; at += 100) {
+            await vi.advanceTimersByTimeAsync(100);
+            await tick();
+            expect(text(), `${at + 100} 毫秒`).not.toMatch(OLD_STEPS);
+            expect(text(), `${at + 100} 毫秒`).toMatch(says);
+            expect(reread() !== undefined, "写了没读到才给重新读取，写了就一定给").toBe(UNREAD.test(text()));
+          }
+        },
+        mode: (next) => (mode = next),
+        end() {
+          coverage = { ...base };
+          app.job = null;
+        },
+        click: () => reread()!.click(),
+        background,
+      });
+    } finally {
+      await unmount(view);
+      root.remove();
+      setStatus(null);
+      vi.useRealTimers();
+    }
+  }
+
+  const READS: [string, (at: Walk) => Promise<void>][] = [
+    ["头一趟读得慢", async (at) => {
+      at.mode("slow");
+      at.end();
+      await at.pass(1900, READING);
+      await at.pass(500, /./u);
+      await at.pass(300, FRESH);
+    }],
+    ["头一趟没读到，自动再试读得慢", async (at) => {
+      at.mode("bad");
+      at.end();
+      await at.pass(4000, READING);
+      at.mode("slow");
+      await at.pass(2500, READING);
+      await at.pass(1000, /./u);
+      await at.pass(300, FRESH);
+    }],
+    ["点重新读取，读得慢", async (at) => {
+      at.mode("bad");
+      at.end();
+      await at.pass(4800, READING);
+      await at.pass(500, /./u);
+      await at.pass(1000, UNREAD);
+      at.mode("slow");
+      at.click();
+      await at.pass(1900, READING);
+      await at.pass(500, /./u);
+      await at.pass(300, FRESH);
+    }],
+    ["点重新读取，又没读到", async (at) => {
+      at.mode("bad");
+      at.end();
+      await at.pass(5500, /./u);
+      await at.pass(500, UNREAD);
+      at.mode("slow-bad");
+      at.click();
+      // 两趟各 2 秒，中间等 5 秒
+      await at.pass(8500, READING);
+      await at.pass(1000, /./u);
+      await at.pass(1000, UNREAD);
+    }],
+    ["后台又往前走了一步，又没读到", async (at) => {
+      at.mode("bad");
+      at.end();
+      await at.pass(5500, /./u);
+      await at.pass(500, UNREAD);
+      at.mode("slow-bad");
+      // 图谱排上了 7 份：真有活，写还剩几份
+      at.background(7);
+      await at.pass(1500, /还剩 7 份资料/u);
+      at.background(0);
+      await at.pass(300, READING);
+      await at.pass(12_000, /正在读新结果|结果没读到/u);
+      await at.pass(1000, UNREAD);
+    }],
+    ["结束以前发出、结束以后才回来的不算", async (at) => {
+      at.mode("slow");
+      at.background(7);
+      await vi.advanceTimersByTimeAsync(300);
+      at.background(0);
+      await vi.advanceTimersByTimeAsync(300);
+      at.end();
+      at.mode("bad");
+      await at.pass(4000, READING);
+      await at.pass(3500, /./u);
+      await at.pass(1000, UNREAD);
+    }],
+  ];
+  for (const [name, page] of [["发现页", Findings], ["概览", Overview]] as const) {
+    for (const [held, before] of [["还没重抽", { reextract_first: 15 }], ["正在重抽", { reextracting: 15 }], ["有失败的", { failed: 2 }]] as const) {
+      for (const [read, steps] of READS) {
+        test(`grf_008 重抽结束后手里的是旧的：${name}，手里是${held}，${read}`, async () => {
+          await walk(page, before, steps);
+        });
+      }
+    }
+
+    test(`grf_008 从没读到过：${name}正在重抽时只写正在重抽，没读到时给重新读取`, async () => {
+      const broken = { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] };
+      call.mockImplementation(() => Promise.resolve(broken));
+      app.job = { kind: "extract", projectId: "project" };
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      vi.useFakeTimers();
+      const view = mount(page, { target: root });
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        await tick();
+        expect(root.textContent).toContain("正在重抽");
+        expect(root.textContent).not.toMatch(UNREAD);
+        app.job = null;
+        await vi.advanceTimersByTimeAsync(6000);
+        await tick();
+        expect(root.textContent).toContain(t("findings.halt.unread.none"));
+        expect(root.textContent).toContain(t("findings.halt.reread"));
+        expect(root.textContent).not.toContain("正在重抽");
+      } finally {
+        await unmount(view);
+        root.remove();
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  for (const late of ["读到了", "没读到"] as const) {
+    test(`grf_008 概览：早发的读在新读之后才回来（${late}），不盖掉新的`, async () => {
+      vi.useFakeTimers();
+      let coverage: FindingCoverage = { ...base, risk: "backfill_required", stale_findings: 44, reextracting: 1 };
+      let high = 44;
+      let first = true;
+      call.mockImplementation(async (name: string) => {
+        const data = name === "finding.stats" ? stats(coverage, high) : null;
+        if (name === "finding.stats" && first) {
+          first = false;
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          if (late === "没读到") {
+            return { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] };
+          }
+        }
+        return { ok: true, data, notices: [], suggestions: [] };
+      });
+      app.job = { kind: "extract", projectId: "project" };
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(Overview, { target: root });
+      const pass = async (ms: number): Promise<void> => {
+        await vi.advanceTimersByTimeAsync(ms);
+        await tick();
+      };
+      const high7 = (): boolean => elements(root).some((node) => node.tagName === "BUTTON" && /高\s*7$/u.test(node.textContent?.trim() ?? ""));
+      try {
+        await pass(50);
+        coverage = { ...base };
+        high = 7;
+        app.job = null;
+        await pass(500);
+        expect(high7(), "新读到的").toBe(true);
+        await pass(4000);
+        expect(first, "头一趟读是慢的那次").toBe(false);
+        expect(high7(), "早发的回来以后").toBe(true);
+        expect(root.textContent).not.toMatch(/结果没读到|正在读新结果|重抽/u);
+      } finally {
+        await unmount(view);
+        root.remove();
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  test("grf_008 打开就没读到、手里什么都没有：不说回执里的旧步骤，给重新读取，读到了换成新的", async () => {
+    app.findingRun = { projectId: "project", ok: true, text: t("findings.run.reextract", { count: "15" }), stamp: 1, reextract: true };
+    let broken = true;
+    call.mockImplementation((name: string) =>
+      Promise.resolve(
+        broken
+          ? { ok: false, error: { code: "busy", message: "项目库正忙" }, notices: [], suggestions: [] }
+          : { ok: true, data: name === "finding.stats" ? stats(base, 0) : name === "finding.list" ? { items: [], coverage: base } : null, notices: [], suggestions: [] },
+      ),
+    );
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(Findings, { target: root });
+    const settle = async (): Promise<void> => {
+      for (let turn = 0; turn < 12; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+    };
+    try {
+      await settle();
+      expect(root.textContent).toContain(t("findings.halt.unread.none"));
+      expect(root.textContent).not.toMatch(/先重抽|正在重抽/u);
+      broken = false;
+      elements(root).find((node) => node.tagName === "BUTTON" && node.textContent?.trim() === t("findings.halt.reread"))?.click();
+      await settle();
+      expect(root.textContent).not.toMatch(/没读到|重抽/u);
+    } finally {
+      await unmount(view);
+      root.remove();
     }
   });
 
