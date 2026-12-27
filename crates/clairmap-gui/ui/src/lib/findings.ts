@@ -3,7 +3,7 @@
 
 import { t } from "./i18n";
 import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
-import type { NotReadHint, OcrSkippedHint, PartlyReadHint, UnpublishedHint } from "./pipeline";
+import { type NotReadHint, type OcrSkippedHint, type PartlyReadHint, resultsIncomplete, type UnpublishedHint } from "./pipeline";
 
 export const FINDING_TYPES = [
   "plaintext_credential",
@@ -123,6 +123,12 @@ export interface FindingCoverage {
   pending_documents: number;
   /** 还没处理完的资料数：在排队或正在解析、抽取的，加上等图谱、等算风险的；没有时不给。 */
   unfinished?: number;
+  /** 上面那些里，因为沙箱用不了、解析不了的份数；没有时不给。 */
+  unfinished_sandbox?: number;
+  /** 删掉的资料还在清理，剩下的结果可能还会变。 */
+  cleaning?: boolean;
+  /** 结果还不能当成结论的缘由，核心只判断一次；见 `caveatsOf`。 */
+  caveats?: FindingCaveat[];
   stale_findings: number;
   /** 后台算完、只核了处数的已处置发现；手动重算或重新处置后不再列出。 */
   count_only?: string[];
@@ -254,6 +260,14 @@ export interface FindingRunResult {
   findings_changed: number;
   findings_gone: number;
   pending: number;
+  /** 还没处理完的资料数，与覆盖、流水线状态里的是同一个数；没有时不给。 */
+  unfinished?: number;
+  /** 上面那些里，因为沙箱用不了、解析不了的份数；没有时不给。 */
+  unfinished_sandbox?: number;
+  /** 删掉的资料还在清理，剩下的结果可能还会变。 */
+  cleaning?: boolean;
+  /** 结果还不能当成结论的缘由，核心只判断一次；见 `caveatsOf`。 */
+  caveats?: FindingCaveat[];
   failed: number;
   caught_up: boolean;
   unpublished?: UnpublishedHint;
@@ -311,8 +325,8 @@ export function findingStep(coverage: FindingCoverage | null, known: boolean, ex
     return null;
   }
   const step = stoppedStep(coverage, known);
-  if (coverage.unfinished && (step === null || step === "resume" || step === "wait") && (halted === null || halted === "paused")) {
-    // 排在前面的解析也算进来，份数一路只减不增；暂停的在同一句里说
+  if ((coverage.unfinished || coverage.cleaning) && (step === null || step === "resume" || step === "wait" || (working && WORKING_COVERS.includes(step)))) {
+    // 没有别的要用户做：只说还有几份没处理完、还在清理，后台停着的原因也在那里说
     return "unfinished";
   }
   if (working && step !== null && WORKING_COVERS.includes(step)) {
@@ -328,6 +342,60 @@ export type Hand = "new" | "reading" | "unread";
 /** 上一次风险分析的回执还说不说。说“要先重抽”的那种，只在这一页确实还停在重抽这一步时说。 */
 export function receiptHolds(reextract: boolean, step: FindingStep, extracting: boolean): boolean {
   return !reextract || (!extracting && (step === "reextract" || step === "reextracting"));
+}
+
+/** 结果还不能当成结论的缘由，有几样列几样，先后见 command-api.md 第 19.2 节的表。一样都没有才说“没有发现”。 */
+export type FindingCaveat = "archived" | "unfinished" | "cleaning" | "sandbox_unavailable" | "reextract" | "rules_changed" | "backfill_required" | "blocked" | "failed" | "behind" | "nothing_read" | "partly_read";
+
+/** 核心给了就照核心的；没给的（旧核心）只按风险段与没读成的粗分，不会说得更满。 */
+export function caveatsOf(data: { caveats?: FindingCaveat[]; unfinished?: number; cleaning?: boolean; risk?: FindingCoverage["risk"]; not_read?: NotReadHint } & Parameters<typeof resultsIncomplete>[0]): FindingCaveat[] {
+  if (data.caveats) {
+    return data.caveats;
+  }
+  const waiting: FindingCaveat[] = [...(data.unfinished ? (["unfinished"] as const) : []), ...(data.cleaning ? (["cleaning"] as const) : [])];
+  if (waiting.length === 0 && data.risk !== "current") {
+    waiting.push("behind");
+  }
+  const unread: FindingCaveat[] = data.not_read?.nothing_read ? ["nothing_read"] : resultsIncomplete(data) || (data.not_read?.unsupported ?? 0) > 0 ? ["partly_read"] : [];
+  return [...waiting, ...unread];
+}
+
+/** 每条缘由的那一句。沙箱的原因已经写在没处理完的那一句里。 */
+function caveatText(caveat: FindingCaveat, count: number, sandbox: number | undefined): string {
+  switch (caveat) {
+    case "unfinished":
+      return unfinishedText(count, sandbox);
+    case "sandbox_unavailable":
+      return "";
+    case "cleaning":
+      return t("findings.cleaning");
+    case "archived":
+      return t("findings.caveat.archived");
+    case "nothing_read":
+      return t("findings.empty.nothing_read");
+    case "partly_read":
+      return t("findings.empty.unread");
+    default:
+      return t("findings.empty.partial");
+  }
+}
+
+/** “还有 N 份没处理完，现在还不能下结论”，沙箱用不了的写明原因。发现页、概览、导出与分析回执都用这一句。 */
+export function unfinishedText(count: number, sandbox: number | undefined): string {
+  const text = count > 0 ? t("findings.unfinished", { count: count.toLocaleString() }) : t("findings.unfinished.now");
+  return sandbox ? `${text}${t("pipeline.wait.sandbox_unavailable", { count: sandbox.toLocaleString() })}。` : text;
+}
+
+/** 列表是空的时怎么说：有几样缘由写几句，一样都没有才说没有。`left` 是流水线状态里现在的份数，没取到时用覆盖里的。 */
+export function emptyText(coverage: FindingCoverage | null, left: number | null, hand: Hand): string {
+  if (!coverage) {
+    return t("findings.empty");
+  }
+  if (hand !== "new") {
+    return t("findings.empty.partial");
+  }
+  const texts = caveatsOf(coverage).map((caveat) => caveatText(caveat, left ?? coverage.unfinished ?? 0, coverage.unfinished_sandbox));
+  return texts.length === 0 ? t("findings.empty") : texts.join("");
 }
 
 /** 活没做完而后台停着的原因：暂停、别的程序占着、没有进展、出错。 */
@@ -432,6 +500,12 @@ export interface FindingExportResult {
   risk?: FindingCoverage["risk"];
   /** 还没处理完的资料数；没有时不给。 */
   unfinished?: number;
+  /** 上面那些里，因为沙箱用不了、解析不了的份数；没有时不给。 */
+  unfinished_sandbox?: number;
+  /** 删掉的资料还在清理，剩下的结果可能还会变。 */
+  cleaning?: boolean;
+  /** 结果还不能当成结论的缘由，核心只判断一次；见 `caveatsOf`。 */
+  caveats?: FindingCaveat[];
   format: ExportFormat;
   rows: ExportRows;
   with_values: boolean;
@@ -444,15 +518,19 @@ export interface FindingExportResult {
   not_read?: NotReadHint;
 }
 
-/** 导出回执里另说的一句：没处理完、没算完，或导出 0 条而确实没有；都不是时为空。 */
-export function exportCaveat(data: Pick<FindingExportResult, "items" | "risk" | "unfinished">): string {
-  if (data.unfinished) {
-    return t("findings.export.done.unfinished", { count: data.unfinished.toLocaleString() });
+/** 导出回执里另说的几句：有几样缘由写几句；一样都没有而导出 0 条时，写确实没有。没读成的哪几份另有一句，不在这里重复。 */
+export function exportCaveat(data: Pick<FindingExportResult, "items" | "risk" | "unfinished" | "unfinished_sandbox" | "cleaning" | "caveats" | "not_read">): string {
+  if (!data.risk) {
+    return "";
   }
-  if (data.risk && data.risk !== "current") {
-    return t("findings.export.done.behind");
+  const caveats = caveatsOf(data);
+  if (caveats.length === 0) {
+    return data.items === 0 ? t("findings.empty") : "";
   }
-  return data.items === 0 && data.risk ? t("findings.export.done.none") : "";
+  return caveats
+    .filter((caveat) => caveat !== "partly_read" || data.items === 0)
+    .map((caveat) => caveatText(caveat, data.unfinished ?? 0, data.unfinished_sandbox))
+    .join("");
 }
 
 /**

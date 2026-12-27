@@ -2345,8 +2345,16 @@
       "additionalProperties": false,
       "description": "`pipeline status` 的输出。",
       "properties": {
+        "archived_unfinished": {
+          "description": "项目已归档，归档时还没处理完：不给份数，也不能接着做。没有这种情况时省略。",
+          "type": "boolean"
+        },
         "caught_up": {
           "description": "各段都没有可做的待办（等待条件与失败不算待办）。",
+          "type": "boolean"
+        },
+        "cleaning": {
+          "description": "删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略。",
           "type": "boolean"
         },
         "not_read": {

@@ -10,6 +10,23 @@ pub(crate) fn search_document(view: &Query<'_>, document: &str) -> Result<bool, 
     )? == 1)
 }
 
+/// `documents` 里已经删掉、不在用的有几份。
+pub(crate) fn gone_among(
+    view: &Query<'_>,
+    documents: &std::collections::BTreeSet<String>,
+) -> Result<u64, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    let count = view.query_i64(
+        &format!(
+            "SELECT count(*) FROM json_each(?1) WHERE NOT EXISTS(
+               SELECT 1 FROM ing_document d WHERE d.document_id=value AND d.deleted=0 {current})"
+        ),
+        &[ids.as_str().into()],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}
+
 pub(crate) fn search_document_ids(
     view: &Query<'_>,
     after: &str,

@@ -330,9 +330,9 @@
         {/if}
         {#if !findings && !findingsLoading && !follow.extracting}
           <div class="row"><span class="muted">{t("findings.halt.unread.none")}</span> <button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
-        {:else if findingsText.key}
+        {:else if findingsText.lead || findingsText.key}
           <div class="row">
-            <span class="muted">{t(findingsText.key, findingsText.vars)}</span>
+            <span class="muted">{findingsText.lead ?? ""}{findingsText.key ? t(findingsText.key, findingsText.vars) : ""}</span>
             {#if findingsText.reread}<button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>{/if}
           </div>
         {/if}

@@ -64,6 +64,8 @@ export interface PipelineStatus {
   segments: SegmentStatus[];
   /** 在排队或正在解析、抽取、整理图谱、算风险的资料数，与发现覆盖里的同一个数；没有时不报。 */
   unfinished?: number;
+  /** 删掉的资料还在清理。 */
+  cleaning?: boolean;
   /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
   reextract?: ReextractHint;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
@@ -385,7 +387,7 @@ export function riskProgress(status: PipelineStatus | null, runs = 0): string | 
   const working = risk?.state === "queued" || risk?.state === "running";
   const settled = risk && !working ? [runs, risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
   const unplanned = (risk?.waiting ?? []).some((wait) => wait.condition === "rules_changed" && wait.count > 0);
-  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, Boolean(status.unfinished), working, unplanned, ...settled].join("/");
+  return [status.reextract?.rules_changed ?? 0, Boolean(status.reextract?.reextracting), status.caught_up, Boolean(status.unfinished), Boolean(status.cleaning), working, unplanned, ...settled].join("/");
 }
 
 export interface SegmentRun {

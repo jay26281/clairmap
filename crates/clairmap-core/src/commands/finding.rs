@@ -357,6 +357,25 @@ fn normalized(context: &ReadContext<'_, '_, '_>, mut filter: Filter) -> Result<F
     Ok(filter)
 }
 
+/// 覆盖里要看抽取段与沙箱的几样，和据此列出的缘由。清单、统计与导出都经这里。
+fn complete(
+    engine: &Engine,
+    ctx: &ReadContext<'_, '_, '_>,
+    coverage: &mut FindingCoverage,
+) -> Result<(), Error> {
+    let waiting = coverage.waiting_upstream.unwrap_or(0);
+    let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+    coverage.reextract_first = next.first;
+    coverage.reextracting = next.running;
+    coverage.upstream_failed = next.failed;
+    if coverage.unfinished.is_some() {
+        let blocked = super::pipeline::sandbox_blocked(ctx.view())?;
+        coverage.unfinished_sandbox = (blocked != 0).then_some(blocked);
+    }
+    coverage.caveats = Some(coverage.caveats());
+    Ok(())
+}
+
 fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     let limit = entity::page_limit(p.limit)?;
@@ -368,11 +387,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
             p.cursor.as_deref(),
         )?;
         if let Some(coverage) = &mut list.coverage {
-            let waiting = coverage.waiting_upstream.unwrap_or(0);
-            let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
-            coverage.reextract_first = next.first;
-            coverage.reextracting = next.running;
-            coverage.upstream_failed = next.failed;
+            complete(engine, ctx, coverage)?;
         }
         Ok(list)
     })
@@ -390,11 +405,7 @@ fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, 
                 ..Filter::default()
             },
         )?)?;
-        let waiting = stats.coverage.waiting_upstream.unwrap_or(0);
-        let next = advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
-        stats.coverage.reextract_first = next.first;
-        stats.coverage.reextracting = next.running;
-        stats.coverage.upstream_failed = next.failed;
+        complete(engine, ctx, &mut stats.coverage)?;
         Ok(stats)
     })
 }
@@ -493,19 +504,44 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
         let next = runtime
             .global
             .read(|global| {
-                Ok(session
-                    .db
-                    .read(|view| Ok(advise_reextract(engine, view, global, &session.id, waiting))))
+                Ok(session.db.read(|view| {
+                    let next = advise_reextract(engine, view, global, &session.id, waiting);
+                    Ok((next, super::pipeline::sandbox_blocked(view)?))
+                }))
             })
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
+        let (next, blocked) = next;
+        summary.unfinished_sandbox = summary.unfinished.and((blocked != 0).then_some(blocked));
         summary.reextract_first = next.first;
         summary.reextracting = next.running;
         summary.upstream_failed = next.failed;
+        summary.caveats = Some(run_caveats(&summary));
         Reply::ok(summary)
     })
     .map_err(error)
+}
+
+/// `finding run` 的回执没有风险段的状态：没追平而别的缘由都不是的，就是没算完。归档项目不能运行。
+fn run_caveats(run: &FindingRun) -> Vec<FindingCaveat> {
+    FindingCaveat::of(CaveatBasis {
+        archived: false,
+        risk: if run.caught_up {
+            RiskCoverage::Current
+        } else {
+            RiskCoverage::Pending
+        },
+        unfinished: run.unfinished.is_some(),
+        cleaning: run.cleaning,
+        sandbox: run.unfinished_sandbox.is_some(),
+        reextract: run.reextract_first.is_some() || run.reextracting.is_some(),
+        rules_changed: run.rules_changed.is_some(),
+        blocked: run.upstream_failed.is_some(),
+        failed: run.failed != 0,
+        not_read: run.not_read.as_ref(),
+        partly: run.unpublished.is_some() || run.ocr_skipped.is_some() || run.partly_read.is_some(),
+    })
 }
 
 /// 发现还不全时先做什么。
@@ -669,7 +705,9 @@ fn export(
                         created = true;
                         let mut writer = BufWriter::new(file);
                         let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
-                        coverage = Some(ctx.coverage()?);
+                        let mut now = ctx.coverage()?;
+                        complete(engine, ctx, &mut now)?;
+                        coverage = Some(now);
                         writer
                             .flush()
                             .and_then(|()| writer.get_ref().sync_all())
@@ -769,14 +807,6 @@ fn export(
     if let Some(split) = &split_notice {
         engine.push_advice(entity::split_notice(split, &session.id));
     }
-    // 导出已经写好，提示取不到也不算失败。
-    let _ = runtime.global.read(|global| {
-        Ok(session.db.read(|view| {
-            let waiting = rsk::pipeline::status(view, global)?.upstream;
-            advise_reextract(engine, view, global, &session.id, waiting);
-            Ok(())
-        }))
-    });
     let coverage = coverage.ok_or_else(|| error(Error::Internal))?;
     Ok(Reply::ok(FindingExportResult {
         items,
@@ -785,6 +815,9 @@ fn export(
         with_values: !p.without_values,
         risk: Some(coverage.risk),
         unfinished: coverage.unfinished,
+        unfinished_sandbox: coverage.unfinished_sandbox,
+        cleaning: coverage.cleaning,
+        caveats: coverage.caveats,
         unpublished: coverage.unpublished,
         ocr_skipped: coverage.ocr_skipped,
         partly_read: coverage.partly_read,

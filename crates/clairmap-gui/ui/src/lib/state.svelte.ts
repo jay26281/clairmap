@@ -27,7 +27,7 @@ import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
-import type { FindingRunResult } from "./findings";
+import { type FindingRunResult, unfinishedText } from "./findings";
 import { unreadText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
@@ -1323,7 +1323,9 @@ export function findingRunning(): boolean {
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
   const ids = data.count_only ?? [];
-  const text = findingRunProgress(data, backgroundRisk);
+  // 没处理完的份数、还在清理，不管这次是怎么停的都写，而且写在最前面
+  const queued = `${data.unfinished ? unfinishedText(data.unfinished, data.unfinished_sandbox) : ""}${data.cleaning ? t("findings.cleaning") : ""}`;
+  const text = `${queued}${findingRunProgress(data, backgroundRisk)}`;
   return ids.length === 0 ? text : `${text}${t("findings.run.count_only", { count: ids.length, ids: ids.join("、") })}`;
 }
 
@@ -1336,24 +1338,26 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
   if (data.reextract_first) {
     return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
   }
+  // 另有一句写还有几份没处理完时，这里不再报别的剩余数
+  const counted = Boolean(data.unfinished || data.cleaning);
   if (data.interrupted) {
-    return t(data.pending === 0 ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 || counted ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
   }
   if (data.yielded && !data.caught_up && !backgroundRisk) {
-    return t(data.pending === 0 ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 || counted ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
   const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
     new: data.findings_new,
     changed: data.findings_changed,
     gone: data.findings_gone,
-    pending: data.pending,
+    pending: data.unfinished ?? data.pending,
   });
   if (data.caught_up) {
     return `${done}${unreadText(data)}`;
   }
   // 这次该做的做完了，没追平另有原因：失败的、图谱放不下的、旧结果还没按新规则重算的，有几样写几样。
-  if (data.pending === 0) {
+  if (data.pending === 0 || counted) {
     const rules = data.rules_changed && !data.rules_changed.recalculating ? data.rules_changed : null;
     const reasons = [
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
@@ -1362,7 +1366,7 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
       data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
       data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",
     ].join("");
-    if (reasons !== "") {
+    if (reasons !== "" || counted) {
       return `${done}${reasons}`;
     }
   }

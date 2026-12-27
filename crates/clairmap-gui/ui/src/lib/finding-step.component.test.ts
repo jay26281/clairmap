@@ -4,7 +4,7 @@ import { mount, tick, unmount } from "svelte";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import Findings from "../pages/Findings.svelte";
 import Overview from "../pages/Overview.svelte";
-import { exportCaveat, type FindingCoverage, findingStep, type FindingStats } from "./findings";
+import { emptyText, exportCaveat, type FindingCoverage, type FindingStats, findingStep } from "./findings";
 import { t } from "./i18n";
 import { overviewFindingsText } from "./overview-findings";
 import { chainLeft, type PipelineStatus, riskProgress } from "./pipeline";
@@ -222,8 +222,8 @@ describe("资料还没处理完", () => {
     });
     for (const high of [0, 3]) {
       const view = overviewFindingsText(stats({ ...base, ...queued }, high));
-      const text = view.key ? t(view.key, view.vars) : "";
-      expect(text).toContain("还有 8 份资料没处理完，现在还不能下结论");
+      expect(view.lead).toContain("还有 8 份资料没处理完，现在还不能下结论");
+      expect(view.key, "没有别的步骤").toBeNull();
       expect(view.counts, "已经算出来的照列").toBe(high > 0);
     }
   });
@@ -237,7 +237,7 @@ describe("资料还没处理完", () => {
       expect(setAllPaused).toHaveBeenCalledWith(false);
     });
     const view = overviewFindingsText(stats({ ...base, ...queued }, 0), { paused: true });
-    expect(t(view.key!, view.vars)).toContain("后台处理已暂停");
+    expect(view.lead).toContain("后台处理已暂停");
   });
 
   test("grf_008 份数跟着后台往下减，做完自己换成最后的说法", async () => {
@@ -294,12 +294,134 @@ describe("资料还没处理完", () => {
     }
   });
 
+  // 照表的几行：核心给的样子、列出的缘由、这一行在发现页与概览上认得出的字
+  const NONE = /(?<!有)没有(?:符合条件的)?发现|没有匹配/u;
+  const TABLE = [
+    ["删掉的还在清理", { risk: "pending", cleaning: true }, "cleaning", "删掉的资料还在清理", "删掉的资料还在清理"],
+    ["抽取规则变了", { risk: "pending", reextract_first: 2 }, "reextract", "先重抽", "先重抽"],
+    ["正在重抽", { risk: "pending", reextracting: 2 }, "reextract", "正在重抽", "正在重抽"],
+    ["风险规则变了", { risk: "rules_changed", stale_findings: 3, rules_changed: rules }, "rules_changed", "全部重算", "规则已更新"],
+    ["要回填", { risk: "backfill_required" }, "backfill_required", "开始风险分析", "还没做过风险分析"],
+    ["被上游挡住", { risk: "pending", waiting_upstream: 3, upstream_failed: { extract: 1, graph: 0 } }, "blocked", "抽取失败", "抽取失败"],
+    ["有分析失败的", { risk: "pending", failed: 1 }, "failed", "重试失败的", "分析失败"],
+    ["一份都没读成", { risk: "current", not_read: { total: 1, parse_failed: 1, nothing_read: true } }, "nothing_read", "一份资料都没读成", "一份资料都没读成"],
+    ["有一份没读成", { risk: "current", not_read: { total: 1, parse_failed: 1 } }, "partly_read", "说不上有没有", "说不上有没有"],
+    ["有一份不支持", { risk: "current", not_read: { total: 0, unsupported: 1 } }, "partly_read", "说不上有没有", "说不上有没有"],
+  ] as const;
+  async function both(patch: object, check: (text: string, page: typeof Findings | typeof Overview) => void): Promise<void> {
+    const coverage = { ...base, ...patch } as FindingCoverage;
+    call.mockImplementation((command: string) =>
+      Promise.resolve({ ok: true, data: command === "finding.stats" ? stats(coverage, 0) : command === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] }),
+    );
+    for (const page of [Findings, Overview]) {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(page, { target: root });
+      try {
+        for (let turn = 0; turn < 12; turn += 1) {
+          await Promise.resolve();
+          await tick();
+        }
+        check(root.textContent ?? "", page);
+      } finally {
+        await unmount(view);
+        root.remove();
+      }
+    }
+  }
+  for (const [name, patch, caveat, onFindings, onOverview] of TABLE) {
+    test(`grf_008 照表：只有${name}`, async () => {
+      await both({ ...patch, caveats: [caveat] }, (text, page) => {
+        expect(text).toContain(page === Findings ? onFindings : onOverview);
+        expect(text).not.toMatch(NONE);
+        expect(text).not.toContain("没处理完");
+      });
+    });
+    test(`grf_008 照表：还有没处理完的，同时${name}，两句都写`, async () => {
+      await both({ ...patch, risk: patch.risk === "current" ? "pending" : patch.risk, unfinished: 8, caveats: ["unfinished", caveat] }, (text, page) => {
+        const said = text.indexOf("还有 8 份资料没处理完，现在还不能下结论");
+        expect(said).toBeGreaterThanOrEqual(0);
+        expect(text).not.toMatch(NONE);
+        if (caveat !== "partly_read" || page === Findings) {
+          expect(text).toContain(page === Findings ? onFindings : onOverview);
+        }
+      });
+    });
+  }
+
+  test("grf_008 照表：六行都没有才说没有", async () => {
+    await both({ risk: "current", caveats: [] }, (text) => expect(text).toMatch(NONE));
+  });
+
+  test("grf_008 删掉的还在清理：暂停着照样说暂停，清完自己换成最后的说法", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    paused.on = true;
+    await both({ risk: "pending", cleaning: true, caveats: ["cleaning"] }, (text) => {
+      expect(text).toContain("删掉的资料还在清理，结果可能还会变");
+      expect(text).toContain("后台处理已暂停");
+    });
+    paused.on = false;
+    for (const page of [Findings, Overview]) {
+      let coverage: FindingCoverage = { ...base, risk: "pending", cleaning: true, caveats: ["cleaning"] };
+      call.mockImplementation((command: string) =>
+        Promise.resolve({ ok: true, data: command === "finding.stats" ? stats(coverage, 0) : command === "finding.list" ? { items: [], coverage } : null, notices: [], suggestions: [] }),
+      );
+      setStatus({ ...status(0, 0, 0, 0), cleaning: true });
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(page, { target: root });
+      const settle = async (): Promise<void> => {
+        for (let turn = 0; turn < 12; turn += 1) {
+          await Promise.resolve();
+          await tick();
+        }
+      };
+      try {
+        await settle();
+        expect(root.textContent).toContain("还在清理");
+        expect(root.textContent).not.toMatch(NONE);
+        coverage = { ...base, caveats: [] };
+        setStatus(status(0, 0, 0, 0));
+        await settle();
+        expect(root.textContent).not.toContain("还在清理");
+        expect(root.textContent).toMatch(NONE);
+      } finally {
+        await unmount(view);
+        root.remove();
+        setStatus(null);
+      }
+    }
+  });
+
+  test("grf_008 手里的结果是旧的：空列表不说没有", () => {
+    expect(emptyText({ ...base, caveats: [] }, null, "unread")).not.toMatch(NONE);
+    const text = emptyText({ ...base, risk: "pending", unfinished: 8, unfinished_sandbox: 3, caveats: ["unfinished", "sandbox_unavailable", "nothing_read"] }, 5, "new");
+    expect(text, "用状态里现在的份数").toContain("还有 5 份资料没处理完");
+    expect(text).toContain(t("pipeline.wait.sandbox_unavailable", { count: "3" }));
+    expect(text).toContain("一份资料都没读成");
+  });
+
+  test("grf_008 归档项目不写还有几份，也不说没有", () => {
+    const view = overviewFindingsText(stats({ ...base, risk: "pending", caveats: ["archived"] }, 0), { archived: true });
+    expect(view.lead).toBeUndefined();
+    expect(t(view.key!, view.vars)).toContain("已归档");
+  });
+
   test("grf_008 导出回执分得清是哪一种空", () => {
-    expect(exportCaveat({ items: 0, risk: "pending", unfinished: 8 })).toContain("还有 8 份资料没处理完");
-    expect(exportCaveat({ items: 0, risk: "backfill_required" })).toContain("还没做完");
-    expect(exportCaveat({ items: 0, risk: "current" })).toContain("没有符合条件");
-    expect(exportCaveat({ items: 3, risk: "current" })).toBe("");
-    expect(exportCaveat({ items: 0 })).toBe("");
+    for (const items of [0, 3]) {
+      const text = exportCaveat({ items, risk: "pending", unfinished: 8, unfinished_sandbox: 8, cleaning: true, caveats: ["unfinished", "cleaning", "sandbox_unavailable", "nothing_read"] });
+      for (const said of ["还有 8 份资料没处理完，现在还不能下结论", "沙箱不可用", "还在清理", "一份资料都没读成"]) {
+        expect(text).toContain(said);
+      }
+      for (const caveat of ["archived", "cleaning", "rules_changed", "backfill_required", "behind", "nothing_read"] as const) {
+        const one = exportCaveat({ items, risk: "pending", caveats: [caveat] });
+        expect(one, caveat).not.toBe("");
+        expect(one, caveat).not.toMatch(NONE);
+      }
+    }
+    expect(exportCaveat({ items: 0, risk: "current", caveats: ["partly_read"] })).not.toMatch(NONE);
+    expect(exportCaveat({ items: 0, risk: "current", caveats: [] })).toMatch(NONE);
+    expect(exportCaveat({ items: 3, risk: "current", caveats: [] })).toBe("");
   });
 });
 

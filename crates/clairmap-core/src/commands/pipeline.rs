@@ -32,7 +32,7 @@ use crate::runtime::Runtime;
 mod failure;
 mod preparation;
 mod status;
-pub(super) use status::{advise_reextract, reextract, upstream_failed};
+pub(super) use status::{advise_reextract, reextract, sandbox_blocked, upstream_failed};
 
 use failure::{failures, retry};
 use status::{describe, snapshot, status, worker_available};
