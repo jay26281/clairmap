@@ -199,7 +199,9 @@ fn coverage(out: &mut String, item: &FindingCoverage, said: Option<FindingCaveat
         ProjectionState::Failed => "有失败项",
     };
     let risk = match item.risk {
-        RiskCoverage::Current => "最新",
+        RiskCoverage::Current if rows.is_empty() => "最新",
+        // 有没读成的、归档的等：算过的是最新，可不能说整个项目的风险最新。
+        RiskCoverage::Current => "只算了读到的",
         RiskCoverage::Pending => "没算完",
         RiskCoverage::BackfillRequired => "有资料没算过",
         RiskCoverage::RulesChanged => "规则已变",
@@ -828,6 +830,7 @@ mod tests {
             for text in told(&covered(&row, json!({}))) {
                 assert!(text.contains(said), "{said}：{text}");
                 assert!(!text.contains("没有匹配"), "{said}：{text}");
+                assert!(!text.contains("风险最新"), "{said}：{text}");
                 assert!(!text.contains("没处理完"), "{said}：{text}");
             }
             // 同时还有没处理完的：这一句总在最前面，别的那一行照样写。
