@@ -98,6 +98,21 @@ pub(crate) fn origin_retired_since(
     )? != 0)
 }
 
+/// 资料当前仍在用的出处中，最早一次放进项目的时间。
+pub(crate) fn document_arrival_hlc(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<i64>, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT min(coalesce(updated_hlc,created_hlc)) FROM ing_provenance
+             WHERE document_id=?1 AND deleted=0",
+            &[document.into()],
+            |row| row.get_opt_i64(0),
+        )?
+        .flatten())
+}
+
 /// 问答引用边界只接受当前资料的 epoch。还须核项目、所用出处/版本、有效解析代及提及修订；
 /// `doc locate` 的相应选择器复核这些字段，不得用显式 `note show --version` 的历史窗口作活上下文。
 pub(super) fn current_epoch(
