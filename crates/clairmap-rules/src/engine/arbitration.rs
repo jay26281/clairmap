@@ -1496,6 +1496,20 @@ mod tests {
                 to: secret.key,
             }]
         );
+
+        let mut unsupported_child = candidate("unsupported", E::Url, location("two", 0, 12), 0.8);
+        unsupported_child.sibling_binding = Some(SiblingBinding {
+            group: "cfg",
+            role: "url",
+        });
+        unsupported_child.dependency = Dependency::Sibling {
+            parent: password.key,
+            relation: NestedRelation::PartOf,
+        };
+        let result = automatic(&[unsupported_child, password]);
+        assert_eq!(types(&result), [E::Credential]);
+        assert_eq!(result.diagnostics.invalid_parent, 1);
+        assert!(result.relations.is_empty());
     }
 
     #[test]

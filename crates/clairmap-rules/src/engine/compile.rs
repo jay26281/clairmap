@@ -14,6 +14,8 @@
 //! - 命名捕获组存在（`value_group`、`attributes.group`、`nested.group`）；
 //! - 校验器与 `produces` 相容、嵌套类型与主提及相容；
 //! - 字段之间的配合与取值范围（契约文档里写明、Schema 表达不了的）。
+//!   内置包的同级绑定端点错误拒绝规则，用户包只记告警并继续编译；能映射到本体配对关系的同级绑定仍由仲裁映射，
+//!   不能映射的按原有父链端点检查处理。
 //!
 //! 只告警的：缺正样例或负样例、词表之外的属性名 / 取值 / 标签、用户包的正则写法。
 //!
@@ -483,8 +485,16 @@ fn compile_rule(
     issues: &mut RuleIssues<'_>,
 ) -> Option<CompiledRule> {
     for issue in static_rule_issues(rule, index) {
-        issues.failed = true;
-        issues.errors.push(issue);
+        let sibling_endpoint = issue
+            .field
+            .as_deref()
+            .is_some_and(|field| field.contains(".bind_siblings["));
+        if sibling_endpoint && !ctx.builtin {
+            issues.warnings.push(issue);
+        } else {
+            issues.failed = true;
+            issues.errors.push(issue);
+        }
     }
     let prefix = format!("rules[{index}]");
     // 放宽规则只产出单条待判断提及，不直接给文档打标签或建立绑定、父子关系。
