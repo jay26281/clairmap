@@ -158,8 +158,13 @@ pub(super) fn error(error: Error) -> CommandError {
         Error::ListCursorStalled => (ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE),
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
         Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
+        Error::Damaged => (
+            ErrorCode::Integrity,
+            "项目库的完整性检查失败，运行 clairmap doctor 查看详情",
+        ),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
         Error::RelationLimit => (ErrorCode::Conflict, "风险证据的平行关系超过读取上限"),
+        Error::Unreadable(reason) => return crate::runtime::unreadable("项目库", reason),
         Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),
     };
     CommandError::new(code, message)
@@ -311,29 +316,27 @@ fn read_project<T, Prepared>(
     if !crate::runtime::data_present(&loc.data_dir.path) {
         engine.runtime()?;
     }
-    let (master, global) = crate::runtime::open_search_registry(&loc)?;
+    let (master, global) = super::search::open_registry(engine, &loc, CommandError::from)?;
     let project = project::search_current(&global, explicit)
         .map_err(super::project::command_error)?
         .id;
     engine.check_mcp_project(explicit, &project)?;
-    let (db, keys) =
-        project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
-            .map_err(super::project::command_error)?;
+    let (db, keys) = super::search::open_upgraded(
+        engine,
+        &project,
+        super::search::upgrades_on_read(engine),
+        || {
+            project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
+                .map_err(super::project::command_error)
+        },
+        |(db, _)| db,
+    )?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });
     let status = db.migration_status(&modules).map_err(|e| error(e.into()))?;
-    if !status.checksum_mismatch.is_empty() {
-        return Err(error(Error::Integrity));
-    }
-    if !status.is_clean() {
-        let conflict = CommandError::new(ErrorCode::Conflict, "项目库版本不匹配，请先升级项目库");
-        if status.too_new.is_empty() && status.unknown_modules.is_empty() {
-            return Err(conflict.with_hint(format!(
-                "运行 clairmap project stats --project {project} 升级项目库，再重试。"
-            )));
-        }
-        return Err(conflict);
+    if let Some(problem) = super::search::project_version_problem(&status, &project) {
+        return Err(problem);
     }
     let prepared = prepare(&keys, &master, &loc.data_dir.path)?;
     let result = global

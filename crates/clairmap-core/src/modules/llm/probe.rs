@@ -319,10 +319,7 @@ impl Prober<'_> {
                 )
                 .label("probe", probe),
             );
-        let audit = self
-            .global
-            .begin_op(spec)
-            .map_err(|e| LlmError::Db(e.to_string()))?;
+        let audit = self.global.begin_op(spec).map_err(LlmError::Store)?;
         let target = Target {
             thinking,
             ..self.target
@@ -373,7 +370,7 @@ impl Prober<'_> {
             Err(error) if error.is_cancelled() => audit.abort_with("interrupted", detail),
             Err(error) => audit.abort_with(error.class(), detail),
         }
-        .map_err(|error| LlmError::Db(error.to_string()))?;
+        .map_err(LlmError::Store)?;
         self.check_interrupt()?;
         Ok(answer)
     }

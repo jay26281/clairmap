@@ -258,6 +258,19 @@ pub(crate) fn search_current(
     global: &ReadOnlyDb,
     explicit: Option<&str>,
 ) -> Result<SearchProjectConfig, ProjectError> {
+    let (id, state) = readable_current(global, explicit)?;
+    Ok(SearchProjectConfig {
+        values: global.read(|view| store::config_values(view, &id))?,
+        id,
+        state,
+    })
+}
+
+/// 选中的项目。只读登记表，最早的旧库上也能用。
+pub(crate) fn readable_current(
+    global: &ReadOnlyDb,
+    explicit: Option<&str>,
+) -> Result<(String, ProjectState), ProjectError> {
     global.read(|view| {
         let records: Vec<_> = store::all_records(view)?
             .into_iter()
@@ -277,14 +290,7 @@ pub(crate) fn search_current(
                 .or_else(|| records.iter().find(|r| r.is_default))
                 .ok_or(ProjectError::NoCurrent)
         };
-        Ok(match selected {
-            Ok(record) => Ok(SearchProjectConfig {
-                id: record.id.clone(),
-                values: store::config_values(view, &record.id)?,
-                state: record.state,
-            }),
-            Err(error) => Err(error),
-        })
+        Ok(selected.map(|record| (record.id.clone(), record.state)))
     })?
 }
 

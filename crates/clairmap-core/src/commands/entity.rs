@@ -25,9 +25,9 @@ use super::{
 };
 use crate::Engine;
 use crate::infra::crypto::keystore::{
-    ClientIdentity, MasterKey, Secret32, load_client, open_project_keys,
+    ClientIdentity, KeyError, MasterKey, Secret32, load_client, open_project_keys,
 };
-use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
+use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlError, SqlErrorKind};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
     self, audit, graph,
@@ -705,13 +705,27 @@ pub(super) fn read_split_signer(
     loc: &Locations,
     master: &MasterKey,
 ) -> resolve::ReadResult<ClientIdentity> {
-    load_client(&loc.data_dir.path, master)
-        .map_err(|_| crate::infra::db::SqlError::row_shape(0).into())
+    load_client(&loc.data_dir.path, master).map_err(|error| {
+        match error {
+            KeyError::Io { source, .. } => SqlError::reading_file(source.kind()),
+            KeyError::Permission { .. } => {
+                SqlError::reading_file(std::io::ErrorKind::PermissionDenied)
+            }
+            _ => SqlError::row_shape(0),
+        }
+        .into()
+    })
 }
 
 pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
-    if let EntityDecisionError::SplitId(split) = error {
-        return split_id_error(split);
+    let reason = match error {
+        EntityDecisionError::SplitId(split) => return split_id_error(split),
+        EntityDecisionError::Sql(ref sql) => sql.environment(),
+        EntityDecisionError::Db(ref db) => db.environment(),
+        _ => None,
+    };
+    if let Some(reason) = reason {
+        return crate::runtime::unreadable("项目库", reason);
     }
     let mut out = CommandError::new(error.code(), error.to_string());
     // 建议的文字与错误相同；命令行按参数补上能照抄的命令。
@@ -859,7 +873,7 @@ fn selection(
 ) -> Result<Reply<EntitySelection>, CommandError> {
     check_id(&p.mention, "men_")?;
     check_operation(p.operation.as_deref())?;
-    // 结果不含原值，因而不受实体和关系原值读命令的入口限制。仍只读打开已有库，不迁移或回填。
+    // 结果不含原值，因而不受实体和关系原值读命令的入口限制。不回填；旧库先升级。
     let (loc, master, global) = inspect_registry(engine)?;
     let ReadTarget {
         mut db,
@@ -867,7 +881,7 @@ fn selection(
         ids,
         global,
         ..
-    } = inspect_target(&loc, &master, global, p.project.as_deref())?;
+    } = inspect_target(engine, &loc, &master, global, p.project.as_deref())?;
     let signer =
         load_client(&loc.data_dir.path, &master).map_err(|e| decision_project_error(e.into()))?;
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1009,7 +1023,7 @@ fn scope_of(
     Ok(crate::infra::db::hex_lower(&Sha256::digest(bytes)))
 }
 
-fn fixed_error(error: DbError) -> CommandError {
+pub(super) fn fixed_error(error: DbError) -> CommandError {
     match error {
         DbError::Busy { .. } | DbError::OpConflict => {
             CommandError::new(ErrorCode::Conflict, "项目库正忙，稍后重试")
@@ -1017,8 +1031,11 @@ fn fixed_error(error: DbError) -> CommandError {
         DbError::Sql(e) if e.kind() == SqlErrorKind::Busy => {
             CommandError::new(ErrorCode::Conflict, "项目库正忙，稍后重试")
         }
-        DbError::Io { .. } => graph_error(),
-        _ => CommandError::new(ErrorCode::Integrity, "项目或图谱的完整性检查失败"),
+        error => crate::runtime::fixed_database_error(
+            &error,
+            "项目或图谱的完整性检查失败",
+            "无法完成图谱查询",
+        ),
     }
 }
 
@@ -1060,8 +1077,7 @@ fn open_read_with_registry(
         ));
     }
     let (loc, master, global) = inspect_registry(engine)?;
-    let target = inspect_target(&loc, &master, global, explicit)?;
-    engine.check_mcp_project(explicit, &target.project)?;
+    let target = inspect_target(engine, &loc, &master, global, explicit)?;
     Ok((target, loc, master))
 }
 
@@ -1070,7 +1086,7 @@ fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb
     if !crate::runtime::data_present(&loc.data_dir.path) {
         engine.runtime()?;
     }
-    let (master, global) = crate::runtime::open_search_registry(&loc).map_err(|e| match e {
+    let (master, global) = super::search::open_registry(engine, &loc, |error| match error {
         crate::runtime::RuntimeError::Db(db) => fixed_error(db),
         other => other.into(),
     })?;
@@ -1078,6 +1094,7 @@ fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb
 }
 
 fn inspect_target(
+    engine: &Engine,
     loc: &Locations,
     master: &MasterKey,
     global: ReadOnlyDb,
@@ -1086,22 +1103,26 @@ fn inspect_target(
     let project = project::search_current(&global, explicit)
         .map_err(project_error)?
         .id;
-    let db = project::open_project_db_inspect(master, &loc.data_dir.path, &project)
-        .map_err(project_error)?;
+    // 打开时可能升级，先核对这个入口能不能碰这个项目。
+    engine.check_mcp_project(explicit, &project)?;
+    let db = super::search::open_upgraded(
+        engine,
+        &project,
+        super::search::upgrades_on_read(engine),
+        || {
+            project::open_project_db_inspect(master, &loc.data_dir.path, &project)
+                .map_err(project_error)
+        },
+        |db| db,
+    )?;
     let dir = project::project_dir(&loc.data_dir.path, &project);
     let keys = open_project_keys(master, &dir, &project).map_err(|e| project_error(e.into()))?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });
     let migration = db.migration_status(&modules).map_err(fixed_error)?;
-    if !migration.checksum_mismatch.is_empty() {
-        return Err(CommandError::new(ErrorCode::Integrity, "项目迁移校验失败"));
-    }
-    if !migration.is_clean() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "项目库版本不匹配；升级程序或通过正常写入升级旧库，浏览不写库",
-        ));
+    if let Some(problem) = super::search::project_version_problem(&migration, &project) {
+        return Err(problem);
     }
     Ok(ReadTarget {
         db,
