@@ -650,6 +650,7 @@ mod tests {
             .session
             .db
             .tamper_for_tests(&format!(
+                // xtask-allow(R1): 测试夹具直接写 resolve 模块的表，验证数据库驳回门控。
                 "INSERT INTO ers_entity(id,entity_type,identity_kind,canon_v,normalized,canonical_id,label,state,confidence,created_by,created_hlc) VALUES ('{entity}','private_key','private_key',1,'fingerprint','{entity}',NULL,'rejected',1.0,'test',1);\
                  INSERT INTO ers_entity_mention(basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,source,created_by,created_hlc,effective_entity_id) VALUES ('{entity}','{mention}','subject','{document}',1,1,'rule','test',1,'{entity}');"
             ))
