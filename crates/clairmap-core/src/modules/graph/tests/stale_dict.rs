@@ -1366,6 +1366,7 @@ fn reextract_only(case: &Case, docs: &[String]) {
 }
 
 /// 桌面反复取的几条命令，各编译了多少个查询。每条都用新的引擎，不沾上一次留下的语句。
+/// `entity.stats` 不在内：它逐个核实这一页的实体，排在第一的是谁由随机编号定，在几份资料里都出现的就多查几次，和积压无关。
 fn compiled_by_command(case: &Case) -> Vec<(&'static str, u64)> {
     let commands = [
         ("pipeline.status", json!({})),
@@ -1373,7 +1374,6 @@ fn compiled_by_command(case: &Case) -> Vec<(&'static str, u64)> {
         ("finding.list", json!({"limit": 1})),
         ("extract.status", json!({})),
         ("project.stats", json!({})),
-        ("entity.stats", json!({"limit": 1})),
     ];
     commands
         .into_iter()

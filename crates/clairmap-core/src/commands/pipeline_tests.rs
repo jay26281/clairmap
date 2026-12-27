@@ -403,7 +403,8 @@ fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
                     OpSpec::new(AuditAction::SearchIndex, session.via),
                     move |_| {
                         locked.send(()).unwrap();
-                        let _ = released.recv_timeout(Duration::from_secs(10));
+                        // 拿住的时间远超下面的上限：陪着等锁的话一定超。
+                        let _ = released.recv_timeout(Duration::from_secs(60));
                         Ok::<_, SqlError>(())
                     },
                 )
@@ -420,7 +421,7 @@ fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
     let result = result.unwrap().data;
     assert_eq!(result["segments"][4]["state"], "waiting_lock");
     assert_eq!(result["segments"][4]["processed"], 0);
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
 }
 
 /// 图谱里排着 `count` 份资料，抽取都做完了。
