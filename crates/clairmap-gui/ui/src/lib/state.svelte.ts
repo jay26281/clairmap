@@ -21,7 +21,7 @@ import {
   type ProjectSummary,
 } from "./commands";
 import { newToken } from "./format";
-import { sumEntityStats, type EntityTotals } from "./graph";
+import { STATS_ENOUGH, STATS_PAGE, sumEntityStats, type EntityTotals } from "./graph";
 import { runCounts } from "./llm";
 import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
@@ -861,11 +861,11 @@ export function withProject<T extends object>(params: T): T & { project?: string
 
 /** 要实体总数的一处页面。 */
 export interface TotalsReader {
-  /** 后台还在往下做，数还会变：翻到第一页就够了，做完了由页面再要一次。 */
+  /** 后台还在往下做，数还会变：数到 `STATS_ENOUGH` 就够了，做完了由页面再要一次。 */
   moving?: () => boolean;
   /** 页面还在不在：要这个数的页面都走了，就不再往下翻。 */
   alive?: () => boolean;
-  /** 每翻完一页、后面还有时，交出目前数到的。 */
+  /** 数够 `STATS_ENOUGH` 以后，每翻完一页、后面还有时，交出目前数到的。 */
   partial?: (soFar: EntityTotals) => void;
 }
 
@@ -909,14 +909,18 @@ export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTot
       if (stop(gone())) {
         return null;
       }
-      const params = withProject({ limit: 1000, ...(cursor ? { cursor } : {}) });
+      const params = withProject({ limit: STATS_PAGE, ...(cursor ? { cursor } : {}) });
       const outcome = await (cursor ? callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, true) : callUrgent<EntityStats>("entity.stats", params));
       return outcome.ok ? (outcome.data ?? null) : null;
     },
     undefined,
     (totals) => {
-      if (stop(!readers.some(wanted))) {
+      const plenty = totals.total >= STATS_ENOUGH;
+      if (stop(plenty ? !readers.some(wanted) : gone())) {
         return true;
+      }
+      if (!plenty) {
+        return false;
       }
       run.soFar = { ...totals, byType: new Map(totals.byType), complete: false, counting: true };
       for (const each of readers.filter(here)) {

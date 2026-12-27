@@ -51,6 +51,45 @@
   const mentionCounts = $derived(byValue([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0), (type) => entityType(type).secret));
   const extractFailed = $derived(extract?.tasks.find((task) => task.state === "failed")?.count ?? 0);
 
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+
+  /** 还没回来的读取：抽取状态要等别的几块（`blocks`）都回来，实体总数要等这两样都回来。 */
+  const blocks = new Set<Promise<unknown>>();
+  const extracts = new Set<Promise<unknown>>();
+  function tracked<T>(open: Set<Promise<unknown>>, read: Promise<T>): Promise<T> {
+    open.add(read);
+    const back = (): void => void open.delete(read);
+    read.then(back, back);
+    return read;
+  }
+  async function settled(...open: Set<Promise<unknown>>[]): Promise<void> {
+    while (open.some((each) => each.size > 0)) {
+      await Promise.allSettled(open.flatMap((each) => [...each]));
+    }
+  }
+
+  /** 抽取状态总排在最后：同时只能读一条，它要好几秒，抢在前面别的几块都等它。排着还没开始的只留一条。 */
+  let extractWaiting = false;
+  function extractLast(): void {
+    if (extractWaiting) {
+      return;
+    }
+    extractWaiting = true;
+    void tracked(
+      extracts,
+      (async () => {
+        await settled(blocks);
+        extractWaiting = false;
+        if (alive) {
+          await loadExtract();
+        }
+      })(),
+    );
+  }
+
   async function loadExtract(): Promise<void> {
     if (available("extract.status")) {
       extractLoading = true;
@@ -128,24 +167,21 @@
   // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
-    // 实体总数要翻很多页，不等它：等着的话，这一趟重读一直不算完，风险那块会一直写还在做
+    // 抽取状态与实体总数排在后面，不等它们：等着的话，这一趟重读一直不算完，风险那块会一直写还在做
+    const read = tracked(blocks, loadFindings());
+    extractLast();
     void loadEntities();
-    await Promise.all([loadFindings(), loadExtract()]);
+    await read;
   }, () => findingsMark, () => findingsFailed);
   const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
-    // 实体计数与下面几项同时取：不等抽取统计取完再开始，卡片也先占位（走查时指标卡从 3 张跳成 4 张）
-    const totals = loadEntities();
-    void loadFindings();
     const shown = await call<ProjectDetail>("project.show", withProject({}));
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
     await loadStats();
     await loadBatches();
-    await loadExtract();
-    await totals;
   }
 
   async function loadStats(): Promise<void> {
@@ -165,14 +201,14 @@
   const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
-  let alive = true;
-  onDestroy(() => {
-    alive = false;
-  });
-
   async function loadEntities(): Promise<void> {
+    // 卡片先占位（走查时指标卡从 3 张跳成 4 张），别的几块都回来了才开始数
     entitiesLoading = true;
     try {
+      await settled(blocks, extracts);
+      if (!alive) {
+        return;
+      }
       const totals = await entityTotals({
         moving: entitiesMoving,
         alive: () => alive,
@@ -223,8 +259,11 @@
     stage(await pickPaths(kind));
   }
 
-  void load();
-  void loadModels();
+  void tracked(blocks, loadFindings());
+  void tracked(blocks, load());
+  void tracked(blocks, loadModels());
+  extractLast();
+  void loadEntities();
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 

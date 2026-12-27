@@ -24,8 +24,14 @@ export function evidenceTarget(item: GraphEvidence, step?: number): DocTarget | 
   };
 }
 
-/** 实体计数沿游标链最多翻这么多页（每页至多 1000 个实体）；超过了按不完整处理。 */
-export const STATS_MAX_PAGES = 200;
+/** 数实体总数一页这么多个：正在翻的一页不能中断，别的读取都等它，所以取得小。 */
+export const STATS_PAGE = 250;
+
+/** 实体计数沿游标链最多翻这么多页（合 20 万个实体）；超过了按不完整处理。 */
+export const STATS_MAX_PAGES = 800;
+
+/** 数到这么多才先写出来（“1,000+”）；后台还在往下做时，数到这么多就停。 */
+export const STATS_ENOUGH = 1000;
 
 export interface EntityTotals {
   total: number;

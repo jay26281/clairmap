@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import App from "./App.svelte";
 import PipelineSection from "./lib/components/PipelineSection.svelte";
 import type { PipelineSource, PipelineStatus } from "./lib/pipeline";
-import { pipeline, setAllPaused } from "./lib/pipeline-state.svelte";
+import { pipeline, setAllPaused, setPaused } from "./lib/pipeline-state.svelte";
 import { app } from "./lib/state.svelte";
 
 const { page, mounted } = vi.hoisted(() => {
@@ -97,6 +97,14 @@ test("plt_019 算风险时顶栏和后台任务面板写同一句，进度条画
     expect(bar.textContent).toContain(computing);
     expect(panel.textContent).toContain(computing);
     expect(all(bar).some((node) => (node as HTMLElement).style.cssText.includes("75%")), "进度条").toBe(true);
+    // 只暂停了一段：风险也跟着停，不写正在算
+    setPaused("index", true);
+    await tick();
+    expect(bar.textContent).not.toContain("正在算风险");
+    expect(said(panel)).not.toContain("正在算风险");
+    setPaused("index", false);
+    await tick();
+    expect(bar.textContent).toContain(computing);
     setAllPaused(true);
     await tick();
     expect(bar.textContent).toContain("已暂停");

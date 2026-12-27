@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ManifestEntry } from "./ipc";
 
-const PAGE_MS = 2700;
-const PAGES = 65;
+const PAGE_MS = 600;
+/** 64,007 个实体，一页 250 个。 */
+const PAGES = 257;
+/** 数到 1,000 个要几页。 */
+const ENOUGH = 4;
 /** 各条读取自己要做多久。 */
 const TOOK: Record<string, number> = { "entity.stats": PAGE_MS, "finding.stats": 400 };
 
@@ -30,12 +33,12 @@ function pump(): void {
   }
 }
 
-function answer(name: string, params: { cursor?: string }): unknown {
+function answer(name: string, params: { cursor?: string; limit?: number }): unknown {
   if (name !== "entity.stats") {
     return {};
   }
   const page = params.cursor ? Number(params.cursor) : 1;
-  return { page_count: page < pages ? 1000 : 7, by_type: [], projection: { state: projection }, ...(page < pages ? { next_cursor: String(page + 1) } : {}) };
+  return { page_count: page < pages ? params.limit : 7, by_type: [], projection: { state: projection }, ...(page < pages ? { next_cursor: String(page + 1) } : {}) };
 }
 
 vi.mock("./ipc", async (importOriginal) => ({
@@ -45,7 +48,7 @@ vi.mock("./ipc", async (importOriginal) => ({
 }));
 vi.mock("./commands", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./commands")>()),
-  run: (name: string, params: { cursor?: string; project?: string }, _token: unknown, urgent: boolean) => {
+  run: (name: string, params: { cursor?: string; limit?: number; project?: string }, _token: unknown, urgent: boolean) => {
     if (!(name in TOOK)) {
       return Promise.resolve({ ok: true, data: name === "project.list" ? { projects: [], current_id: null } : null, notices: [], suggestions: [] });
     }
@@ -125,14 +128,16 @@ describe("实体总数翻页", () => {
     expect(totalPages()).toBe(PAGES);
   });
 
-  it("grf_001 后台还在做：翻到第一页就停，写成至少；做完以后再要就是准数", async () => {
+  it("grf_001 后台还在做：数到 1,000 个就停，写成至少；做完以后再要就是准数", async () => {
     let moving = true;
-    const first = state.entityTotals({ moving: () => moving });
-    await pass(PAGE_MS + 100);
+    const half: number[] = [];
+    const first = state.entityTotals({ moving: () => moving, partial: (soFar) => half.push(soFar.total) });
+    await pass(PAGE_MS * ENOUGH + 400);
+    expect(half, "不写 250+").toEqual([]);
     expect(await first).toMatchObject({ total: 1000, complete: false });
     expect((await first)?.counting).toBeUndefined();
     await pass(20_000);
-    expect(totalPages(), "没有接着翻").toBe(1);
+    expect(totalPages(), "没有接着翻").toBe(ENOUGH);
     moving = false;
     const full = state.entityTotals({ moving: () => moving });
     await pass((PAGE_MS + 500) * PAGES);
@@ -164,19 +169,19 @@ describe("实体总数翻页", () => {
     const both = [state.entityTotals(), state.entityTotals()];
     await pass((PAGE_MS + 500) * 6);
     for (const totals of await Promise.all(both)) {
-      expect(totals).toMatchObject({ total: 1007, complete: false });
+      expect(totals).toMatchObject({ total: 257, complete: false });
     }
     expect(totalPages()).toBe(2);
   });
 
-  it("grf_001 每翻完一页交出数到的，后来的也马上拿到", async () => {
+  it("grf_001 数够 1,000 个以后每翻完一页交出数到的，后来的也马上拿到", async () => {
     const seen: number[] = [];
     void state.entityTotals({ partial: (soFar) => seen.push(soFar.total) });
-    await pass(PAGE_MS * 3 + 400);
-    expect(seen).toEqual([1000, 2000, 3000]);
+    await pass(PAGE_MS * (ENOUGH + 2) + 400);
+    expect(seen).toEqual([1000, 1250, 1500]);
     const joined: unknown[] = [];
     void state.entityTotals({ partial: (soFar) => joined.push(soFar) });
-    expect(joined).toMatchObject([{ total: 3000, complete: false, counting: true }]);
+    expect(joined).toMatchObject([{ total: 1500, complete: false, counting: true }]);
   });
 
   it("nfr_002 要这个数的页面都走了就停；还有一处在就接着翻", async () => {

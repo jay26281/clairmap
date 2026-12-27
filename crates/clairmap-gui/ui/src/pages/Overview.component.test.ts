@@ -53,7 +53,7 @@ async function show(check: (root: HTMLElement) => Promise<void>): Promise<void> 
   document.body.appendChild(root);
   const view = mount(Overview, { target: root });
   const settle = async (): Promise<void> => {
-    for (let turn = 0; turn < 30; turn += 1) {
+    for (let turn = 0; turn < 200; turn += 1) {
       await Promise.resolve();
     }
     await tick();
@@ -238,6 +238,47 @@ test("grf_001 停在概览不动：解析做完、只剩索引，实体总数自
     }
     expect(block(root, "实体")?.textContent).toContain((1234).toLocaleString());
     expect(block(root, "实体")?.textContent).not.toContain("+");
+  });
+  setStatus(null);
+});
+
+test("nfr_002 抽取状态排在别的几块后面，实体总数再排在它后面；刚开窗时后台状态到了引起的重读也不插队", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const open: { name: string; back: (outcome: unknown) => void }[] = [];
+  const sent: string[] = [];
+  call.mockImplementation((name: string) => {
+    sent.push(name);
+    return new Promise((resolve) => open.push({ name, back: resolve }));
+  });
+  entityTotals.mockResolvedValue({ total: 7, byType: new Map(), complete: true });
+  setStatus(null);
+  await show(async (root) => {
+    const settle = async (): Promise<void> => {
+      for (let turn = 0; turn < 60; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+    };
+    // 第一次读还没回来，后台状态到了，引起一次重读
+    setStatus({ caught_up: false, segments: [{ segment: "risk", state: "running", total: 2, done: 1, running: 0, pending: 1, failed: 0 }] });
+    await settle();
+    expect(sent.filter((name) => name === "finding.stats")).toHaveLength(2);
+    const back = async (name: string): Promise<void> => {
+      const at = open.findIndex((each) => each.name === name);
+      expect(at, name).toBeGreaterThanOrEqual(0);
+      open.splice(at, 1)[0]!.back(name === "finding.stats" ? { ok: true, data: findings } : { ok: true, data: name === "llm.config-list" ? { configs: [] } : null });
+      await settle();
+    };
+    for (const name of ["finding.stats", "finding.stats", "project.show", "llm.config-list", "batch.list"]) {
+      expect(sent, name).not.toContain("extract.status");
+      await back(name);
+    }
+    expect(open.map((each) => each.name), "别的都回来了，才读抽取状态，只读一条").toEqual(["extract.status"]);
+    expect(entityTotals).not.toHaveBeenCalled();
+    expect(block(root, "实体")?.textContent, "先占着位子").toContain("统计");
+    await back("extract.status");
+    expect(entityTotals).toHaveBeenCalled();
+    expect(block(root, "实体")?.textContent).toContain("7");
   });
   setStatus(null);
 });
