@@ -83,6 +83,8 @@ pub mod codes {
     pub const PROJECT_KEY_MISSING: &str = "PROJECT_KEY_MISSING";
     /// 注册表里的项目缺少 project.db（错误）。
     pub const PROJECT_DB_MISSING: &str = "PROJECT_DB_MISSING";
+    /// 项目库坏了：打不开（密钥不匹配或文件损坏，不区分原因）、有读不出的页、版本记录缺了或对不上（错误，完整性）。
+    pub const PROJECT_DB_INTEGRITY: &str = "PROJECT_DB_INTEGRITY";
     /// 初始化只做了一部分（提示）：运行 `clairmap init` 补齐。
     pub const INIT_INCOMPLETE: &str = "INIT_INCOMPLETE";
     /// 密钥目录有错误级问题，没有读取主密钥，因此跳过了状态检查（提示）。
@@ -188,6 +190,7 @@ pub mod codes {
         PROJECT_ID_INVALID,
         PROJECT_KEY_MISSING,
         PROJECT_DB_MISSING,
+        PROJECT_DB_INTEGRITY,
         INIT_INCOMPLETE,
         DEEP_CHECK_SKIPPED,
         KEY_IMPORT_PENDING,
@@ -243,10 +246,12 @@ pub(crate) struct SystemProbes<'a> {
     pub sandbox: Option<&'a sandbox::SandboxProbes<'a>>,
     /// 本地 OCR 检查的探测（PRS-009）；`None` 或没有做沙箱检查时不做（报告里没有 `ocr`，也没有 `OCR_*` 发现）。
     pub ocr: Option<&'a ocr::OcrProbes<'a>>,
+    /// 逐页核对全局库与各项目库的文件。库越大越久，桌面一进设置页就自检，不做这一项。
+    pub database_pages: bool,
 }
 
-/// 用真实环境做自检。
-pub(crate) fn diagnose_system(locations: &Locations) -> DoctorReport {
+/// 用真实环境做自检。`database_pages` 见 [`SystemProbes`]。
+pub(crate) fn diagnose_system(locations: &Locations, database_pages: bool) -> DoctorReport {
     diagnose(
         locations,
         &SystemProbes {
@@ -269,6 +274,7 @@ pub(crate) fn diagnose_system(locations: &Locations) -> DoctorReport {
                 kind_trial: &crate::infra::sandbox::trial_image_kind,
                 pdf_trial: &crate::infra::sandbox::trial_pdf_kind,
             }),
+            database_pages,
         },
     )
 }
@@ -410,7 +416,13 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
         let key_dir_has_errors = findings
             .iter()
             .any(|finding| finding.level == FindingLevel::Error);
-        master = state::check(locations, key_dir_has_errors, &mut findings, &mut ocr_cache);
+        master = state::check(
+            locations,
+            key_dir_has_errors,
+            probes.database_pages,
+            &mut findings,
+            &mut ocr_cache,
+        );
         // 2.6 规则包与抽取（ADR-0039 D99 第 1 点）：只读打开全局库与当前项目库；读不出来静默跳过（上面已报原因）。
         if !key_dir_has_errors {
             yara_rules = extract::check(locations, &mut findings);
@@ -762,6 +774,7 @@ mod tests {
             crash_dump_config: &Vec::new,
             sandbox: None,
             ocr: None,
+            database_pages: true,
         }
     }
 
@@ -1340,7 +1353,7 @@ mod tests {
         clairmap_platform::harden_process();
         let temp = TempDir::new("real-harden");
         let key_dir = healthy_key_dir(temp.path());
-        let report = diagnose_system(&locations(&key_dir, &temp.path().join("data")));
+        let report = diagnose_system(&locations(&key_dir, &temp.path().join("data")), true);
         let hardening: Vec<&str> = codes_of(&report)
             .into_iter()
             .filter(|code| code.starts_with("HARDEN_"))

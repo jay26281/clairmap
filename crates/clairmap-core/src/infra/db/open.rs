@@ -91,6 +91,8 @@ pub(crate) struct OpenOptions {
     pub(crate) secure_delete: bool,
     /// 索引维护只打开已存在的库，只恢复本动作的任务。
     pub(super) search_maintenance: bool,
+    /// 这个库早就建好了：文件没了、空了、一张表都没有，是坏了，不能当成新库从头建。
+    pub(super) existing: bool,
     /// 等待写锁的最长时间。
     pub(crate) busy_timeout: Duration,
     /// 迁移前备份的目录；`None` 时用库文件所在目录下的 `backups`。
@@ -110,6 +112,7 @@ impl OpenOptions {
             via: Via::Cli,
             secure_delete,
             search_maintenance: false,
+            existing: false,
             busy_timeout: Duration::from_secs(5),
             backup_dir: None,
             #[cfg(test)]
@@ -119,6 +122,12 @@ impl OpenOptions {
 
     pub(crate) fn for_search_maintenance(mut self) -> Self {
         self.search_maintenance = true;
+        self
+    }
+
+    /// 要打开的是已经建好的库，见 [`OpenOptions::existing`]。
+    pub(crate) fn existing(mut self, existing: bool) -> Self {
+        self.existing = existing;
         self
     }
 
@@ -196,6 +205,11 @@ fn pragma_first(conn: &Connection, sql: &str) -> rusqlite::Result<String> {
         .into_iter()
         .next()
         .unwrap_or_default())
+}
+
+/// 这个连接读到过解不开的页，见 [`SqlError::on`](super::error::SqlError::on)。
+pub(super) fn met_damaged_page(conn: &Connection) -> bool {
+    pragma_first(conn, "PRAGMA cipher_status").is_ok_and(|status| status == "0")
 }
 
 /// `PRAGMA wal_checkpoint(TRUNCATE)` 的结果：三列分别是 `busy`、WAL 里的帧数、已检查点的帧数。

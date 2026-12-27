@@ -298,9 +298,7 @@ impl Failure {
         Self::Unavailable(match error {
             DbError::Busy { .. } | DbError::OpConflict => Locked,
             DbError::Sql(ref err) if err.kind() == SqlErrorKind::Busy => Locked,
-            DbError::Integrity { .. } | DbError::WrongDatabase { .. } | DbError::Sql(_) => {
-                Integrity
-            }
+            _ if crate::runtime::database_damaged(&error) => Integrity,
             _ => CannotOpen,
         })
     }
@@ -564,6 +562,27 @@ mod tests {
     use super::*;
     use crate::modules::audit::list_events;
     use crate::runtime::test_support::Env;
+
+    /// 跨项目检索里读不了的项目写“打不开”，真坏了的才写完整性失败。
+    #[test]
+    fn sec_005_an_unreadable_project_is_not_listed_as_damaged() {
+        use crate::infra::db::failures_for_tests::{DAMAGE, ENVIRONMENT, open, query};
+
+        let reason = |error| match Failure::database(error) {
+            Failure::Unavailable(reason) => reason,
+            _ => panic!("库出错都写原因"),
+        };
+        for (code, _) in ENVIRONMENT {
+            for error in [open(code), query(code).into()] {
+                assert!(matches!(reason(error), SearchProjectReason::CannotOpen));
+            }
+        }
+        for code in DAMAGE {
+            for error in [open(code), query(code).into()] {
+                assert!(matches!(reason(error), SearchProjectReason::Integrity));
+            }
+        }
+    }
 
     #[test]
     fn prj_010_search_all_begin_failure_never_enters_query() {

@@ -131,8 +131,7 @@ pub(crate) fn search_text(
         &session.keys,
         &input.object_id,
         NOTE_MAX_BYTES,
-    )
-    .map_err(|_| SqlError::row_shape(0))?;
+    )?;
     if bytes.len() as u64 != input.plain_len || std::str::from_utf8(&bytes).is_err() {
         return Err(SqlError::row_shape(0));
     }

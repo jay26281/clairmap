@@ -49,8 +49,9 @@ fn access_error(id: &Value, error: CommandError) -> Value {
 
 fn tool_error(error: CommandError, upgrade_advice: &[CommandAdvice]) -> Value {
     let mut safe = json!({"code":error.code,"message":error.message});
-    if error.code == ErrorCode::EntityIdSplit
-        && let Some(advice) = error.advice
+    // 打不开库的那几种在 tools 里已经换成固定文字。
+    if let Some(advice) = error.advice
+        && (error.code == ErrorCode::EntityIdSplit || advice.code.starts_with("database."))
     {
         safe["advice"] = json!(advice);
     }
@@ -424,6 +425,23 @@ mod tests {
             payload["advice"]["params"]["successor_entity_ids"],
             json!([successor])
         );
+    }
+
+    #[test]
+    fn nfr_006_tool_error_tells_database_problems_apart_without_paths() {
+        for (code, kind, says) in [
+            (ErrorCode::Conflict, "database.newer", "升级程序"),
+            (ErrorCode::Internal, "database.backup_failed", "没有改动"),
+            (ErrorCode::Integrity, "database.damaged", "doctor"),
+        ] {
+            let error = CommandError::new(code, "D:/虚构/project.db 打不开")
+                .with_advice(CommandAdvice::new(kind, "备份放在 D:/虚构/backups"));
+            let text =
+                tool_error(tools::command_error("finding.list", error), &[])["content"][0]["text"]
+                    .to_string();
+            assert!(text.contains(kind) && text.contains(says), "{text}");
+            assert!(!text.contains("虚构"), "不给本机路径：{text}");
+        }
     }
 
     #[test]

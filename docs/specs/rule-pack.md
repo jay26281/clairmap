@@ -243,6 +243,18 @@ relation = "part_of"
 
 同级键的值另产出一条提及（`parent` 是主提及，带属性 `nested_rel`），主提及与同级键的提及上记同一个 `bind_group`（父块 ID 或文档 ID 与键路径前缀的哈希，前缀不分大小写）与各自的 `bind_role`（自己的键名）；`has_account`、`uses_credential` 等关系由切片 9 据此推出。同级键的值过 `max_len` 与 `exclude`，不过主规则的校验器；绑定只在同一父块、键路径前缀相同的并列键之间建立（第 9.4 节的近邻单元）。配置 `Section` 记录按完整键路径去掉末段后的父路径分组。账号口令外包一层时只剥父路径的最后一层，且只认 `credentials`、`credential`、`auth`、`hikari`、`druid`、`dbcp2`、`tomcat` 这七个包装词，其他路径段仍须逐字相同。
 
+同级关系的方向和发布类型固定如下。仲裁与图谱发布使用同一张表，不能再按关系名另行猜方向。
+
+| 声明 | 主 | 同级 | 发布关系 | 方向（从 → 到） |
+|---|---|---|---|---|
+| `part_of` | 口令 | 账号 | `uses_credential` | 同级 → 主 |
+| `part_of` | 密钥编号 | 口令 | `pairs_with` | 主 → 同级 |
+| `part_of` | 其余、端点表允许 | | `part_of` | 同级 → 主 |
+| `points_to` | 连接串 | 服务、数据库 | `points_to` | 主 → 同级 |
+| `served_by` | 网址 | 服务 | `served_by` | 主 → 同级 |
+
+不在表中的同级组合不发布，继续按父链端点检查处理。
+
 ### 7.5 `describes`：账号描述（ADR-0054 D191）
 
 口令所在的句子不写用户名、只写“哪个目标上的哪类账号、做什么用”时（如“crmdb 上给‘只读查询与报表’用的数据库应用账号口令改成了 …”），规则用 `describes` 声明主正则里哪几个命名捕获组是这三项，供图谱的跨文件推断按项目内的账号台账对应到账号（ontology.md 第 5 节“账号描述”）。
@@ -323,7 +335,7 @@ description = "卡组织公开测试卡号"
 
 ### 9.2 只告警的检查与属性词表
 
-只告警、不影响加载与启用：缺正样例或负样例（`missing_samples`）、词表之外的属性名（`unknown_attribute`）、取值（`unknown_attribute_value`）与标签（`unknown_tag`）；用户包的正则写法（第 13 节）；带签名但验签不过（`bad_signature`，按未签名处理）。
+只告警、不影响加载与启用：缺正样例或负样例（`missing_samples`）、词表之外的属性名（`unknown_attribute`）、取值（`unknown_attribute_value`）与标签（`unknown_tag`）；用户包的正则写法（第 13 节）；用户包的 `bind_siblings` 同级端点写错；带签名但验签不过（`bad_signature`，按未签名处理）。用户包同级端点写错时，主提及照常编译和抽取，该无效同级候选在仲裁中被拒，不进入图谱。
 
 属性名与取值词表登记在 `crates/clairmap-rules/data/vocab.toml`（契约 `rules.vocabulary`，随程序内嵌）：每条登记一个属性名、可选的实体类型与取值清单；带类型的条目只对该类型生效并优先于通用条目；列了取值就是封闭清单，没列是自由取值。初值取 ontology.md 2.4，另有引擎写入的保留属性（`example`、`partial`、`unbound`、`hidden`、`origin` 等，ontology.md 第 5 节）；测试逐项核对文档与这个文件一致，改了文档就要改它。`credential_kind` 拼写错误不会静默失效：加载时报 `unknown_attribute`。内置包必须零告警（测试 `ext_005_builtin_packs_have_no_load_warnings` 强制）。标签词表现在是空表，空表不检查标签。
 

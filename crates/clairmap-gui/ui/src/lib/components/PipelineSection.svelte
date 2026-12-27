@@ -19,6 +19,7 @@
     type WaitAction,
     type WaitCount, notReadText, unsupportedText } from "../pipeline";
   import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
+  import { openingKey } from "../project-opening";
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract, startParse } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
@@ -170,6 +171,9 @@
     {@const message = overallMessage(total, false)}
     <span>{t(message.key, message.vars)}</span>
     {#if total.failed > 0}<span class="tag warn">{t("pipeline.failed", { count: total.failed })}</span>{/if}
+  {:else if app.opening}
+    <!-- 项目库还没打开好时不取状态，写明卡在哪，不一直说在读。 -->
+    <span class="muted" role="status">{t(openingKey(app.opening))}</span>
   {:else}
     <span class="muted">{t("pipeline.loading")}</span>
   {/if}

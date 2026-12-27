@@ -48,7 +48,7 @@ pub(super) fn read<R>(
     f: impl FnOnce(&str, &Query<'_>, &HmacIds) -> Result<R, CommandError>,
 ) -> Result<R, CommandError> {
     let target = read_target(engine, selection)?;
-    let db = target.open()?;
+    let db = target.open_current(engine, super::super::search::upgrades_on_read(engine))?;
     target.check_migrations(&db)?;
     let ids = HmacIds::new(target.keys()?.id_key());
     let result = db
