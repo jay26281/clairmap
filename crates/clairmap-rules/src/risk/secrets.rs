@@ -1,9 +1,11 @@
 //! 明文凭据、口令复用、高权限账号、默认或弱口令，以及口令哈希。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use clairmap_contracts::finding::{
-    EvidenceRef, EvidenceRole, ExclusionReason as X, FindingSignal as S, SeverityFactor as F,
+    EvidenceRef, EvidenceRole, ExclusionReason as X, FindingSignal as S, ImpactRole,
+    SeverityFactor as F,
 };
 use clairmap_contracts::ontology::{EntityType as E, RelationType as R};
 
@@ -334,6 +336,140 @@ fn proven_distinct_accounts<'a>(values: impl Iterator<Item = &'a str>) -> bool {
     false
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TargetProof {
+    host: String,
+    ip: bool,
+    short_name: bool,
+    port: Option<u16>,
+}
+
+fn split_target_authority(value: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = value.strip_prefix('[')
+        && let Some(close) = rest.find(']')
+    {
+        let host = &rest[..close];
+        let port = rest[close + 1..]
+            .strip_prefix(':')
+            .and_then(|port| port.parse().ok());
+        return (host, port);
+    }
+    if let Some((host, port)) = value.rsplit_once(':')
+        && !host.contains(':')
+        && let Ok(port) = port.parse()
+    {
+        return (host, Some(port));
+    }
+    (value, None)
+}
+
+fn target_proof(entity: super::facts::Entity<'_>) -> TargetProof {
+    let raw = entity.value.unwrap_or(entity.canonical_id).trim();
+    let authority = raw
+        .split_once("://")
+        .map_or(raw, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(raw);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, rest)| rest);
+    let (host, port) = split_target_authority(authority);
+    let host = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let (host, ip) = match host.parse::<IpAddr>() {
+        Ok(address) => (address.to_string(), true),
+        Err(_) => (host, false),
+    };
+    TargetProof {
+        short_name: !ip && !host.contains('.'),
+        host,
+        ip,
+        port,
+    }
+}
+
+fn target_same(left: &TargetProof, right: &TargetProof) -> bool {
+    let ports_match = left.port.is_none() || right.port.is_none() || left.port == right.port;
+    if !ports_match || left.ip != right.ip {
+        return false;
+    }
+    left.host == right.host
+        || (!left.ip
+            && left.short_name != right.short_name
+            && if left.short_name {
+                right.host.split('.').next() == Some(left.host.as_str())
+            } else {
+                left.host.split('.').next() == Some(right.host.as_str())
+            })
+}
+
+fn proven_distinct_targets<'a>(targets: impl Iterator<Item = super::facts::Entity<'a>>) -> bool {
+    let proofs: Vec<_> = targets.map(target_proof).collect();
+    proofs.iter().enumerate().any(|(left, proof)| {
+        proofs
+            .iter()
+            .skip(left + 1)
+            .any(|other| !target_same(proof, other))
+    })
+}
+
+fn target_more_specific(left: &TargetProof, right: &TargetProof) -> bool {
+    (left.port.is_some() as u8, (!left.short_name) as u8)
+        > (right.port.is_some() as u8, (!right.short_name) as u8)
+}
+
+fn password_reuse_impact<'a>(
+    index: &Index<'a>,
+    impact: &Impact<'a>,
+) -> Vec<clairmap_contracts::finding::ImpactRef> {
+    let targets: Vec<_> = impact
+        .targets
+        .values()
+        .copied()
+        .map(|entity| (entity, target_proof(entity)))
+        .collect();
+    let mut references: Vec<_> = impact
+        .accounts
+        .keys()
+        .filter_map(|id| {
+            index
+                .entity(id)
+                .map(|entity| super::graph::impact(entity, ImpactRole::Account))
+        })
+        .collect();
+    for (position, (entity, proof)) in targets.iter().enumerate() {
+        let keep = targets
+            .iter()
+            .enumerate()
+            .all(|(other_position, (_, other))| {
+                if other_position == position || !target_same(proof, other) {
+                    true
+                } else if target_more_specific(other, proof) {
+                    false
+                } else if target_more_specific(proof, other) {
+                    true
+                } else {
+                    position < other_position
+                }
+            });
+        if keep {
+            references.push(super::graph::impact(*entity, ImpactRole::Target));
+        }
+    }
+    references.extend(
+        impact
+            .secrets
+            .values()
+            .map(|entity| super::graph::impact(*entity, ImpactRole::Secret)),
+    );
+    references
+}
+
 pub(super) fn password_reuse<'a, Error>(
     context: &mut RuleContext<'a, '_, Error>,
     privileged: &Privileges<'a>,
@@ -356,7 +492,7 @@ pub(super) fn password_reuse<'a, Error>(
         let impact = bind(index, id, &mentions);
         let accounts: Vec<_> = impact.client_accounts(index).collect();
         let documents: BTreeSet<_> = mentions.iter().map(|m| m.document).collect();
-        let cross = impact.client_targets().take(2).count() == 2
+        let cross = proven_distinct_targets(impact.client_targets())
             || proven_distinct_accounts(accounts.iter().filter_map(|id| index.entity(id)?.value));
         let suspected = !cross && documents.len() >= 2 && {
             let bound_documents: BTreeSet<_> = accounts
@@ -386,7 +522,8 @@ pub(super) fn password_reuse<'a, Error>(
         } else {
             S::ReuseSuspected
         });
-        attach(&impact, index, &mut candidate);
+        candidate.impact = password_reuse_impact(index, &impact);
+        candidate.evidence.extend(impact.evidence());
         context.emit(anchor, candidate)?;
     }
     Ok(())
