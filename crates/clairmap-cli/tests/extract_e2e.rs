@@ -424,7 +424,10 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
     ];
     let paths: Vec<&Path> = files.iter().map(|path| path.as_path()).collect();
     let report = sandbox.import_ok(&paths, &["--no-ocr", "--until", "graph"]);
-    assert_eq!(report["parse"]["done"], 4, "四种输入都必须由真实 worker 解析");
+    assert_eq!(
+        report["parse"]["done"], 4,
+        "四种输入都必须由真实 worker 解析"
+    );
     sandbox.json_data(&["finding", "run", "--all"]);
 
     let attribute = |detail: &Value, name: &str| {
@@ -451,27 +454,30 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
         let credential_id = credentials[0]["id"].as_str().expect("口令提及 ID");
 
         if index < 2 {
-            let accounts = sandbox.json_data(&[
-                "mention",
-                "list",
-                "--doc",
-                doc,
-                "--entity-type",
-                "account",
-            ]);
+            let accounts =
+                sandbox.json_data(&["mention", "list", "--doc", doc, "--entity-type", "account"]);
             let accounts = items(&accounts);
             assert_eq!(accounts.len(), 1, "数据源账号提及应保留");
             let account_id = accounts[0]["id"].as_str().expect("账号提及 ID");
             let credential = sandbox.json_data(&["mention", "show", credential_id]);
             let account = sandbox.json_data(&["mention", "show", account_id]);
-            assert_eq!(attribute(&credential, "bind_role").as_deref(), Some("password"));
-            assert_eq!(attribute(&account, "bind_role").as_deref(), Some("username"));
+            assert_eq!(
+                attribute(&credential, "bind_role").as_deref(),
+                Some("password")
+            );
+            assert_eq!(
+                attribute(&account, "bind_role").as_deref(),
+                Some("username")
+            );
             assert_eq!(
                 attribute(&credential, "bind_group"),
                 attribute(&account, "bind_group")
             );
             assert_eq!(account["mention"]["parent"], credential_id);
-            assert_eq!(attribute(&account, "nested_rel").as_deref(), Some("part_of"));
+            assert_eq!(
+                attribute(&account, "nested_rel").as_deref(),
+                Some("part_of")
+            );
         }
 
         let findings = sandbox.json_data(&[
@@ -485,7 +491,10 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
         let findings = items(&findings);
         assert_eq!(findings.len(), 1, "每份输入应有一条明文凭据发现");
         let detail = sandbox.json_data(&["finding", "show", findings[0]["id"].as_str().unwrap()]);
-        assert!(!detail["evidence"].as_array().unwrap().is_empty(), "发现必须带证据");
+        assert!(
+            !detail["evidence"].as_array().unwrap().is_empty(),
+            "发现必须带证据"
+        );
     }
 }
 
