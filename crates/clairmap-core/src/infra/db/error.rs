@@ -18,7 +18,7 @@ use crate::infra::ids::IdError;
 pub(crate) enum SqlErrorKind {
     /// 约束冲突：唯一、非空、检查、外键，以及触发器用 `RAISE` 拒绝的写入。
     Constraint,
-    /// 库被另一个连接锁住，等待超时。
+    /// 库被另一个连接锁住，等待超时；或几十次都没抢到开事务的锁（`SQLITE_PROTOCOL`）。
     Busy,
     /// 在只读连接上写入。
     ReadOnly,
@@ -61,13 +61,17 @@ impl SqlError {
         }
     }
 
-    /// 查询途中要另读的文件（客户端记录、对象）读不了：是权限或磁盘的事，不是记录对不上。
-    pub(crate) fn unreadable_file() -> Self {
-        Self {
-            kind: SqlErrorKind::Other,
-            code: rusqlite::ffi::SQLITE_CANTOPEN,
-            message: None,
-        }
+    /// 查询途中要另读的文件（客户端记录、对象）没读成：按原因说，不是库里的记录对不上。
+    pub(crate) fn reading_file(kind: io::ErrorKind) -> Self {
+        use rusqlite::ffi;
+        let code = match kind {
+            io::ErrorKind::ResourceBusy => ffi::SQLITE_BUSY,
+            io::ErrorKind::StorageFull => ffi::SQLITE_FULL,
+            io::ErrorKind::FileTooLarge => ffi::SQLITE_TOOBIG,
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => ffi::SQLITE_CANTOPEN,
+            _ => ffi::SQLITE_IOERR,
+        };
+        rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into()
     }
 
     #[allow(
@@ -103,6 +107,12 @@ impl SqlError {
             code: 0,
             message: Some(reason.to_string()),
         }
+    }
+
+    /// 测试：语句用错了，没有碰到库里的内容。
+    #[cfg(test)]
+    pub(crate) fn misused_for_tests() -> Self {
+        rusqlite::Error::InvalidQuery.into()
     }
 
     /// 错误分类。
@@ -200,7 +210,9 @@ impl From<rusqlite::Error> for SqlError {
             rusqlite::Error::SqliteFailure(failure, message) => {
                 let kind = match failure.code {
                     ErrorCode::ConstraintViolation => SqlErrorKind::Constraint,
-                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => SqlErrorKind::Busy,
+                    ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::FileLockingProtocolFailed => SqlErrorKind::Busy,
                     ErrorCode::ReadOnly => SqlErrorKind::ReadOnly,
                     _ => SqlErrorKind::Other,
                 };
@@ -228,7 +240,17 @@ impl From<rusqlite::Error> for SqlError {
             rusqlite::Error::MultipleStatement => Self::misuse("一次只能执行一条语句"),
             rusqlite::Error::InvalidParameterCount(..) => Self::misuse("参数个数与语句不符"),
             rusqlite::Error::ExecuteReturnedResults => Self::misuse("execute 不能用于返回行的语句"),
-            _ => Self::row_shape(0),
+            // 读回的列类型、编码或数值范围不对。
+            rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::Utf8Error(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..) => Self::row_shape(0),
+            // 其余是用法不对，和库里的内容无关。
+            _ => Self {
+                kind: SqlErrorKind::Other,
+                code: 0,
+                message: None,
+            },
         }
     }
 }
@@ -607,7 +629,9 @@ impl DbError {
             return Self::Integrity { path };
         };
         match failure.code {
-            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Self::Busy { path },
+            ErrorCode::DatabaseBusy
+            | ErrorCode::DatabaseLocked
+            | ErrorCode::FileLockingProtocolFailed => Self::Busy { path },
             ErrorCode::CannotOpen => Self::CannotOpen { path },
             ErrorCode::AuthorizationForStatementDenied => Self::OpenEngine {
                 path,
@@ -632,7 +656,7 @@ impl DbError {
     }
 }
 
-/// 测试：六种环境问题（连同要说出的原因）与两种真坏的 SQLite 结果码，以及由它们造出的失败。
+/// 测试：六种环境问题（连同要说出的原因）与真坏（坏页、验密失败、被截断）的 SQLite 结果码，以及由它们造出的失败。
 #[cfg(test)]
 pub(crate) mod failures_for_tests {
     use rusqlite::ffi;
@@ -647,7 +671,13 @@ pub(crate) mod failures_for_tests {
         (ffi::SQLITE_IOERR_WRITE, "磁盘读写出错"),
         (ffi::SQLITE_NOMEM, "内存不足"),
     ];
-    pub(crate) const DAMAGE: [i32; 2] = [ffi::SQLITE_CORRUPT, ffi::SQLITE_NOTADB];
+    pub(crate) const DAMAGE: [i32; 3] = [
+        ffi::SQLITE_CORRUPT,
+        ffi::SQLITE_NOTADB,
+        ffi::SQLITE_IOERR_SHORT_READ,
+    ];
+    /// 抢锁没抢到：正忙，既不是环境问题，也不是坏了。
+    pub(crate) const LOST_LOCK: i32 = ffi::SQLITE_PROTOCOL;
 
     fn failure(code: i32) -> rusqlite::Error {
         rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)

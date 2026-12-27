@@ -145,7 +145,8 @@ impl Db {
         open::choose_memory_protection(path, &opts.kind);
         // 打开空文件就会写进文件头，所以要在打开之前看。没有权限看的不算空，留给打开那一步报。
         let empty = match std::fs::metadata(path) {
-            Ok(meta) => meta.len() == 0,
+            // 文件夹的长度也可能是 0。
+            Ok(meta) => meta.is_file() && meta.len() == 0,
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         };
         if opts.existing && empty {

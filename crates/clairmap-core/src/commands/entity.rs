@@ -707,7 +707,10 @@ pub(super) fn read_split_signer(
 ) -> resolve::ReadResult<ClientIdentity> {
     load_client(&loc.data_dir.path, master).map_err(|error| {
         match error {
-            KeyError::Io { .. } | KeyError::Permission { .. } => SqlError::unreadable_file(),
+            KeyError::Io { source, .. } => SqlError::reading_file(source.kind()),
+            KeyError::Permission { .. } => {
+                SqlError::reading_file(std::io::ErrorKind::PermissionDenied)
+            }
             _ => SqlError::row_shape(0),
         }
         .into()

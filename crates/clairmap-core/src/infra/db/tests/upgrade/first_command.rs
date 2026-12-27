@@ -1193,6 +1193,15 @@ fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
     ));
 }
 
+/// 前提做不出来：这个账号不受权限限制。检查机器上算没过，跳过了就等于没测；别处打印一行。
+fn skip(why: &str) {
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "检查机器上不许跳过：{why}"
+    );
+    println!("跳过：{why}");
+}
+
 #[cfg(unix)]
 #[test]
 fn nfr_006_a_read_only_project_directory_is_not_called_damage() {
@@ -1205,8 +1214,7 @@ fn nfr_006_a_read_only_project_directory_is_not_called_damage() {
     set(0o500);
     if fs::write(dir.join("probe"), "").is_ok() {
         set(0o700);
-        println!("跳过：这个账号不受目录权限限制");
-        return;
+        return skip("这个账号不受目录权限限制");
     }
     let errors = ["pipeline.status", "finding.list", "entity.list"].map(|name| data.run(name));
     set(0o700);
@@ -1272,6 +1280,14 @@ fn nfr_006_every_read_only_command_tells_an_unusable_log_from_damage() {
     }
     assert!(count > FIRST_READS.len(), "只跑了 {count} 条");
 
+    // 库的位置也被文件夹占着：打不开，不是空库。
+    let folder = source.copy();
+    fs::remove_file(folder.project_file()).unwrap();
+    fs::create_dir(folder.project_file()).unwrap();
+    for name in ["project.stats", "pipeline.status"] {
+        assert_unreadable(folder.run(name), "没有被判定为损坏", name);
+    }
+
     let global = |name| global_log.env.engine().run_command(name, json!({}));
     for name in ["log.verify", "project.list"] {
         assert_unreadable(global(name), "无法打开", name);
@@ -1330,8 +1346,7 @@ fn nfr_006_a_read_only_database_file_is_not_called_damage() {
             fs::set_permissions(&file, read_only).unwrap();
             if fs::OpenOptions::new().write(true).open(&file).is_ok() {
                 fs::set_permissions(&file, writable).unwrap();
-                println!("跳过：这个账号不受文件权限限制");
-                return;
+                return skip("这个账号不受文件权限限制");
             }
             let before = fs::read(&file).unwrap();
             let result = data.run(name);
@@ -1507,8 +1522,8 @@ fn nfr_006_writing_after_a_damaged_page_is_still_called_damage() {
         )
     };
     set("true").expect("还没碰到坏的那一页，照常写");
-    for value in ["false", "true", "false"] {
-        for (name, result) in [("llm.config-add", add()), ("config.set", set(value))] {
+    for _ in 0..3 {
+        for (name, result) in [("llm.config-add", add()), ("config.set", set("false"))] {
             assert_not_called_sound(&result, name);
             // 审计事件写不进去的，错误码是内部错误，也要写明是读不出的页。
             let error = result.err().unwrap_or_else(|| panic!("{name} 写不了"));

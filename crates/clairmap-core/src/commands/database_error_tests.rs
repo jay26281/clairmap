@@ -6,8 +6,8 @@ use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::log_cmd::ChainIssue;
 
 use super::*;
-use crate::infra::db::failures_for_tests::{DAMAGE, ENVIRONMENT, open, query};
-use crate::infra::db::{DbError, SqlError, WriteError};
+use crate::infra::db::failures_for_tests::{DAMAGE, ENVIRONMENT, LOST_LOCK, open, query};
+use crate::infra::db::{DbError, SqlError, SqlErrorKind, WriteError};
 use crate::infra::vault::VaultError;
 use crate::modules::ingest::IngestError;
 use crate::modules::llm::config::LlmError;
@@ -148,6 +148,7 @@ fn sec_005_mismatched_records_are_damage_and_unknown_failures_are_internal() {
     let mismatched = [0, 3, 7, 8, 10, 13, 14].map(SqlError::row_shape);
     const NO_SUCH_TABLE: i32 = 1;
     const INTERRUPTED: i32 = 9;
+    const UNKNOWN: i32 = 99;
     for (name, convert) in commands {
         for error in mismatched.iter().cloned().chain([query(NO_SUCH_TABLE)]) {
             let told = convert(error.clone().into());
@@ -155,6 +156,8 @@ fn sec_005_mismatched_records_are_damage_and_unknown_failures_are_internal() {
         }
         for error in [
             query(INTERRUPTED).into(),
+            query(UNKNOWN).into(),
+            SqlError::misused_for_tests().into(),
             SqlError::id_unavailable().into(),
             DbError::OpNotOpen,
             DbError::CipherUnavailable,
@@ -167,19 +170,45 @@ fn sec_005_mismatched_records_are_damage_and_unknown_failures_are_internal() {
     }
 }
 
-/// 查询途中要另读的文件（对象、客户端记录）读不了，也是权限或磁盘的事，不换成“记录对不上”。
+/// 抢锁抢了几十次都没抢到：打开时与查询途中都说正忙、稍后重试，不说库坏了，也不说内部错误。
+#[test]
+fn sec_005_losing_the_race_for_a_lock_is_busy_not_damage() {
+    assert!(matches!(open(LOST_LOCK), DbError::Busy { .. }));
+    assert_eq!(query(LOST_LOCK).kind(), SqlErrorKind::Busy);
+    for (name, convert) in [
+        ("检索", search::fixed_error as fn(DbError) -> CommandError),
+        ("实体、关系与图谱", entity::fixed_error),
+    ] {
+        for error in [open(LOST_LOCK), query(LOST_LOCK).into()] {
+            let told = convert(error);
+            assert_eq!(told.code, ErrorCode::Conflict, "{name}：{told:?}");
+            assert!(told.message.contains("重试"), "{name}：{told:?}");
+        }
+    }
+}
+
+/// 查询途中要另读的文件（对象、客户端记录）没读成，按原因说：读不了、被占用、盘满、太大都不是“记录对不上”。
 #[test]
 fn sec_005_an_unreadable_file_is_not_taken_for_a_mismatched_record() {
-    let refused = VaultError::Io {
-        kind: std::io::ErrorKind::PermissionDenied,
+    let io = |kind| VaultError::Io {
+        kind,
         os_code: None,
     };
-    assert!(SqlError::from(refused).environment().is_some());
-    for broken in [
-        VaultError::Integrity,
-        VaultError::Missing,
-        VaultError::TooLarge,
+    for (error, reason) in [
+        (io(std::io::ErrorKind::PermissionDenied), "无法打开"),
+        (io(std::io::ErrorKind::Other), "磁盘读写出错"),
+        (VaultError::StorageFull, "磁盘已满"),
     ] {
+        let told = SqlError::from(error).environment().expect("是环境问题");
+        assert!(told.contains(reason), "{told}");
+    }
+    assert_eq!(
+        SqlError::from(VaultError::Locked).kind(),
+        SqlErrorKind::Busy
+    );
+    let large = SqlError::from(VaultError::TooLarge);
+    assert!(large.is_too_large() && !large.is_structural_damage());
+    for broken in [VaultError::Integrity, VaultError::Missing] {
         assert!(SqlError::from(broken).is_structural_damage());
     }
 
