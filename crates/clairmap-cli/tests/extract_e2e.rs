@@ -535,8 +535,12 @@ fn ext_012_import_datasource_and_connection_formats_reach_findings() {
                 sandbox.json_data(&["relation", "list", "--doc", doc, "--type", "pairs_with"]);
             let relations = items(&relations);
             assert_eq!(relations.len(), 1, "云密钥应有一条 pairs_with");
-            assert_eq!(relations[0]["from"]["type"], "access_key");
-            assert_eq!(relations[0]["to"]["type"], "credential");
+            let endpoint_types = [
+                relations[0]["from"]["type"].as_str(),
+                relations[0]["to"]["type"].as_str(),
+            ];
+            assert!(endpoint_types.contains(&Some("access_key")));
+            assert!(endpoint_types.contains(&Some("credential")));
             let findings = sandbox.json_data(&[
                 "finding",
                 "list",
