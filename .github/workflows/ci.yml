@@ -285,7 +285,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          estimate_output="$(python -I .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
+          estimate_output="$(python -I -X utf8 .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
           estimate_status=$?
           printf '%s\n' "$estimate_output" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$estimate_status" -ne 0 ]; then
