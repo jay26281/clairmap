@@ -356,12 +356,6 @@ impl<'r> ExtractSession<'r> {
                 .insert((parent, name), block.text.to_string());
         }
         if let (BlockKind::Metadata { name }, Some(parent)) = (&block.kind, block.parent_seq)
-            && name == "private_key.example"
-            && block.text.trim().eq_ignore_ascii_case("true")
-        {
-            self.example_blocks.insert(parent);
-        }
-        if let (BlockKind::Metadata { name }, Some(parent)) = (&block.kind, block.parent_seq)
             && name
                 .strip_prefix("private_key[")
                 .and_then(|name| name.strip_suffix("].encrypted"))

@@ -1242,7 +1242,7 @@ pub(super) fn persist_known(
         && !upgraded
         && old_rows.len() == current.len()
         && current.iter().all(|(key, _)| old_rows.contains_key(key))
-        && !(history.has_retired(&draft.id) && carry::has_waiting(&tx.query_view(), &draft.id)?);
+        && !history.has_retired(&draft.id);
     let mut plan = if same {
         let mut plan = carry::Plan::default();
         for (key, payload) in &old_rows {
@@ -1252,15 +1252,24 @@ pub(super) fn persist_known(
         }
         plan
     } else {
-        if draft.finding_type == FindingType::PlaintextCredential
-            && draft.subkind == "private_key"
-            && draft.anchor.kind == AnchorKind::Mention
-        {
+        if draft.finding_type == FindingType::PlaintextCredential {
             carry::plan_returning(&tx.query_view(), draft, &aliases, now)?
         } else {
             carry::plan(&tx.query_view(), draft, &aliases, now)?
         }
     };
+    // 现行的 updated_hlc 只保留“注销后又回来”的标记，避免旧项目中普通重算的更新时间
+    // 被误当成处置后的新证据。carry::plan 已在上面读完这些字段。
+    let current_keys_for_reset = encode(&current.iter().map(|(key, _)| key).collect::<Vec<_>>())?;
+    tx.execute(
+        "UPDATE rsk_finding_evidence SET updated_by=NULL,updated_hlc=NULL
+         WHERE finding_id=?1 AND reference_key IN (SELECT value FROM json_each(?2))",
+        &[
+            draft.id.as_str().into(),
+            current_keys_for_reset.as_str().into(),
+        ],
+    )?;
+    let returned_keys = encode(&plan.returned)?;
     if !same {
         let listed: Vec<_> = current
             .iter()
@@ -1353,8 +1362,17 @@ pub(super) fn persist_known(
              ON CONFLICT(finding_id,reference_key) DO UPDATE SET
                payload=excluded.payload,document_id=excluded.document_id,last_seen=excluded.last_seen,
                created_hlc=CASE WHEN ?5 THEN created_hlc ELSE excluded.created_hlc END,
-               updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0,absent=0",
-            &[draft.id.as_str().into(), now.into(), client.as_str().into(), rows_data.as_str().into(), same.into()],
+               updated_by=CASE WHEN reference_key IN (SELECT value FROM json_each(?6)) THEN excluded.created_by ELSE rsk_finding_evidence.updated_by END,
+               updated_hlc=CASE WHEN reference_key IN (SELECT value FROM json_each(?6)) THEN excluded.last_seen ELSE rsk_finding_evidence.updated_hlc END,
+               deleted=0,absent=0",
+            &[
+                draft.id.as_str().into(),
+                now.into(),
+                client.as_str().into(),
+                rows_data.as_str().into(),
+                same.into(),
+                returned_keys.as_str().into(),
+            ],
         )?;
         current_keys.extend(rows.into_iter().map(|(key, _, data, _)| (key, data)));
     }
