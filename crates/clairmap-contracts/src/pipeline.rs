@@ -208,6 +208,15 @@ pub struct PipelineStatus {
     pub caught_up: bool,
     /// 各段的状态，按推进顺序。
     pub segments: Vec<SegmentStatus>,
+    /// 在排队或正在解析、抽取、整理图谱、算风险的资料数，与发现覆盖里的同名字段是同一个数。没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
+    /// 删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleaning: bool,
+    /// 项目已归档，归档时还没处理完：不给份数，也不能接着做。没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived_unfinished: bool,
     /// 规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract: Option<ReextractHint>,

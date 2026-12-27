@@ -10,9 +10,9 @@ use super::store;
 use crate::{
     infra::{
         db::{Query, SqlError, Tx},
-        jobs::FailureRow,
+        jobs::{self, FailureRow},
     },
-    modules::graph,
+    modules::{graph, ingest},
     risk_read::RiskRules,
 };
 
@@ -20,6 +20,8 @@ use crate::{
 pub(crate) struct PipelineStatus {
     pub done: u64,
     pub pending: u64,
+    /// `pending` 是哪几份。
+    pub ready: Vec<String>,
     pub backfill: u64,
     pub upstream: u64,
     /// 还是旧规则的结果、又没有待办的资料：要用户启动全部重算。
@@ -104,7 +106,44 @@ pub(super) fn status_with_fingerprint(
     status.upstream = work.waiting_document_count();
     status.runnable = work.runnable();
     status.rules_changed = OtherRules::load(view, approved, fingerprint, &old)?.changed(&work);
+    status.ready = work.ready;
     Ok(status)
+}
+
+/// 还没处理完的资料，和删掉以后还没清完的。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Unfinished {
+    /// 一份只数一次：重新排解析时，图谱里可能还排着它上一次的结果。删掉的不算，用户手里已经没有这份了。
+    count: u64,
+    /// 删掉的资料还排着：清完以前，剩下的结果可能还会变。
+    pub(crate) cleaning: bool,
+}
+
+impl Unfinished {
+    pub(crate) fn any(self) -> bool {
+        self.count != 0 || self.cleaning
+    }
+
+    pub(crate) fn count(self) -> Option<u64> {
+        (self.count != 0).then_some(self.count)
+    }
+}
+
+/// `ready` 是可以推进的风险待办；等上游的那些已经数在前面几段里。
+///
+/// 刚登记、还没解析的资料既没有风险待办，也没有发布过，只看这两样会把排着队的项目当成算完了。
+pub(crate) fn unfinished(view: &Query<'_>, ready: &[String]) -> Result<Unfinished, SqlError> {
+    let mut queued: BTreeSet<_> = jobs::unfinished_documents(view)?.into_iter().collect();
+    queued.extend(graph::queued_documents(view)?);
+    queued.extend(ready.iter().cloned());
+    if queued.is_empty() {
+        return Ok(Unfinished::default());
+    }
+    let gone = ingest::gone_among(view, &queued)?.len() as u64;
+    Ok(Unfinished {
+        count: queued.len() as u64 - gone,
+        cleaning: gone != 0,
+    })
 }
 
 #[derive(Default)]
@@ -145,6 +184,8 @@ pub(super) fn pii_publication_waits(
 #[derive(Default)]
 pub(super) struct PendingWork {
     pub(super) ready_documents: u64,
+    /// `ready_documents` 是哪几份。
+    pub(super) ready: Vec<String>,
     ready_entities: u64,
     waiting_documents: BTreeSet<String>,
     waiting_entities: BTreeMap<String, String>,
@@ -253,11 +294,16 @@ pub(super) fn pending_work(
 
     let pending = docs.len() as u64;
     waiting_documents.extend(
-        docs.into_iter()
-            .filter(|doc| blocked.contains(doc) || related.contains(doc)),
+        docs.iter()
+            .filter(|doc| blocked.contains(*doc) || related.contains(*doc))
+            .cloned(),
     );
     Ok(PendingWork {
         ready_documents: pending - waiting_documents.len() as u64,
+        ready: docs
+            .into_iter()
+            .filter(|doc| !waiting_documents.contains(doc))
+            .collect(),
         ready_entities: entities - waiting_entities.len() as u64,
         waiting_documents,
         waiting_entities,

@@ -155,6 +155,22 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     expect(state.app.findingRun?.text).toContain("停止");
   });
 
+  it("grf_008 还有没处理完的：不管这次怎么停的，回执都写份数，不报另一个剩余数", () => {
+    const queued = { ...result, documents: 0, caught_up: false, unfinished: 8, unfinished_sandbox: 8 };
+    for (const patch of [{}, { pending: 3 }, { interrupted: true, pending: 3 }, { yielded: true, pending: 3 }, { reextract_first: 2 }, { reextracting: 2 }, { rules_changed: { recalculating: false, documents: 3 } }, { waiting_upstream: 2, upstream_failed: { extract: 1, graph: 0 } }]) {
+      for (const background of [true, false]) {
+        const text = state.findingRunText({ ...queued, ...patch }, background);
+        expect(text.startsWith("还有 8 份资料没处理完，现在还不能下结论"), text).toBe(true);
+        expect(text, "写明原因").toContain("沙箱不可用");
+        expect(text).not.toMatch(/(?:剩余|还剩) ?[037](?!\d)/u);
+      }
+    }
+    expect(state.findingRunText(result, true)).not.toContain("没处理完");
+    const cleaning = state.findingRunText({ ...result, caught_up: false, cleaning: true }, true);
+    expect(cleaning).toContain("删掉的资料还在清理，结果可能还会变");
+    expect(state.findingRunText({ ...queued, cleaning: true }, true)).toMatch(/没处理完.*还在清理/u);
+  });
+
   it("grf_008 点了重抽，上一次说要先重抽的回执就清掉", async () => {
     replies.set("finding.run", { ok: true, data: { ...result, documents: 0, caught_up: false, reextract_first: 15 }, notices: [], suggestions: [] });
     const run = state.startFindingRun({});

@@ -92,6 +92,7 @@ pub(super) fn describe(
             .is_some_and(UnpublishedHint::unsettled);
     let mut index_scanning = false;
     let mut segments = Vec::new();
+    let mut ready = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
         if stop() {
             return Ok(None);
@@ -234,6 +235,7 @@ pub(super) fn describe(
                     risk_runnable = risk.runnable;
                     row.done = risk.done;
                     row.pending = risk.pending;
+                    ready = risk.ready;
                     if risk.upstream != 0 {
                         wait(&mut row, WaitCondition::UpstreamPublication, risk.upstream);
                     }
@@ -345,10 +347,26 @@ pub(super) fn describe(
             count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
         )?
     };
+    if stop() {
+        return Ok(None);
+    }
+    // 不拿各段的待办相加：抽取段把分类也算在内，同一份资料会数两遍。
+    if archived && table(view, "rsk_state")? {
+        // 归档的各段不再报待办，还差不差照样要知道。
+        ready = rsk::pipeline::status(view, global)?.ready;
+    }
+    let unfinished = if table(view, "grf_projection_state")? {
+        rsk::pipeline::unfinished(view, &ready)?
+    } else {
+        rsk::pipeline::Unfinished::default()
+    };
     #[cfg(test)]
     super::TEST_SETTLED.set(super::TEST_SETTLED.get() + 1);
     Ok(Some(Snapshot {
         status: PipelineStatus {
+            unfinished: unfinished.count().filter(|_| !archived),
+            cleaning: unfinished.cleaning && !archived,
+            archived_unfinished: archived && unfinished.any(),
             caught_up: !index_scanning
                 && !oversized
                 && segments.iter().all(|s| {
@@ -481,6 +499,18 @@ pub(super) fn snapshot(
     }
     result.took = began.elapsed();
     Ok((target.project, Some(result)))
+}
+
+/// 沙箱用不了时，排着等解析的资料数；能解析时为 0。与解析段的 `sandbox_unavailable` 是同一个数。
+pub(in crate::commands) fn sandbox_blocked(view: &Query<'_>) -> Result<u64, SqlError> {
+    if worker_available() {
+        return Ok(0);
+    }
+    Ok(jobs::pipeline_counts(view, &[JobKind::Parse])?
+        .iter()
+        .filter(|(state, _, _)| state == "queued")
+        .map(|(_, _, count)| count)
+        .sum())
 }
 
 /// 重抽可以改善什么。换版后规则证明还没补齐，有资料的规则变过就现算；只是没用上词表的等流水线补上再说。

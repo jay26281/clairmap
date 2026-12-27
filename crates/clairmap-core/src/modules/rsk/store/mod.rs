@@ -775,28 +775,75 @@ pub(super) fn documents_by_other_rules(
     Ok(documents)
 }
 
+/// 哪几份还留着旧记录或旧规则的发现。?1 是现在的规则，?2 是要看的资料，?3 是贡献个人信息的要不要带上。
+///
+/// 每一样都按资料从索引命中：发现与证据的行里有长字段，从旧发现找起会把整个项目的都从盘上翻一遍。
+/// 旧发现用过的规则版本只有几种，先跳着查出来，再拿“版本加编号”逐条命中。
+const LEFT_BEHIND: &str = "WITH RECURSIVE step(fp) AS (
+       SELECT min(fingerprint) FROM rsk_finding WHERE id=canonical_id AND active=1
+       UNION ALL SELECT (SELECT min(n.fingerprint) FROM rsk_finding n WHERE n.id=n.canonical_id AND n.active=1 AND n.fingerprint>step.fp)
+         FROM step WHERE step.fp IS NOT NULL),
+     old(fp) AS MATERIALIZED (SELECT fp FROM step WHERE fp<>?1)
+     SELECT gone.value FROM json_each(?2) gone
+      WHERE NOT EXISTS(SELECT 1 FROM rsk_pending q WHERE q.kind='document' AND q.scope_id=gone.value AND q.error_class IS NULL)
+        AND (EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_unindexed
+               WHERE p.indexed=0 AND p.document_id=gone.value)
+          OR (EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_indexed
+                WHERE p.indexed=1 AND p.document_id=gone.value)
+              AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
+                WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND p.document_id=gone.value))
+          OR EXISTS(SELECT 1 FROM rsk_value_ref v INDEXED BY rsk_value_ref_unindexed
+               WHERE v.indexed=0 AND v.document_id=gone.value)
+          OR EXISTS(SELECT 1 FROM rsk_finding_evidence e INDEXED BY rsk_finding_evidence_document
+               CROSS JOIN old CROSS JOIN rsk_finding f INDEXED BY rsk_finding_fingerprint
+                 ON f.fingerprint=old.fp AND f.id=e.finding_id AND f.id=f.canonical_id AND f.active=1
+               WHERE e.document_id=gone.value AND e.deleted=0)
+          OR EXISTS(SELECT 1 FROM rsk_finding a INDEXED BY rsk_finding_anchor
+               CROSS JOIN old CROSS JOIN rsk_finding f INDEXED BY rsk_finding_fingerprint
+                 ON f.fingerprint=old.fp AND f.id=a.id AND f.id=f.canonical_id AND f.active=1
+               WHERE a.anchor_kind='document' AND a.anchor_key=gone.value)
+          OR (?3 AND EXISTS(SELECT 1 FROM rsk_input_scope s
+               WHERE s.scope_key='project_pii' AND s.document_id=gone.value)))";
+
 /// 已不在用、却还留着旧版记录或旧规则发现的资料，已在排队的除外。上次没算成的算在内，再点一次就重来。
+///
+/// 先找不在用的，通常一份也没有，马上结束。只在写库的命令里用，表都已经迁移到最新。
 pub(super) fn left_behind(view: &Query<'_>, fingerprint: &str) -> Result<Vec<String>, SqlError> {
-    let mut documents = documents_by_other_rules(view, fingerprint, 0)?;
-    documents.extend(view.query_all(
-        "SELECT document_id FROM rsk_doc_profile WHERE indexed=0
-         UNION SELECT document_id FROM rsk_value_ref WHERE indexed=0",
-        &[],
-        |row| row.get_text(0),
-    )?);
-    documents.extend(stale_documents(view, fingerprint)?);
-    let mut output = Vec::new();
-    for document in documents {
-        if !crate::modules::ingest::search_document(view, &document)?
-            && view.query_i64(
-                "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='document' AND scope_id=?1 AND error_class IS NULL)",
-                &[document.as_str().into()],
-            )? == 0
-        {
-            output.push(document);
-        }
+    left_behind_of(
+        view,
+        fingerprint,
+        &crate::modules::ingest::gone_documents(view)?,
+    )
+}
+
+/// 之前找到的那几份再核一遍：这期间又导回来的、已经登记的、已经算好的都不算。
+pub(super) fn still_left_behind(
+    view: &Query<'_>,
+    fingerprint: &str,
+    found: &[String],
+) -> Result<Vec<String>, SqlError> {
+    left_behind_of(
+        view,
+        fingerprint,
+        &crate::modules::ingest::gone_among(view, found)?,
+    )
+}
+
+fn left_behind_of(
+    view: &Query<'_>,
+    fingerprint: &str,
+    gone: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if gone.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(output)
+    let pii = project_pii_by_other_rules(view, fingerprint)? && !state(view)?.project_pii_recheck;
+    let gone = serde_json::to_string(gone).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        LEFT_BEHIND,
+        &[fingerprint.into(), gone.as_str().into(), pii.into()],
+        |row| row.get_text(0),
+    )
 }
 
 /// 贡献个人信息的资料都按这一版规则算过，项目级的大量个人信息却没有。
@@ -1527,4 +1574,13 @@ pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlErro
         )?);
     }
     Ok(plans)
+}
+
+#[cfg(test)]
+pub(super) fn left_behind_plan(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!("EXPLAIN QUERY PLAN {LEFT_BEHIND}"),
+        &["fingerprint".into(), "[]".into(), true.into()],
+        |row| row.get_text(3),
+    )
 }

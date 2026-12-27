@@ -1243,6 +1243,63 @@ fn grf_008_documents_that_failed_before_are_tried_again_by_reextraction() {
     assert_quiet(&engine);
 }
 
+fn risk_fingerprint(engine: &crate::Engine, session: &project::ProjectSession) -> String {
+    let runtime = engine.runtime().unwrap();
+    runtime
+        .global
+        .read(|global| {
+            Ok(session
+                .db
+                .read(|view| crate::risk_read::RiskRules::fingerprint(global, view)))
+        })
+        .unwrap()
+        .unwrap()
+}
+
+/// 漏登记的名单：现在的查法，与从旧发现找起、逐份看还在不在用的老查法。老查法慢，结果是对的，留着对照。
+fn left_behind_both_ways(engine: &crate::Engine, session: &project::ProjectSession) -> Vec<String> {
+    let fingerprint = risk_fingerprint(engine, session);
+    let (new, old) = session
+        .db
+        .read(|view| {
+            let mut documents = store::documents_by_other_rules(view, &fingerprint, 0)?;
+            documents.extend(view.query_all(
+                "SELECT document_id FROM rsk_doc_profile WHERE indexed=0
+                 UNION SELECT document_id FROM rsk_value_ref WHERE indexed=0",
+                &[],
+                |row| row.get_text(0),
+            )?);
+            documents.extend(store::stale_documents(view, &fingerprint)?);
+            let mut old = Vec::new();
+            for document in documents {
+                let queued = view.query_i64(
+                    "SELECT EXISTS(SELECT 1 FROM rsk_pending
+                       WHERE kind='document' AND scope_id=?1 AND error_class IS NULL)",
+                    &[document.as_str().into()],
+                )? != 0;
+                if !queued && !ingest::search_document(view, &document)? {
+                    old.push(document);
+                }
+            }
+            let mut new = crate::modules::rsk::left_behind(view, &fingerprint)?;
+            new.sort();
+            Ok((new, old))
+        })
+        .unwrap();
+    assert_eq!(new, old, "两种查法名单相同");
+    new
+}
+
+fn register(engine: &crate::Engine, session: &project::ProjectSession, found: &[String]) -> u64 {
+    let fingerprint = risk_fingerprint(engine, session);
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            crate::modules::rsk::enqueue_left_behind(tx, &fingerprint, found)
+        })
+        .unwrap()
+}
+
 #[test]
 fn grf_008_reextraction_registers_only_what_was_left_behind() {
     // 没注销过的旧项目，点重抽不许因此多登记、多算。
@@ -1251,28 +1308,161 @@ fn grf_008_reextraction_registers_only_what_was_left_behind() {
     let session = session(&engine);
     stage_upgraded(&engine, &session);
     deleted_by_an_old_version(&engine, &session, &[]);
-    let fingerprint = || {
-        let runtime = engine.runtime().unwrap();
-        runtime
-            .global
-            .read(|global| {
-                Ok(session
-                    .db
-                    .read(|view| crate::risk_read::RiskRules::fingerprint(global, view)))
-            })
-            .unwrap()
-            .unwrap()
-    };
-    let add = || {
-        session
-            .db
-            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
-                crate::modules::rsk::enqueue_left_behind(tx, &fingerprint())
-            })
-            .unwrap()
-    };
-    assert_eq!(add(), 0);
+    assert!(left_behind_both_ways(&engine, &session).is_empty());
     assert!(pending(&session).is_empty());
+}
+
+#[test]
+fn grf_008_the_list_of_left_behind_documents_is_complete_for_every_way_of_deleting() {
+    let (env, _, file) = upgraded_with_every_way_of_deleting();
+    let engine = env.engine();
+    let session = session(&engine);
+    let found = left_behind_both_ways(&engine, &session);
+    assert_eq!(found.len(), 4, "四种删法各一份");
+
+    // 登记以前又原样导回来的，不登记。
+    let back = copied(&env);
+    {
+        let engine = back.engine();
+        let session = self::session(&engine);
+        std::fs::remove_file(back.root().join("单个文件.txt")).ok();
+        let again = import(
+            &back,
+            &engine,
+            "单个文件.txt",
+            "测试样本·虚拟数据 1\nusername=left-1\npassword=Synthetic-Left-1-u73!",
+        );
+        assert_eq!(again, file, "同一份资料");
+        assert_eq!(register(&engine, &session, &found), 3);
+        assert_eq!(gone_and_queued(&session), 3);
+        assert!(left_behind_both_ways(&engine, &session).is_empty());
+    }
+
+    // 登记过的不再登记；没算成的再点一次还要登记。
+    assert_eq!(register(&engine, &session, &found), 4);
+    assert!(left_behind_both_ways(&engine, &session).is_empty());
+    assert_eq!(register(&engine, &session, &found), 0, "已经登记过");
+    let failed = session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let mut queued = store::pending(&tx.query_view(), true, 10, None, None)?;
+            queued.retain(|item| item.id == file);
+            store::fail(tx, &queued, "relation_limit")
+        })
+        .unwrap();
+    assert_eq!(failed, 1);
+    assert_eq!(left_behind_both_ways(&engine, &session), [file]);
+    assert_eq!(register(&engine, &session, &found), 1, "上次没算成的");
+}
+
+/// 六种来源各只留一样，拿掉查询里的哪一种都会少一份。
+#[test]
+fn grf_008_each_source_of_a_left_behind_document_is_found_alone() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_risk_document(&engine, &session, 10);
+    let docs: Vec<String> = (0..9)
+        .map(|n| {
+            let args = json!({"text":format!("虚拟 {n}"),"no_parse":true});
+            let note = command(&engine, "note.add", args);
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            command(
+                &engine,
+                "note.delete",
+                json!({"note":note["note_id"],"yes":true}),
+            );
+            doc
+        })
+        .collect();
+    pipeline(&engine, json!({}));
+    command(&engine, "finding.run", json!({"all":true}));
+    assert!(
+        left_behind_both_ways(&engine, &session).is_empty(),
+        "都算好了"
+    );
+
+    let now = risk_fingerprint(&engine, &session);
+    let profile = |doc: &str, indexed: u8, rules: &str| {
+        format!(
+            "INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed,rules_fingerprint)
+             VALUES('{doc}','r','{{}}','{{}}',{indexed},{rules})"
+        )
+    };
+    let finding = |id: &str, kind: &str, key: &str| {
+        format!(
+            "INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
+               display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
+             VALUES('{id}','{id}','{kind}','{key}','plaintext_credential','r',1,1.0,'high','new',1,0,'old','{{}}',1,'t',1)"
+        )
+    };
+    let evidence = |id: &str, doc: &str| {
+        format!(
+            "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
+             VALUES('{id}','k','{doc}','{{}}',1,'t',1)"
+        )
+    };
+    let rows = [
+        // 只剩旧记录：没补完索引的、按别的规则算的、没记规则的、只剩值引用的
+        profile(&docs[0], 0, "NULL"),
+        profile(&docs[1], 1, "'old'"),
+        profile(&docs[2], 1, "NULL"),
+        format!(
+            "INSERT INTO rsk_value_ref(entity_id,document_id,category,indexed) VALUES('e','{}','c',0)",
+            docs[3]
+        ),
+        // 只剩旧发现：证据指着它的、以它为主体的；记录是按现在的规则算的
+        profile(&docs[4], 1, &format!("'{now}'")),
+        finding("fnd_evidence", "entity", "e"),
+        evidence("fnd_evidence", &docs[4]),
+        finding("fnd_anchor", "document", &docs[5]),
+        // 两样都有
+        profile(&docs[6], 1, "'old'"),
+        finding("fnd_both", "document", &docs[6]),
+        evidence("fnd_both", &docs[6]),
+        // 贡献过大量个人信息，项目级的没按现在的规则算过
+        profile(&docs[7], 1, &format!("'{now}'")),
+        format!(
+            "INSERT INTO rsk_input_scope(document_id,scope_key) VALUES('{}','project_pii')",
+            docs[7]
+        ),
+        "UPDATE rsk_state SET project_rules_fingerprint='old',project_pii_recheck=0".into(),
+        // 什么旧的都没留下
+        profile(&docs[8], 1, &format!("'{now}'")),
+    ];
+    let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+    sql(&session, &rows);
+    let mut expected = docs[..8].to_vec();
+    expected.sort();
+    assert_eq!(left_behind_both_ways(&engine, &session), expected);
+}
+
+#[test]
+fn grf_008_nfr_002_left_behind_documents_are_found_from_indexes_alone() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let plans = session.db.read(store::left_behind_plan).unwrap();
+    let long = plans.iter().filter(|plan| {
+        plan.starts_with("SEARCH") && !plan.contains(" q ") && !plan.contains(" s ")
+    });
+    // 发现、证据、分析记录与值引用的行里有长字段，只走索引，不回到整行。
+    assert!(long.clone().count() >= 8, "{plans:?}");
+    for plan in long {
+        assert!(plan.contains("USING COVERING INDEX"), "{plan}");
+    }
+    let scans: Vec<_> = plans
+        .iter()
+        .filter(|plan| plan.starts_with("SCAN"))
+        .collect();
+    for plan in scans {
+        assert!(
+            plan.contains("CONSTANT ROW")
+                || plan.starts_with("SCAN gone")
+                || ["SCAN old", "SCAN step"].contains(&plan.as_str()),
+            "{plan}"
+        );
+    }
 }
 
 #[test]

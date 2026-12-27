@@ -373,6 +373,15 @@ fn render_status(data: &Value) -> Option<String> {
         .as_ref()
         .is_some_and(|hint| hint.rules_changed + hint.reextracting != 0);
     let stuck = failed_upstream(result.segments.iter().map(|row| (row.segment, row.failed)));
+    if let Some(count) = result.unfinished {
+        let _ = writeln!(out, "{}", super::finding::unfinished(count, None));
+    }
+    if result.cleaning {
+        let _ = writeln!(out, "{}", super::finding::CLEANING);
+    }
+    if result.archived_unfinished {
+        let _ = writeln!(out, "{}", super::finding::ARCHIVED);
+    }
     for row in result.segments {
         let _ = writeln!(
             out,

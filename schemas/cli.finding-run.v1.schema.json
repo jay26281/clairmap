@@ -1,5 +1,70 @@
 {
   "$defs": {
+    "FindingCaveat": {
+      "description": "结果现在还不能当成结论的缘由，一条一行，有几样就列几样，按这里的先后。一样都没有，才可以说“没有发现”。\n只在 [`FindingCaveat::of`] 判断一次。",
+      "oneOf": [
+        {
+          "const": "archived",
+          "description": "项目已归档，归档时还没处理完。有这一条时不再列别的步骤。",
+          "type": "string"
+        },
+        {
+          "const": "unfinished",
+          "description": "还有资料没处理完。",
+          "type": "string"
+        },
+        {
+          "const": "cleaning",
+          "description": "删掉的资料还在清理，剩下的结果可能还会变。",
+          "type": "string"
+        },
+        {
+          "const": "sandbox_unavailable",
+          "description": "沙箱用不了，排着的解析不了。",
+          "type": "string"
+        },
+        {
+          "const": "reextract",
+          "description": "抽取规则变过，要先重抽，或正在重抽。以下到 `behind` 为止至多列一条，是现在该做的那一步。",
+          "type": "string"
+        },
+        {
+          "const": "rules_changed",
+          "description": "风险规则变过，旧结果还没重算完。",
+          "type": "string"
+        },
+        {
+          "const": "backfill_required",
+          "description": "有资料没算过风险，等用户同意。",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "在等的资料里上游有失败的，不会自己好。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "有分析失败的，等重试。",
+          "type": "string"
+        },
+        {
+          "const": "behind",
+          "description": "风险还没算完，别的缘由都不是。",
+          "type": "string"
+        },
+        {
+          "const": "nothing_read",
+          "description": "一份资料都没读成。",
+          "type": "string"
+        },
+        {
+          "const": "partly_read",
+          "description": "有资料没读成、没读全、没算风险或还不支持。",
+          "type": "string"
+        }
+      ]
+    },
     "NotAnalyzedCause": {
       "description": "从没发布过的资料为什么没有算风险。没有专门说法的归到 `other`。",
       "oneOf": [
@@ -485,6 +550,20 @@
     "caught_up": {
       "type": "boolean"
     },
+    "caveats": {
+      "description": "结果现在还不能当成结论的缘由，按先后列。命令行、导出回执与界面都照它说；空的才可以说“没有发现”。",
+      "items": {
+        "$ref": "#/$defs/FindingCaveat"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "cleaning": {
+      "description": "删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略，归档项目也不给。",
+      "type": "boolean"
+    },
     "count_only": {
       "description": "换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。",
       "items": {
@@ -591,6 +670,24 @@
     "shared_pending": {
       "description": "没有资料待办，但还有跨资料的发现可以接着算；没有时省略。",
       "type": "boolean"
+    },
+    "unfinished": {
+      "description": "还没处理完的资料数，与 `pipeline status` 的 `unfinished` 是同一个数：在排队或正在解析、抽取、整理图谱、算风险的，\n一份资料只数一次。不为空时没有匹配的不等于没有发现；没有时省略，归档项目也不给。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "unfinished_sandbox": {
+      "description": "上面那些里，因为沙箱用不了、解析不了的份数：等多久都不会自己做完。没有时省略。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "unpublished": {
       "anyOf": [
