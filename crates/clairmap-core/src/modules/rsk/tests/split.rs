@@ -219,3 +219,23 @@ fn grf_008_split_partial_views_report_pending_until_the_last_segment() {
     );
     assert!(std::fs::read(&out).unwrap().len() > 2);
 }
+
+#[test]
+fn grf_008_split_rechecks_rules_between_segments() {
+    let (_env, engine, session, docs) = fixture();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(usize::MAX, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    });
+    enqueue_again(&session, &docs);
+    let other_engine = _env.engine();
+    let other = other_engine.runtime().unwrap();
+    let other_session =
+        project::open_session_for_read(&other.project_env(), &other.default_project_id).unwrap();
+    let result = crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        crate::modules::rsk::run::with_test_segment_action(
+            move || super::change_risk_dictionary(&other_session),
+            || command(&engine, "finding.run", json!({"all":true})),
+        )
+    });
+    assert_eq!(result["yielded"], true, "第二段核对变化后应让行：{result}");
+}

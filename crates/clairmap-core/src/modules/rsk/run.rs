@@ -70,6 +70,7 @@ thread_local! {
     static TEST_PIPELINE_ATTEMPTS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static TEST_EVIDENCE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static TEST_SEGMENT_STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static TEST_SEGMENT_ACTION: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -126,6 +127,31 @@ pub(super) fn with_test_segment_stop_after<T>(segment: usize, f: impl FnOnce() -
     }
     let _reset = Reset(TEST_SEGMENT_STOP_AFTER.with(|cell| cell.replace(Some(segment))));
     f()
+}
+
+#[cfg(test)]
+pub(super) fn with_test_segment_action<T>(
+    action: impl FnMut() + 'static,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SEGMENT_ACTION.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    TEST_SEGMENT_ACTION.with(|cell| *cell.borrow_mut() = Some(Box::new(action)));
+    let _reset = Reset;
+    f()
+}
+
+fn test_segment_action() {
+    #[cfg(test)]
+    TEST_SEGMENT_ACTION.with(|cell| {
+        if let Some(action) = cell.borrow_mut().as_mut() {
+            action();
+        }
+    });
 }
 
 pub(crate) struct RunOptions<'a> {
@@ -856,6 +882,7 @@ fn process(
                     } else {
                         // 事务已经释放写锁，让等待者先取得调度机会再开下一段。
                         std::thread::yield_now();
+                        test_segment_action();
                         if test_segment_stop_after(index + 1) || stopped(result) {
                             result.yielded = true;
                             break 'process_loop;
