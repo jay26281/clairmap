@@ -50,7 +50,7 @@ linux_two = [
 
 # Ubuntu 全档改为 6 片，依据 51945836525 的 Ubuntu 22.04 真跑和 51986524740 的 24.04 真跑。
 # 将 llm、rsk、resolve 分开，graph 与 rsk 同片，基础设施和命令组与 resolve 分片，末片接收其余测试。
-# 22.04 原四片为 45.0 / 68.5 / 111.7 / 81.7 分钟。新表头按整任务保守估为 49 / 69 / 55 / 68 / 57 / 58 分钟。
+# 22.04 原四片为 45.0 / 68.5 / 111.7 / 81.7 分钟。新表头按整任务保守估为 49 / 69 / 55 / 68 / 57 / 61 分钟。
 linux_full = [
   [
     "modules::project", "doctor::tests", "commands::rule_tests",
@@ -78,7 +78,7 @@ linux_full = [
 [estimates]
 # estimate-test-shards.py 直接读取这组表头，先列举清单确认片不为空，再逐片输出同一组数。
 windows_full_minutes = [20.0, 52.0, 48.0, 65.0, 47.0, 30.0, 59.0, 65.0, 60.0]
-linux_full_minutes = [15.0, 69.0, 55.0, 68.0, 57.0, 58.0]
+linux_full_minutes = [15.0, 69.0, 55.0, 68.0, 57.0, 61.0]
 first_shared_minutes = 34.0
 
 # 逐例用时来自 51986524740 的 logs-r4 和 51945836525 的 logs-main，单位为秒。
