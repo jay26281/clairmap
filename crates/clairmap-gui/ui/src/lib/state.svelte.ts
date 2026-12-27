@@ -861,11 +861,11 @@ export function withProject<T extends object>(params: T): T & { project?: string
 
 /** 要实体总数的一处页面。 */
 export interface TotalsReader {
-  /** 后台还在往下做，数还会变：数到 `STATS_ENOUGH` 就够了，做完了由页面再要一次。 */
+  /** 后台还在往下做，数还会变：头 `STATS_ENOUGH` 个就够了，做完了由页面再要一次。 */
   moving?: () => boolean;
   /** 页面还在不在：要这个数的页面都走了，就不再往下翻。 */
   alive?: () => boolean;
-  /** 数够 `STATS_ENOUGH` 以后，每翻完一页、后面还有时，交出目前数到的。 */
+  /** 翻过头 `STATS_ENOUGH` 个以后，每翻完一页、后面还有时，交出目前数到的。 */
   partial?: (soFar: EntityTotals) => void;
 }
 
@@ -901,34 +901,51 @@ export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTot
     run.stopped ||= stopping;
     return stopping;
   };
-  run.result = sumEntityStats(
-    async (cursor) => {
-      if (cursor) {
-        await readsQuiet(gone);
-      }
-      if (stop(gone())) {
-        return null;
-      }
-      const params = withProject({ limit: STATS_PAGE, ...(cursor ? { cursor } : {}) });
-      const outcome = await (cursor ? callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, true) : callUrgent<EntityStats>("entity.stats", params));
-      return outcome.ok ? (outcome.data ?? null) : null;
-    },
-    undefined,
-    (totals) => {
-      const plenty = totals.total >= STATS_ENOUGH;
-      if (stop(plenty ? !readers.some(wanted) : gone())) {
-        return true;
-      }
-      if (!plenty) {
+  /** 读成的几页一共问了多少个；数到的会少几个，有的页带着不算的。 */
+  let asked = 0;
+  let failed = false;
+  const read = async (limit: number, cursor?: string): Promise<EntityStats | null> => {
+    const params = withProject({ limit, ...(cursor ? { cursor } : {}) });
+    const outcome = await (cursor ? callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, true) : callUrgent<EntityStats>("entity.stats", params));
+    failed = !outcome.ok;
+    asked += outcome.ok ? limit : 0;
+    return outcome.ok ? (outcome.data ?? null) : null;
+  };
+  const count = async (): Promise<EntityTotals | null> => {
+    const totals = await sumEntityStats(
+      async (cursor) => {
+        if (cursor) {
+          await readsQuiet(gone);
+        }
+        if (stop(gone())) {
+          return null;
+        }
+        // 后台还在做：图谱一变，下一页就读不成，第一页就取够
+        return read(!cursor && !readers.some(wanted) ? STATS_ENOUGH : STATS_PAGE, cursor);
+      },
+      undefined,
+      (soFar) => {
+        const plenty = asked >= STATS_ENOUGH;
+        if (stop(plenty ? !readers.some(wanted) : gone())) {
+          return true;
+        }
+        if (!plenty) {
+          return false;
+        }
+        run.soFar = { ...soFar, byType: new Map(soFar.byType), complete: false, counting: true };
+        for (const each of readers.filter(here)) {
+          each.partial?.(run.soFar);
+        }
         return false;
-      }
-      run.soFar = { ...totals, byType: new Map(totals.byType), complete: false, counting: true };
-      for (const each of readers.filter(here)) {
-        each.partial?.(run.soFar);
-      }
-      return false;
-    },
-  ).finally(() => {
+      },
+    );
+    if (totals && failed && asked < STATS_ENOUGH && !gone()) {
+      // 头几页翻到一半图谱变了：不写“250+”这种半截数，一次取够头一批
+      return sumEntityStats(() => read(STATS_ENOUGH), 1);
+    }
+    return totals;
+  };
+  run.result = count().finally(() => {
     if (totalsRun === run) {
       totalsRun = null;
     }

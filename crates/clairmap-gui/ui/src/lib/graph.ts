@@ -30,7 +30,7 @@ export const STATS_PAGE = 250;
 /** 实体计数沿游标链最多翻这么多页（合 20 万个实体）；超过了按不完整处理。 */
 export const STATS_MAX_PAGES = 800;
 
-/** 数到这么多才先写出来（“1,000+”）；后台还在往下做时，数到这么多就停。 */
+/** 翻过这么多才先写出来（“1,000+”）；后台还在往下做时，第一页就取这么多，取完就停。 */
 export const STATS_ENOUGH = 1000;
 
 export interface EntityTotals {

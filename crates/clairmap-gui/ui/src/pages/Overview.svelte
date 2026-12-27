@@ -56,38 +56,40 @@
     alive = false;
   });
 
-  /** 还没回来的读取：抽取状态要等别的几块（`blocks`）都回来，实体总数要等这两样都回来。 */
+  /**
+   * 同时只能读一条，所以排个次序：别的几块（`blocks`）→ 实体总数的头一批 → 抽取状态（要好几秒）→ 剩下的总数。
+   * 抽取状态与总数只记下要读，前面的都回来了才发；要了几次也只读一次。
+   */
   const blocks = new Set<Promise<unknown>>();
-  const extracts = new Set<Promise<unknown>>();
-  function tracked<T>(open: Set<Promise<unknown>>, read: Promise<T>): Promise<T> {
-    open.add(read);
-    const back = (): void => void open.delete(read);
+  let totalsDue = false;
+  let extractDue = false;
+  /** 正在数头一批。 */
+  let heading = false;
+  function readNext(): void {
+    if (!alive || blocks.size > 0) {
+      return;
+    }
+    if (totalsDue) {
+      totalsDue = false;
+      void countEntities();
+    }
+    if (extractDue && !heading) {
+      extractDue = false;
+      void loadExtract();
+    }
+  }
+  function tracked<T>(read: Promise<T>): Promise<T> {
+    blocks.add(read);
+    const back = (): void => {
+      blocks.delete(read);
+      readNext();
+    };
     read.then(back, back);
     return read;
   }
-  async function settled(...open: Set<Promise<unknown>>[]): Promise<void> {
-    while (open.some((each) => each.size > 0)) {
-      await Promise.allSettled(open.flatMap((each) => [...each]));
-    }
-  }
-
-  /** 抽取状态总排在最后：同时只能读一条，它要好几秒，抢在前面别的几块都等它。排着还没开始的只留一条。 */
-  let extractWaiting = false;
   function extractLast(): void {
-    if (extractWaiting) {
-      return;
-    }
-    extractWaiting = true;
-    void tracked(
-      extracts,
-      (async () => {
-        await settled(blocks);
-        extractWaiting = false;
-        if (alive) {
-          await loadExtract();
-        }
-      })(),
-    );
+    extractDue = true;
+    readNext();
   }
 
   async function loadExtract(): Promise<void> {
@@ -168,9 +170,9 @@
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
     // 抽取状态与实体总数排在后面，不等它们：等着的话，这一趟重读一直不算完，风险那块会一直写还在做
-    const read = tracked(blocks, loadFindings());
+    const read = tracked(loadFindings());
+    loadEntities();
     extractLast();
-    void loadEntities();
     await read;
   }, () => findingsMark, () => findingsFailed);
   const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
@@ -201,14 +203,20 @@
   const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
-  async function loadEntities(): Promise<void> {
+  function loadEntities(): void {
     // 卡片先占位（走查时指标卡从 3 张跳成 4 张），别的几块都回来了才开始数
     entitiesLoading = true;
+    totalsDue = true;
+    readNext();
+  }
+
+  async function countEntities(): Promise<void> {
+    heading = true;
+    const headed = (): void => {
+      heading = false;
+      readNext();
+    };
     try {
-      await settled(blocks, extracts);
-      if (!alive) {
-        return;
-      }
       const totals = await entityTotals({
         moving: entitiesMoving,
         alive: () => alive,
@@ -217,6 +225,7 @@
           if (!entities || entities.counting) {
             entities = soFar;
           }
+          headed();
         },
       });
       if (alive) {
@@ -224,6 +233,7 @@
       }
     } finally {
       entitiesLoading = false;
+      headed();
     }
   }
 
@@ -232,7 +242,7 @@
     const moving = entitiesMoving();
     untrack(() => {
       if (!moving && entities?.complete === false) {
-        void loadEntities();
+        loadEntities();
       }
     });
   });
@@ -259,11 +269,11 @@
     stage(await pickPaths(kind));
   }
 
-  void tracked(blocks, loadFindings());
-  void tracked(blocks, load());
-  void tracked(blocks, loadModels());
+  void tracked(loadFindings());
+  void tracked(load());
+  void tracked(loadModels());
+  loadEntities();
   extractLast();
-  void loadEntities();
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
@@ -360,7 +370,7 @@
       {#if entitiesCounted && !entities && !entitiesLoading}
         <div class="card metric">
           <span class="metric-k">{t("overview.entities")}</span>
-          <span class="metric-sub"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadEntities()}>{t("notice.retry")}</button></span>
+          <span class="metric-sub"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => loadEntities()}>{t("notice.retry")}</button></span>
         </div>
       {:else if entitiesCounted}
         <button type="button" class="card metric" onclick={() => navigate({ page: "entities" })}>

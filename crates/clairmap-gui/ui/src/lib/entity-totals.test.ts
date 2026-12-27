@@ -20,9 +20,11 @@ interface Job {
 }
 const waiting: Job[] = [];
 let running: { urgent: number; normal: number } = { urgent: 0, normal: 0 };
-let calls: { name: string; urgent: boolean; cursor?: string; project?: string }[] = [];
+let calls: { name: string; urgent: boolean; cursor?: string; limit?: number; project?: string }[] = [];
 let pages = PAGES;
 let projection = "current";
+/** 从第几页起读不成（图谱变了，游标作废）；为 0 时都读得成。 */
+let failFrom = 0;
 
 function pump(): void {
   const urgent = waiting.findIndex((job) => job.urgent);
@@ -37,8 +39,11 @@ function answer(name: string, params: { cursor?: string; limit?: number }): unkn
   if (name !== "entity.stats") {
     return {};
   }
-  const page = params.cursor ? Number(params.cursor) : 1;
-  return { page_count: page < pages ? params.limit : 7, by_type: [], projection: { state: projection }, ...(page < pages ? { next_cursor: String(page + 1) } : {}) };
+  // 游标就是已经数过多少个
+  const from = Number(params.cursor ?? 0);
+  const all = (pages - 1) * 250 + 7;
+  const to = Math.min(from + (params.limit ?? 50), all);
+  return { page_count: to - from, by_type: [], projection: { state: projection }, ...(to < all ? { next_cursor: String(to) } : {}) };
 }
 
 vi.mock("./ipc", async (importOriginal) => ({
@@ -62,7 +67,8 @@ vi.mock("./commands", async (importOriginal) => ({
           running[lane] += 1;
           setTimeout(() => {
             running[lane] -= 1;
-            resolve({ ok: true, data: answer(name, params), notices: [], suggestions: [] });
+            const broken = failFrom > 0 && Number(params.cursor ?? 0) / 250 + 1 >= failFrom;
+            resolve(broken ? { ok: false, error: { code: "CONFLICT", message: "图谱或其输入已变化，请从首页开始" }, notices: [], suggestions: [] } : { ok: true, data: answer(name, params), notices: [], suggestions: [] });
             pump();
           }, TOOK[name]);
           pump();
@@ -95,6 +101,7 @@ describe("实体总数翻页", () => {
     calls = [];
     pages = PAGES;
     projection = "current";
+    failFrom = 0;
     await state.start();
     state.app.currentId = "a";
     vi.useFakeTimers();
@@ -128,20 +135,37 @@ describe("实体总数翻页", () => {
     expect(totalPages()).toBe(PAGES);
   });
 
-  it("grf_001 后台还在做：数到 1,000 个就停，写成至少；做完以后再要就是准数", async () => {
+  it("grf_001 后台还在做：第一页就取 1,000 个，取完就停，写成至少；做完以后再要就是准数", async () => {
     let moving = true;
-    const half: number[] = [];
-    const first = state.entityTotals({ moving: () => moving, partial: (soFar) => half.push(soFar.total) });
-    await pass(PAGE_MS * ENOUGH + 400);
-    expect(half, "不写 250+").toEqual([]);
+    const first = state.entityTotals({ moving: () => moving });
+    await pass(PAGE_MS + 100);
     expect(await first).toMatchObject({ total: 1000, complete: false });
     expect((await first)?.counting).toBeUndefined();
     await pass(20_000);
-    expect(totalPages(), "没有接着翻").toBe(ENOUGH);
+    expect(totalPages(), "没有接着翻").toBe(1);
     moving = false;
-    const full = state.entityTotals({ moving: () => moving });
+    const half: number[] = [];
+    const full = state.entityTotals({ moving: () => moving, partial: (soFar) => half.push(soFar.total) });
     await pass((PAGE_MS + 500) * PAGES);
     expect(await full).toMatchObject({ total: 64_007, complete: true });
+    expect(half[0], "不写 250+").toBe(1000);
+  });
+
+  it("grf_001 头几页翻到一半图谱变了、后一页读不成：不写不到 1,000 的半截数，一次取够头一批", async () => {
+    for (const good of [1, 2, 3]) {
+      calls = [];
+      failFrom = good + 1;
+      const totals = state.entityTotals();
+      await pass((PAGE_MS + 500) * 6);
+      expect(await totals, `读成 ${good} 页`).toMatchObject({ total: 1000, complete: false });
+      expect(calls.at(-1), "从头取").toMatchObject({ limit: 1000 });
+      expect(calls.at(-1)?.cursor).toBeUndefined();
+    }
+    // 过了头一批才读不成：照数到的写
+    failFrom = 7;
+    const later = state.entityTotals();
+    await pass((PAGE_MS + 500) * 10);
+    expect(await later).toMatchObject({ total: 1500, complete: false });
   });
 
   it("grf_001 等的几处里有一处要数全，就数全；刚停下时才来的自己再翻", async () => {
@@ -150,13 +174,16 @@ describe("实体总数翻页", () => {
     await pass((PAGE_MS + 500) * PAGES);
     expect(await early).toMatchObject({ total: 64_007, complete: true });
     expect(await late).toMatchObject({ total: 64_007, complete: true });
-    expect(totalPages()).toBe(PAGES);
+    expect(totalPages(), "头一页取了 1,000 个").toBe(PAGES - 3);
     // 决定停下的那一刻才来：等到的是半截的，自己再翻
     calls = [];
     let joined: ReturnType<typeof state.entityTotals> | null = null;
     void state.entityTotals({
       moving: () => {
-        joined ??= Promise.resolve().then(() => state.entityTotals());
+        // 发第一页以前也问一次，那时还没决定停
+        if (calls.length > 0) {
+          joined ??= Promise.resolve().then(() => state.entityTotals());
+        }
         return true;
       },
     });

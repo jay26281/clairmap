@@ -135,8 +135,11 @@ test("grf_001 还在往下数：先写数到的，不空着", async () => {
   await open();
   asked[0]!.answer(list);
   await pass();
-  pages()[0]!.answer(stats(1000, "2"));
-  await pass();
+  for (let page = 0; page < 4; page += 1) {
+    expect(root.textContent, "不写 250+").not.toContain("+");
+    pages()[page]!.answer(stats(250, String(page + 1)));
+    await pass(300);
+  }
   expect(root.textContent).toContain(atLeast);
 });
 

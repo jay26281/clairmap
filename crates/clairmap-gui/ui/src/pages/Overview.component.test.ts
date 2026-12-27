@@ -242,7 +242,7 @@ test("grf_001 停在概览不动：解析做完、只剩索引，实体总数自
   setStatus(null);
 });
 
-test("nfr_002 抽取状态排在别的几块后面，实体总数再排在它后面；刚开窗时后台状态到了引起的重读也不插队", async () => {
+test("nfr_002 次序是别的几块、总数的头一批、抽取状态、剩下的总数；刚开窗时后台状态到了引起的重读也不插队", async () => {
   const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
   const open: { name: string; back: (outcome: unknown) => void }[] = [];
   const sent: string[] = [];
@@ -250,7 +250,7 @@ test("nfr_002 抽取状态排在别的几块后面，实体总数再排在它后
     sent.push(name);
     return new Promise((resolve) => open.push({ name, back: resolve }));
   });
-  entityTotals.mockResolvedValue({ total: 7, byType: new Map(), complete: true });
+  entityTotals.mockImplementation(() => new Promise(() => {}));
   setStatus(null);
   await show(async (root) => {
     const settle = async (): Promise<void> => {
@@ -270,15 +270,28 @@ test("nfr_002 抽取状态排在别的几块后面，实体总数再排在它后
       await settle();
     };
     for (const name of ["finding.stats", "finding.stats", "project.show", "llm.config-list", "batch.list"]) {
-      expect(sent, name).not.toContain("extract.status");
+      expect(entityTotals, name).not.toHaveBeenCalled();
       await back(name);
     }
-    expect(open.map((each) => each.name), "别的都回来了，才读抽取状态，只读一条").toEqual(["extract.status"]);
-    expect(entityTotals).not.toHaveBeenCalled();
+    expect(entityTotals, "别的都回来了，才数总数，只数一次").toHaveBeenCalledTimes(1);
     expect(block(root, "实体")?.textContent, "先占着位子").toContain("统计");
-    await back("extract.status");
-    expect(entityTotals).toHaveBeenCalled();
-    expect(block(root, "实体")?.textContent).toContain("7");
+    expect(sent, "头一批还没数完").not.toContain("extract.status");
+    // 头一批一数完，当场就发抽取状态，不等翻页接着往下翻
+    entityTotals.mock.calls[0]![0].partial({ total: 1000, byType: new Map(), complete: false, counting: true });
+    expect(open.map((each) => each.name), "只读一条").toEqual(["extract.status"]);
+    await tick();
+    expect(block(root, "实体")?.textContent).toContain(`${(1000).toLocaleString()}+`);
   });
   setStatus(null);
+});
+
+test("nfr_002 总数一次就数完或没读到时，接着读抽取状态", async () => {
+  for (const totals of [{ total: 7, byType: new Map(), complete: true }, null]) {
+    call.mockReset();
+    call.mockResolvedValue(failure);
+    entityTotals.mockResolvedValue(totals);
+    await show(async () => {
+      expect(call.mock.calls.filter(([name]) => name === "extract.status")).toHaveLength(1);
+    });
+  }
 });
