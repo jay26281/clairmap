@@ -617,13 +617,12 @@ fn check_first_reads(commands: Vec<(&'static str, FirstRead)>) {
         .into_iter()
         .map(|child| child.wait_with_output().unwrap())
         .collect();
-    for output in outputs {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-    }
+    let failed: Vec<_> = outputs
+        .iter()
+        .filter(|output| !output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.concat());
 }
 
 /// [`check_first_reads`] 起的子进程，单独跑时什么也不做。
@@ -1219,10 +1218,6 @@ fn nfr_006_a_read_only_project_directory_is_not_called_damage() {
     assert!(data.database(&data.project) == before);
 }
 
-/// 把某个模块的版本记成比程序新。
-const NEWER: &str = "UPDATE sys_migration SET version=99 WHERE module='aud'
-    AND version=(SELECT max(version) FROM sys_migration WHERE module='aud')";
-
 fn assert_newer(result: Result<CommandReply, CommandError>, what: &str, name: &str) {
     let error = result
         .err()
@@ -1254,7 +1249,7 @@ fn nfr_006_a_newer_database_asks_for_a_newer_program() {
     };
     let data = source.copy();
     let db = data.open_at(&data.project, latest());
-    db.tamper_for_tests(NEWER).unwrap();
+    db.pretend_newer_for_tests();
     drop(db);
     let before = data.files(&data.project_file());
     for name in names {
@@ -1268,7 +1263,7 @@ fn nfr_006_a_newer_database_asks_for_a_newer_program() {
 
     let data = source.copy();
     let (_, _, global) = data.env.open_parts();
-    global.tamper_for_tests(NEWER).unwrap();
+    global.pretend_newer_for_tests();
     drop(global);
     let before = data.files(&data.global_file());
     for name in names {

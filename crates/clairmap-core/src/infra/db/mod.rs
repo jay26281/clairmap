@@ -465,6 +465,25 @@ impl Db {
         Ok(())
     }
 
+    /// 测试：把版本记录改成比程序新。
+    #[cfg(test)]
+    pub(crate) fn pretend_newer_for_tests(&self) {
+        self.tamper_for_tests(
+            "UPDATE sys_migration SET version=99 WHERE module='aud'
+             AND version=(SELECT max(version) FROM sys_migration WHERE module='aud')",
+        )
+        .unwrap();
+    }
+
+    /// 测试：把第一条版本记录的校验和改得对不上。
+    #[cfg(test)]
+    pub(crate) fn break_version_record_for_tests(&self) {
+        self.tamper_for_tests(
+            "UPDATE sys_migration SET checksum=printf('%064d', 0) WHERE module='aud' AND version=1",
+        )
+        .unwrap();
+    }
+
     /// 测试：在读连接上绕过授权回调执行 SQL，验证只读连接自己（`READ_ONLY` 与 `query_only`）也拒绝写入。
     #[cfg(test)]
     pub(crate) fn reader_raw_execute_for_tests(&self, sql: &str) -> Result<usize, SqlError> {
