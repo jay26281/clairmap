@@ -97,6 +97,8 @@ describe("sumEntityStats", () => {
   it("writes an incomplete count as a lower bound", () => {
     expect(countText(5, true)).toBe("5");
     expect(countText(5, false)).toBe("5+");
+    expect(countText(64_007, true)).toBe((64_007).toLocaleString());
+    expect(countText(1000, false)).toBe(`${(1000).toLocaleString()}+`);
   });
 });
 

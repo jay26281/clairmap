@@ -24,8 +24,6 @@ export interface RiskFollow {
   /** 抽取、图谱、风险还在往下做时还剩多少份（0 表示在做、但说不出份数）；停着时为 null。 */
   readonly left: number | null;
   readonly halt: Halt | null;
-  /** 抽取、图谱、风险还有哪一段在往下做：实体与发现的数还会变。 */
-  readonly moving: boolean;
   /** 每一趟读覆盖，发出之前叫一次；回来时（不论读没读到）叫 `end`。读到了就把 `mark` 和结果记在一起。 */
   begin(): Reading;
   /** 没读到新结果时用户点的重新读取。 */
@@ -41,6 +39,18 @@ export interface Reading {
 /** 后台还剩多少份在往下做，停着时为 null（`chainLeft`）：发现页、概览与实体页同一个判断。 */
 export function backgroundLeft(): number | null {
   return chainLeft(currentStatus(), isPaused, anyPaused(), { resting: currentStall() !== null, ownRun: pipeline.running });
+}
+
+/**
+ * 实体数还会变：抽取、图谱、风险还在往下做，或还有资料在解析。索引不改变实体，不算；等口令、解析失败、暂停了的也不算。
+ * 只给实体总数用，别处照 `backgroundLeft`。
+ */
+export function entitiesMoving(): boolean {
+  const status = currentStatus();
+  const parse = status?.segments.find((segment) => segment.segment === "parse");
+  // 解析照抽取的规矩判断在不在做
+  const parsing = status && parse ? chainLeft({ ...status, segments: [{ ...parse, segment: "extract" }] }, () => isPaused("parse"), false, { resting: currentStall() !== null, ownRun: pipeline.running }) : null;
+  return parsing !== null || backgroundLeft() !== null;
 }
 
 /** 重读没读到，隔多久自动再试一次。 */
@@ -160,9 +170,6 @@ export function followRisk(reread: () => Promise<void>, held: () => number | nul
     },
     get halt() {
       return halt;
-    },
-    get moving() {
-      return moving !== null;
     },
     begin() {
       marks += 1;

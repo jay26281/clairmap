@@ -3,20 +3,20 @@
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
   import { batchCountsText } from "../lib/batch-counts";
   import { byValue } from "../lib/value-order";
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
 
   import type { BatchList, ExtractStatus, LlmConfigList, LlmQueueReport, ProjectDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
-  import { countText, type EntityTotals } from "../lib/graph";
+  import { countText, partialHint, type EntityTotals } from "../lib/graph";
   import { SEVERITIES, type FindingStats } from "../lib/findings";
   import { label, t } from "../lib/i18n";
   import { overviewFindingsText } from "../lib/overview-findings";
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
-  import { followRisk } from "../lib/follow-risk.svelte";
+  import { entitiesMoving, followRisk } from "../lib/follow-risk.svelte";
   import { unfinishedLeft } from "../lib/pipeline";
   import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
@@ -128,7 +128,9 @@
   // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
-    await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
+    // 实体总数要翻很多页，不等它：等着的话，这一趟重读一直不算完，风险那块会一直写还在做
+    void loadEntities();
+    await Promise.all([loadFindings(), loadExtract()]);
   }, () => findingsMark, () => findingsFailed);
   const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
@@ -163,14 +165,41 @@
   const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+
   async function loadEntities(): Promise<void> {
     entitiesLoading = true;
     try {
-      entities = await entityTotals(() => follow.moving);
+      const totals = await entityTotals({
+        moving: entitiesMoving,
+        alive: () => alive,
+        partial: (soFar) => {
+          // 手里已经有数完的，数新的途中不换成半截的
+          if (!entities || entities.counting) {
+            entities = soFar;
+          }
+        },
+      });
+      if (alive) {
+        entities = totals;
+      }
     } finally {
       entitiesLoading = false;
     }
   }
+
+  // 后台做完了：刚才只数了第一页的，再数全
+  $effect(() => {
+    const moving = entitiesMoving();
+    untrack(() => {
+      if (!moving && entities?.complete === false) {
+        void loadEntities();
+      }
+    });
+  });
 
   /** 模型状态（G6）：有没有配置、缺省是哪一档、本项目的语义分析队列。 */
   let models = $state<LlmConfigList | null>(null);
@@ -299,7 +328,7 @@
           <span class="metric-k">{t("overview.entities")}</span>
           {#if entities}
             <span class="metric-v">{countText(entities.total, entities.complete)}</span>
-            {#if !entities.complete}<span class="metric-sub">{t("graph.count.partial")}</span>{/if}
+            {#if partialHint(entities)}<span class="metric-sub">{t(partialHint(entities)!)}</span>{/if}
           {:else}
             <span class="metric-v muted">—</span><span class="metric-sub">{t("overview.extract.loading")}</span>
           {/if}

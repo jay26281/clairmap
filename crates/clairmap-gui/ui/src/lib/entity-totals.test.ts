@@ -127,24 +127,37 @@ describe("实体总数翻页", () => {
 
   it("grf_001 后台还在做：翻到第一页就停，写成至少；做完以后再要就是准数", async () => {
     let moving = true;
-    const first = state.entityTotals(() => moving);
+    const first = state.entityTotals({ moving: () => moving });
     await pass(PAGE_MS + 100);
     expect(await first).toMatchObject({ total: 1000, complete: false });
+    expect((await first)?.counting).toBeUndefined();
     await pass(20_000);
     expect(totalPages(), "没有接着翻").toBe(1);
     moving = false;
-    const full = state.entityTotals(() => moving);
+    const full = state.entityTotals({ moving: () => moving });
     await pass((PAGE_MS + 500) * PAGES);
     expect(await full).toMatchObject({ total: 64_007, complete: true });
   });
 
-  it("grf_001 等的那条开始时后台还没做完、停在第一页：做完以后来要的自己翻全，只补一次", async () => {
-    const early = state.entityTotals(() => true);
-    const late = state.entityTotals(() => false);
-    await pass((PAGE_MS + 500) * (PAGES + 2));
-    expect(await early).toMatchObject({ complete: false });
+  it("grf_001 等的几处里有一处要数全，就数全；刚停下时才来的自己再翻", async () => {
+    const early = state.entityTotals({ moving: () => true });
+    const late = state.entityTotals();
+    await pass((PAGE_MS + 500) * PAGES);
+    expect(await early).toMatchObject({ total: 64_007, complete: true });
     expect(await late).toMatchObject({ total: 64_007, complete: true });
-    // 图谱没投影完的，翻全了也不完整：等的那条不会没完没了地再翻
+    expect(totalPages()).toBe(PAGES);
+    // 决定停下的那一刻才来：等到的是半截的，自己再翻
+    calls = [];
+    let joined: ReturnType<typeof state.entityTotals> | null = null;
+    void state.entityTotals({
+      moving: () => {
+        joined ??= Promise.resolve().then(() => state.entityTotals());
+        return true;
+      },
+    });
+    await pass((PAGE_MS + 500) * (PAGES + 2));
+    expect(await joined!).toMatchObject({ total: 64_007, complete: true });
+    // 图谱没投影完的，翻全了也不完整：不会没完没了地再翻
     calls = [];
     pages = 2;
     projection = "pending";
@@ -153,12 +166,61 @@ describe("实体总数翻页", () => {
     for (const totals of await Promise.all(both)) {
       expect(totals).toMatchObject({ total: 1007, complete: false });
     }
-    expect(totalPages()).toBe(4);
+    expect(totalPages()).toBe(2);
+  });
+
+  it("grf_001 每翻完一页交出数到的，后来的也马上拿到", async () => {
+    const seen: number[] = [];
+    void state.entityTotals({ partial: (soFar) => seen.push(soFar.total) });
+    await pass(PAGE_MS * 3 + 400);
+    expect(seen).toEqual([1000, 2000, 3000]);
+    const joined: unknown[] = [];
+    void state.entityTotals({ partial: (soFar) => joined.push(soFar) });
+    expect(joined).toMatchObject([{ total: 3000, complete: false, counting: true }]);
+  });
+
+  it("nfr_002 要这个数的页面都走了就停；还有一处在就接着翻", async () => {
+    let first = true;
+    let second = true;
+    void state.entityTotals({ alive: () => first });
+    void state.entityTotals({ alive: () => second });
+    await pass(PAGE_MS * 3);
+    first = false;
+    const before = totalPages();
+    await pass(PAGE_MS * 3);
+    expect(totalPages()).toBeGreaterThan(before);
+    second = false;
+    const left = totalPages();
+    await pass(PAGE_MS * 5);
+    expect(totalPages(), "至多在途的那一页").toBe(left);
+    expect(vi.getTimerCount(), "没有留下定时器").toBe(0);
+    // 走的时候正让着路，也一样停，不留定时器
+    let here = true;
+    void state.entityTotals({ alive: () => here });
+    await pass(PAGE_MS + 50);
+    here = false;
+    await pass(100);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(totalPages()).toBe(left + 1);
+  });
+
+  it("nfr_002 页面的读取一条接一条、中间有小空当：不插进去翻页；没有别的读取时页与页之间不歇", async () => {
+    void state.entityTotals();
+    await pass(PAGE_MS + 50);
+    for (let turn = 0; turn < 10; turn += 1) {
+      expect(await ordinary(60_000)).toBeLessThan(TOOK["finding.stats"]! + 150);
+      await pass(100);
+    }
+    expect(totalPages(), "一页也没插进来").toBe(1);
+    await pass(300 + PAGE_MS * (PAGES - 1));
+    expect(totalPages()).toBe(PAGES);
+    expect(waiting).toHaveLength(0);
+    expect(running.normal, "都翻完了").toBe(0);
   });
 
   it("grf_001 小项目一页就完，后台在做也是准数", async () => {
     pages = 1;
-    const totals = state.entityTotals(() => true);
+    const totals = state.entityTotals({ moving: () => true });
     await pass(PAGE_MS + 100);
     expect(await totals).toMatchObject({ total: 7, complete: true });
   });
@@ -173,5 +235,6 @@ describe("实体总数翻页", () => {
     const other = calls.filter((call) => call.project === "b" && call.name === "entity.stats");
     expect(other[0]?.cursor, "从第一页开始").toBeUndefined();
     expect(other).toHaveLength(PAGES);
+    expect(calls.filter((call) => call.project === "a").length, "原来的停了，至多在途的那一页").toBeLessThanOrEqual(3);
   });
 });

@@ -171,8 +171,28 @@ describe("后台流水线的换算", () => {
     ]) {
       expect(overall(busy).active).toBe(true);
     }
+    // 全部暂停：照旧写已暂停
+    expect(overall(old({}), { allPaused: true }).active).toBe(true);
+    expect(overallMessage(overall(old({}), { allPaused: true }), true).key).toBe("pipeline.overall.paused");
+    // 只停了一段：没有在做的，照样写等同意
+    expect(overall(old({}), { paused: true }).active).toBe(false);
     // 没有要同意的、只是没追平：照旧
     expect(overall(old({ waiting: [] }, { waiting: [] })).active).toBe(true);
+  });
+
+  it("plt_019 等人同意的同时还有别的在等处理：写出来，不当成只等同意；失败数照旧带着", () => {
+    const rules = [{ condition: "rules_changed" as const, count: 5 }];
+    const mixed = (extra: SegmentStatus): PipelineStatus => ({ caught_up: false, segments: [seg({ segment: "extract", state: "waiting", total: 9, done: 4, waiting: rules }), extra] });
+    for (const [segment, condition] of [["parse", "awaiting_password"], ["parse", "sandbox_unavailable"], ["parse", "held"], ["llm", "llm_stopped"], ["llm", "llm_paused"]] as const) {
+      const total = overall(mixed(seg({ segment, state: "waiting", total: 9, done: 2, waiting: [{ condition, count: 7 }] })));
+      expect(total.active, condition).toBe(false);
+      expect(overallMessage(total, false), condition).toEqual({ key: "pipeline.consent_and_others", vars: { count: "5" } });
+    }
+    // 等上游做完的、没开模型分析的，不用人处理
+    for (const condition of ["upstream_publication", "llm_disabled", "llm_untested"] as const) {
+      expect(overallMessage(overall(mixed(seg({ segment: "llm", state: "waiting", total: 9, waiting: [{ condition, count: 7 }] }))), false).key, condition).toBe("pipeline.consent");
+    }
+    expect(overall(mixed(seg({ segment: "parse", state: "idle", total: 9, done: 6, failed: 3 })))).toMatchObject({ active: false, consent: 5, failed: 3 });
   });
 
   it("等待条件对应的动作：回填与重抽要用户点“开始”", () => {
@@ -459,11 +479,23 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     const withModel = computing();
     withModel.segments.push(seg({ segment: "llm", unit: "llm_job", total: 90, done: 3, pending: 87, state: "queued" }));
     expect(said(withModel)).toBe("pipeline.overall.risk");
+    // 风险算完、只剩模型的，写回原来的话
+    withModel.segments = withModel.segments.map((segment) => (segment.segment === ("risk" as PipelineSegment) ? { ...segment, state: "idle", done: 2032, pending: 0 } : segment));
+    expect(said(withModel)).toBe("pipeline.overall");
   });
 
   it("plt_019 同时还在整理图谱总览：写算风险；风险做完只剩整理，写回原来那句", () => {
     expect(said(computing())).toBe("pipeline.overall.risk");
     expect(said(computing({ state: "idle", done: 2032, pending: 0 }))).toBe("pipeline.upkeep.graph");
+  });
+
+  it("plt_019 索引还在核对、导航还在补齐：待办是零也算前几段没做完，不写算风险；一份资料都没有也不写", () => {
+    for (const [at, state] of [[3, "queued"], [3, "running"], [1, "queued"], [0, "running"]] as const) {
+      const busy = computing();
+      busy.segments[at] = { ...busy.segments[at]!, state };
+      expect(overall(busy).risk, `${busy.segments[at]!.segment} ${state}`).toBeUndefined();
+    }
+    expect(overall(computing({ total: 0, done: 0, pending: 0, state: "queued" })).risk).toBeUndefined();
   });
 
   it("plt_019 前几段还在做：照旧写处理中，两个数里没有风险", () => {

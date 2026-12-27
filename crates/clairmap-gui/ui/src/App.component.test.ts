@@ -3,6 +3,9 @@
 import { mount, tick, unmount } from "svelte";
 import { expect, test, vi } from "vitest";
 import App from "./App.svelte";
+import PipelineSection from "./lib/components/PipelineSection.svelte";
+import type { PipelineSource, PipelineStatus } from "./lib/pipeline";
+import { pipeline, setAllPaused } from "./lib/pipeline-state.svelte";
 import { app } from "./lib/state.svelte";
 
 const { page, mounted } = vi.hoisted(() => {
@@ -64,5 +67,51 @@ test("prj_004 升级期间不挂读项目的页面，做完才挂；项目管理
   } finally {
     await unmount(view);
     root.remove();
+  }
+});
+
+test("plt_019 算风险时顶栏和后台任务面板写同一句，进度条画的也是这两个数；全部暂停、等人同意时都跟着换", async () => {
+  const bar = document.createElement("div");
+  const panel = document.createElement("div");
+  document.body.appendChild(bar);
+  document.body.appendChild(panel);
+  app.currentId = "乙";
+  app.opening = null;
+  app.ready = true;
+  const views = [mount(App, { target: bar }), mount(PipelineSection, { target: panel, props: { source: {} as PipelineSource } })];
+  const row = (segment: string, done: number, more: object = {}) => ({ segment, unit: "document", state: "idle", total: 2000, done, running: 0, pending: 0, failed: 0, ...more });
+  const show = async (status: object): Promise<void> => {
+    pipeline.projectId = "乙";
+    pipeline.status = status as PipelineStatus;
+    await tick();
+  };
+  const all = (root: Node): Element[] => Array.from(root.childNodes).flatMap((child) => [...(child instanceof Element ? [child] : []), ...all(child)]);
+  const said = `正在算风险 ${(1500).toLocaleString()} / ${(2000).toLocaleString()}`;
+  try {
+    await show({ caught_up: false, segments: [row("extract", 2000), row("graph", 2000, { state: "queued", summary_pending: true }), row("risk", 1500, { state: "queued", pending: 500 })] });
+    expect(bar.textContent).toContain(said);
+    expect(panel.textContent).toContain(said);
+    expect(all(bar).some((node) => (node as HTMLElement).style.cssText.includes("75%")), "进度条").toBe(true);
+    setAllPaused(true);
+    await tick();
+    expect(bar.textContent).toContain("已暂停");
+    expect(bar.textContent).not.toContain("正在算风险");
+    expect(panel.textContent).not.toContain("正在算风险");
+    const consent = { caught_up: false, segments: [row("extract", 0, { state: "waiting", waiting: [{ condition: "rules_changed", count: 2000 }] })] };
+    await show(consent);
+    expect(bar.textContent).toContain("已暂停");
+    setAllPaused(false);
+    await tick();
+    expect(bar.textContent).toContain("份等你同意");
+    expect(bar.textContent).not.toContain("处理中");
+    expect(panel.textContent).toContain("份等你同意");
+  } finally {
+    setAllPaused(false);
+    pipeline.status = null;
+    for (const view of views) {
+      await unmount(view);
+    }
+    bar.remove();
+    panel.remove();
   }
 });

@@ -783,9 +783,9 @@ let readEndedAt = 0;
 /** 别的读取歇下来这么久，才接着翻页：页面的几条读取常常一条接一条，中间的空当不算歇下来。 */
 const QUIET_MS = 200;
 
-/** 等本窗口别的读取都回来、并且歇下来。 */
-async function readsQuiet(): Promise<void> {
-  while (readsOpen > 0 || Date.now() - readEndedAt < QUIET_MS) {
+/** 等本窗口别的读取都回来、并且歇下来；`stop` 为真就不等了。 */
+async function readsQuiet(stop: () => boolean): Promise<void> {
+  while (!stop() && (readsOpen > 0 || Date.now() - readEndedAt < QUIET_MS)) {
     await new Promise((resolve) => setTimeout(resolve, QUIET_MS / 4));
   }
 }
@@ -859,34 +859,54 @@ export function withProject<T extends object>(params: T): T & { project?: string
   return app.currentId ? { ...params, project: app.currentId } : params;
 }
 
-/** 正在翻的那一条：同一个项目同时只翻一条，后来的等它。 */
-let totalsRun: { project: string | null; result: Promise<EntityTotals | null> } | null = null;
+/** 要实体总数的一处页面。 */
+export interface TotalsReader {
+  /** 后台还在往下做，数还会变：翻到第一页就够了，做完了由页面再要一次。 */
+  moving?: () => boolean;
+  /** 页面还在不在：要这个数的页面都走了，就不再往下翻。 */
+  alive?: () => boolean;
+  /** 每翻完一页、后面还有时，交出目前数到的。 */
+  partial?: (soFar: EntityTotals) => void;
+}
+
+/** 正在翻的那一条：同一个项目同时只翻一条，后来的加进来一起等。`stopped`：没翻完就停了。 */
+let totalsRun: { project: string | null; readers: TotalsReader[]; soFar: EntityTotals | null; stopped: boolean; result: Promise<EntityTotals | null> } | null = null;
 
 /**
  * 当前项目的实体计数（概览与实体子导航用）：沿 `entity stats` 的游标链逐页求和；没有这条命令或取不到时为 null。
  * 实体上万的项目要翻几十页，每页都占着读取的位子，所以：只有第一页算急用；后面的页等本窗口别的读取歇下来才翻，
- * 别的读取至多被它挡一页。`moving` 为真（后台还在往下做，数还会变）时翻到第一页就停，写成“至少”，做完了由页面再要一次。
+ * 别的读取至多被它挡一页。还要不要往下翻，每一页都问一遍在等的页面。
  */
-export function entityTotals(moving: () => boolean = () => false): Promise<EntityTotals | null> {
-  return totalsFor(app.currentId, moving, false);
-}
-
-async function totalsFor(project: string | null, moving: () => boolean, again: boolean): Promise<EntityTotals | null> {
+export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTotals | null> {
+  const project = app.currentId;
   if (!available("entity.stats")) {
     return null;
   }
+  const here = (each: TotalsReader): boolean => app.currentId === project && each.alive?.() !== false;
+  const wanted = (each: TotalsReader): boolean => here(each) && each.moving?.() !== true;
   if (totalsRun?.project === project) {
-    const joined = await totalsRun.result;
-    // 等到的不完整，多半是它开始时后台还没做完：自己再翻一次，只补这一次
-    return joined?.complete || again || moving() || app.currentId !== project ? joined : totalsFor(project, moving, true);
+    const run = totalsRun;
+    run.readers.push(reader);
+    if (run.soFar) {
+      reader.partial?.(run.soFar);
+    }
+    const joined = await run.result;
+    // 刚决定停下时才加进来的：自己再翻
+    return run.stopped && wanted(reader) ? entityTotals(reader) : joined;
   }
-  const gone = (): boolean => app.currentId !== project;
-  const result = sumEntityStats(
+  const readers = [reader];
+  const gone = (): boolean => !readers.some(here);
+  const run: NonNullable<typeof totalsRun> = { project, readers, soFar: null, stopped: false, result: Promise.resolve(null) };
+  const stop = (stopping: boolean): boolean => {
+    run.stopped ||= stopping;
+    return stopping;
+  };
+  run.result = sumEntityStats(
     async (cursor) => {
       if (cursor) {
-        await readsQuiet();
+        await readsQuiet(gone);
       }
-      if (gone()) {
+      if (stop(gone())) {
         return null;
       }
       const params = withProject({ limit: 1000, ...(cursor ? { cursor } : {}) });
@@ -894,17 +914,23 @@ async function totalsFor(project: string | null, moving: () => boolean, again: b
       return outcome.ok ? (outcome.data ?? null) : null;
     },
     undefined,
-    () => moving() || gone(),
-  );
-  const mine = { project, result };
-  totalsRun = mine;
-  try {
-    return await result;
-  } finally {
-    if (totalsRun === mine) {
+    (totals) => {
+      if (stop(!readers.some(wanted))) {
+        return true;
+      }
+      run.soFar = { ...totals, byType: new Map(totals.byType), complete: false, counting: true };
+      for (const each of readers.filter(here)) {
+        each.partial?.(run.soFar);
+      }
+      return false;
+    },
+  ).finally(() => {
+    if (totalsRun === run) {
       totalsRun = null;
     }
-  }
+  });
+  totalsRun = run;
+  return run.result;
 }
 
 export function currentProject(): ProjectSummary | null {
