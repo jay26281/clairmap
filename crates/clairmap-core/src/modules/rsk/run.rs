@@ -32,6 +32,8 @@ use crate::{
 };
 
 const BATCH_SIZE: u32 = 32;
+/// 一次写事务的证据上限。超过后按发现拆段，避免单个事务长时间占写锁。
+const EVIDENCE_SEGMENT_LIMIT: usize = 2_500;
 /// 写风险时写连接留多少库页。
 const WRITER_CACHE_KIB: u32 = 16 * 1024;
 /// 牵连的旧发现超过这么多条时，这一批改留 `WIDE_CACHE_KIB`，写完还原。
@@ -49,44 +51,11 @@ struct ProcessOutcome {
     scan_advanced: bool,
 }
 
-#[derive(Default)]
-struct BatchTiming {
-    selection_ms: u64,
-    verify_ms: u64,
-    findings_ms: u64,
-    evidence_ms: u64,
-    count_ms: u64,
-    commit_ms: u64,
-    selected_rows: usize,
-    checked_rows: usize,
-    finding_rows: usize,
-    evidence_rows: usize,
-    count_rows: usize,
-}
-
-fn batch_timing_enabled() -> bool {
-    std::env::var_os("CLAIRMAP_RISK_TIMING").is_some_and(|value| value == "1")
-}
-
-fn report_batch_timing(batch: u64, ready: &[store::Pending], timing: &BatchTiming, lock_ms: u64) {
-    if !batch_timing_enabled() {
-        return;
-    }
-    eprintln!(
-        "风险批次分段 batch={batch} docs={} lock_ms={lock_ms} 选行={}ms/{}行 核对={}ms/{}行 改发现={}ms/{}行 改证据={}ms/{}行 改计数={}ms/{}行 提交={}ms",
-        ready.len(),
-        timing.selection_ms,
-        timing.selected_rows,
-        timing.verify_ms,
-        timing.checked_rows,
-        timing.findings_ms,
-        timing.finding_rows,
-        timing.evidence_ms,
-        timing.evidence_rows,
-        timing.count_ms,
-        timing.count_rows,
-        timing.commit_ms,
-    );
+struct SegmentOutcome {
+    changes: (u64, u64, u64),
+    written: BTreeSet<String>,
+    more: bool,
+    count_only: BTreeSet<String>,
 }
 
 pub(crate) struct RunOutcome {
@@ -97,6 +66,8 @@ pub(crate) struct RunOutcome {
 #[cfg(test)]
 thread_local! {
     static TEST_PIPELINE_ATTEMPTS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TEST_EVIDENCE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static TEST_SEGMENT_STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -108,6 +79,46 @@ pub(super) fn with_test_pipeline_attempts<T>(limit: u32, f: impl FnOnce() -> T) 
         }
     }
     let _reset = Reset(TEST_PIPELINE_ATTEMPTS.replace(Some(limit)));
+    f()
+}
+
+fn evidence_segment_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = TEST_EVIDENCE_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    EVIDENCE_SEGMENT_LIMIT
+}
+
+#[cfg(test)]
+pub(super) fn with_test_evidence_segment_limit<T>(limit: usize, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<usize>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_EVIDENCE_LIMIT.with(|cell| cell.set(self.0));
+        }
+    }
+    let _reset = Reset(TEST_EVIDENCE_LIMIT.with(|cell| cell.replace(Some(limit))));
+    f()
+}
+
+fn test_segment_stop_after(segment: usize) -> bool {
+    #[cfg(test)]
+    return TEST_SEGMENT_STOP_AFTER.with(|cell| cell.get().is_some_and(|stop| stop == segment));
+    #[cfg(not(test))]
+    let _ = segment;
+    false
+}
+
+#[cfg(test)]
+pub(super) fn with_test_segment_stop_after<T>(segment: usize, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<usize>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SEGMENT_STOP_AFTER.with(|cell| cell.set(self.0));
+        }
+    }
+    let _reset = Reset(TEST_SEGMENT_STOP_AFTER.with(|cell| cell.replace(Some(segment))));
     f()
 }
 
@@ -673,8 +684,7 @@ fn process(
     let mut batches = Vec::new();
     let mut upstream_waits = Vec::new();
     let mut wrote = false;
-    let mut timing_batch = 0u64;
-    loop {
+    'process_loop: loop {
         splitting.set(!wrote && !batches.is_empty());
         if stopped(result) {
             break;
@@ -787,60 +797,159 @@ fn process(
         }
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
-        timing_batch += 1;
-        let selection_started = Instant::now();
         let selection = select(session, &ready, &prepared, stale)?;
-        let mut timing = BatchTiming {
-            selection_ms: elapsed_ms(selection_started),
-            selected_rows: selection.drafts.len(),
-            finding_rows: selection.drafts.len() + selection.affected.len(),
-            evidence_rows: selection
-                .drafts
-                .iter()
-                .map(|draft| draft.evidence.len())
-                .sum(),
-            count_rows: selection.counted.len(),
-            ..BatchTiming::default()
-        };
-        let wide = prepared.prior_findings.len() > WIDE_FINDINGS;
-        if wide {
-            session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
+        let segments = selection.into_segments()?;
+        let segment_count = segments.len();
+        let mut segment_written = BTreeSet::new();
+        for (index, selection) in segments.into_iter().enumerate() {
+            if index > 0 && stopped(result) {
+                break 'process_loop;
+            }
+            let final_segment = index + 1 == segment_count;
+            let wide = prepared.prior_findings.len() > WIDE_FINDINGS;
+            if wide {
+                session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
+            }
+            let segment = write_segment(
+                &op,
+                session,
+                global,
+                signer,
+                ids,
+                rules,
+                &ready,
+                &prepared,
+                approved,
+                stale,
+                planned_generation,
+                selection,
+                final_segment,
+                &segment_written,
+            );
+            if wide {
+                session.db.set_writer_page_cache_kib(WRITER_CACHE_KIB);
+            }
+            match segment {
+                Ok(segment) => {
+                    result.count_only.extend(segment.count_only);
+                    segment_written.extend(segment.written);
+                    result.findings_new += segment.changes.0;
+                    result.findings_changed += segment.changes.1;
+                    result.findings_gone += segment.changes.2;
+                    if final_segment {
+                        wrote = true;
+                        checkpoint.after = ready.last().map(store::Pending::position);
+                        result.documents +=
+                            ready.iter().filter(|item| item.kind == "document").count() as u64;
+                        if !segment.more {
+                            checkpoint = store::ScanCheckpoint::default();
+                        }
+                        if ready.is_empty() || !segment.more {
+                            break 'process_loop;
+                        }
+                    } else {
+                        // 事务已经释放写锁，让等待者先取得调度机会再开下一段。
+                        std::thread::yield_now();
+                        if test_segment_stop_after(index + 1) || stopped(result) {
+                            result.yielded = true;
+                            break 'process_loop;
+                        }
+                    }
+                }
+                Err(error) => {
+                    if matches!(error, Error::Busy) {
+                        result.yielded = true;
+                        break 'process_loop;
+                    }
+                    if ready.len() > 1 {
+                        deferred = true;
+                        split_batch(&mut batches, ready);
+                        continue 'process_loop;
+                    }
+                    let code = if matches!(error, Error::Integrity) {
+                        "integrity"
+                    } else {
+                        "internal"
+                    };
+                    outcome.failed +=
+                        op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
+                    if !pipeline || ready.is_empty() {
+                        return Err(error);
+                    }
+                    checkpoint.after = ready.last().map(store::Pending::position);
+                    break 'process_loop;
+                }
+            }
         }
-        let lock_started = Instant::now();
-        let batch = global.read(|global| {
-            Ok(op.write(|tx| {
-                let verify_started = Instant::now();
-                let view = tx.query_view();
-                if graph::publication_generation(&view)? != planned_generation
-                    || !store::pending_unchanged(&view, &ready)?
-                {
-                    return Err(Error::Busy);
-                }
-                // 重新取得全局快照，核对准备时的规则、授权与所用资料。
-                if RiskRules::fingerprint(global, &view)? != rules.fingerprint
-                    || (ready.iter().any(|item| item.planned)
-                        && !store::state(&view)?.approved(&rules.fingerprint))
-                    || !prepared.inputs.ready(&view, global)?
-                {
-                    return Err(Error::Busy);
-                }
-                timing.verify_ms = elapsed_ms(verify_started);
-                timing.checked_rows = ready.len();
-                store::clear_legacy_exclusions(tx)?;
-                store::initialize_totals(tx)?;
-                let mut count_only = BTreeSet::new();
-                let mut changes = apply(
-                    tx,
-                    session,
-                    signer,
-                    &ready,
-                    selection,
-                    &rules.fingerprint,
-                    &mut count_only,
-                    &mut timing,
-                )?;
-                store::add_count_only_notice(tx, &count_only)?;
-                for item in &ready {
+    }
+    // 拆到一半被叫停、一批都没写成时，下片先检查一个待办，避免反复拆开同一批。
+    checkpoint.single_next = !wrote && !batches.is_empty();
+    let save_checkpoint = pipeline && deferred && checkpoint != saved;
+    if save_checkpoint || !upstream_waits.is_empty() {
+        op.write(|tx| {
+            if save_checkpoint {
+                store::save_scan_checkpoint(tx, &checkpoint)?;
+            }
+            for (item, wait) in &upstream_waits {
+                store::record_upstream_wait(tx, item, &rules.fingerprint, wait)?;
+            }
+            Ok::<_, Error>(())
+        })?;
+    }
+    outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_segment(
+    op: &OpHandle<'_>,
+    session: &ProjectSession,
+    global: &Db,
+    signer: &ClientIdentity,
+    ids: &HmacIds,
+    rules: &RiskRules,
+    ready: &[store::Pending],
+    prepared: &Prepared,
+    approved: bool,
+    stale: bool,
+    planned_generation: i64,
+    selection: Selection<'_>,
+    final_segment: bool,
+    prior_written: &BTreeSet<String>,
+) -> Result<SegmentOutcome, Error> {
+    let batch = global.read(|global| {
+        Ok(op.write(|tx| {
+            let view = tx.query_view();
+            if graph::publication_generation(&view)? != planned_generation
+                || !store::pending_unchanged(&view, ready)?
+            {
+                return Err(Error::Busy);
+            }
+            // 每段都重新核对准备阶段的规则、授权与输入代次。
+            if RiskRules::fingerprint(global, &view)? != rules.fingerprint
+                || (ready.iter().any(|item| item.planned)
+                    && !store::state(&view)?.approved(&rules.fingerprint))
+                || !prepared.inputs.ready(&view, global)?
+            {
+                return Err(Error::Busy);
+            }
+            store::clear_legacy_exclusions(tx)?;
+            store::initialize_totals(tx)?;
+            let mut count_only = BTreeSet::new();
+            let (mut changes, written) = apply(
+                tx,
+                session,
+                signer,
+                ready,
+                selection,
+                &rules.fingerprint,
+                &mut count_only,
+                final_segment,
+                prior_written,
+            )?;
+            store::add_count_only_notice(tx, &count_only)?;
+            if final_segment {
+                for item in ready {
                     if item.kind == "document" {
                         store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
                         store::update_profile(
@@ -852,7 +961,7 @@ fn process(
                         )?;
                     }
                 }
-                store::remove_pending(tx, &ready)?;
+                store::remove_pending(tx, ready)?;
                 let view = tx.query_view();
                 let recheck = store::state(&view)?.project_pii_recheck;
                 if (prepared.affected.contains("project_pii") || recheck)
@@ -897,6 +1006,8 @@ fn process(
                     &exclusion_scopes,
                     &prepared.detection.scoped_exclusions,
                 )?;
+            }
+            let more = if final_segment {
                 let view = tx.query_view();
                 let state = store::state(&view)?;
                 let finished = approved
@@ -912,75 +1023,20 @@ fn process(
                         finished,
                     )?;
                 }
-                Ok::<_, Error>((changes, more, count_only, timing))
-            }))
-        });
-        let lock_ms = elapsed_ms(lock_started);
-        if wide {
-            session.db.set_writer_page_cache_kib(WRITER_CACHE_KIB);
-        }
-        match batch? {
-            Ok(((created, changed, gone), more, count_only, mut timing)) => {
-                timing.commit_ms = lock_ms.saturating_sub(
-                    timing.verify_ms + timing.findings_ms + timing.evidence_ms + timing.count_ms,
-                );
-                report_batch_timing(timing_batch, &ready, &timing, lock_ms);
-                result.count_only.extend(count_only);
-                wrote = true;
-                checkpoint.after = ready.last().map(store::Pending::position);
-                result.documents +=
-                    ready.iter().filter(|item| item.kind == "document").count() as u64;
-                result.findings_new += created;
-                result.findings_changed += changed;
-                result.findings_gone += gone;
-                if !more {
-                    checkpoint = store::ScanCheckpoint::default();
-                }
-                if ready.is_empty() || !more {
-                    break;
-                }
-            }
-            Err(error) => {
-                let error = Error::from(error);
-                if matches!(error, Error::Busy) {
-                    result.yielded = true;
-                    break;
-                }
-                if ready.len() > 1 {
-                    deferred = true;
-                    split_batch(&mut batches, ready);
-                    continue;
-                }
-                let code = if matches!(error, Error::Integrity) {
-                    "integrity"
-                } else {
-                    "internal"
-                };
-                outcome.failed +=
-                    op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
-                if !pipeline || ready.is_empty() {
-                    return Err(error);
-                }
-                checkpoint.after = ready.last().map(store::Pending::position);
-            }
-        }
-    }
-    // 拆到一半被叫停、一批都没写成时，下片先检查一个待办，避免反复拆开同一批。
-    checkpoint.single_next = !wrote && !batches.is_empty();
-    let save_checkpoint = pipeline && deferred && checkpoint != saved;
-    if save_checkpoint || !upstream_waits.is_empty() {
-        op.write(|tx| {
-            if save_checkpoint {
-                store::save_scan_checkpoint(tx, &checkpoint)?;
-            }
-            for (item, wait) in &upstream_waits {
-                store::record_upstream_wait(tx, item, &rules.fingerprint, wait)?;
-            }
-            Ok::<_, Error>(())
-        })?;
-    }
-    outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
-    Ok(outcome)
+                more
+            } else {
+                true
+            };
+            Ok::<_, Error>((changes, written, more, count_only))
+        }))
+    })?;
+    let (changes, written, more, count_only) = batch?;
+    Ok(SegmentOutcome {
+        changes,
+        written,
+        more,
+        count_only,
+    })
 }
 
 fn refresh_project_pii(
@@ -1214,15 +1270,7 @@ pub(super) fn update_known<'a>(
     encoded: BTreeMap<&'a str, store::Encoded>,
     fp: &str,
 ) -> Result<BTreeMap<&'a str, store::Updated>, Error> {
-    update_known_timed(
-        tx,
-        project,
-        signer,
-        drafts,
-        encoded,
-        fp,
-        &mut BatchTiming::default(),
-    )
+    update_known_timed(tx, project, signer, drafts, encoded, fp)
 }
 
 fn update_known_timed<'a>(
@@ -1232,15 +1280,8 @@ fn update_known_timed<'a>(
     drafts: &[&'a FindingDraft],
     encoded: BTreeMap<&'a str, store::Encoded>,
     fp: &str,
-    timing: &mut BatchTiming,
 ) -> Result<BTreeMap<&'a str, store::Updated>, Error> {
-    let started = Instant::now();
     let updated = store::persist_many(tx, drafts, encoded, fp)?;
-    timing.evidence_ms += elapsed_ms(started);
-    timing.evidence_rows += drafts
-        .iter()
-        .map(|draft| draft.evidence.len())
-        .sum::<usize>();
     // 没有人工处置的都显示为“新”，一次写完；有处置的要核对签名，逐条重算。
     let undecided = updated
         .iter()
@@ -1260,6 +1301,104 @@ struct Selection<'a> {
     drafts: Vec<&'a FindingDraft>,
     encoded: BTreeMap<&'a str, store::Encoded>,
     counted: BTreeMap<String, store::CountPlan>,
+    history: store::History,
+}
+
+impl<'a> Selection<'a> {
+    fn into_segments(self) -> Result<Vec<Self>, Error> {
+        let total = self
+            .drafts
+            .iter()
+            .map(|draft| draft.evidence.len())
+            .sum::<usize>();
+        if total <= evidence_segment_limit() || self.drafts.len() < 2 {
+            return Ok(vec![self]);
+        }
+        let Selection {
+            affected,
+            drafts,
+            encoded,
+            counted,
+            history,
+        } = self;
+        let mut groups: Vec<Vec<&'a FindingDraft>> = Vec::new();
+        let mut current = Vec::new();
+        let mut current_evidence = 0;
+        for draft in drafts {
+            let evidence = draft.evidence.len();
+            if !current.is_empty() && current_evidence + evidence > evidence_segment_limit() {
+                groups.push(std::mem::take(&mut current));
+                current_evidence = 0;
+            }
+            current.push(draft);
+            current_evidence += evidence;
+        }
+        if !current.is_empty() {
+            groups.push(current);
+        }
+
+        let last = groups.len() - 1;
+        let all_written: BTreeSet<String> = groups
+            .iter()
+            .flat_map(|group| {
+                group.iter().flat_map(|draft| {
+                    std::iter::once(draft.id.as_str())
+                        .chain(draft.aliases.iter().map(String::as_str))
+                })
+            })
+            .map(str::to_owned)
+            .collect();
+        let final_affected: BTreeSet<String> = affected.difference(&all_written).cloned().collect();
+        let mut segment_counted = (0..groups.len())
+            .map(|_| BTreeMap::new())
+            .collect::<Vec<BTreeMap<String, store::CountPlan>>>();
+        for (document, plan) in counted {
+            let segment = groups
+                .iter()
+                .position(|group| {
+                    group
+                        .iter()
+                        .any(|draft| counted_finding_for(draft, &document))
+                })
+                .unwrap_or(last);
+            segment_counted[segment].insert(document, plan);
+        }
+
+        let mut encoded = encoded;
+        groups
+            .into_iter()
+            .enumerate()
+            .map(|(index, drafts)| {
+                let segment_encoded = drafts
+                    .iter()
+                    .map(|draft| {
+                        encoded
+                            .remove(draft.id.as_str())
+                            .map(|item| (draft.id.as_str(), item))
+                            .ok_or(Error::Integrity)
+                    })
+                    .collect::<Result<BTreeMap<_, _>, _>>()?;
+                Ok(Self {
+                    affected: (index == last)
+                        .then_some(final_affected.clone())
+                        .unwrap_or_default(),
+                    drafts,
+                    encoded: segment_encoded,
+                    counted: std::mem::take(&mut segment_counted[index]),
+                    history: history.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()
+    }
+}
+
+fn counted_finding_for(draft: &FindingDraft, document: &str) -> bool {
+    draft.anchor.kind == AnchorKind::Document
+        && draft.anchor.key == document
+        && matches!(
+            draft.finding_type,
+            FindingType::BulkPiiExposure | FindingType::BulkCredentialExposure
+        )
 }
 
 fn select<'a>(
@@ -1350,11 +1489,20 @@ fn select<'a>(
             })
             .collect::<Result<BTreeMap<_, _>, _>>()
     })?;
+    let history_ids: BTreeSet<_> = drafts
+        .iter()
+        .flat_map(|draft| std::iter::once(&draft.id).chain(&draft.aliases))
+        .map(String::as_str)
+        .collect();
+    let history = session
+        .db
+        .read(|view| store::History::load(view, &history_ids))?;
     Ok(Selection {
         affected,
         drafts,
         encoded,
         counted,
+        history,
     })
 }
 
@@ -1387,13 +1535,15 @@ fn apply(
     selection: Selection<'_>,
     fp: &str,
     count_only: &mut BTreeSet<String>,
-    timing: &mut BatchTiming,
-) -> Result<(u64, u64, u64), Error> {
+    final_segment: bool,
+    prior_written: &BTreeSet<String>,
+) -> Result<((u64, u64, u64), BTreeSet<String>), Error> {
     let Selection {
         mut affected,
         drafts: selected,
         encoded,
         counted,
+        history,
     } = selection;
     let docs: BTreeSet<_> = ready
         .iter()
@@ -1402,18 +1552,16 @@ fn apply(
         .collect();
     // 汇总类先更新计入名单再写结果：没有名单的旧项目要拿旧结果做底。
     // 名单的读取和匹配已在拿锁前完成，锁内只应用写入计划。
-    let count_started = Instant::now();
     for (doc, plan) in counted {
         count_only.extend(store::apply_count(tx, &doc, plan)?);
     }
-    timing.count_ms = elapsed_ms(count_started);
     // 可能撤下过证据的发现。新写的、证据没变的随后去掉。
     let mut written: BTreeSet<String> = affected.iter().cloned().collect();
+    written.extend(prior_written.iter().cloned());
     for draft in &selected {
         written.insert(draft.id.clone());
         written.extend(draft.aliases.iter().cloned());
     }
-    let findings_started = Instant::now();
     let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
     let fresh_drafts: Vec<_> = selected
         .iter()
@@ -1421,23 +1569,14 @@ fn apply(
         .filter(|draft| fresh.contains(draft.id.as_str()))
         .collect();
     store::persist_fresh(tx, &fresh_drafts, fp)?;
-    timing.findings_ms += elapsed_ms(findings_started);
     let mut changes = (fresh_drafts.len() as u64, 0, 0);
     let known: Vec<_> = selected
         .iter()
         .copied()
         .filter(|draft| !fresh.contains(draft.id.as_str()))
         .collect();
-    let updated = update_known_timed(tx, &session.id, signer, &known, encoded, fp, timing)?;
-    // 只剩逐条写的要看旧证据的来历。成批写的不碰它们，这时取与动手之前取相同。
-    let single: BTreeSet<_> = known
-        .iter()
-        .filter(|draft| !updated.contains_key(draft.id.as_str()))
-        .flat_map(|draft| std::iter::once(&draft.id).chain(&draft.aliases))
-        .map(String::as_str)
-        .collect();
-    let findings_started = Instant::now();
-    let history = store::History::load(&tx.query_view(), &single)?;
+    let updated = update_known_timed(tx, &session.id, signer, &known, encoded, fp)?;
+    // 只剩逐条写的要看旧证据的来历，历史快照已在锁外读取。
     for draft in selected {
         affected.remove(&draft.id);
         if fresh.contains(draft.id.as_str()) {
@@ -1464,10 +1603,11 @@ fn apply(
         changes.0 += u64::from(created);
         changes.1 += u64::from(changed);
     }
-    changes.2 += store::retire_many(tx, &affected)?;
-    store::mark_absent(tx, &docs, &written.iter().map(String::as_str).collect())?;
-    timing.findings_ms += elapsed_ms(findings_started);
-    Ok(changes)
+    if final_segment {
+        changes.2 += store::retire_many(tx, &affected)?;
+        store::mark_absent(tx, &docs, &written.iter().map(String::as_str).collect())?;
+    }
+    Ok((changes, written))
 }
 
 fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::Profile> {
