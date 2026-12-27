@@ -311,6 +311,14 @@ fn ext_006_section_records_share_the_same_parent_key_group() {
 }
 
 #[test]
+fn ext_006_section_root_group_keeps_the_previous_group_key() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    let expected = super::super::matching::bind_group_id("doc_fixture", None, "config:Section:0");
+    assert_eq!(config_group(FieldRecordKind::Section, &["host"]), expected);
+}
+
+#[test]
 fn ext_006_section_records_keep_different_parent_key_groups() {
     use clairmap_contracts::ir::FieldRecordKind;
 

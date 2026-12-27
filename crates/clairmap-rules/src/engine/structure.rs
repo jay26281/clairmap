@@ -425,15 +425,18 @@ impl ConfigField {
         }
         let group_path = (field.record.kind == clairmap_contracts::ir::FieldRecordKind::Section)
             .then(|| config_group_path(field));
-        let group_key = group_path.as_deref().map_or_else(
-            || format!("config:{:?}:{}", field.record.kind, field.record.start),
-            |path| {
-                format!(
-                    "config:{:?}:{}:{path}",
-                    field.record.kind, field.record.start
-                )
-            },
-        );
+        let group_key = group_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .map_or_else(
+                || format!("config:{:?}:{}", field.record.kind, field.record.start),
+                |path| {
+                    format!(
+                        "config:{:?}:{}:{path}",
+                        field.record.kind, field.record.start
+                    )
+                },
+            );
         Self {
             record: field.record,
             group: bind_group_id(doc, None, &group_key),

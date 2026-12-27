@@ -241,7 +241,7 @@ type = "credential"
 relation = "part_of"
 ```
 
-同级键的值另产出一条提及（`parent` 是主提及，带属性 `nested_rel`），主提及与同级键的提及上记同一个 `bind_group`（父块 ID 或文档 ID 与键路径前缀的哈希，前缀不分大小写）与各自的 `bind_role`（自己的键名）；`has_account`、`uses_credential` 等关系由切片 9 据此推出。同级键的值过 `max_len` 与 `exclude`，不过主规则的校验器；绑定只在同一父块、键路径前缀相同的并列键之间建立（第 9.4 节的近邻单元）。
+同级键的值另产出一条提及（`parent` 是主提及，带属性 `nested_rel`），主提及与同级键的提及上记同一个 `bind_group`（父块 ID 或文档 ID 与键路径前缀的哈希，前缀不分大小写）与各自的 `bind_role`（自己的键名）；`has_account`、`uses_credential` 等关系由切片 9 据此推出。同级键的值过 `max_len` 与 `exclude`，不过主规则的校验器；绑定只在同一父块、键路径前缀相同的并列键之间建立（第 9.4 节的近邻单元）。配置 `Section` 记录按完整键路径去掉末段后的父路径分组。账号口令外包一层时只剥父路径的最后一层，且只认 `credentials`、`credential`、`auth`、`hikari`、`druid`、`dbcp2`、`tomcat` 这七个包装词，其他路径段仍须逐字相同。
 
 ### 7.5 `describes`：账号描述（ADR-0054 D191）
 
