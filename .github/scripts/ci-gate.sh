@@ -118,7 +118,7 @@ if matrix is None or gate is None:
     sys.exit("自测不符：无法读取 ci.yml 的 test 矩阵或 gate.needs")
 
 expected = {
-    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 9},
+    "pull_request": {"ubuntu-24.04": 3, "windows-2022": 9},
     "push": {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9},
     "workflow_dispatch": {"ubuntu-22.04": 6, "ubuntu-24.04": 6, "windows-2022": 9},
 }
@@ -223,6 +223,9 @@ wrong_n = [
     for row in pr
 ]
 for label, trial, trial_needs in [
+    ("Ubuntu 三片少了第三片", {**rows, "pull_request": [
+        row for row in pr if not (row["os"] == "ubuntu-24.04" and row["k"] == 3)
+    ]}, needs),
     ("九片少了一片", {**rows, "pull_request": missing}, needs),
     ("重复且少片", {**rows, "pull_request": duplicate}, needs),
     ("纯重复", {**rows, "pull_request": pure_duplicate}, needs),
@@ -364,6 +367,10 @@ if base := os.environ.get("SHARD_DIFF_BASE"):
         names = "、".join(f"{path}::{name}" for path, name in sorted(unmeasured)[:8])
         shard_warning(f"新增 {len(unmeasured)} 条未逐例定权的测试（{names}）。按名称规则定片，请核对耗时并更新分配表。")
 PY
+  local script_dir
+  script_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  python3 -I "$script_dir/estimate-test-shards.py" --self-test
+  echo "估算脚本 --self-test 已由门禁自测实际运行"
 }
 
 # 自测：每一行是“期望（pass / fail）| 事件 | docs_only | gui_only | 各任务的结果”。

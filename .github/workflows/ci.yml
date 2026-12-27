@@ -174,7 +174,7 @@ jobs:
       matrix:
         # Ubuntu 22.04 兼容性检查只在推送 main 时运行。手动触发也跑同样的 Ubuntu 全档矩阵。
         include: ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"os":"ubuntu-24.04","k":1,"n":2},{"os":"ubuntu-24.04","k":2,"n":2},
+          && '[{"os":"ubuntu-24.04","k":1,"n":3},{"os":"ubuntu-24.04","k":2,"n":3},{"os":"ubuntu-24.04","k":3,"n":3},
                {"os":"windows-2022","k":1,"n":9},{"os":"windows-2022","k":2,"n":9},
                {"os":"windows-2022","k":3,"n":9},{"os":"windows-2022","k":4,"n":9},
                {"os":"windows-2022","k":5,"n":9},{"os":"windows-2022","k":6,"n":9},
@@ -285,7 +285,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          estimate_output="$(python -I .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
+          estimate_output="$(python -I -X utf8 .github/scripts/estimate-test-shards.py --os '${{ matrix.os }}' --base HEAD^1 2>&1)"
           estimate_status=$?
           printf '%s\n' "$estimate_output" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$estimate_status" -ne 0 ]; then
