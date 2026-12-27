@@ -800,6 +800,7 @@ fn process(
                 }
                 store::initialize_totals(tx)?;
                 let mut count_only = BTreeSet::new();
+                let mut project_pii_change = None;
                 let mut changes = apply(
                     tx,
                     session,
@@ -829,7 +830,7 @@ fn process(
                 if (prepared.affected.contains("project_pii") || recheck)
                     && (!recheck || store::legacy_profiles_complete(&view)?)
                 {
-                    if let Some((created, changed, gone)) = refresh_project_pii(
+                    if let Some((created, changed, gone, project_change)) = refresh_project_pii(
                         tx,
                         global,
                         session,
@@ -847,6 +848,7 @@ fn process(
                         changes.0 += created;
                         changes.1 += changed;
                         changes.2 += gone;
+                        project_pii_change = project_change;
                     } else if !recheck {
                         store::set_project_pii_recheck(tx, true)?;
                     }
@@ -884,6 +886,9 @@ fn process(
                     )?;
                 }
                 let mut changed_findings = risk_changes(&tx.query_view(), &before)?;
+                if let Some(change) = project_pii_change {
+                    changed_findings.push(change);
+                }
                 let prior_ids: BTreeSet<_> = prepared.prior_findings.iter().collect();
                 for draft in &prepared.detection.findings {
                     if prior_ids.contains(&draft.id) {
@@ -980,7 +985,7 @@ fn refresh_project_pii(
     ids: &HmacIds,
     rules: &RiskRules,
     stale: bool,
-) -> Result<Option<(u64, u64, u64)>, Error> {
+) -> Result<Option<(u64, u64, u64, Option<RiskChange>)>, Error> {
     let sign =
         |label: &str, input: &[&[u8]]| ids.labelled(label, input).map_err(|_| Error::Integrity);
     let id = stable_finding_id(
@@ -996,9 +1001,9 @@ fn refresh_project_pii(
             .as_ref()
             .is_none_or(|row| row.fingerprint == rules.fingerprint)
     {
-        return Ok(Some((0, 0, 0)));
+        return Ok(Some((0, 0, 0, None)));
     }
-    let active = prior.is_some_and(|row| row.active);
+    let active = prior.as_ref().is_some_and(|row| row.active);
     if active && !super::pipeline::pii_publication_waits(&view, global)?.is_empty() {
         return Ok(None);
     }
@@ -1024,9 +1029,42 @@ fn refresh_project_pii(
         if !created {
             decision::refresh(tx, &session.id, &draft.id, signer)?;
         }
-        Ok(Some((u64::from(created), u64::from(changed), 0)))
+        let current =
+            store::finding(&tx.query_view(), &draft.id)?.ok_or_else(|| Error::Integrity)?;
+        let (_, new_label) = finding_label(&current)?;
+        let change = prior
+            .as_ref()
+            .and_then(|old| finding_label(old).ok())
+            .and_then(|(old_title, old_label)| {
+                (old_title != draft.title || old_label != new_label).then_some(RiskChange {
+                    id: draft.id.clone(),
+                    title: draft.title.clone(),
+                    from: old_label,
+                    to: new_label.clone(),
+                })
+            })
+            .or_else(|| {
+                created.then_some(RiskChange {
+                    id: draft.id.clone(),
+                    title: draft.title.clone(),
+                    from: "新增".to_owned(),
+                    to: new_label,
+                })
+            });
+        Ok(Some((u64::from(created), u64::from(changed), 0, change)))
     } else {
-        Ok(Some((0, 0, u64::from(store::retire(tx, &id)?))))
+        let gone = store::retire(tx, &id)?;
+        let change = prior.filter(|old| old.active && gone).and_then(|old| {
+            finding_label(&old)
+                .ok()
+                .map(|(title, old_label)| RiskChange {
+                    id: id.clone(),
+                    title,
+                    from: old_label,
+                    to: "已消失".to_owned(),
+                })
+        });
+        Ok(Some((0, 0, u64::from(gone), change)))
     }
 }
 

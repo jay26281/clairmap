@@ -876,6 +876,9 @@
           {#if entity.requested_id && entity.requested_id !== summary.id}
             <div class="box notice">{t("graph.detail.requested")}</div>
           {/if}
+          {#each entity.notices ?? [] as notice}
+            <div class="box notice"><SafeText value={notice} mode="content" /></div>
+          {/each}
           <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
             <span class="tag">{entityType(summary.type).name}</span>

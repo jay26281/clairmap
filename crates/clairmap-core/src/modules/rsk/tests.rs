@@ -1202,7 +1202,18 @@ fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
     };
     graph::stage_paragraphs(&session, &a, 1, false, &paragraphs);
     publish();
-    command(&engine, "finding.run", json!({}));
+    let initial_run = command(&engine, "finding.run", json!({}));
+    assert!(
+        initial_run["risk_changes"]
+            .as_array()
+            .is_some_and(|changes| changes.iter().any(|change| {
+                change["title"] == "凭据集中存放"
+                    || change["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("fnd_"))
+            })),
+        "项目级发现新增时应进入风险变化回执：{initial_run}"
+    );
     let list = command(&engine, "finding.list", json!({}));
     let finding = list["items"]
         .as_array()

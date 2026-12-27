@@ -13,13 +13,11 @@ use clairmap_contracts::entity::{
     DecisionSupportMove, DecisionSupportRole, DecisionTarget, EntityDecisionWarning,
     EntityIdentityKind, EntitySelection, EntitySelectionState, SelectionInactiveReason,
 };
-use clairmap_contracts::extract_cmd::ConfidenceSignal;
 use clairmap_contracts::ontology::{IdScheme, MentionPart, OntologyPhase, Source, Status};
 use clairmap_rules::engine::arbitration::{
     Identity, Location, MAX_DEPENDENCY_DEPTH, ManualSelection, ManualSelections, ParentBasis,
     SelectionKey, SiblingBinding, Slot,
 };
-use clairmap_rules::engine::confidence;
 use clairmap_rules::engine::support;
 
 use super::decision;
@@ -643,7 +641,8 @@ fn manual_selections<T>(
                     binding,
                     parents,
                     rejected: lock.rejected,
-                    protected: lock.operation_id.starts_with("protected:"),
+                    // 每条候选选择都来自用户决定，重抽时必须压住同处的自动候选。
+                    protected: true,
                 },
             )
         })
@@ -719,19 +718,8 @@ pub(in crate::modules) fn with_manual_selections<T>(
                 if fact.retired {
                     continue;
                 }
-                let model_verdict = confidence::read(&fact.attributes).and_then(|evidence| {
-                    evidence
-                        .contributions
-                        .iter()
-                        .find(|contribution| contribution.signal == ConfidenceSignal::Model)
-                        .map(|contribution| contribution.delta > 0.0)
-                });
                 let protect = manually_protected
-                    || match state {
-                        Some(Status::Confirmed) => model_verdict == Some(false),
-                        Some(Status::Rejected) => model_verdict == Some(true),
-                        Some(Status::Candidate) | None => false,
-                    };
+                    || matches!(state, Some(Status::Confirmed | Status::Rejected));
                 if !protect {
                     continue;
                 }

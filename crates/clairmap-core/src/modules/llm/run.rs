@@ -40,7 +40,6 @@ use clairmap_contracts::llm_cmd::{
     LlmCandidate, LlmCandidateList, LlmJobGaps, LlmJobResult, LlmJobView, LlmPriority,
     LlmQueueReport, LlmRunComparison, LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
 };
-use clairmap_contracts::ontology::EntityType;
 use clairmap_rules::engine::RequiredWords;
 use clairmap_rules::engine::confidence::{ModelColumnSignals, model_shape_fits};
 use sha2::{Digest, Sha256};
@@ -63,6 +62,7 @@ use super::template_mapping::{self, BLOCK_LIMIT, Table};
 use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlError};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
+use crate::modules::extract::arbitration::{NearPasswordHit, near_password_is_shadowed};
 use crate::modules::extract::{
     self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, RelaxGrouping, RelaxSnapshot,
     RelaxVerdict, SourceMention, SourceReplacement,
@@ -444,106 +444,6 @@ fn group_label(block: &TextBlock, headers: &HashMap<(u32, u32), String>) -> Opti
     }
 }
 
-const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
-
-fn is_near_password_rule(rule: &str) -> bool {
-    rule == NEAR_PASSWORD_RULE || rule.ends_with("/cred.password-near-cn")
-}
-
-struct ShadowHit<'a> {
-    block_id: &'a str,
-    kind: EntityType,
-    rule: &'a str,
-    span: (u32, u32),
-    credential_kind: Option<&'a str>,
-}
-
-fn spans_overlap(left: (u32, u32), right: (u32, u32)) -> bool {
-    left.0 < right.1 && right.0 < left.1
-}
-
-fn says_password_equals_account(text: Option<&str>, span: (u32, u32)) -> bool {
-    let Some(text) = text else { return false };
-    let Some(value) = text.get(span.0 as usize..span.1 as usize) else {
-        return false;
-    };
-    let start = text[..span.0 as usize]
-        .rfind(['\n', '\r'])
-        .map_or(0, |i| i + 1);
-    let end = text[span.1 as usize..]
-        .find(['\n', '\r'])
-        .map_or(text.len(), |i| span.1 as usize + i);
-    let line = &text[start..end];
-    let has_secret = line.contains("口令") || line.contains("密码");
-    let has_account = line.contains("账号")
-        || line.contains("帐号")
-        || line.contains("用户名")
-        || line.contains("登录名");
-    let connector = ["同", "与", "和", "跟", "相同", "一致", "一样"]
-        .iter()
-        .any(|word| line.contains(word));
-    has_secret && has_account && connector && line.matches(value).count() >= 1
-}
-
-fn near_password_is_shadowed_parts(
-    candidate: &ShadowHit<'_>,
-    hits: &[ShadowHit<'_>],
-    text: Option<&str>,
-) -> bool {
-    if !is_near_password_rule(candidate.rule) {
-        return false;
-    }
-    if says_password_equals_account(text, candidate.span) {
-        return false;
-    }
-    let mut overlap = hits.iter().filter(|other| {
-        other.block_id == candidate.block_id && spans_overlap(candidate.span, other.span)
-    });
-    let has_direct_password = overlap.clone().any(|other| {
-        other.kind == EntityType::Credential
-            && !is_near_password_rule(other.rule)
-            && other.credential_kind == Some("password")
-    });
-    if has_direct_password {
-        return false;
-    }
-    overlap.any(|other| {
-        matches!(
-            other.kind,
-            EntityType::Account
-                | EntityType::Domain
-                | EntityType::Host
-                | EntityType::Url
-                | EntityType::WebPath
-        )
-    })
-}
-
-fn near_password_is_shadowed(
-    hit: &extract::RuleHitSample,
-    hits: &[extract::RuleHitSample],
-) -> bool {
-    let candidate = ShadowHit {
-        block_id: &hit.block_id,
-        kind: hit.kind,
-        rule: &hit.rule,
-        span: hit.span,
-        credential_kind: hit.credential_kind.as_deref(),
-    };
-    let others = hits
-        .iter()
-        .filter(|other| other.id != hit.id)
-        .map(|other| ShadowHit {
-            block_id: &other.block_id,
-            kind: other.kind,
-            rule: &other.rule,
-            span: other.span,
-            credential_kind: other.credential_kind.as_deref(),
-        })
-        .collect::<Vec<_>>();
-    near_password_is_shadowed_parts(&candidate, &others, None)
-}
-
 /// 在本地按规则、键或物理列分组。每组至多三条样例，送原值、键名或列名与前后一小段原文（ADR-0049，D166）；
 /// 只有 `local`、`self-hosted` 的配置会走到这里（在线服务由出机闸门拒绝项目数据）。规则 ID 与提及 ID 不送给服务。
 fn hit_judge_works(
@@ -565,7 +465,30 @@ fn hit_judge_works(
         if cached.contains(&hit.id) {
             continue;
         }
-        if near_password_is_shadowed(hit, &hits) {
+        let shadow_hits = hits
+            .iter()
+            .map(|other| NearPasswordHit {
+                block_id: &other.block_id,
+                kind: other.kind,
+                rule: Some(other.rule.as_str()),
+                span: (u64::from(other.span.0), u64::from(other.span.1)),
+                credential_kind_password: other.credential_kind.as_deref() == Some("password"),
+            })
+            .collect::<Vec<_>>();
+        let candidate = NearPasswordHit {
+            block_id: &hit.block_id,
+            kind: hit.kind,
+            rule: Some(hit.rule.as_str()),
+            span: (u64::from(hit.span.0), u64::from(hit.span.1)),
+            credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
+        };
+        if near_password_is_shadowed(
+            &candidate,
+            &shadow_hits,
+            blocks
+                .get(hit.block_id.as_str())
+                .map(|block| block.text.as_str()),
+        ) {
             continue;
         }
         let Some(block) = blocks.get(hit.block_id.as_str()) else {
@@ -646,20 +569,20 @@ fn plan_relaxed(
     let strict_hits = extract::rule_hit_samples(view, &document.id, document.input.generation)?;
     let mut shadow_hits = strict_hits
         .iter()
-        .map(|hit| ShadowHit {
+        .map(|hit| NearPasswordHit {
             block_id: &hit.block_id,
             kind: hit.kind,
-            rule: &hit.rule,
-            span: hit.span,
-            credential_kind: hit.credential_kind.as_deref(),
+            rule: Some(hit.rule.as_str()),
+            span: (u64::from(hit.span.0), u64::from(hit.span.1)),
+            credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
         })
         .collect::<Vec<_>>();
-    shadow_hits.extend(rows.iter().map(|row| ShadowHit {
+    shadow_hits.extend(rows.iter().map(|row| NearPasswordHit {
         block_id: &row.block,
         kind: row.kind,
-        rule: &row.rule,
-        span: row.span,
-        credential_kind: row.credential_kind.as_deref(),
+        rule: Some(row.rule.as_str()),
+        span: (u64::from(row.span.0), u64::from(row.span.1)),
+        credential_kind_password: row.credential_kind.as_deref() == Some("password"),
     }));
     let blocks: HashMap<_, _> = document
         .blocks
@@ -669,14 +592,14 @@ fn plan_relaxed(
     let headers = header_labels(&document.blocks);
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for row in &rows {
-        let candidate = ShadowHit {
+        let candidate = NearPasswordHit {
             block_id: &row.block,
             kind: row.kind,
-            rule: &row.rule,
-            span: row.span,
-            credential_kind: row.credential_kind.as_deref(),
+            rule: Some(row.rule.as_str()),
+            span: (u64::from(row.span.0), u64::from(row.span.1)),
+            credential_kind_password: row.credential_kind.as_deref() == Some("password"),
         };
-        let shadowed = near_password_is_shadowed_parts(
+        let shadowed = near_password_is_shadowed(
             &candidate,
             &shadow_hits,
             blocks
@@ -4089,11 +4012,29 @@ pub(crate) fn retry_pipeline(
 #[cfg(test)]
 mod sample_tests {
     use super::{
-        BlockKind, NEAR_PASSWORD_RULE, SAMPLE_VALUE_CHARS, TextBlock, header_labels,
-        near_password_is_shadowed, sample_line, sample_window,
+        BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line, sample_window,
     };
-    use crate::modules::extract::RuleHitSample;
+    use crate::modules::extract::{
+        RuleHitSample,
+        arbitration::{NearPasswordHit, near_password_is_shadowed},
+    };
     use clairmap_contracts::ontology::EntityType;
+
+    const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
+
+    fn shadowed(hits: &[RuleHitSample], text: Option<&str>) -> bool {
+        let converted = hits
+            .iter()
+            .map(|hit| NearPasswordHit {
+                block_id: &hit.block_id,
+                kind: hit.kind,
+                rule: Some(hit.rule.as_str()),
+                span: (u64::from(hit.span.0), u64::from(hit.span.1)),
+                credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
+            })
+            .collect::<Vec<_>>();
+        near_password_is_shadowed(&converted[0], &converted, text)
+    }
 
     fn line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
         let window = sample_window(&Default::default(), "", block, span, &Default::default());
@@ -4139,7 +4080,7 @@ mod sample_tests {
                     span: (5, 15),
                 },
             ];
-            assert!(near_password_is_shadowed(&hits[0], &hits), "{kind:?}");
+            assert!(shadowed(&hits, None), "{kind:?}");
         }
     }
 
@@ -4174,7 +4115,7 @@ mod sample_tests {
                 span: (0, 17),
             },
         ];
-        assert!(!near_password_is_shadowed(&hits[0], &hits));
+        assert!(!shadowed(&hits, None));
     }
 
     #[test]
@@ -4208,7 +4149,62 @@ mod sample_tests {
                 span: (0, 17),
             },
         ];
-        assert!(near_password_is_shadowed(&hits[0], &hits));
+        assert!(shadowed(&hits, None));
+    }
+
+    #[test]
+    fn ext_012_password_account_same_statement_table_is_shared_by_strict_and_relaxed_paths() {
+        let cases = [
+            ("X：口令同账号", true),
+            ("X：口令与账号相同", true),
+            ("X：账号与口令一致", true),
+            ("账号 X，口令 Y 与服务器同步", false),
+            ("口令和账号分开发送，账号 X", false),
+        ];
+        for (text, expected_kept) in cases {
+            let hits = vec![
+                RuleHitSample {
+                    id: "near".into(),
+                    block_id: "block".into(),
+                    kind: EntityType::Credential,
+                    rule: NEAR_PASSWORD_RULE.into(),
+                    raw: "X".into(),
+                    credential_kind: None,
+                    span: (0, 1),
+                },
+                RuleHitSample {
+                    id: "account".into(),
+                    block_id: "block".into(),
+                    kind: EntityType::Account,
+                    rule: "sys.account-label".into(),
+                    raw: "X".into(),
+                    credential_kind: None,
+                    span: (0, 1),
+                },
+            ];
+            assert_eq!(shadowed(&hits, Some(text)), !expected_kept, "{text}");
+        }
+        let host = vec![
+            RuleHitSample {
+                id: "near".into(),
+                block_id: "block".into(),
+                kind: EntityType::Credential,
+                rule: NEAR_PASSWORD_RULE.into(),
+                raw: "X".into(),
+                credential_kind: None,
+                span: (0, 1),
+            },
+            RuleHitSample {
+                id: "host".into(),
+                block_id: "block".into(),
+                kind: EntityType::Host,
+                rule: "sys.host-label".into(),
+                raw: "X".into(),
+                credential_kind: None,
+                span: (0, 1),
+            },
+        ];
+        assert!(shadowed(&host, Some("X：口令同账号")));
     }
 
     // REQ: LLM-007

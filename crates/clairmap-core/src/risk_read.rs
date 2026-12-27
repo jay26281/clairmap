@@ -99,6 +99,7 @@ mod tests {
             value: old_value.map(str::to_owned),
             attributes: Vec::new(),
             rejected: false,
+            confirmed: false,
         }
     }
 
@@ -714,6 +715,7 @@ struct Entity {
     value: Option<String>,
     attributes: Vec<AttributePair>,
     rejected: bool,
+    confirmed: bool,
 }
 
 struct AccountValue {
@@ -993,6 +995,7 @@ impl RiskSnapshot {
                     },
                     attributes: Vec::new(),
                     rejected: row.state == Status::Rejected,
+                    confirmed: row.state == Status::Confirmed,
                 },
             );
         }
@@ -1206,6 +1209,7 @@ impl RiskSnapshot {
                 },
                 attributes: &row.attributes,
                 rejected: row.rejected,
+                confirmed: row.confirmed,
             })
             .collect();
         let mentions: Vec<_> = self

@@ -43,7 +43,7 @@
 //! 审计（LOG-003、LOG-004）：`extract` 长操作的 done 事件只有计数与枚举，不含任何匹配到的值、样例文本或文档内容。
 
 mod admin;
-mod arbitration;
+pub(crate) mod arbitration;
 mod backend;
 mod classify;
 mod column;

@@ -24,6 +24,15 @@ pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
 const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
 
+#[derive(Clone, Copy)]
+pub(crate) struct NearPasswordHit<'a> {
+    pub(crate) block_id: &'a str,
+    pub(crate) kind: EntityType,
+    pub(crate) rule: Option<&'a str>,
+    pub(crate) span: (u64, u64),
+    pub(crate) credential_kind_password: bool,
+}
+
 fn is_near_password_rule(rule: Option<&str>) -> bool {
     rule.is_some_and(|rule| rule == NEAR_PASSWORD_RULE || rule.ends_with("/cred.password-near-cn"))
 }
@@ -32,7 +41,10 @@ fn spans_overlap(left: (u64, u64), right: (u64, u64)) -> bool {
     left.0 < right.1 && right.0 < left.1
 }
 
-fn says_password_equals_account(text: &str, span: (u64, u64)) -> bool {
+fn says_password_equals_account(text: &str, span: (u64, u64), account_overlap: bool) -> bool {
+    if !account_overlap {
+        return false;
+    }
     let Ok(start) = usize::try_from(span.0) else {
         return false;
     };
@@ -47,61 +59,79 @@ fn says_password_equals_account(text: &str, span: (u64, u64)) -> bool {
         .find(['\n', '\r'])
         .map_or(text.len(), |i| end + i);
     let line = &text[line_start..line_end];
-    let secret = line.contains("口令") || line.contains("密码");
-    let account = line.contains("账号")
-        || line.contains("帐号")
-        || line.contains("用户名")
-        || line.contains("登录名");
-    let connector = ["同", "与", "和", "跟", "相同", "一致", "一样"]
-        .iter()
-        .any(|word| line.contains(word));
-    secret && account && connector && line.matches(value).count() >= 1
+    if !line.contains(value) {
+        return false;
+    }
+    let compact: String = line
+        .chars()
+        .filter(|ch| {
+            !ch.is_whitespace() && !matches!(ch, ':' | '：' | '也' | '都' | '均' | '为' | '是')
+        })
+        .collect();
+    let secrets = ["口令", "密码"];
+    let accounts = ["账号", "帐号", "用户名", "登录名"];
+    secrets.iter().any(|secret| {
+        accounts.iter().any(|account| {
+            [
+                format!("{secret}同{account}"),
+                format!("{secret}与{account}相同"),
+                format!("{secret}和{account}相同"),
+                format!("{secret}跟{account}相同"),
+                format!("{secret}与{account}一致"),
+                format!("{secret}和{account}一致"),
+                format!("{secret}跟{account}一致"),
+                format!("{secret}与{account}一样"),
+                format!("{secret}和{account}一样"),
+                format!("{secret}跟{account}一样"),
+                format!("{account}同{secret}"),
+                format!("{account}与{secret}相同"),
+                format!("{account}和{secret}相同"),
+                format!("{account}跟{secret}相同"),
+                format!("{account}与{secret}一致"),
+                format!("{account}和{secret}一致"),
+                format!("{account}跟{secret}一致"),
+                format!("{account}与{secret}一样"),
+                format!("{account}和{secret}一样"),
+                format!("{account}跟{secret}一样"),
+            ]
+            .iter()
+            .any(|pattern| compact.contains(pattern))
+        })
+    })
 }
 
-fn shadowed_near_password(
-    index: usize,
-    rows: &[store::StoredMention],
-    types: &[EntityType],
-    text: &str,
+pub(crate) fn near_password_is_shadowed(
+    candidate: &NearPasswordHit<'_>,
+    hits: &[NearPasswordHit<'_>],
+    text: Option<&str>,
 ) -> bool {
-    let row = &rows[index];
-    if !is_near_password_rule(row.rule.as_deref()) || types[index] != EntityType::Credential {
+    if !is_near_password_rule(candidate.rule) || candidate.kind != EntityType::Credential {
         return false;
     }
-    if says_password_equals_account(text, (row.span_start, row.span_end)) {
+    let account_overlap = hits.iter().any(|other| {
+        other.block_id == candidate.block_id
+            && spans_overlap(candidate.span, other.span)
+            && other.kind == EntityType::Account
+    });
+    if text.is_some_and(|text| says_password_equals_account(text, candidate.span, account_overlap))
+    {
         return false;
     }
-    let has_direct_password = rows.iter().enumerate().any(|(other_index, other)| {
-        other_index != index
-            && other.block_id == row.block_id
-            && spans_overlap(
-                (row.span_start, row.span_end),
-                (other.span_start, other.span_end),
-            )
-            && types[other_index] == EntityType::Credential
-            && !is_near_password_rule(other.rule.as_deref())
-            && serde_json::from_str::<Vec<clairmap_contracts::ontology::AttributePair>>(
-                &other.attributes,
-            )
-            .ok()
-            .is_some_and(|attributes| {
-                attributes.iter().any(|attribute| {
-                    attribute.name == "credential_kind" && attribute.value == "password"
-                })
-            })
+    let has_direct_password = hits.iter().any(|other| {
+        other.block_id == candidate.block_id
+            && spans_overlap(candidate.span, other.span)
+            && other.kind == EntityType::Credential
+            && !is_near_password_rule(other.rule)
+            && other.credential_kind_password
     });
     if has_direct_password {
         return false;
     }
-    rows.iter().enumerate().any(|(other_index, other)| {
-        other_index != index
-            && other.block_id == row.block_id
-            && spans_overlap(
-                (row.span_start, row.span_end),
-                (other.span_start, other.span_end),
-            )
+    hits.iter().any(|other| {
+        other.block_id == candidate.block_id
+            && spans_overlap(candidate.span, other.span)
             && matches!(
-                types[other_index],
+                other.kind,
                 EntityType::Account
                     | EntityType::Domain
                     | EntityType::Host
@@ -326,11 +356,45 @@ pub(crate) fn arbitrate_document(
             example: row.example,
             unsupported: !covered
                 || hint.is_some_and(|h| h.unsupported)
-                || shadowed_near_password(
-                    index,
-                    &rows,
-                    &types,
-                    texts.get(row.block_id.as_str()).map_or("", String::as_str),
+                || near_password_is_shadowed(
+                    &NearPasswordHit {
+                        block_id: &row.block_id,
+                        kind: types[index],
+                        rule: row.rule.as_deref(),
+                        span: (row.span_start, row.span_end),
+                        credential_kind_password: serde_json::from_str::<
+                            Vec<clairmap_contracts::ontology::AttributePair>,
+                        >(&row.attributes)
+                        .ok()
+                        .is_some_and(|attributes| {
+                            attributes.iter().any(|attribute| {
+                                attribute.name == "credential_kind" && attribute.value == "password"
+                            })
+                        }),
+                    },
+                    &rows
+                        .iter()
+                        .enumerate()
+                        .map(|(other_index, other)| NearPasswordHit {
+                            block_id: &other.block_id,
+                            kind: types[other_index],
+                            rule: other.rule.as_deref(),
+                            span: (other.span_start, other.span_end),
+                            credential_kind_password: serde_json::from_str::<
+                                Vec<clairmap_contracts::ontology::AttributePair>,
+                            >(
+                                &other.attributes
+                            )
+                            .ok()
+                            .is_some_and(|attributes| {
+                                attributes.iter().any(|attribute| {
+                                    attribute.name == "credential_kind"
+                                        && attribute.value == "password"
+                                })
+                            }),
+                        })
+                        .collect::<Vec<_>>(),
+                    texts.get(row.block_id.as_str()).map(String::as_str),
                 ),
             ambiguous,
             low_entropy: hint.is_some_and(|h| h.low_entropy),

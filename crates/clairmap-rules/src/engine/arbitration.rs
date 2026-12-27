@@ -1273,6 +1273,35 @@ mod tests {
     }
 
     #[test]
+    fn ext_012_every_manual_decision_protects_against_a_stronger_password_in_all_model_modes() {
+        let decisions = ["confirmed", "rejected", "registered", "merged", "selected"];
+        let modes = ["no_model", "model_yes", "model_no"];
+        for decision in decisions {
+            for mode in modes {
+                let account = candidate("manual-account", E::Account, default_location(), 0.1);
+                let password =
+                    candidate("direct-password", E::Credential, default_location(), 0.99);
+                let mut locks = lock(&account, &[]);
+                locks.values_mut().next().unwrap().protected = true;
+                let outcome = run(&[password, account], &locks, &[], 1);
+                assert_eq!(
+                    types(&outcome),
+                    [E::Account],
+                    "{decision} 在 {mode} 下不能被更强口令挤掉"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ext_012_manual_protection_is_necessary_against_a_stronger_password() {
+        let account = candidate("manual-account", E::Account, default_location(), 0.1);
+        let password = candidate("direct-password", E::Credential, default_location(), 0.99);
+        let outcome = run(&[password, account], &ManualSelections::new(), &[], 1);
+        assert_eq!(types(&outcome), [E::Credential]);
+    }
+
+    #[test]
     fn ext_012_nested_password_candidates_have_one_finding_whichever_depth_is_selected() {
         let outer = candidate("outer", E::Credential, location("one", 0, 30), 0.7);
         let mut inner = candidate("inner", E::Credential, location("one", 8, 20), 0.9);

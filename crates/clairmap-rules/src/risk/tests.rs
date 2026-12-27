@@ -63,6 +63,7 @@ fn entity(id: &str, kind: E) -> EntityFact<'_> {
         value: None,
         attributes: &[],
         rejected: false,
+        confirmed: false,
     }
 }
 
@@ -1437,6 +1438,79 @@ fn grf_002_bulk_credential_positive_and_negative() {
     for candidate in cases {
         assert!(candidate.run(kind).is_empty());
     }
+}
+
+#[test]
+fn grf_008_confirmed_low_confidence_credentials_stay_in_bulk_thresholds() {
+    let ids: Vec<_> = (0..30).map(|i| format!("confirmed-{i}")).collect();
+    let entities: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let mut item = entity(id, E::Credential);
+            item.confirmed = true;
+            item
+        })
+        .collect();
+    let mention_ids: Vec<_> = (0..30).map(|i| format!("credential-{i}")).collect();
+    let mentions: Vec<_> = mention_ids
+        .iter()
+        .zip(&ids)
+        .map(|(mention_id, entity_id)| MentionFact {
+            confidence: 0.10,
+            source: Source::Model,
+            ..mention(mention_id, "d", entity_id, E::Credential)
+        })
+        .collect();
+    let documents = [DocumentFact {
+        id: "d",
+        sensitivity: Some(Sensitivity::Core),
+    }];
+    let findings = detect_type(
+        FindingType::BulkCredentialExposure,
+        Facts {
+            entities: &entities,
+            mentions: &mentions,
+            documents: &documents,
+            ..Default::default()
+        },
+    );
+    let finding = findings
+        .iter()
+        .find(|finding| finding.anchor.kind == AnchorKind::Document)
+        .expect("确认过的 30 个口令仍应达到凭据集中门槛");
+    assert_eq!(finding.subkind, "bulk");
+    assert_eq!(finding.severity.level, Severity::High);
+    assert_eq!(finding.confidence.prior, 0.90);
+
+    let few_ids: Vec<_> = (0..3).map(|i| format!("few-{i}")).collect();
+    let three_entities: Vec<_> = few_ids
+        .iter()
+        .map(|id| {
+            let mut item = entity(id, E::Credential);
+            item.confirmed = true;
+            item
+        })
+        .collect();
+    let few_mention_ids: Vec<_> = (0..3).map(|i| format!("few-m-{i}")).collect();
+    let three_mentions: Vec<_> = few_mention_ids
+        .iter()
+        .zip(&few_ids)
+        .map(|(mention_id, entity_id)| MentionFact {
+            confidence: 0.10,
+            source: Source::Model,
+            ..mention(mention_id, "d", entity_id, E::Credential)
+        })
+        .collect();
+    let few = detect_type(
+        FindingType::BulkCredentialExposure,
+        Facts {
+            entities: &three_entities,
+            mentions: &three_mentions,
+            documents: &documents,
+            ..Default::default()
+        },
+    );
+    assert!(few.is_empty(), "只有 3 个确认值仍不足门槛");
 }
 
 #[test]
