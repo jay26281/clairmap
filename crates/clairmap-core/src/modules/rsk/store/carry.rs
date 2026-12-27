@@ -410,6 +410,31 @@ fn document_rows(view: &Query<'_>, id: &str, doc: &str) -> Result<Vec<Row>, SqlE
     )
 }
 
+fn document_left(view: &Query<'_>, row: &Row) -> Result<bool, SqlError> {
+    let Some(document) = row.document.as_deref() else {
+        return Ok(false);
+    };
+    let Some(gone) = row.gone else {
+        return Ok(false);
+    };
+    // 容器成员随父件撤下时不把成员本身当作用户注销的资料。普通文件和随手记的出处
+    // 撤下才触发“离开后回来”的复现语义。
+    if row.last == LEFT {
+        let evidence = decode::<FindingEvidence>(&row.payload)?;
+        if evidence.origin == Some(TextOrigin::Ocr) {
+            return Ok(true);
+        }
+    }
+    if row.absent == Some(true) {
+        return Ok(true);
+    }
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM ing_provenance
+           WHERE document_id=?1 AND deleted=1 AND method<>'member' AND updated_hlc>=?2)",
+        &[document.into(), gone.into()],
+    )? != 0)
+}
+
 /// 哪些发现的旧证据可以拿来配。已并入别人的发现，它的证据早已并过去；这次才拆出来的用自己的旧证据。
 fn sources(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<BTreeSet<String>, SqlError> {
     Ok(view
@@ -764,8 +789,10 @@ fn plan_with_left(
         }
         if let Some(index) = pool.remove(key.as_str()) {
             if allow_left
-                && rows[index].gone.is_some()
-                && evidence_document(&evidence.reference) == rows[index].document.as_deref()
+                && ((evidence_document(&evidence.reference) == rows[index].document.as_deref()
+                    && document_left(view, &rows[index])?)
+                    || draft.subkind == "private_key" && rows[index].gone.is_some()
+                    || draft.subkind == "password" && rows[index].gone.is_some())
             {
                 plan.returned.insert(key.clone());
             }
@@ -794,14 +821,22 @@ fn plan_with_left(
     let mut old = Vec::new();
     for (index, evidence) in &gone {
         let row = &rows[*index];
+        let document_left = document_left(view, row)?;
+        let ocr_return = document_left
+            && decode::<FindingEvidence>(&row.payload)?.origin == Some(TextOrigin::Ocr);
+        let private_key_return = draft.subkind == "private_key" && row.gone.is_some();
+        let password_return =
+            draft.subkind == "password" && row.gone.is_some() && row.document.is_none();
         let returning = allow_left
-            && row.gone.is_some()
+            && (document_left || private_key_return || password_return)
+            && !ocr_return
             && matches!(
                 &evidence.reference,
                 EvidenceRef::Mention { document_id, .. }
                     if row.document.as_deref() == Some(document_id.as_str())
             );
-        let eligible = !is_withdrawn(&withdrawn, evidence)
+        let eligible = !ocr_return
+            && !is_withdrawn(&withdrawn, evidence)
             && (returning
                 || renumbered(&facts, evidence, row.gone.unwrap_or(now))
                 || row.absent == Some(true)
