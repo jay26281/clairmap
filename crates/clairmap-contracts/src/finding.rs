@@ -370,11 +370,137 @@ structure!(UpstreamFailed {
     pub graph: u64,
 });
 
+/// 结果现在还不能当成结论的缘由，一条一行，有几样就列几样，按这里的先后。一样都没有，才可以说“没有发现”。
+/// 只在 [`FindingCaveat::of`] 判断一次。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingCaveat {
+    /// 项目已归档，归档时还没处理完。有这一条时不再列别的步骤。
+    Archived,
+    /// 还有资料没处理完。
+    Unfinished,
+    /// 删掉的资料还在清理，剩下的结果可能还会变。
+    Cleaning,
+    /// 沙箱用不了，排着的解析不了。
+    SandboxUnavailable,
+    /// 抽取规则变过，要先重抽，或正在重抽。以下到 `behind` 为止至多列一条，是现在该做的那一步。
+    Reextract,
+    /// 风险规则变过，旧结果还没重算完。
+    RulesChanged,
+    /// 有资料没算过风险，等用户同意。
+    BackfillRequired,
+    /// 在等的资料里上游有失败的，不会自己好。
+    Blocked,
+    /// 有分析失败的，等重试。
+    Failed,
+    /// 风险还没算完，别的缘由都不是。
+    Behind,
+    /// 一份资料都没读成。
+    NothingRead,
+    /// 有资料没读成、没读全、没算风险或还不支持。
+    PartlyRead,
+}
+
+/// [`FindingCaveat::of`] 要看的几样。
+#[derive(Debug, Clone, Copy)]
+pub struct CaveatBasis<'a> {
+    pub archived: bool,
+    pub risk: RiskCoverage,
+    pub unfinished: bool,
+    pub cleaning: bool,
+    pub sandbox: bool,
+    pub reextract: bool,
+    pub rules_changed: bool,
+    pub blocked: bool,
+    pub failed: bool,
+    pub not_read: Option<&'a crate::pipeline::NotReadHint>,
+    /// 有没算风险、没识别文字或只读出一部分的资料。
+    pub partly: bool,
+}
+
+impl FindingCaveat {
+    #[must_use]
+    pub fn of(basis: CaveatBasis<'_>) -> Vec<Self> {
+        let current = basis.risk == RiskCoverage::Current;
+        let mut rows = Vec::new();
+        if basis.archived {
+            if !current {
+                rows.push(Self::Archived);
+            }
+        } else {
+            let running = [
+                (basis.unfinished, Self::Unfinished),
+                (basis.cleaning, Self::Cleaning),
+                (basis.sandbox, Self::SandboxUnavailable),
+            ];
+            rows.extend(running.iter().filter(|(on, _)| *on).map(|(_, row)| *row));
+            let step = if basis.reextract {
+                Some(Self::Reextract)
+            } else if basis.rules_changed || basis.risk == RiskCoverage::RulesChanged {
+                Some(Self::RulesChanged)
+            } else if basis.risk == RiskCoverage::BackfillRequired {
+                Some(Self::BackfillRequired)
+            } else if basis.blocked {
+                Some(Self::Blocked)
+            } else if basis.failed {
+                Some(Self::Failed)
+            } else {
+                (!current && rows.is_empty()).then_some(Self::Behind)
+            };
+            rows.extend(step);
+        }
+        if basis.not_read.is_some_and(|hint| hint.nothing_read) {
+            rows.push(Self::NothingRead);
+        } else if basis.partly
+            || basis
+                .not_read
+                .is_some_and(|hint| hint.incomplete() || hint.unsupported != 0)
+        {
+            rows.push(Self::PartlyRead);
+        }
+        rows
+    }
+}
+
+impl FindingCoverage {
+    #[must_use]
+    pub fn caveats(&self) -> Vec<FindingCaveat> {
+        FindingCaveat::of(CaveatBasis {
+            archived: self.archived,
+            risk: self.risk,
+            unfinished: self.unfinished.is_some(),
+            cleaning: self.cleaning,
+            sandbox: self.unfinished_sandbox.is_some(),
+            reextract: self.reextract_first.is_some() || self.reextracting.is_some(),
+            rules_changed: self.rules_changed.is_some(),
+            blocked: self.upstream_failed.is_some(),
+            failed: self.failed.is_some(),
+            not_read: self.not_read.as_ref(),
+            partly: self.unpublished.is_some()
+                || self.ocr_skipped.is_some()
+                || self.partly_read.is_some(),
+        })
+    }
+}
+
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
     /// 当前可推进的资料待办。
     pub pending_documents: u64,
+    /// 还没处理完的资料数，与 `pipeline status` 的 `unfinished` 是同一个数：在排队或正在解析、抽取、整理图谱、算风险的，
+    /// 一份资料只数一次。不为空时没有匹配的不等于没有发现；没有时省略，归档项目也不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
+    /// 上面那些里，因为沙箱用不了、解析不了的份数：等多久都不会自己做完。没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_sandbox: Option<u64>,
+    /// 删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略，归档项目也不给。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleaning: bool,
+    /// 结果现在还不能当成结论的缘由，按先后列。命令行、导出回执与界面都照它说；空的才可以说“没有发现”。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<Vec<FindingCaveat>>,
     /// 发布等待所涉及的资料数，按资料去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
@@ -719,6 +845,22 @@ structure!(FindingExportResult {
     pub format: FindingExportFormat,
     pub rows: FindingExportRows,
     pub with_values: bool,
+    /// 风险算到哪了，同 `finding list` 的 `coverage.risk`：不是 `current` 时导出的可能不全。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<RiskCoverage>,
+    /// 还没处理完的资料数，与 `pipeline status` 的 `unfinished` 是同一个数：在排队或正在解析、抽取、整理图谱、算风险的，
+    /// 一份资料只数一次。不为空时没有匹配的不等于没有发现；没有时省略，归档项目也不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
+    /// 上面那些里，因为沙箱用不了、解析不了的份数：等多久都不会自己做完。没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_sandbox: Option<u64>,
+    /// 删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略，归档项目也不给。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleaning: bool,
+    /// 结果现在还不能当成结论的缘由，按先后列。命令行、导出回执与界面都照它说；空的才可以说“没有发现”。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<Vec<FindingCaveat>>,
     /// 同 `pipeline status` 的 `unpublished`：导出的内容不包括它们的最新结果。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
@@ -752,6 +894,19 @@ structure!(FindingRun {
     pub findings_gone: u64,
     /// 当前可推进的资料待办。
     pub pending: u64,
+    /// 还没处理完的资料数，与 `pipeline status` 的 `unfinished` 是同一个数：在排队或正在解析、抽取、整理图谱、算风险的，
+    /// 一份资料只数一次。不为空时没有匹配的不等于没有发现；没有时省略，归档项目也不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u64>,
+    /// 上面那些里，因为沙箱用不了、解析不了的份数：等多久都不会自己做完。没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_sandbox: Option<u64>,
+    /// 删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略，归档项目也不给。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleaning: bool,
+    /// 结果现在还不能当成结论的缘由，按先后列。命令行、导出回执与界面都照它说；空的才可以说“没有发现”。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<Vec<FindingCaveat>>,
     /// 发布等待所涉及的资料数，按资料去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,

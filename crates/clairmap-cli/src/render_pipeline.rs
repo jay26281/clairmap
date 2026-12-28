@@ -373,6 +373,15 @@ fn render_status(data: &Value) -> Option<String> {
         .as_ref()
         .is_some_and(|hint| hint.rules_changed + hint.reextracting != 0);
     let stuck = failed_upstream(result.segments.iter().map(|row| (row.segment, row.failed)));
+    if let Some(count) = result.unfinished {
+        let _ = writeln!(out, "{}", super::finding::unfinished(count, None));
+    }
+    if result.cleaning {
+        let _ = writeln!(out, "{}", super::finding::CLEANING);
+    }
+    if result.archived_unfinished {
+        let _ = writeln!(out, "{}", super::finding::ARCHIVED);
+    }
     for row in result.segments {
         let _ = writeln!(
             out,
@@ -514,6 +523,9 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 "再运行一次 clairmap pipeline run。"
             }
         );
+    }
+    if let Some(seconds) = run.status_secs {
+        let _ = writeln!(out, "另有 {seconds} 秒用在查状态上，不算在预算里。");
     }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),

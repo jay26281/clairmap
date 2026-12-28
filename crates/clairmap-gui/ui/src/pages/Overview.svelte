@@ -17,6 +17,8 @@
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
   import { followRisk } from "../lib/follow-risk.svelte";
+  import { unfinishedLeft } from "../lib/pipeline";
+  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
   import {
     app,
@@ -128,7 +130,7 @@
   const follow = followRisk(async () => {
     await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
   }, () => findingsMark, () => findingsFailed);
-  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived }));
+  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
@@ -328,9 +330,9 @@
         {/if}
         {#if !findings && !findingsLoading && !follow.extracting}
           <div class="row"><span class="muted">{t("findings.halt.unread.none")}</span> <button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
-        {:else if findingsText.key}
+        {:else if findingsText.lead || findingsText.key}
           <div class="row">
-            <span class="muted">{t(findingsText.key, findingsText.vars)}</span>
+            <span class="muted">{findingsText.lead ?? ""}{findingsText.key ? t(findingsText.key, findingsText.vars) : ""}{findingsText.tail ?? ""}</span>
             {#if findingsText.reread}<button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>{/if}
           </div>
         {/if}

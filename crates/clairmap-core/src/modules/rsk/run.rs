@@ -487,6 +487,10 @@ fn empty() -> FindingRun {
         findings_changed: 0,
         findings_gone: 0,
         pending: 0,
+        unfinished: None,
+        unfinished_sandbox: None,
+        cleaning: false,
+        caveats: None,
         waiting_upstream: None,
         failed: 0,
         caught_up: false,
@@ -515,7 +519,7 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, runnable, upstream, failed, caught_up, rules_changed, unread) =
+    let (pending, unfinished, runnable, upstream, failed, caught_up, rules_changed, unread) =
         global.read(|global| {
             Ok(session.db.read(|view| {
                 if pipeline {
@@ -524,6 +528,7 @@ fn summarize(
                         super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
                     return Ok((
                         work.ready_documents,
+                        super::pipeline::Unfinished::default(),
                         work.runnable(),
                         work.waiting_document_count(),
                         store::pending_counts(view)?.1,
@@ -535,10 +540,12 @@ fn summarize(
                 let state =
                     super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
                 let failed = state.failures.iter().map(|reason| reason.count).sum();
+                let unfinished = super::pipeline::unfinished(view, &state.ready)?;
                 let caught_up = !state.runnable
                     && state.upstream == 0
                     && failed == 0
                     && state.backfill == 0
+                    && !unfinished.any()
                     && state.rules_changed.is_none();
                 // 归档的项目不能运行。
                 let unread = super::Unread::read(view, &session.id, false)?;
@@ -549,6 +556,7 @@ fn summarize(
                         .is_none_or(|hint| !hint.unsettled());
                 Ok((
                     state.pending,
+                    unfinished,
                     state.runnable,
                     state.upstream,
                     failed,
@@ -559,6 +567,8 @@ fn summarize(
             }))
         })??;
     result.pending = pending;
+    result.unfinished = unfinished.count();
+    result.cleaning = unfinished.cleaning;
     result.waiting_upstream = (upstream != 0).then_some(upstream);
     result.failed = failed;
     result.caught_up = caught_up;

@@ -378,7 +378,17 @@ pub(super) struct Before(Standing);
 
 impl Before {
     pub(super) fn read(session: &ProjectSession) -> Result<Self, DbError> {
-        session.db.read(Standing::read).map(Self)
+        let standing = session.db.read(|view| Standing::read(view, &|| false))?;
+        Ok(Self(standing.ok_or_else(|| SqlError::row_shape(0))?))
+    }
+
+    /// `stop` 为真就不读完，返回空。
+    pub(super) fn read_unless(
+        session: &ProjectSession,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, DbError> {
+        let standing = session.db.read(|view| Standing::read(view, stop))?;
+        Ok(standing.map(Self))
     }
 
     /// 这次失效了哪几个、各处怎么接回。

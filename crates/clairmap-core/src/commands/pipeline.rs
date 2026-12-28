@@ -2,7 +2,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::modules::project::ProjectState;
@@ -32,7 +32,7 @@ use crate::runtime::Runtime;
 mod failure;
 mod preparation;
 mod status;
-pub(super) use status::{advise_reextract, reextract, upstream_failed};
+pub(super) use status::{advise_reextract, reextract, sandbox_blocked, upstream_failed};
 
 use failure::{failures, retry};
 use status::{describe, snapshot, status, worker_available};
@@ -64,7 +64,12 @@ const PROJECT_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const RUN_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     SEGMENT.many(),
-    ArgSpec::option("budget_secs", "秒", "本次运行预算，缺省跑到追平").integer(),
+    ArgSpec::option(
+        "budget_secs",
+        "秒",
+        "做事的时间，缺省跑到追平；总用时大约再加上查状态的时间",
+    )
+    .integer(),
 ];
 const FAILURE_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -330,6 +335,10 @@ pub(super) struct ResultData {
     pub run: PipelineRun,
     pub parse: Option<ParseSummary>,
     pub parse_error: Option<prs::ParseError>,
+    /// 结尾算状态用了多久。
+    closing: Duration,
+    /// 结尾的状态没算：前台在等，先让出来。
+    unsettled: bool,
 }
 
 fn result_of(status: PipelineStatus) -> PipelineRun {
@@ -356,9 +365,84 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
         partly_read: status.partly_read,
         not_read: status.not_read,
         budget_reached: false,
+        status_secs: None,
         yielded: false,
         interrupted: false,
         registered_loss: None,
+    }
+}
+
+/// 状态还没算完就让行：什么也没做，各段都按还有活报，不说追平。
+fn gave_way() -> PipelineRun {
+    PipelineRun {
+        segments: IMPLEMENTED_SEGMENTS.map(untouched).into(),
+        caught_up: false,
+        reextract: None,
+        unpublished: None,
+        ocr_skipped: None,
+        partly_read: None,
+        not_read: None,
+        budget_reached: false,
+        status_secs: None,
+        yielded: true,
+        interrupted: false,
+        registered_loss: None,
+    }
+}
+
+/// 结尾没算状态。没动过的段照开头的状态报。动过的段，剩余报做完手上那一批时的数，在等什么仍照开头的报。
+/// 前面的段刚做成过，后面没动过的段多半又有了活，不报空闲。
+fn carry(rows: &mut [SegmentRun], opening: Vec<SegmentStatus>) {
+    let mut fed = false;
+    for (row, before) in rows.iter_mut().zip(opening) {
+        let moved = row.processed != 0;
+        if row.processed == 0 && row.remaining == 0 {
+            row.remaining = before.pending;
+            if row.state != SegmentState::WaitingLock {
+                row.state = before.state;
+            }
+        } else if row.state == SegmentState::Idle {
+            if row.remaining != 0 {
+                row.state = SegmentState::Queued;
+            } else if !before.waiting.is_empty() {
+                row.state = SegmentState::Waiting;
+            }
+        }
+        if fed && !moved && row.state == SegmentState::Idle {
+            row.state = SegmentState::Queued;
+        }
+        fed |= moved;
+        row.waiting = before.waiting;
+    }
+}
+
+/// 没算的状态：不列各段，也不说追平。
+fn unknown() -> PipelineStatus {
+    PipelineStatus {
+        caught_up: false,
+        segments: Vec::new(),
+        unfinished: None,
+        cleaning: false,
+        archived_unfinished: false,
+        reextract: None,
+        unpublished: None,
+        ocr_skipped: None,
+        partly_read: None,
+        not_read: None,
+    }
+}
+
+fn untouched(segment: PipelineSegment) -> SegmentRun {
+    SegmentRun {
+        segment,
+        processed: 0,
+        failed: 0,
+        remaining: 0,
+        state: SegmentState::Queued,
+        op_id: None,
+        waiting: Vec::new(),
+        count_only: Vec::new(),
+        blocked: None,
     }
 }
 
@@ -374,7 +458,6 @@ fn run_project(
     engine: &Engine,
     params: PipelineRunParams,
 ) -> Result<(String, PipelineRun), CommandError> {
-    let started = Instant::now();
     if params.budget_secs == Some(0) || params.segment.len() > PipelineSegment::ALL.len() {
         return Err(CommandError::usage("预算须为正数，最多选 6 个段"));
     }
@@ -386,7 +469,22 @@ fn run_project(
     } else {
         params.segment.as_slice()
     };
-    let (project_id, initial) = snapshot(engine, params.project.as_deref(), true)?;
+    let (project_id, initial) = snapshot(
+        engine,
+        params.project.as_deref(),
+        true,
+        &|| engine.pipeline_should_yield(),
+        engine.pipeline_yield.as_ref(),
+    )?;
+    let Some(initial) = initial else {
+        return Ok((project_id, gave_way()));
+    };
+    let opening = initial.took;
+    #[cfg(test)]
+    let opening = {
+        std::thread::sleep(TEST_OPENING.get());
+        opening + TEST_OPENING.get()
+    };
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
             && (s.pending != 0
@@ -398,20 +496,20 @@ fn run_project(
                     .iter()
                     .any(|wait| wait.condition == WaitCondition::LlmStopped))
     }) || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
+    // 预算从这里起算。旧项目上算一遍状态可能就要几十秒，算进去的话，每次都是一份没做就到点。
     let deadline = params
         .budget_secs
-        .map(|n| started + Duration::from_secs(u64::from(n)));
+        .map(|n| Instant::now() + Duration::from_secs(u64::from(n)));
     let interrupted = || {
         engine
             .interrupt()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
     let budget_reached = || deadline.is_some_and(|at| Instant::now() >= at);
-    if !can_work || interrupted() || engine.pipeline_should_yield() || budget_reached() {
+    if !can_work || interrupted() || engine.pipeline_should_yield() {
         let mut result = result_of(initial.status);
         result.interrupted = interrupted();
         result.yielded = engine.pipeline_should_yield();
-        result.budget_reached = can_work && budget_reached();
         return Ok((project_id, result));
     }
     let runtime = engine.runtime()?;
@@ -439,15 +537,28 @@ fn run_project(
         }
         Err(error) => return Err(super::project::command_error(error)),
     };
+    // 大项目光打开就要半秒多，打开以后再问一次。
+    if engine.pipeline_should_yield() {
+        let mut result = result_of(initial.status);
+        result.yielded = true;
+        return Ok((project_id, result));
+    }
     let follow = Followup {
         until: PipelineUntil::Index,
         trigger: prs::Trigger::Manual,
         no_ocr: false,
         parse_limit: None,
     };
-    let result = drive(
+    let mut result = drive(
         engine, &runtime, &session, selected, &follow, deadline, true,
     )?;
+    if result.unsettled {
+        carry(&mut result.run.segments, initial.status.segments);
+    }
+    let status = opening + result.closing;
+    if deadline.is_some() && status >= NOTED_STATUS {
+        result.run.status_secs = Some(status.as_secs());
+    }
     Ok((project_id, result.run))
 }
 
@@ -965,6 +1076,22 @@ thread_local! {
     static TEST_BUDGET_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TEST_OPENING: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// 本线程把状态从头算到尾的次数。
+    static TEST_SETTLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 每次运行开头算状态那一步多花这么久。
+#[cfg(test)]
+fn with_slow_opening<T>(time: Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Duration);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_OPENING.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_OPENING.replace(time));
+    f()
 }
 
 /// 每片只试一批、每批只算几份，好在两批之间插进别的操作。
@@ -1018,6 +1145,8 @@ fn slice_time() -> Duration {
     }
     PIPELINE_SLICE
 }
+/// 算状态用了这么久，回执里写出来，免得以为预算没起作用。
+const NOTED_STATUS: Duration = Duration::from_secs(2);
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 /// 前台不限时的运行一批算几份风险。再多，写入一批占着写锁会超过 1 秒。
 const RISK_BATCH: u32 = 64;
@@ -1080,17 +1209,21 @@ fn drive(
     let archived = project::registry_state(&env, &session.id)
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
-    let before = super::registered::Before::read(session).map_err(db_error)?;
+    let Some(before) =
+        super::registered::Before::read_unless(session, &|| engine.pipeline_should_yield())
+            .map_err(db_error)?
+    else {
+        return Ok(ResultData {
+            run: gave_way(),
+            parse: None,
+            parse_error: None,
+            closing: Duration::ZERO,
+            unsettled: true,
+        });
+    };
     let mut results = IMPLEMENTED_SEGMENTS.map(|s| SegmentRun {
-        segment: s,
-        processed: 0,
-        failed: 0,
-        remaining: 0,
         state: SegmentState::Idle,
-        op_id: None,
-        waiting: Vec::new(),
-        count_only: Vec::new(),
-        blocked: None,
+        ..untouched(s)
     });
     let mut parsed = None;
     let mut extracted = None;
@@ -1100,6 +1233,7 @@ fn drive(
     let mut unworkable = None;
     let mut skipped = BTreeSet::new();
     let mut warned = false;
+    let mut may_lose = false;
     let max_parse_batch = if bounded { 4 } else { 64 };
     let mut parse_batch_limit = max_parse_batch;
 
@@ -1115,7 +1249,15 @@ fn drive(
         }
         deadline.is_some_and(|t| Instant::now() >= t)
     };
-    let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
+    // `pipeline run` 每次至少让各段轮到一回，再看预算：机器再忙，多跑几次也能做完。叫停与让行不等。
+    // 模型一次可以跑几分钟，不在内；随手记之类自带的后续处理要快，也不在内。
+    let mut guaranteed = deadline.is_some() && params.trigger == prs::Trigger::Manual;
+    let waived = AtomicBool::new(false);
+    let stop = || {
+        interrupted_now()
+            || engine.pipeline_should_yield()
+            || (!waived.load(Ordering::Relaxed) && budget_now())
+    };
     let mut order = [0, 1, 2, 3, 4, 5];
     let rotate = bounded && selected.len() > 1;
     // 元数据索引无需等待解析。首次协作调用先给它一个时间片，之后从上次让行处继续。
@@ -1132,14 +1274,23 @@ fn drive(
         let mut preparing = false;
         let mut others = false;
         let mut deferred = false;
+        let mut only_certified = false;
         context.wait_for_risk_batch = false;
         for position in (first..order.len()).chain(0..first) {
+            waived.store(guaranteed, Ordering::Relaxed);
             if stop() {
                 break 'rounds;
             }
             let i = order[position];
             let row = &mut results[i];
             let segment = row.segment;
+            waived.store(
+                guaranteed && segment != PipelineSegment::Llm,
+                Ordering::Relaxed,
+            );
+            if stop() {
+                continue;
+            }
             let remaining = params.parse_limit.unwrap_or(u64::MAX).saturating_sub(taken);
             if !selected.contains(&segment)
                 || !enabled(segment, archived)
@@ -1149,7 +1300,12 @@ fn drive(
                 continue;
             }
             let start = Instant::now();
-            let slice_end = deadline.map_or(start + slice_time(), |d| d.min(start + slice_time()));
+            let slice_end = match deadline {
+                Some(deadline) if !waived.load(Ordering::Relaxed) => {
+                    deadline.min(start + slice_time())
+                }
+                _ => start + slice_time(),
+            };
             // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
             let parse_slice = sliced_parse.then_some(prs::ParseSlice {
@@ -1172,6 +1328,9 @@ fn drive(
                 slice_end,
                 &stop,
             )?;
+            // 人工决定只在资料换代时才会失效，索引与风险不换代。中途碰到锁的可能已经发布过几份，也算。
+            may_lose |= !matches!(segment, PipelineSegment::Index | PipelineSegment::Risk)
+                && !matches!(work, Batch::Empty | Batch::Waiting | Batch::Preparing);
             // 模型段可以跑很久，不算在内。
             others |= segment != PipelineSegment::Llm
                 && !matches!(
@@ -1259,6 +1418,7 @@ fn drive(
                     // 别处一直在改规则时，补好的证明会一再作废。到了次数就不再算进展，留给下一次。
                     certified += 1;
                     progress |= certified <= MAX_RULE_CERTIFICATIONS;
+                    only_certified = certified <= MAX_RULE_CERTIFICATIONS;
                     continue;
                 }
                 Batch::TotalsCounted => {
@@ -1274,6 +1434,8 @@ fn drive(
                     if result.certified {
                         certified += 1;
                         progress |= certified <= MAX_RULE_CERTIFICATIONS;
+                        only_certified = result.published + result.failed == 0
+                            && certified <= MAX_RULE_CERTIFICATIONS;
                     }
                     // 本轮仍在发布资料时合并零散的风险待办。图谱歇下来的一轮处理尾批。
                     context.wait_for_risk_batch = !bounded && result.published != 0;
@@ -1344,6 +1506,9 @@ fn drive(
                 stalled: 0,
             });
         }
+        // 图谱只补好了规则证明、资料一份没动，不算轮到过，再给一回。
+        guaranteed &= only_certified;
+        waived.store(false, Ordering::Relaxed);
         if progress {
             context.count_totals = !others;
         } else if deferred {
@@ -1356,6 +1521,7 @@ fn drive(
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+    let closing = Instant::now();
     let worker =
         worker_available() && !matches!(parse_error, Some(prs::ParseError::Unavailable { .. }));
     let archived = project::registry_state(&env, &session.id)
@@ -1379,12 +1545,16 @@ fn drive(
                     worker,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
                     ocr,
+                    // 只有界面后台给让行信号。前台在等的时候不为回执多算这一遍，它随后自己会取状态。
+                    &|| engine.pipeline_should_yield(),
                 )
             }))
         })
         .map_err(db_error)?
         .map_err(db_error)?;
-    for (row, status) in results.iter_mut().zip(end.status.segments) {
+    let unsettled = end.is_none();
+    let end = end.map_or_else(unknown, |end| end.status);
+    for (row, status) in results.iter_mut().zip(end.segments) {
         if row.state != SegmentState::WaitingLock || status.state == SegmentState::Disabled {
             row.state = status.state;
         }
@@ -1400,7 +1570,11 @@ fn drive(
             row.blocked = unworkable;
         }
     }
-    let mut registered_loss = before.loss(runtime, session).map_err(db_error)?;
+    let mut registered_loss = if may_lose {
+        before.loss(runtime, session).map_err(db_error)?
+    } else {
+        None
+    };
     if let Some(loss) = &mut registered_loss {
         super::registered::redact(engine, loss);
     }
@@ -1411,16 +1585,19 @@ fn drive(
             params.parse_limit.is_some_and(|limit| taken >= limit) && results[0].remaining != 0;
     }
     Ok(ResultData {
+        closing: closing.elapsed(),
+        unsettled,
         run: PipelineRun {
             segments: results.into(),
-            caught_up: end.status.caught_up,
-            reextract: end.status.reextract,
-            unpublished: end.status.unpublished,
-            ocr_skipped: end.status.ocr_skipped,
-            partly_read: end.status.partly_read,
-            not_read: end.status.not_read,
+            caught_up: end.caught_up,
+            reextract: end.reextract,
+            unpublished: end.unpublished,
+            ocr_skipped: end.ocr_skipped,
+            partly_read: end.partly_read,
+            not_read: end.not_read,
             budget_reached: budget_now(),
-            yielded: engine.pipeline_should_yield(),
+            status_secs: None,
+            yielded: unsettled || engine.pipeline_should_yield(),
             interrupted: interrupted_now(),
             registered_loss,
         },

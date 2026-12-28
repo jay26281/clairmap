@@ -1539,6 +1539,7 @@ clairmap pipeline retry --segment parse --all
   - 桌面打开项目时有单独的升级一步（gui.md 第 6.2 节），只读命令在桌面上不自己升级项目库：要新表结构的报 `CONFLICT`（`database.behind`），`search text`、`search index-status`、`doc facets` 直接查。
 
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
+  - `unfinished`（可选）：在排队或正在解析、抽取、整理图谱、算风险的资料数，与 `finding list` 的 `coverage.unfinished` 是同一个数，推进时只减不增；没有时省略。各段的待办不能相加：抽取段把分类也算在内，同一份资料会数两遍。沙箱用不了、解析不了的也算；删掉的资料还没清完时不算在内，另报 `cleaning`。归档项目都不给，归档时还没处理完的报 `archived_unfinished`。`pipeline run` 的回执只报各段的剩余，不带这个数。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
   - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`llm_stopped`（模型服务用不了，这一轮已停下，`count` 是还没做的份数；停在的那一份记失败，原因见 `pipeline failures`；一直写到测通或用户自己跑过为止，歇够了可以再推进时另带 `resumable`。这时 `caught_up` 可以为真，不表示都做完了）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）、`registered_entities`（还没补做文字识别，做了会让人工登记的实体失效，等用户逐份确认；这些资料不计入 `done`）、`registered_ocr_disabled` 与 `registered_ocr_unavailable`（同样的资料，但识别关着或没有可用的模型，眼下没有要确认的）。等待的项不计入失败。
   - `unpublished`（可选）：图谱最近一次没能更新的资料，不论原因，也不论以前发布过没有；抽取失败的不通知图谱，按抽取任务另查，`reason` 写 `extract_failed`。用户指定按表格读而大到读不完整、抽取被截断的也按放不下报，`reason` 写 `budget_exceeded`。`total` 是份数；`not_analyzed`（可选）是其中从没发布过、所以没有算风险的，`not_analyzed_by_cause` 把它按原因分开计数，加起来相等：`partial_parse`（只读了一部分）、`truncated_extraction`（抽取到了上限，或按设置的提及上限没有存全）、`extract_failed`（抽取失败，例如超时）、`value_too_frequent`（有一个值出现得太多，图谱放不下）、`too_large`（内容块或提及太多，图谱放不下）、`other`（别的原因，没有专门说法的都归到这里）；`documents` 里的这些资料另用 `not_analyzed` 写原因。放不下的细分原因在图谱拒收时就记下，查状态时只汇总；旧版登记的没有记过，算 `other`，升级后重抽一次才会记下。从没发布过、正在重新处理的不列，段里已有待办。`tables` 是其中指定按表格读而放不下的，`reprocessing`（可选）是其中解析或抽取任务还没做完的（不算进 `tables`，说明写“正在重新处理”，不写上一次的原因），`waiting_risk` 是与它们登记过相同风险输入（同一口令、账号等）或已经在等它们发布、风险也跟着停住的别的资料数，`documents` 至多列 20 份（`document_id`、`file_name`、`reason`，能改回来的带完整命令 `command`，每份拆多少行不在这里算，文本里指向 `doc show`，见第 12.2 节的 `over_limit.split`；不是指定读法造成的不给命令，只说明可能是新加的词典或规则让提及变多；原因不是 `budget_exceeded` 的指向 `pipeline failures`）。抽取失败的不使 `caught_up` 变假，也不算连累别的资料。归档的项目照样给这些说明，只是不带命令。`import` 的回执在遮挡时省略 `file_name`。`tables` 或 `reprocessing` 不为 0 时 `caught_up` 为假，图谱段与风险段没有别的活时是 `waiting`，不写已追平。`pipeline run`、`finding run` 与发现的 `coverage` 带同样的字段；此时 `finding run` 的 `caught_up` 为假，`coverage` 的风险状态不报 `current`。
@@ -1564,12 +1565,12 @@ clairmap pipeline retry --segment parse --all
 ### 18.5 `pipeline run`
 
 - **轮与批**：每一轮各段最多做一小批（约 1 秒或各段的条数上限，批内提交），所有段都没有可做的待办时结束。每一批先至少做一步，再看这约 1 秒用完没有；装规则、开库这些准备不算在内。机器再慢，一次运行也往前推，不会因为来不及而停在半路。只有和别的写入一直撞上、连着几批什么都写不下时才提前收尾。风险一批取的份数不随快慢变：不限时的前台运行每批 64 份；带预算或会让行的调用每批 8 份。装一次规则加算一批的时间可以超出 `--budget-secs`。一批里有一份做不了时，要对半拆到写成一批为止，这期间不看总预算；准备一次要十几秒的项目可能多跑几分钟，叫停照旧生效。带预算或让行的多段调用可先做元数据索引，再按其余段的顺序推进。同一引擎续跑时，从上一个已尝试批次的下一段恢复轮转。
-- **预算与让行**：`--budget-secs` 缺省不限（跑到追平）；预算到了在批边界收尾，图谱与风险已经开始的一步照样做完。解析逐份检查总预算与让行；已经派发的任务在小批内收尾。索引与图谱在小事务之间检查。协作调用在独立只读快照装配抽取规则，等待期间继续调度其他段。抽取只采用通过当前输入版本核对的装配结果。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）。界面后台每次调用给约 30 秒预算。
+- **预算与让行**：`--budget-secs` 缺省不限（跑到追平），从开头算完状态起算；预算再短、机器再忙，每次也让各段（模型段除外）至少做一小批再看预算，多跑几次总能做完，所以总用时大约是查状态的时间加预算，查状态用了 2 秒以上时结果带 `status_secs`；叫停与让行不等这一批。预算到了在批边界收尾，图谱与风险已经开始的一步照样做完。解析逐份检查总预算与让行；已经派发的任务在小批内收尾。索引与图谱在小事务之间检查。协作调用在独立只读快照装配抽取规则，等待期间继续调度其他段。抽取只采用通过当前输入版本核对的装配结果。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）；开头算状态时见到，就停在那里，一批也不做；收尾时不再重算状态，动过的段报做完最后一批时的数，没动过的段报开头的数，`caught_up` 为假，要准数另取 `pipeline status`。界面后台每次调用给约 30 秒预算。
 - **锁**：每段沿用自己的长操作与项目生命周期保留；某段的锁被别的进程占着就跳过这一段，结果里这一段为 `waiting_lock`，不等待、不报错。全部段都被占时照常成功返回。
 - **幂等与续跑**：只消费已登记的待办；重跑不重复处理已完成的工作。失败项不自动重试（各段原有的一次性重试除外），等 `pipeline retry`。
 - **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。导航摘要补齐属于可自动推进的派生维护，抽取段累计已提交的摘要到 `processed`。
 - **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
-- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。风险段的 `remaining` 与 `pipeline status` 的 `pending` 同口径，只计当前可推进的资料。文本输出每段一行摘要；停下时还有排着的，写明哪一段还有几份，并提示再运行一次；再跑也做不了的在该段给 `blocked`（`project_newer`、`classify_rules_too_large`），文本写明原因与该做什么，不提示重跑；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
+- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`、`status_secs`（开头和结尾算状态用的时间，整秒，舍去零头，不算在预算里；只在给了预算时有，不足 2 秒不写）。风险段的 `remaining` 与 `pipeline status` 的 `pending` 同口径，只计当前可推进的资料。文本输出每段一行摘要；停下时还有排着的，写明哪一段还有几份，并提示再运行一次；再跑也做不了的在该段给 `blocked`（`project_newer`、`classify_rules_too_large`），文本写明原因与该做什么，不提示重跑；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
 - **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、风险分析、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
 - **Ctrl+C（CLI）**：第一次在当前批结束后收尾，记各段的 done（标被中断）并输出到目前的结果，退出码 130；第二次立即结束（崩溃路径，未收尾的长操作下次打开项目库时补记 `interrupted`）。重跑同一条命令接着做。
 - 退出码：处理中有失败项不算命令失败（失败已记录、可重试），退出码 0；项目不存在、参数错误等按第 3 节。
@@ -1623,7 +1624,19 @@ clairmap finding run --all
 ### 19.2 读命令
 
 - **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`example_only`（布尔，缺省假；为真表示只有示例值支撑，严重度带降级因子 `example_value`，D190）、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
-- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、当前可推进的资料数 `pending_documents`、按旧规则计算的发现数。等待上游发布时另报 `waiting_upstream`，口径与风险段的 `upstream_publication` 相同。旧结果还没按现在的风险规则重算完时另报 `rules_changed`，其中 `recalculating` 为真表示要重算的都已有待办，不必再启动，`documents` 是还没有待办、要用户启动重算的资料数，与风险段的 `rules_changed.count` 相同；它不受 `pending` 影响。分析失败、等重试的待办数另报 `failed`。抽取规则变过、要先重抽的资料数另报 `reextract_first`，口径与 `pipeline status` 的 `reextract.rules_changed` 相同：不为空时先 `extract run --stale` 再 `pipeline run`，这些资料先算风险一份也不会做，文本与界面都只说这一步；已经排队或正在重抽的份数报 `reextracting`，做完以前说法不变。有资料在等、抽取与图谱都没有待办了、而其中有失败的，另报 `upstream_failed`（`extract`、`graph` 各几份，分类失败不算）：和它们有关联的不会自己好，文本与界面写明是哪一段、去哪里看。`pending_documents` 为 0 而跨资料的发现还可以接着算时，`shared_pending` 为真。这几个字段没有这种情况时都省略，归档项目什么都不能做，也都不给，只在覆盖里报 `archived`，文本写明已归档、不给命令；`finding run` 的结果带同样的 `reextract_first`、`reextracting`、`upstream_failed` 与 `shared_pending`；归档项目不能重算也不能重试，两个字段都不给。没用上模型词表不影响 `coverage`，CLI 另给提示 `extract.reextract`（第 4 节），`finding run`、`finding export` 相同。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、当前可推进的资料数 `pending_documents`、按旧规则计算的发现数。等待上游发布时另报 `waiting_upstream`，口径与风险段的 `upstream_publication` 相同。旧结果还没按现在的风险规则重算完时另报 `rules_changed`，其中 `recalculating` 为真表示要重算的都已有待办，不必再启动，`documents` 是还没有待办、要用户启动重算的资料数，与风险段的 `rules_changed.count` 相同；它不受 `pending` 影响。分析失败、等重试的待办数另报 `failed`。抽取规则变过、要先重抽的资料数另报 `reextract_first`，口径与 `pipeline status` 的 `reextract.rules_changed` 相同：不为空时先 `extract run --stale` 再 `pipeline run`，这些资料先算风险一份也不会做，文本与界面都只说这一步；已经排队或正在重抽的份数报 `reextracting`，做完以前说法不变。有资料在等、抽取与图谱都没有待办了、而其中有失败的，另报 `upstream_failed`（`extract`、`graph` 各几份，分类失败不算）：和它们有关联的不会自己好，文本与界面写明是哪一段、去哪里看。`pending_documents` 为 0 而跨资料的发现还可以接着算时，`shared_pending` 为真。这几个字段没有这种情况时都省略，归档项目什么都不能做，也都不给，只在覆盖里报 `archived`，文本写明已归档、不给命令；`finding run` 的结果带同样的 `reextract_first`、`reextracting`、`upstream_failed` 与 `shared_pending`；归档项目不能重算也不能重试，两个字段都不给。没用上模型词表不影响 `coverage`，CLI 另给提示 `extract.reextract`（第 4 节），`finding run`、`finding export` 相同。还没处理完的资料数另报 `unfinished`，与 `pipeline status` 的同名字段是同一个数：在排队或正在解析、抽取、整理图谱、算风险的，一份只数一次，没有时省略；其中因为沙箱用不了、解析不了的另报 `unfinished_sandbox`；删掉的资料还排着待办、没清完时不算在内，另报 `cleaning`；归档项目这几样都不给；等口令、暂缓和失败的不在内，它们不会自己做完，另按 `not_read` 等字段说明。这几样有一样，风险段的状态就不报 `current`。等口令、失败、不支持这些没读成的不影响风险段的状态：能不能下结论看下面的 `caveats`，不看 `risk`。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **`caveats`**（在 `coverage`、`cli.finding-export-result` 与 `cli.finding-run` 里）：结果现在还不能当成结论的缘由，有几样列几样，按下表的先后；核心只判断一次，命令行、回执与界面都照它说。空的清单、有内容的清单与导出都一样。**一样都没有，才写“没有发现”。**
+
+  | 次序 | `caveats` 的取值 | 写什么 |
+  |---|---|---|
+  | 1 | `unfinished` | 还有 N 份资料没处理完，现在还不能下结论。后面几行有什么都不能把它挤掉 |
+  | 2 | `cleaning` | 删掉的资料还在清理，结果可能还会变。它们不算进 N |
+  | 3 | `sandbox_unavailable` | 沙箱用不了，其中几份暂不能解析；不叫人去跑 `pipeline run`。暂停只有界面知道，由界面加一句 |
+  | 4 | `reextract`、`rules_changed`、`backfill_required`、`blocked`、`failed`、`behind` 至多一样 | 现在该做的那一步，按这个先后取一样；`behind` 是风险没算完、而前面都没有说到的 |
+  | 5 | `nothing_read` 或 `partly_read` | 一份都没读成，说不上有没有发现；或有资料没读成、没读全或还不支持，结果不全。后一样前四行都没有、又没有发现时，前面加“读到的资料里没有发现；”；清单与导出可能带着筛选，加“读到的资料里没有匹配的风险发现；”（界面写“没有符合条件的发现”），带没带都对 |
+  | 6 | 空 | 没有发现（不带“读到的资料里”） |
+
+  归档项目不给 `unfinished`、`cleaning`，也不给步骤；归档时没算完的只列 `archived`（没读成的照列），写“归档时还没处理完，结果不全”，`pipeline status` 另以 `archived_unfinished` 为真表示。
 - **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
 - **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
 - **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。
@@ -1651,7 +1664,7 @@ clairmap finding run --all
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
-- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`，有资料没算风险或图片没识别时带 `unpublished`、`ocr_skipped`、`partly_read`、`not_read`（第 18.3 节）；不回显路径。
+- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`、风险算到哪了 `risk` 、还没处理完的资料数 `unfinished` 与 `unfinished_sandbox`、`cleaning`、`caveats`（都同 `coverage`），导出 0 条时据此写明是哪一种；有资料没算风险或图片没识别时带 `unpublished`、`ocr_skipped`、`partly_read`、`not_read`（第 18.3 节）；不回显路径。
 - 审计 `export`（RPT-002）：项目链，`detail = {scope: "findings", format, rows, items, with_values, filters}`，`filters` 只有筛选项的代码与个数，不记路径、文件名与值。归档项目可以导出。
 - MCP 不开放这条命令（MCP 的导出由 MCP 那条线按 MCP-003 的允许根目录另定）。
 
@@ -1661,7 +1674,7 @@ clairmap finding run --all
 - `--all`：按全部资料重算（升级后的首次风险分析、诊断）；`--stale`：只重算按旧风险规则集指纹算出的发现（findings.md 第 7.4 节）；`--retry-failed`：重排风险段失败的资料。三者都只登记待办并在本次调用里推进风险段，直到追平或预算用完；没做完的由界面后台或 `pipeline run` 接着做。
 - 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的按钮启动（D155）。两种都用 `--all`：`--stale` 只重算还在的旧发现，够不着已消失的发现和没有发现的资料，做完后 `rules_changed` 仍在。能算的资料都按现在的规则算过，`rules_changed` 就消失，经重抽或普通增量算到的也算；中途停下（中断、预算用完、让行）时仍在；等上游的几份由 `waiting_upstream` 报告，失败的几份由失败数报告，发布或用 `--retry-failed` 重试以后按同一版规则算，不必再跑 `--all`。
 - Ctrl+C、预算、让行与第 18.5 节相同；被中断时退出码 130，结果的 `interrupted` 为真。
-- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、当前可推进的资料数 `pending`、失败数、是否追平。等待上游发布时另报 `waiting_upstream`，旧结果还没按现在的规则重算完时另报 `rules_changed`（与 `coverage` 同一结构），这两种情况下 `caught_up` 为假。
+- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、当前可推进的资料数 `pending`、失败数、是否追平。等待上游发布时另报 `waiting_upstream`，旧结果还没按现在的规则重算完时另报 `rules_changed`（与 `coverage` 同一结构），还有资料没处理完时另报 `unfinished` 与 `unfinished_sandbox`，删掉的资料还没清完时另报 `cleaning`，都与 `coverage` 同一口径；`caveats` 也一样；这三种情况下 `caught_up` 为假。
 - 审计 `risk_analyze`：项目链长操作，begin / done 各一条，`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`，失败只记固定 `error_class`；没有待办时不开长操作、不记审计。归档项目 `DENIED`。
 
 ### 19.6 MCP
