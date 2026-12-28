@@ -144,8 +144,6 @@ pub(crate) use self::column::{
     ColumnHint, access_type as column_access_type, candidate_type as column_candidate_type,
     column_value_fits,
 };
-#[cfg(test)]
-pub(crate) use self::hit::RuleHitSample;
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::judgement::age_for_test as age_judgements_for_test;

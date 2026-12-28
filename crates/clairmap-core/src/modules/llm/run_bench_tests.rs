@@ -1,17 +1,15 @@
 //! 仅手工运行的发布构建基准。数据和测试文件要在主线与开发线上保持相同。
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::ontology::EntityType;
-use clairmap_rules::engine::RequiredWords;
 use clairmap_rules::engine::arbitration::{
     Identity, Location, ManualSelection, ManualSelections, SelectionKey, Slot,
 };
 use serde_json::json;
 
-use super::{Document, hit_judge_works, load_document};
+use super::{Document, load_document};
 use crate::Engine;
 use crate::infra::ids::HmacIds;
 use crate::modules::extract::arbitration::NearPasswordDecisions;
@@ -205,15 +203,7 @@ fn median(mut samples: Vec<Duration>) -> Duration {
     samples[2]
 }
 
-fn load_fixture(
-    engine: &Engine,
-    document: &str,
-) -> (
-    project::ProjectSession,
-    Document,
-    HmacIds,
-    Arc<RequiredWords>,
-) {
+fn load_fixture(engine: &Engine, document: &str) -> (project::ProjectSession, Document, HmacIds) {
     let runtime = engine.runtime().expect("运行时");
     let session =
         project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
@@ -225,16 +215,12 @@ fn load_fixture(
         })
         .expect("读取基准资料");
     let ids = HmacIds::new(session.keys.id_key());
-    let words = runtime
-        .global
-        .read(crate::modules::extract::required_words)
-        .expect("规则词表");
-    (session, document_value, ids, words)
+    (session, document_value, ids)
 }
 
 fn benchmark_arbitration(layout: (usize, usize)) {
     let (_env, engine, doc) = prepare(layout);
-    let (session, document, ids, _words) = load_fixture(&engine, &doc);
+    let (session, document, ids) = load_fixture(&engine, &doc);
     let decisions = [
         (
             "none",
@@ -272,41 +258,9 @@ fn benchmark_arbitration(layout: (usize, usize)) {
     }
 }
 
-fn benchmark_hit_judge(layout: (usize, usize)) {
-    let (_env, engine, doc) = prepare(layout);
-    let (session, document, _ids, words) = load_fixture(&engine, &doc);
-    let cached = std::collections::HashSet::new();
-    for label in ["none", "outside_2000", "inside_2000_rejected_20"] {
-        let decisions = near_password_decisions(&session, &document, label);
-        let mut samples = Vec::new();
-        for _ in 0..5 {
-            let start = Instant::now();
-            session
-                .db
-                .read(|view| hit_judge_works(view, &document, 2_000, &cached, &words, &decisions))
-                .expect("送审基准");
-            samples.push(start.elapsed());
-        }
-        println!(
-            "hit_judge_works blocks={} mentions={} decisions={} median_ms={:.3}",
-            layout.0,
-            MENTIONS,
-            label,
-            median(samples).as_secs_f64() * 1000.0
-        );
-    }
-}
-
 #[test]
 #[ignore = "发布构建手工基准"]
 fn slow_ci_ext_012_arbitrate_document_benchmark() {
     benchmark_arbitration((SMALL_BLOCKS, SMALL_PER_BLOCK));
     benchmark_arbitration((LARGE_BLOCKS, LARGE_PER_BLOCK));
-}
-
-#[test]
-#[ignore = "发布构建手工基准"]
-fn slow_ci_ext_012_hit_judge_works_benchmark() {
-    benchmark_hit_judge((SMALL_BLOCKS, SMALL_PER_BLOCK));
-    benchmark_hit_judge((LARGE_BLOCKS, LARGE_PER_BLOCK));
 }

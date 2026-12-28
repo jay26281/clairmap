@@ -62,10 +62,6 @@ use super::template_mapping::{self, BLOCK_LIMIT, Table};
 use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlError};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
-use crate::modules::extract::arbitration::{
-    NearPasswordDecisions, NearPasswordHit, near_password_hits_by_block,
-    near_password_is_shadowed_with_decisions,
-};
 use crate::modules::extract::{
     self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, RelaxGrouping, RelaxSnapshot,
     RelaxVerdict, SourceMention, SourceReplacement,
@@ -299,7 +295,6 @@ fn plan(
     config: &ConfigRow,
     automatic: bool,
     words: &Arc<RequiredWords>,
-    decisions: &NearPasswordDecisions,
 ) -> Result<Vec<Work>, SqlError> {
     Ok(match task {
         LlmTask::HitJudge => {
@@ -311,14 +306,7 @@ fn plan(
                 &revision,
                 words,
             )?;
-            hit_judge_works(
-                view,
-                document,
-                profile.chunk_chars,
-                &cached,
-                words,
-                decisions,
-            )?
+            hit_judge_works(view, document, profile.chunk_chars, &cached, words)?
         }
         LlmTask::Classify => {
             // 只看开头一段（一个分块的长度）。
@@ -463,7 +451,6 @@ fn hit_judge_works(
     max_chars: usize,
     cached: &HashSet<String>,
     words: &RequiredWords,
-    decisions: &NearPasswordDecisions,
 ) -> Result<Vec<Work>, SqlError> {
     let blocks: HashMap<_, _> = doc
         .blocks
@@ -471,53 +458,10 @@ fn hit_judge_works(
         .map(|block| (block.block_id.as_str(), block))
         .collect();
     let hits = extract::rule_hit_samples(view, &doc.id, doc.input.generation)?;
-    let shadow_hits = hits
-        .iter()
-        .map(|other| NearPasswordHit {
-            block_id: &other.block_id,
-            kind: other.kind,
-            rule: Some(other.rule.as_str()),
-            span: (u64::from(other.span.0), u64::from(other.span.1)),
-            credential_kind_password: other.credential_kind.as_deref() == Some("password"),
-            rejected: decisions.rejected.contains(&(
-                other.block_id.clone(),
-                u64::from(other.span.0),
-                u64::from(other.span.1),
-                other.kind,
-            )),
-        })
-        .collect::<Vec<_>>();
-    let shadow_hits_by_block = near_password_hits_by_block(&shadow_hits);
     let headers = header_labels(&doc.blocks);
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for hit in &hits {
         if cached.contains(&hit.id) {
-            continue;
-        }
-        let candidate = NearPasswordHit {
-            block_id: &hit.block_id,
-            kind: hit.kind,
-            rule: Some(hit.rule.as_str()),
-            span: (u64::from(hit.span.0), u64::from(hit.span.1)),
-            credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
-            rejected: decisions.rejected.contains(&(
-                hit.block_id.clone(),
-                u64::from(hit.span.0),
-                u64::from(hit.span.1),
-                hit.kind,
-            )),
-        };
-        if near_password_is_shadowed_with_decisions(
-            &candidate,
-            shadow_hits_by_block
-                .get(hit.block_id.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-            blocks
-                .get(hit.block_id.as_str())
-                .map(|block| block.text.as_str()),
-            decisions,
-        ) {
             continue;
         }
         let Some(block) = blocks.get(hit.block_id.as_str()) else {
@@ -578,7 +522,6 @@ fn plan_relaxed(
     config: &ConfigRow,
     admitted: bool,
     words: &RequiredWords,
-    decisions: &NearPasswordDecisions,
 ) -> Result<Option<(RelaxSnapshot, Vec<Work>)>, SqlError> {
     if task != LlmTask::HitJudge || !document.complete {
         return Ok(None);
@@ -596,37 +539,6 @@ fn plan_relaxed(
     else {
         return Ok(None);
     };
-    let strict_hits = extract::rule_hit_samples(view, &document.id, document.input.generation)?;
-    let mut shadow_hits = strict_hits
-        .iter()
-        .map(|hit| NearPasswordHit {
-            block_id: &hit.block_id,
-            kind: hit.kind,
-            rule: Some(hit.rule.as_str()),
-            span: (u64::from(hit.span.0), u64::from(hit.span.1)),
-            credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
-            rejected: decisions.rejected.contains(&(
-                hit.block_id.clone(),
-                u64::from(hit.span.0),
-                u64::from(hit.span.1),
-                hit.kind,
-            )),
-        })
-        .collect::<Vec<_>>();
-    shadow_hits.extend(rows.iter().map(|row| NearPasswordHit {
-        block_id: &row.block,
-        kind: row.kind,
-        rule: Some(row.rule.as_str()),
-        span: (u64::from(row.span.0), u64::from(row.span.1)),
-        credential_kind_password: row.credential_kind.as_deref() == Some("password"),
-        rejected: decisions.rejected.contains(&(
-            row.block.clone(),
-            u64::from(row.span.0),
-            u64::from(row.span.1),
-            row.kind,
-        )),
-    }));
-    let shadow_hits_by_block = near_password_hits_by_block(&shadow_hits);
     let blocks: HashMap<_, _> = document
         .blocks
         .iter()
@@ -634,34 +546,7 @@ fn plan_relaxed(
         .collect();
     let headers = header_labels(&document.blocks);
     let mut groups = BTreeMap::<_, Vec<_>>::new();
-    for row in &rows {
-        let candidate = NearPasswordHit {
-            block_id: &row.block,
-            kind: row.kind,
-            rule: Some(row.rule.as_str()),
-            span: (u64::from(row.span.0), u64::from(row.span.1)),
-            credential_kind_password: row.credential_kind.as_deref() == Some("password"),
-            rejected: decisions.rejected.contains(&(
-                row.block.clone(),
-                u64::from(row.span.0),
-                u64::from(row.span.1),
-                row.kind,
-            )),
-        };
-        let shadowed = near_password_is_shadowed_with_decisions(
-            &candidate,
-            shadow_hits_by_block
-                .get(row.block.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-            blocks
-                .get(row.block.as_str())
-                .map(|block| block.text.as_str()),
-            decisions,
-        );
-        if shadowed {
-            continue;
-        }
+    for row in rows {
         let contextual = row.rule == clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
         if !admitted && !contextual {
             continue;
@@ -684,14 +569,14 @@ fn plan_relaxed(
         let window = sample_window(words, &row.rule, block, row.span, &headers);
         groups
             .entry((
-                row.rule.clone(),
+                row.rule,
                 template::entity_name(row.kind),
                 class,
                 key,
                 unique,
             ))
             .or_default()
-            .push((row.id.clone(), row.raw.clone(), window, *block, row.kind));
+            .push((row.id, row.raw, window, *block, row.kind));
     }
     let works = groups
         .into_iter()
@@ -1047,16 +932,8 @@ fn enqueue(
                         {
                             return Ok(false);
                         }
-                        if plan_relaxed(
-                            view,
-                            task,
-                            &document,
-                            config,
-                            relaxation_admitted,
-                            &words,
-                            &Default::default(),
-                        )?
-                        .is_some_and(|(_, works)| !works.is_empty())
+                        if plan_relaxed(view, task, &document, config, relaxation_admitted, &words)?
+                            .is_some_and(|(_, works)| !works.is_empty())
                         {
                             return Ok(false);
                         }
@@ -1100,17 +977,10 @@ fn enqueue(
                         config,
                         false,
                         &words,
-                        &Default::default(),
                     )?;
-                    if let Some((_, relaxed)) = plan_relaxed(
-                        view,
-                        task,
-                        &document,
-                        config,
-                        relaxation_admitted,
-                        &words,
-                        &Default::default(),
-                    )? {
+                    if let Some((_, relaxed)) =
+                        plan_relaxed(view, task, &document, config, relaxation_admitted, &words)?
+                    {
                         works.extend(relaxed);
                     }
                     Ok((works, false))
@@ -1841,7 +1711,6 @@ fn process(
                 crate::infra::db::meta_get(view, &format!("llm_job_automatic:{}", job.job_id))?
                     .is_some(),
                 &words,
-                &Default::default(),
             )?;
             let relaxed_start = works.len();
             let relaxed_snapshot = plan_relaxed(
@@ -1851,7 +1720,6 @@ fn process(
                 &config,
                 models.relaxation_admitted,
                 &words,
-                &Default::default(),
             )?
             .map(|(snapshot, relaxed)| {
                 works.extend(relaxed);
@@ -3912,7 +3780,6 @@ pub(crate) fn enqueue_automatic(
             config,
             true,
             &Default::default(),
-            &Default::default(),
         )?;
         if works.is_empty() {
             continue;
@@ -4085,28 +3952,6 @@ mod sample_tests {
     use super::{
         BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line, sample_window,
     };
-    use crate::modules::extract::{
-        RuleHitSample,
-        arbitration::{NearPasswordHit, near_password_hits_by_block, near_password_is_shadowed},
-    };
-    use clairmap_contracts::ontology::EntityType;
-
-    const NEAR_PASSWORD_RULE: &str = "cred.password-near-cn";
-
-    fn shadowed(hits: &[RuleHitSample], text: Option<&str>) -> bool {
-        let converted = hits
-            .iter()
-            .map(|hit| NearPasswordHit {
-                block_id: &hit.block_id,
-                kind: hit.kind,
-                rule: Some(hit.rule.as_str()),
-                span: (u64::from(hit.span.0), u64::from(hit.span.1)),
-                credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
-                rejected: false,
-            })
-            .collect::<Vec<_>>();
-        near_password_is_shadowed(&converted[0], &converted, text)
-    }
 
     fn line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
         let window = sample_window(&Default::default(), "", block, span, &Default::default());
@@ -4121,211 +3966,6 @@ mod sample_tests {
             kind,
             text: text.to_string(),
         }
-    }
-
-    #[test]
-    fn ext_012_near_password_shadowing_covers_wrapped_and_wrapping_values() {
-        for kind in [
-            EntityType::Account,
-            EntityType::Domain,
-            EntityType::Host,
-            EntityType::Url,
-            EntityType::WebPath,
-        ] {
-            let hits = vec![
-                RuleHitSample {
-                    id: "near".into(),
-                    block_id: "block".into(),
-                    kind: EntityType::Credential,
-                    rule: NEAR_PASSWORD_RULE.into(),
-                    raw: "wrapped-value".into(),
-                    credential_kind: None,
-                    span: (0, 30),
-                },
-                RuleHitSample {
-                    id: "other".into(),
-                    block_id: "block".into(),
-                    kind,
-                    rule: "other.rule".into(),
-                    raw: "inner-value".into(),
-                    credential_kind: None,
-                    span: (5, 15),
-                },
-            ];
-            assert!(shadowed(&hits, None), "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn ext_012_direct_password_overlap_is_kept() {
-        let hits = vec![
-            RuleHitSample {
-                id: "near".into(),
-                block_id: "block".into(),
-                kind: EntityType::Credential,
-                rule: NEAR_PASSWORD_RULE.into(),
-                raw: "admin@example.com".into(),
-                credential_kind: Some("password".into()),
-                span: (0, 17),
-            },
-            RuleHitSample {
-                id: "direct".into(),
-                block_id: "block".into(),
-                kind: EntityType::Credential,
-                rule: "cred.password-cn-space".into(),
-                raw: "admin@example.com".into(),
-                credential_kind: Some("password".into()),
-                span: (0, 17),
-            },
-            RuleHitSample {
-                id: "account".into(),
-                block_id: "block".into(),
-                kind: EntityType::Account,
-                rule: "sys.account-label".into(),
-                raw: "admin@example.com".into(),
-                credential_kind: None,
-                span: (0, 17),
-            },
-        ];
-        assert!(!shadowed(&hits, None));
-    }
-
-    #[test]
-    fn ext_012_near_password_grouping_keeps_results_and_ignores_rejected_overlap() {
-        let mut converted = vec![
-            NearPasswordHit {
-                block_id: "one",
-                kind: EntityType::Credential,
-                rule: Some(NEAR_PASSWORD_RULE),
-                span: (0, 5),
-                credential_kind_password: false,
-                rejected: false,
-            },
-            NearPasswordHit {
-                block_id: "one",
-                kind: EntityType::Account,
-                rule: Some("sys.account-label"),
-                span: (0, 5),
-                credential_kind_password: false,
-                rejected: false,
-            },
-            NearPasswordHit {
-                block_id: "two",
-                kind: EntityType::Account,
-                rule: Some("sys.account-label"),
-                span: (0, 5),
-                credential_kind_password: false,
-                rejected: false,
-            },
-        ];
-        let grouped = near_password_hits_by_block(&converted);
-        let empty = Vec::new();
-        assert!(near_password_is_shadowed(
-            &converted[0],
-            grouped.get("one").unwrap(),
-            None
-        ));
-        assert!(!near_password_is_shadowed(
-            &converted[0],
-            grouped.get("two").unwrap_or(&empty),
-            None
-        ));
-        converted[1].rejected = true;
-        let grouped = near_password_hits_by_block(&converted);
-        assert!(!near_password_is_shadowed(
-            &converted[0],
-            grouped.get("one").unwrap(),
-            None
-        ));
-    }
-
-    #[test]
-    fn ext_012_connection_string_overlap_does_not_count_as_direct_password() {
-        let hits = vec![
-            RuleHitSample {
-                id: "near".into(),
-                block_id: "block".into(),
-                kind: EntityType::Credential,
-                rule: NEAR_PASSWORD_RULE.into(),
-                raw: "admin@example.com".into(),
-                credential_kind: None,
-                span: (0, 17),
-            },
-            RuleHitSample {
-                id: "connection".into(),
-                block_id: "block".into(),
-                kind: EntityType::Credential,
-                rule: "cred.conn-oracle-ezconnect".into(),
-                raw: "admin@example.com".into(),
-                credential_kind: None,
-                span: (0, 17),
-            },
-            RuleHitSample {
-                id: "account".into(),
-                block_id: "block".into(),
-                kind: EntityType::Account,
-                rule: "sys.account-label".into(),
-                raw: "admin@example.com".into(),
-                credential_kind: None,
-                span: (0, 17),
-            },
-        ];
-        assert!(shadowed(&hits, None));
-    }
-
-    #[test]
-    fn ext_012_password_account_same_statement_table_is_shared_by_strict_and_relaxed_paths() {
-        let cases = [
-            ("X：口令同账号", true),
-            ("X：口令与账号相同", true),
-            ("X：账号与口令一致", true),
-            ("账号 X，口令 Y 与服务器同步", false),
-            ("口令和账号分开发送，账号 X", false),
-        ];
-        for (text, expected_kept) in cases {
-            let hits = vec![
-                RuleHitSample {
-                    id: "near".into(),
-                    block_id: "block".into(),
-                    kind: EntityType::Credential,
-                    rule: NEAR_PASSWORD_RULE.into(),
-                    raw: "X".into(),
-                    credential_kind: None,
-                    span: (0, 1),
-                },
-                RuleHitSample {
-                    id: "account".into(),
-                    block_id: "block".into(),
-                    kind: EntityType::Account,
-                    rule: "sys.account-label".into(),
-                    raw: "X".into(),
-                    credential_kind: None,
-                    span: (0, 1),
-                },
-            ];
-            assert_eq!(shadowed(&hits, Some(text)), !expected_kept, "{text}");
-        }
-        let host = vec![
-            RuleHitSample {
-                id: "near".into(),
-                block_id: "block".into(),
-                kind: EntityType::Credential,
-                rule: NEAR_PASSWORD_RULE.into(),
-                raw: "X".into(),
-                credential_kind: None,
-                span: (0, 1),
-            },
-            RuleHitSample {
-                id: "host".into(),
-                block_id: "block".into(),
-                kind: EntityType::Host,
-                rule: "sys.host-label".into(),
-                raw: "X".into(),
-                credential_kind: None,
-                span: (0, 1),
-            },
-        ];
-        assert!(shadowed(&host, Some("X：口令同账号")));
     }
 
     // REQ: LLM-007
