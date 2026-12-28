@@ -1038,7 +1038,7 @@ fn process(
             }
         };
         let project_pii_id = project_pii_finding_id(ids)?;
-        let mut tracked_ids = prepared.prior_findings.iter().cloned().collect::<Vec<_>>();
+        let mut tracked_ids = prepared.prior_findings.to_vec();
         tracked_ids.extend(
             prepared
                 .detection
