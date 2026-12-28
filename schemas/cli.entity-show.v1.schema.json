@@ -1032,13 +1032,6 @@
         "null"
       ]
     },
-    "notices": {
-      "description": "与人工决定冲突的固定提示；不携带资料原文。",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
     },

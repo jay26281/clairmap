@@ -129,8 +129,6 @@ fn manual_decisions(document: &Document, in_document: bool) -> ManualSelections<
                 identity: Identity::Unanchored,
                 binding: None,
                 parents: &[],
-                rejected: in_document && index < 20,
-                protected: false,
             },
         );
     }
@@ -183,7 +181,9 @@ fn benchmark_arbitration(layout: (usize, usize)) {
             let start = Instant::now();
             session
                 .db
-                .read(|view| extract::arbitrate_document(view, &doc, &ids, &manual))
+                .read(|view| {
+                    extract::arbitrate_document(view, &doc, &ids, &manual, &Default::default())
+                })
                 .expect("仲裁基准");
             samples.push(start.elapsed());
         }
@@ -207,7 +207,9 @@ fn benchmark_hit_judge(layout: (usize, usize)) {
             let start = Instant::now();
             session
                 .db
-                .read(|view| hit_judge_works(view, &document, 2_000, &cached, &words))
+                .read(|view| {
+                    hit_judge_works(view, &document, 2_000, &cached, &words, &Default::default())
+                })
                 .expect("送审基准");
             samples.push(start.elapsed());
         }

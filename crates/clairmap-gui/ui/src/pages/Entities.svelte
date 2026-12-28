@@ -384,7 +384,6 @@
           evidence: [...entity.evidence, ...page.evidence],
           aliases: [...entity.aliases, ...page.aliases],
           members: [...entity.members, ...page.members],
-          notices: [...new Set([...(entity.notices ?? []), ...(page.notices ?? [])])],
         };
         void loadEvidence(page.evidence);
         if (page.evidence.length + page.aliases.length + page.members.length > 0) {
@@ -908,9 +907,6 @@
           {#if entity.requested_id && entity.requested_id !== summary.id}
             <div class="box notice">{t("graph.detail.requested")}</div>
           {/if}
-          {#each entity.notices ?? [] as notice}
-            <div class="box notice"><SafeText value={notice} mode="content" /></div>
-          {/each}
           <div class="tag-row">
             {@render stateTag(summary.state, summary.retired)}
             <span class="tag">{entityType(summary.type).name}</span>

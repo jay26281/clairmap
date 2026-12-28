@@ -34,6 +34,13 @@ pub(crate) struct NearPasswordHit<'a> {
     pub(crate) rejected: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct NearPasswordDecisions {
+    pub(crate) selected: BTreeSet<(String, u64, u64, EntityType)>,
+    pub(crate) protected: BTreeSet<(String, u64, u64, EntityType)>,
+    pub(crate) rejected: BTreeSet<(String, u64, u64, EntityType)>,
+}
+
 pub(crate) fn near_password_hits_by_block<'a>(
     hits: &'a [NearPasswordHit<'a>],
 ) -> HashMap<&'a str, Vec<NearPasswordHit<'a>>> {
@@ -119,7 +126,30 @@ pub(crate) fn near_password_is_shadowed(
     hits: &[NearPasswordHit<'_>],
     text: Option<&str>,
 ) -> bool {
+    near_password_is_shadowed_with_decisions(
+        candidate,
+        hits,
+        text,
+        &NearPasswordDecisions::default(),
+    )
+}
+
+pub(crate) fn near_password_is_shadowed_with_decisions(
+    candidate: &NearPasswordHit<'_>,
+    hits: &[NearPasswordHit<'_>],
+    text: Option<&str>,
+    decisions: &NearPasswordDecisions,
+) -> bool {
     if !is_near_password_rule(candidate.rule) || candidate.kind != EntityType::Credential {
+        return false;
+    }
+    let key = (
+        candidate.block_id.to_owned(),
+        candidate.span.0,
+        candidate.span.1,
+        candidate.kind,
+    );
+    if decisions.selected.contains(&key) || decisions.protected.contains(&key) {
         return false;
     }
     let account_overlap = hits.iter().any(|other| {
@@ -143,7 +173,7 @@ pub(crate) fn near_password_is_shadowed(
     if has_direct_password {
         return false;
     }
-    hits.iter().any(|other| {
+    let blockers = hits.iter().filter(|other| {
         !other.rejected
             && other.block_id == candidate.block_id
             && spans_overlap(candidate.span, other.span)
@@ -155,7 +185,22 @@ pub(crate) fn near_password_is_shadowed(
                     | EntityType::Url
                     | EntityType::WebPath
             )
-    })
+    });
+    let mut found = false;
+    let mut all_rejected = true;
+    for other in blockers {
+        found = true;
+        let key = (
+            other.block_id.to_owned(),
+            other.span.0,
+            other.span.1,
+            other.kind,
+        );
+        if !decisions.rejected.contains(&key) {
+            all_rejected = false;
+        }
+    }
+    found && !all_rejected
 }
 
 /// 当前有多少条提及，与仲裁读的是同一批。
@@ -258,6 +303,7 @@ pub(crate) fn arbitrate_document(
     document: &str,
     ids: &HmacIds,
     manual: &ManualSelections<'_>,
+    decisions: &NearPasswordDecisions,
 ) -> Result<Option<ArbitrationSnapshot>, SqlError> {
     let Some(state) = store::state_of(view, document)?.filter(|s| !s.truncated) else {
         return Ok(None);
@@ -312,18 +358,6 @@ pub(crate) fn arbitrate_document(
         .iter()
         .map(|row| parse_enum(&row.entity_type).ok_or_else(|| SqlError::row_shape(6)))
         .collect::<Result<_, _>>()?;
-    let rejected_locations: BTreeSet<(String, u64, u64, EntityType)> = manual
-        .iter()
-        .filter(|(_, selection)| selection.rejected)
-        .map(|(key, selection)| {
-            (
-                key.location.block_id.to_owned(),
-                u64::from(key.location.start),
-                u64::from(key.location.end),
-                selection.entity_type,
-            )
-        })
-        .collect();
     let near_hits: Vec<NearPasswordHit<'_>> = rows
         .iter()
         .enumerate()
@@ -335,12 +369,7 @@ pub(crate) fn arbitrate_document(
             credential_kind_password: attributes[index].iter().any(|attribute| {
                 attribute.name == "credential_kind" && attribute.value == "password"
             }),
-            rejected: rejected_locations.contains(&(
-                row.block_id.clone(),
-                row.span_start,
-                row.span_end,
-                types[index],
-            )),
+            rejected: false,
         })
         .collect();
     let near_hits_by_block = near_password_hits_by_block(&near_hits);
@@ -419,13 +448,14 @@ pub(crate) fn arbitrate_document(
             example: row.example,
             unsupported: !covered
                 || hint.is_some_and(|h| h.unsupported)
-                || near_password_is_shadowed(
+                || near_password_is_shadowed_with_decisions(
                     &near_hits[index],
                     near_hits_by_block
                         .get(row.block_id.as_str())
                         .map(Vec::as_slice)
                         .unwrap_or(&[]),
                     texts.get(row.block_id.as_str()).map(String::as_str),
+                    decisions,
                 ),
             ambiguous,
             low_entropy: hint.is_some_and(|h| h.low_entropy),
@@ -533,4 +563,60 @@ fn decode_fingerprint(text: &str) -> Option<[u8; 32]> {
         *slot = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod near_password_tests {
+    use super::*;
+
+    #[test]
+    fn ext_012_near_password_decisions_five_by_four_match_the_main_route() {
+        let candidate = NearPasswordHit {
+            block_id: "block",
+            kind: EntityType::Credential,
+            rule: Some(NEAR_PASSWORD_RULE),
+            span: (10, 20),
+            credential_kind_password: false,
+            rejected: false,
+        };
+        let blocker = NearPasswordHit {
+            block_id: "block",
+            kind: EntityType::Account,
+            rule: Some("sys.account-label"),
+            span: (10, 20),
+            credential_kind_password: false,
+            rejected: false,
+        };
+        for near_state in ["none", "selected", "confirmed", "merged", "rejected"] {
+            for blocker_state in ["none", "confirmed", "merged", "rejected"] {
+                let key = ("block".to_owned(), 10, 20, EntityType::Credential);
+                let blocker_key = ("block".to_owned(), 10, 20, EntityType::Account);
+                let mut decisions = NearPasswordDecisions::default();
+                match near_state {
+                    "selected" => {
+                        decisions.selected.insert(key.clone());
+                    }
+                    "confirmed" | "merged" => {
+                        decisions.protected.insert(key.clone());
+                    }
+                    _ => {}
+                }
+                if blocker_state == "rejected" {
+                    decisions.rejected.insert(blocker_key);
+                }
+                let shadowed = near_password_is_shadowed_with_decisions(
+                    &candidate,
+                    &[candidate, blocker],
+                    None,
+                    &decisions,
+                );
+                let expected = !matches!(near_state, "selected" | "confirmed" | "merged")
+                    && blocker_state != "rejected";
+                assert_eq!(
+                    shadowed, expected,
+                    "近口令={near_state} 压制者={blocker_state}"
+                );
+            }
+        }
+    }
 }

@@ -892,6 +892,7 @@ impl RiskSnapshot {
                         document,
                         ids,
                         &ManualSelections::default(),
+                        &Default::default(),
                     )?
                     .map(|result| result.winners.into_iter().collect())
                     .unwrap_or_default(),

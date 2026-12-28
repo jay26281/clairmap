@@ -63,7 +63,8 @@ use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlErr
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
 use crate::modules::extract::arbitration::{
-    NearPasswordHit, near_password_hits_by_block, near_password_is_shadowed,
+    NearPasswordDecisions, NearPasswordHit, near_password_hits_by_block,
+    near_password_is_shadowed_with_decisions,
 };
 use crate::modules::extract::{
     self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, RelaxGrouping, RelaxSnapshot,
@@ -298,6 +299,7 @@ fn plan(
     config: &ConfigRow,
     automatic: bool,
     words: &Arc<RequiredWords>,
+    decisions: &NearPasswordDecisions,
 ) -> Result<Vec<Work>, SqlError> {
     Ok(match task {
         LlmTask::HitJudge => {
@@ -309,7 +311,14 @@ fn plan(
                 &revision,
                 words,
             )?;
-            hit_judge_works(view, document, profile.chunk_chars, &cached, words)?
+            hit_judge_works(
+                view,
+                document,
+                profile.chunk_chars,
+                &cached,
+                words,
+                decisions,
+            )?
         }
         LlmTask::Classify => {
             // 只看开头一段（一个分块的长度）。
@@ -454,6 +463,7 @@ fn hit_judge_works(
     max_chars: usize,
     cached: &HashSet<String>,
     words: &RequiredWords,
+    decisions: &NearPasswordDecisions,
 ) -> Result<Vec<Work>, SqlError> {
     let blocks: HashMap<_, _> = doc
         .blocks
@@ -469,7 +479,12 @@ fn hit_judge_works(
             rule: Some(other.rule.as_str()),
             span: (u64::from(other.span.0), u64::from(other.span.1)),
             credential_kind_password: other.credential_kind.as_deref() == Some("password"),
-            rejected: false,
+            rejected: decisions.rejected.contains(&(
+                other.block_id.clone(),
+                u64::from(other.span.0),
+                u64::from(other.span.1),
+                other.kind,
+            )),
         })
         .collect::<Vec<_>>();
     let shadow_hits_by_block = near_password_hits_by_block(&shadow_hits);
@@ -485,9 +500,14 @@ fn hit_judge_works(
             rule: Some(hit.rule.as_str()),
             span: (u64::from(hit.span.0), u64::from(hit.span.1)),
             credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
-            rejected: false,
+            rejected: decisions.rejected.contains(&(
+                hit.block_id.clone(),
+                u64::from(hit.span.0),
+                u64::from(hit.span.1),
+                hit.kind,
+            )),
         };
-        if near_password_is_shadowed(
+        if near_password_is_shadowed_with_decisions(
             &candidate,
             shadow_hits_by_block
                 .get(hit.block_id.as_str())
@@ -496,6 +516,7 @@ fn hit_judge_works(
             blocks
                 .get(hit.block_id.as_str())
                 .map(|block| block.text.as_str()),
+            decisions,
         ) {
             continue;
         }
@@ -557,6 +578,7 @@ fn plan_relaxed(
     config: &ConfigRow,
     admitted: bool,
     words: &RequiredWords,
+    decisions: &NearPasswordDecisions,
 ) -> Result<Option<(RelaxSnapshot, Vec<Work>)>, SqlError> {
     if task != LlmTask::HitJudge || !document.complete {
         return Ok(None);
@@ -583,7 +605,12 @@ fn plan_relaxed(
             rule: Some(hit.rule.as_str()),
             span: (u64::from(hit.span.0), u64::from(hit.span.1)),
             credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
-            rejected: false,
+            rejected: decisions.rejected.contains(&(
+                hit.block_id.clone(),
+                u64::from(hit.span.0),
+                u64::from(hit.span.1),
+                hit.kind,
+            )),
         })
         .collect::<Vec<_>>();
     shadow_hits.extend(rows.iter().map(|row| NearPasswordHit {
@@ -592,7 +619,12 @@ fn plan_relaxed(
         rule: Some(row.rule.as_str()),
         span: (u64::from(row.span.0), u64::from(row.span.1)),
         credential_kind_password: row.credential_kind.as_deref() == Some("password"),
-        rejected: false,
+        rejected: decisions.rejected.contains(&(
+            row.block.clone(),
+            u64::from(row.span.0),
+            u64::from(row.span.1),
+            row.kind,
+        )),
     }));
     let shadow_hits_by_block = near_password_hits_by_block(&shadow_hits);
     let blocks: HashMap<_, _> = document
@@ -609,9 +641,14 @@ fn plan_relaxed(
             rule: Some(row.rule.as_str()),
             span: (u64::from(row.span.0), u64::from(row.span.1)),
             credential_kind_password: row.credential_kind.as_deref() == Some("password"),
-            rejected: false,
+            rejected: decisions.rejected.contains(&(
+                row.block.clone(),
+                u64::from(row.span.0),
+                u64::from(row.span.1),
+                row.kind,
+            )),
         };
-        let shadowed = near_password_is_shadowed(
+        let shadowed = near_password_is_shadowed_with_decisions(
             &candidate,
             shadow_hits_by_block
                 .get(row.block.as_str())
@@ -620,6 +657,7 @@ fn plan_relaxed(
             blocks
                 .get(row.block.as_str())
                 .map(|block| block.text.as_str()),
+            decisions,
         );
         if shadowed {
             continue;
@@ -1009,8 +1047,16 @@ fn enqueue(
                         {
                             return Ok(false);
                         }
-                        if plan_relaxed(view, task, &document, config, relaxation_admitted, &words)?
-                            .is_some_and(|(_, works)| !works.is_empty())
+                        if plan_relaxed(
+                            view,
+                            task,
+                            &document,
+                            config,
+                            relaxation_admitted,
+                            &words,
+                            &Default::default(),
+                        )?
+                        .is_some_and(|(_, works)| !works.is_empty())
                         {
                             return Ok(false);
                         }
@@ -1054,10 +1100,17 @@ fn enqueue(
                         config,
                         false,
                         &words,
+                        &Default::default(),
                     )?;
-                    if let Some((_, relaxed)) =
-                        plan_relaxed(view, task, &document, config, relaxation_admitted, &words)?
-                    {
+                    if let Some((_, relaxed)) = plan_relaxed(
+                        view,
+                        task,
+                        &document,
+                        config,
+                        relaxation_admitted,
+                        &words,
+                        &Default::default(),
+                    )? {
                         works.extend(relaxed);
                     }
                     Ok((works, false))
@@ -1788,6 +1841,7 @@ fn process(
                 crate::infra::db::meta_get(view, &format!("llm_job_automatic:{}", job.job_id))?
                     .is_some(),
                 &words,
+                &Default::default(),
             )?;
             let relaxed_start = works.len();
             let relaxed_snapshot = plan_relaxed(
@@ -1797,6 +1851,7 @@ fn process(
                 &config,
                 models.relaxation_admitted,
                 &words,
+                &Default::default(),
             )?
             .map(|(snapshot, relaxed)| {
                 works.extend(relaxed);
@@ -3856,6 +3911,7 @@ pub(crate) fn enqueue_automatic(
             false,
             config,
             true,
+            &Default::default(),
             &Default::default(),
         )?;
         if works.is_empty() {

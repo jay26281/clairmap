@@ -14,7 +14,7 @@ use clairmap_contracts::rulepack::NestedRelation;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use crate::{ids::entity_type_code, pack::nested_compatible};
 
-pub const ARBITRATION_REVISION: u32 = 2;
+pub const ARBITRATION_REVISION: u32 = 1;
 /// 计的是支持记录，而不是外层去重后的提及行。
 pub const MAX_SUPPORTS: usize = 5_000_000;
 pub const MAX_PARTS: usize = 256;
@@ -214,10 +214,6 @@ pub struct ManualSelection<'a> {
     pub binding: Option<SiblingBinding<'a>>,
     /// 从直接父项到根；独立支持传空。
     pub parents: &'a [ParentBasis<'a>],
-    /// 用户明确驳回的解释。它保留决定并阻止当前候选重新生效。
-    pub rejected: bool,
-    /// 由既有人工决定派生的保护项。它提高相同解释的优先级，但不阻塞同一位置的其他槽。
-    pub protected: bool,
 }
 
 /// 调用方已重放、验证并筛到本文件的决定；清除即删除相应键。旧块键仍可保留待恢复。
@@ -276,7 +272,6 @@ struct State {
     depth: u8,
     valid: bool,
     active: bool,
-    rejected: bool,
     manual: u8,
     location: usize,
 }
@@ -364,27 +359,8 @@ pub fn arbitrate<'a>(
         diagnostics: Diagnostics::default(),
     };
     let mut state = validate(&doc, candidates, &mut out.diagnostics)?;
-    // 驳回的解释仍保留为证据，但排在同一处的其它解释之后。
-    // 这样有直接口令等其它解释时由其它解释胜出，没有其它解释时仍能显示原证据。
-    for (key, selection) in manual {
-        if !selection.rejected {
-            continue;
-        }
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.evidence.location == key.location
-                && candidate.entity_type == selection.entity_type
-                && state[i].valid
-                && matches_selection(i, candidates, &state, selection)
-            {
-                state[i].rejected = true;
-            }
-        }
-    }
     let mut locks: BTreeMap<_, LockSummary> = BTreeMap::new();
     for (key, selection) in manual {
-        if selection.rejected || selection.protected {
-            continue;
-        }
         locks
             .entry(key.location)
             .or_default()
@@ -407,15 +383,11 @@ pub fn arbitrate<'a>(
         if let Some(m) = manual.get(&key)
             && matches_selection(i, candidates, &state, m)
         {
-            if m.rejected {
-                state[i].rejected = true;
+            state[i].manual = if m.mention_id == c.key.mention_id {
+                2
             } else {
-                state[i].manual = if m.protected || m.mention_id == c.key.mention_id {
-                    2
-                } else {
-                    1
-                };
-            }
+                1
+            };
         }
         state[i].location = locations.binary_search(&key.location).expect("已登记位置");
         stages
@@ -463,9 +435,7 @@ pub fn arbitrate<'a>(
             let known_partner = partner.and_then(|key| contest.pairs.get(&key)).copied();
             let pair = known_partner.filter(|&p| double_write(&candidates[p], c));
             let selection_key = selection_key(c);
-            let own_lock = manual
-                .get(&selection_key)
-                .is_some_and(|selection| !selection.protected && !selection.rejected);
+            let own_lock = manual.contains_key(&selection_key);
             let slot_key = (c.slot, entity_type_code(c.entity_type));
             let previous = contest.slots.get(&slot_key).copied();
             if locks
@@ -790,18 +760,8 @@ fn confidence(c: &Candidate<'_>) -> f32 {
 }
 
 fn rank(a: &Candidate<'_>, sa: State, b: &Candidate<'_>, sb: State) -> Ordering {
-    (
-        sb.manual,
-        u8::from(!sb.rejected),
-        b.hints.structure,
-        b.hints.context,
-    )
-        .cmp(&(
-            sa.manual,
-            u8::from(!sa.rejected),
-            a.hints.structure,
-            a.hints.context,
-        ))
+    (sb.manual, b.hints.structure, b.hints.context)
+        .cmp(&(sa.manual, a.hints.structure, a.hints.context))
         // 已验证为有限数，-0 与 +0 同分；上下文不再加到分数上。
         .then_with(|| {
             confidence(b)
@@ -1160,8 +1120,6 @@ mod tests {
                 identity: c.identity,
                 binding: c.sibling_binding,
                 parents,
-                rejected: false,
-                protected: false,
             },
         )])
     }
@@ -1247,116 +1205,6 @@ mod tests {
         web.flags.unsupported = false;
         web.hints.structure = true;
         assert_eq!(types(&automatic(&[file, web])), [E::WebPath]);
-    }
-
-    #[test]
-    fn ext_012_rejected_manual_explanation_cannot_become_a_winner_again() {
-        let candidate = candidate("account", E::Account, default_location(), 0.9);
-        let mut locks = lock(&candidate, &[]);
-        locks.values_mut().next().expect("人工锁").rejected = true;
-        // 没有其它解释时保留驳回证据，用户仍可在详情中重新确认。
-        assert_eq!(run(&[candidate], &locks, &[], 1).winners.len(), 1);
-    }
-
-    #[test]
-    fn ext_012_rejected_account_yields_to_a_direct_password_at_the_same_location() {
-        let at = default_location();
-        let account = candidate("account", E::Account, at, 0.9);
-        let password = candidate("password", E::Credential, at, 0.1);
-        let mut locks = lock(&account, &[]);
-        locks.values_mut().next().expect("人工锁").rejected = true;
-        let outcome = run(&[account, password], &locks, &[], 1);
-        assert_eq!(types(&outcome), [E::Credential]);
-    }
-
-    #[test]
-    fn ext_012_protected_manual_explanation_stays_a_winner_without_a_slot_lock() {
-        let candidate = candidate("account", E::Account, default_location(), 0.1);
-        let mut locks = lock(&candidate, &[]);
-        locks.values_mut().next().expect("人工锁").protected = true;
-        let outcome = run(&[candidate], &locks, &[], 1);
-        assert_eq!(outcome.winners.len(), 1);
-        assert!(matches!(
-            outcome.selections.values().next(),
-            Some(SelectionState::Selected(_))
-        ));
-    }
-
-    #[test]
-    fn ext_012_protected_registered_account_keeps_its_slot_against_a_stronger_candidate() {
-        let at = default_location();
-        let registered = candidate("registered", E::Account, at, 0.2);
-        let stronger = candidate("stronger", E::Credential, at, 0.99);
-        let mut locks = lock(&registered, &[]);
-        locks.values_mut().next().unwrap().protected = true;
-        let outcome = run(&[stronger, registered], &locks, &[], 1);
-        assert_eq!(types(&outcome), [E::Account]);
-        assert_eq!(outcome.winners[0].representative.key, registered.key);
-    }
-
-    #[test]
-    fn ext_012_every_manual_decision_protects_against_a_stronger_password_in_all_model_modes() {
-        let decisions = ["confirmed", "rejected", "registered", "merged", "selected"];
-        let modes = ["no_model", "model_yes", "model_no"];
-        for decision in decisions {
-            for mode in modes {
-                let account = candidate("manual-account", E::Account, default_location(), 0.1);
-                let password =
-                    candidate("direct-password", E::Credential, default_location(), 0.99);
-                let mut locks = lock(&account, &[]);
-                let selection = locks.values_mut().next().unwrap();
-                selection.rejected = decision == "rejected";
-                selection.protected = decision != "rejected";
-                let outcome = run(&[password, account], &locks, &[], 1);
-                let expected = if decision == "rejected" {
-                    [E::Credential]
-                } else {
-                    [E::Account]
-                };
-                assert_eq!(
-                    types(&outcome),
-                    expected,
-                    "{decision} 在 {mode} 下的决定语义"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn ext_012_manual_protection_is_necessary_against_a_stronger_password() {
-        let account = candidate("manual-account", E::Account, default_location(), 0.1);
-        let password = candidate("direct-password", E::Credential, default_location(), 0.99);
-        let outcome = run(&[password, account], &ManualSelections::new(), &[], 1);
-        assert_eq!(types(&outcome), [E::Credential]);
-    }
-
-    #[test]
-    fn ext_012_nested_password_candidates_have_one_finding_whichever_depth_is_selected() {
-        let outer = candidate("outer", E::Credential, location("one", 0, 30), 0.7);
-        let mut inner = candidate("inner", E::Credential, location("one", 8, 20), 0.9);
-        inner.dependency = Dependency::Nested {
-            parent: outer.key,
-            relation: NestedRelation::PartOf,
-        };
-
-        for selected in [outer, inner] {
-            let mut locks = lock(&selected, &[]);
-            locks.values_mut().next().unwrap().protected = true;
-            let outcome = run(&[outer, inner], &locks, &[], 1);
-            assert_eq!(outcome.winners.len(), 1);
-        }
-    }
-
-    #[test]
-    fn ext_012_account_password_overlap_keeps_the_selected_account_only() {
-        let at = default_location();
-        let account = candidate("account", E::Account, at, 0.4);
-        let password = candidate("password", E::Credential, at, 0.99);
-        let mut locks = lock(&account, &[]);
-        locks.values_mut().next().unwrap().protected = true;
-        let outcome = run(&[password, account], &locks, &[], 1);
-        assert_eq!(types(&outcome), [E::Account]);
-        assert_eq!(outcome.winners[0].representative.key, account.key);
     }
 
     #[test]

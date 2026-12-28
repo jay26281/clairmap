@@ -36,6 +36,7 @@ use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
 use crate::infra::db::{DbError, Query, parse_enum};
 use crate::infra::ids::{HmacIds, is_uuid_v7, uuid_v7_at};
 use crate::infra::jobs::TaskState;
+use crate::modules::extract::arbitration::NearPasswordDecisions;
 use crate::modules::extract::{self, GraphMention};
 use crate::modules::{ingest, parse};
 
@@ -150,30 +151,6 @@ pub(in crate::modules) fn load_replay(
         ReplayError::Budget => Error::Budget,
         ReplayError::Integrity | ReplayError::Dependency => Error::Integrity,
     })?;
-    for verified in &signed {
-        let envelope = verified.envelope();
-        if envelope.source != Source::Human
-            || replay.outcomes.get(&envelope.id) != Some(&replay::Outcome::Applied)
-        {
-            continue;
-        }
-        match &envelope.payload {
-            DecisionPayload::CreateSoft { entity } => {
-                replay.manual_protected.insert(entity.id.clone());
-            }
-            DecisionPayload::Merge { left, right } => {
-                for identity in left.iter().chain(right) {
-                    let canonical = replay
-                        .canonical
-                        .get(&identity.id)
-                        .cloned()
-                        .unwrap_or_else(|| identity.id.clone());
-                    replay.manual_protected.insert(canonical);
-                }
-            }
-            _ => {}
-        }
-    }
     for verified in &signed {
         let envelope = verified.envelope();
         match &envelope.payload {
@@ -640,14 +617,58 @@ fn manual_selections<T>(
                     identity,
                     binding,
                     parents,
-                    rejected: lock.rejected,
-                    // 驳回只保留证据并排在最后，其他人工决定才压住自动候选。
-                    protected: !lock.rejected,
                 },
             )
         })
         .collect();
     Ok(f(&selections))
+}
+
+fn near_password_decisions(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    replay: &Replay,
+    document: &str,
+    locks: &[&CandidateLock],
+) -> Result<NearPasswordDecisions> {
+    let mut decisions = NearPasswordDecisions::default();
+    for lock in locks {
+        decisions.selected.insert((
+            lock.key.block_id.clone(),
+            u64::from(lock.key.span.start),
+            u64::from(lock.key.span.end),
+            lock.interpretation.entity_type,
+        ));
+    }
+    for mention in extract::graph_mentions(view, document, MAX_MENTIONS + 1)? {
+        let Some(canon) = mention
+            .canon_v
+            .zip(mention.normalized.as_deref())
+            .and_then(|(version, value)| ids.entity_id(mention.entity_type, version, value).ok())
+        else {
+            continue;
+        };
+        let current = replay.canonical.get(&canon).unwrap_or(&canon);
+        if replay.entity_states.get(current) == Some(&Status::Rejected) {
+            decisions.rejected.insert((
+                mention.block_id.clone(),
+                u64::from(mention.span.start),
+                u64::from(mention.span.end),
+                mention.entity_type,
+            ));
+        }
+        if replay.entity_states.get(current) == Some(&Status::Confirmed)
+            || replay.canonical.contains_key(&canon)
+        {
+            decisions.protected.insert((
+                mention.block_id,
+                u64::from(mention.span.start),
+                u64::from(mention.span.end),
+                mention.entity_type,
+            ));
+        }
+    }
+    Ok(decisions)
 }
 
 /// 改过读法之后，按旧读法的证据做的选择退出仲裁（D201）：以后改回原读法也不再算数。没有选择的资料不查库。
@@ -670,90 +691,18 @@ pub(in crate::modules) fn with_manual_selections<T>(
     ids: &HmacIds,
     replay: &Replay,
     document: &str,
-    f: impl FnOnce(&ManualSelections<'_>) -> T,
+    f: impl FnOnce(&ManualSelections<'_>, &NearPasswordDecisions) -> T,
 ) -> Result<T> {
     let mut locks = replay
         .candidate_locks
         .values()
         .filter(|l| l.key.document_id == document)
-        .cloned()
         .collect::<Vec<_>>();
-    if let Some(from) = parse::read_as::boundary(view, document)? {
-        locks.retain(|lock| lock.interpretation.evidence.generation >= from);
-    }
-    let generation = parse::current_ir(view, document)?.map(|head| head.generation);
-    let mut protected = Vec::new();
-    if let Some(generation) = generation {
-        let mut seen = BTreeSet::new();
-        for (basis_id, identity) in &replay.identities {
-            let canonical = replay.canonical.get(basis_id).unwrap_or(basis_id);
-            // 登记/合并的锁压住自动候选，直到用户明确拆分。拆分后的实体
-            // 由拆分决定自己的支持分区，不能再把旧锁当成不可拆的人工选择。
-            let manually_protected = replay.manual_protected.contains(canonical)
-                && !replay.split_history.contains_key(canonical);
-            let state = replay.entity_states.get(canonical).copied();
-            if state.is_none() && !manually_protected {
-                continue;
-            }
-            let rejected = state == Some(Status::Rejected);
-            for support in &identity.supports {
-                if support.evidence.document_id != document
-                    || !seen.insert((support.evidence.mention_id.clone(), rejected))
-                {
-                    continue;
-                }
-                let slot = SupportSlot::new(basis_id, &support.evidence, &support.role);
-                if replay.assignments.get(&slot).is_some_and(|assignment| {
-                    let assigned = replay
-                        .canonical
-                        .get(&assignment.entity_id)
-                        .unwrap_or(&assignment.entity_id);
-                    assigned != canonical
-                }) {
-                    continue;
-                }
-                let Some(fact) = extract::graph_mention(view, &support.evidence.mention_id)? else {
-                    continue;
-                };
-                if fact.retired {
-                    continue;
-                }
-                let protect = manually_protected
-                    || matches!(state, Some(Status::Confirmed | Status::Rejected));
-                if !protect {
-                    continue;
-                }
-                let key = candidate_key(&fact);
-                if rejected {
-                    for lock in &mut locks {
-                        if lock.key == key {
-                            lock.rejected = true;
-                        }
-                    }
-                }
-                if locks.iter().any(|lock| lock.key == key) {
-                    continue;
-                }
-                let interpretation = match candidate(view, ids, &fact, generation) {
-                    Ok(interpretation) => interpretation,
-                    Err(Error::Conflict) => continue,
-                    Err(error) => return Err(error),
-                };
-                protected.push(CandidateLock {
-                    key,
-                    interpretation,
-                    operation_id: format!("protected:{basis_id}"),
-                    pending: false,
-                    // 驳回状态由实体状态控制风险资格。候选仍要保留为证据，
-                    // 但不再以人工保护优先级压住同处的其它解释。
-                    rejected,
-                });
-            }
-        }
-    }
-    locks.extend(protected);
-    let lock_refs = locks.iter().collect::<Vec<_>>();
-    manual_selections(view, ids, document, &lock_refs, f)
+    retain_same_reading(view, document, &mut locks)?;
+    let decisions = near_password_decisions(view, ids, replay, document, &locks)?;
+    manual_selections(view, ids, document, &locks, |selections| {
+        f(selections, &decisions)
+    })
 }
 
 fn find_lock<'a>(
@@ -832,8 +781,8 @@ pub(in crate::modules) fn selection(
         return Ok(result);
     }
     let document = &lock.key.document_id;
-    let Some(full) = with_manual_selections(view, ids, replay, document, |locks| {
-        extract::arbitrate_document(view, document, ids, locks)
+    let Some(full) = with_manual_selections(view, ids, replay, document, |locks, decisions| {
+        extract::arbitrate_document(view, document, ids, locks, decisions)
     })??
     else {
         return Ok(result);
@@ -933,17 +882,7 @@ impl Scope<'_> {
                 |r| r.get_i64(0),
             )?
             .is_some();
-        // 驳回的实体仍可能有当前抽取证据，只是被仲裁排除。允许用户在
-        // 这处证据上显式重新确认，随后决定会把它重新发布。
-        let rejected_with_live_evidence = !live
-            && self.replay.entity_states.get(root) == Some(&Status::Rejected)
-            && basis.supports.iter().any(|support| {
-                extract::graph_mention(self.view, &support.evidence.mention_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|fact| !fact.retired)
-            });
-        if live || rejected_with_live_evidence {
+        if live {
             return Ok(basis);
         }
         Err(Error::Retired(RetiredEntity {
@@ -1206,8 +1145,8 @@ fn current_group(
     if !eligible(m) {
         return Err(Error::Conflict);
     }
-    let snapshot = with_manual_selections(view, ids, replay, doc, |locks| {
-        extract::arbitrate_document(view, doc, ids, locks)
+    let snapshot = with_manual_selections(view, ids, replay, doc, |locks, decisions| {
+        extract::arbitrate_document(view, doc, ids, locks, decisions)
     })??
     // 仲裁没有结果：这份资料的图谱没跟上，或者跟不上。具体等哪一步由写入口补上。
     .ok_or_else(|| Error::Unsettled {
@@ -1893,7 +1832,6 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                     interpretation: interpretation.clone(),
                     operation_id: String::new(),
                     pending: false,
-                    rejected: false,
                 };
                 let rivals = replay
                     .candidate_locks
@@ -1901,8 +1839,10 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                     .filter(|l| l.key.document_id == fact.document_id && l.key != key);
                 let mut locks = rivals.chain([&proposed]).collect::<Vec<_>>();
                 retain_same_reading(view, &fact.document_id, &mut locks)?;
+                let decisions =
+                    near_password_decisions(view, ids, replay, &fact.document_id, &locks)?;
                 let trial = manual_selections(view, ids, &fact.document_id, &locks, |locks| {
-                    extract::arbitrate_document(view, &fact.document_id, ids, locks)
+                    extract::arbitrate_document(view, &fact.document_id, ids, locks, &decisions)
                 })??
                 .ok_or(Error::Conflict)?;
                 if !trial.winners.contains(&mention) {
@@ -1970,7 +1910,6 @@ mod tests {
             },
             operation_id: operation.into(),
             pending: true,
-            rejected: false,
         }
     }
 
@@ -2007,7 +1946,7 @@ mod tests {
             let pending = selection(view, &ids, &replay, MENTION, Some(SECOND)).unwrap();
             assert_eq!(pending.state, EntitySelectionState::Pending);
             assert_eq!(pending.operation_id.as_deref(), Some(SECOND));
-            with_manual_selections(view, &ids, &replay, &doc, |locks| {
+            with_manual_selections(view, &ids, &replay, &doc, |locks, _decisions| {
                 assert_eq!(locks.len(), 2);
                 let key = SelectionKey { location: location(BLOCK, Span { start: 3, end: 8 }), slot: Slot::Verified(&token) };
                 assert_eq!(locks[&key].identity, Identity::Unsupported);

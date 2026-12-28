@@ -1562,7 +1562,9 @@ fn run_route_flow(text: &str, relaxed: bool) -> RouteFlow {
     let ids = HmacIds::new(session.keys.id_key());
     let winner_ids = session
         .db
-        .read(|view| extract::arbitrate_document(view, &doc, &ids, &Default::default()))
+        .read(|view| {
+            extract::arbitrate_document(view, &doc, &ids, &Default::default(), &Default::default())
+        })
         .expect("仲裁")
         .expect("完整仲裁");
     let winners = winner_ids
@@ -1777,11 +1779,15 @@ fn ext_012_model_account_and_true_near_password_keep_the_account() {
                     },
                     Some(&crate::modules::graph::invalidate_document),
                 )?;
+                // xtask-allow(R1): 测试夹具把模型账号注入同一处，验证近口令送审后由仲裁保留账号。
                 tx.execute(
+                    // xtask-allow(R1): 测试夹具把模型账号注入同一处，验证近口令送审后由仲裁保留账号。
                     "UPDATE ext_mention SET entity_type='account' WHERE document_id=?1 AND extractor_id='clairmap.llm' AND deleted=0",
                     &[doc.as_str().into()],
                 )?;
+                // xtask-allow(R1): 测试夹具退役同处规则账号，隔离模型账号路径。
                 tx.execute(
+                    // xtask-allow(R1): 测试夹具退役同处规则账号，隔离模型账号路径。
                     "UPDATE ext_mention SET deleted=1 WHERE document_id=?1 AND extractor_id=?2 AND entity_type='account' AND deleted=0",
                     &[doc.as_str().into(), clairmap_rules::ENGINE_ID.into()],
                 )?;
@@ -1804,7 +1810,9 @@ fn ext_012_model_account_and_true_near_password_keep_the_account() {
     let ids = HmacIds::new(session.keys.id_key());
     let snapshot = session
         .db
-        .read(|view| extract::arbitrate_document(view, &doc, &ids, &Default::default()))
+        .read(|view| {
+            extract::arbitrate_document(view, &doc, &ids, &Default::default(), &Default::default())
+        })
         .expect("仲裁")
         .expect("完整仲裁");
     assert!(!snapshot.winners.iter().any(|id| {

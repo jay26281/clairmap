@@ -166,9 +166,6 @@ fn render_show(data: &Value) -> Option<String> {
         retirement = Retirement::Unchecked;
     }
     entity_summary(&mut out, &result.entity, retirement);
-    for notice in &result.notices {
-        let _ = writeln!(out, "  注意：{}", safe_display(notice));
-    }
     if retirement == Retirement::Settled {
         recovery_hint(&mut out, &result);
     }

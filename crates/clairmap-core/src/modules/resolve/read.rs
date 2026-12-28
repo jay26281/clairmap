@@ -1440,54 +1440,6 @@ fn evidence_rows(
     ))
 }
 
-fn account_password_notice(
-    snap: &Snapshot<'_, '_>,
-    entity_type: EntityType,
-    status: Status,
-    canonical: &str,
-) -> ReadResult<Vec<String>> {
-    if entity_type != EntityType::Account || status == Status::Rejected {
-        return Ok(Vec::new());
-    }
-    let mut after = Vec::new();
-    let mut cached_hits: HashMap<(String, u32), Vec<_>> = HashMap::new();
-    loop {
-        let rows = store::evidence_rows(snap.view, canonical, &after)?;
-        let row_count = rows.len();
-        for (basis, support) in rows {
-            let Some(location) = snap.mention(&support.mention)? else {
-                continue;
-            };
-            let key = (support.document.clone(), support.generation);
-            if !cached_hits.contains_key(&key) {
-                let hits =
-                    extract::rule_hit_samples(snap.view, &support.document, support.generation)?;
-                cached_hits.insert(key.clone(), hits);
-            }
-            let hits = cached_hits.get(&key).expect("刚缓存的规则命中");
-            let direct = hits.iter().any(|hit| {
-                hit.block_id == location.block_id
-                    && hit.span.0 < location.span.end
-                    && location.span.start < hit.span.1
-                    && hit.kind == EntityType::Credential
-                    && hit.credential_kind.as_deref() == Some("password")
-                    && !hit.rule.ends_with("/cred.password-near-cn")
-                    && hit.rule != "cred.password-near-cn"
-            });
-            if direct {
-                return Ok(vec![
-                    "这一处另有判断认为是口令，已照你的决定保留为账号。".to_owned(),
-                ]);
-            }
-            after = vec![support.document, support.mention, support.role, basis];
-        }
-        if row_count <= page_scan(snap.view) as usize {
-            break;
-        }
-    }
-    Ok(Vec::new())
-}
-
 #[allow(dead_code, reason = "D154 读接口，10b 接续")]
 pub(crate) fn evidence_page(
     snap: &Snapshot<'_, '_>,
@@ -1627,7 +1579,6 @@ pub(crate) fn entity_detail(
             DetailItem::Member(m) => members.push(m),
         }
     }
-    let notices = account_password_notice(snap, entity.entity_type, entity.state, canonical)?;
     Ok(Some((
         EntityShow {
             requested_id: (id != canonical).then(|| id.to_owned()),
@@ -1636,7 +1587,6 @@ pub(crate) fn entity_detail(
             aliases,
             members,
             recovery: Vec::new(),
-            notices,
             recovery_project: None,
             next_cursor: None,
             projection: snap.projection(),

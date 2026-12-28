@@ -868,7 +868,6 @@ export interface EntityShow {
   evidence: GraphEvidence[];
   aliases: EntityAlias[];
   members: EntityMember[];
-  notices?: string[];
   next_cursor?: string;
   projection: ProjectionStatus;
 }
