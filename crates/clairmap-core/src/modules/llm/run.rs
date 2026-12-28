@@ -4322,3 +4322,7 @@ mod sample_tests {
         assert_eq!(labels.len(), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "run_bench_tests.rs"]
+mod bench_tests;
