@@ -54,13 +54,27 @@ struct ProcessOutcome {
 struct SegmentOutcome {
     changes: (u64, u64, u64),
     written: BTreeSet<String>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     materialized: BTreeSet<String>,
     more: bool,
     count_only: BTreeSet<String>,
 }
 
-type ApplyOutcome = ((u64, u64, u64), BTreeSet<String>, BTreeSet<String>);
+struct SegmentBatch {
+    changes: (u64, u64, u64),
+    written: BTreeSet<String>,
+    more: bool,
+    count_only: BTreeSet<String>,
+    #[cfg(test)]
+    materialized: BTreeSet<String>,
+}
+
+struct ApplyOutcome {
+    changes: (u64, u64, u64),
+    written: BTreeSet<String>,
+    #[cfg(test)]
+    materialized: BTreeSet<String>,
+}
 
 pub(crate) struct RunOutcome {
     pub(crate) summary: FindingRun,
@@ -96,6 +110,17 @@ pub(super) fn with_test_pipeline_attempts<T>(limit: u32, f: impl FnOnce() -> T) 
     }
     let _reset = Reset(TEST_PIPELINE_ATTEMPTS.replace(Some(limit)));
     f()
+}
+
+#[cfg(test)]
+pub(super) fn reset_test_pipeline_checkpoint(session: &ProjectSession) {
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| store::save_scan_checkpoint(tx, &Default::default()),
+        )
+        .unwrap();
 }
 
 fn evidence_segment_limit() -> usize {
@@ -1117,7 +1142,7 @@ fn write_segment(
             store::clear_legacy_exclusions(tx)?;
             store::initialize_totals(tx)?;
             let mut count_only = BTreeSet::new();
-            let (mut changes, written, materialized) = apply(
+            let applied = apply(
                 tx,
                 session,
                 signer,
@@ -1128,6 +1153,10 @@ fn write_segment(
                 final_segment,
                 prior_written,
             )?;
+            let mut changes = applied.changes;
+            let written = applied.written;
+            #[cfg(test)]
+            let materialized = applied.materialized;
             store::add_count_only_notice(tx, &count_only)?;
             if final_segment {
                 for item in ready {
@@ -1208,16 +1237,24 @@ fn write_segment(
             } else {
                 true
             };
-            Ok::<_, Error>((changes, written, materialized, more, count_only))
+            Ok::<_, Error>(SegmentBatch {
+                changes,
+                written,
+                more,
+                count_only,
+                #[cfg(test)]
+                materialized,
+            })
         }))
     })?;
-    let (changes, written, materialized, more, count_only) = batch?;
+    let batch = batch?;
     Ok(SegmentOutcome {
-        changes,
-        written,
-        materialized,
-        more,
-        count_only,
+        changes: batch.changes,
+        written: batch.written,
+        #[cfg(test)]
+        materialized: batch.materialized,
+        more: batch.more,
+        count_only: batch.count_only,
     })
 }
 
@@ -1778,6 +1815,7 @@ fn apply(
         history,
         skipped,
     } = selection;
+    #[cfg(test)]
     let mut materialized = BTreeSet::new();
     let docs: BTreeSet<_> = ready
         .iter()
@@ -1797,7 +1835,9 @@ fn apply(
         written.insert(id);
     }
     for draft in &selected {
+        #[cfg(test)]
         materialized.insert(draft.id.clone());
+        #[cfg(test)]
         materialized.extend(draft.aliases.iter().cloned());
         written.insert(draft.id.clone());
         written.extend(draft.aliases.iter().cloned());
@@ -1847,7 +1887,12 @@ fn apply(
         changes.2 += store::retire_many(tx, &affected)?;
         store::mark_absent(tx, &docs, &written.iter().map(String::as_str).collect())?;
     }
-    Ok((changes, written, materialized))
+    Ok(ApplyOutcome {
+        changes,
+        written,
+        #[cfg(test)]
+        materialized,
+    })
 }
 
 fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::Profile> {

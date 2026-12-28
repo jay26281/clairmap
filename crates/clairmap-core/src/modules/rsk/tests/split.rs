@@ -359,6 +359,282 @@ fn grf_008_split_pipeline_resumes_after_each_segment_without_difference() {
 }
 
 #[test]
+fn grf_008_split_pipeline_rewrites_middle_segment_when_later_pending_is_newer() {
+    let (env, engine, session, docs) = fixture();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(usize::MAX, || {
+        command(&engine, "finding.run", json!({"all":true}));
+    });
+    let rows = session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT f.id,e.document_id,f.last_seen
+                   FROM rsk_finding f
+                   JOIN rsk_finding_evidence e ON e.finding_id=f.id
+                  WHERE e.deleted=0 AND e.document_id IS NOT NULL
+                  ORDER BY f.id,e.document_id",
+                &[],
+                |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)?)),
+            )
+        })
+        .unwrap();
+    let (_target_id, old_doc, target_last_seen) = rows.first().cloned().unwrap();
+    let high_doc = rows
+        .iter()
+        .find(|(id, doc, _)| id != &_target_id && doc != &old_doc)
+        .map(|(_, doc, _)| doc.clone())
+        .expect("夹具应有第二份资料");
+    let late_doc = docs
+        .iter()
+        .find(|doc| *doc != &old_doc && *doc != &high_doc)
+        .cloned()
+        .expect("夹具应有可在中段加入的资料");
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                tx.execute("DELETE FROM rsk_pending", &[])?;
+                store::enqueue_plan(tx, &old_doc, "incremental")?;
+                store::enqueue_plan(tx, &high_doc, "incremental")?;
+                tx.execute(
+                    "UPDATE rsk_pending SET queued_hlc=?1 WHERE scope_id=?2",
+                    &[(target_last_seen - 1).into(), old_doc.as_str().into()],
+                )?;
+                tx.execute(
+                    "UPDATE rsk_pending SET queued_hlc=?1 WHERE scope_id=?2",
+                    &[(target_last_seen + 1).into(), high_doc.as_str().into()],
+                )?;
+                Ok::<_, SqlError>(())
+            },
+        )
+        .unwrap();
+    crate::modules::rsk::run::reset_test_pipeline_checkpoint(&session);
+    let queued = session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT kind,scope_id,reason,queued_hlc FROM rsk_pending ORDER BY queued_hlc",
+                &[],
+                |row| {
+                    Ok((
+                        row.get_text(0)?,
+                        row.get_text(1)?,
+                        row.get_text(2)?,
+                        row.get_i64(3)?,
+                    ))
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(queued.len(), 2, "待办没有按预期留下：{queued:?}");
+    let late_engine = env.engine();
+    let late_runtime = late_engine.runtime().unwrap();
+    let late_session = project::open_session_for_read(
+        &late_runtime.project_env(),
+        &late_runtime.default_project_id,
+    )
+    .unwrap();
+    let materialized = Arc::new(Mutex::new(Vec::<String>::new()));
+    let materialized_for_hook = Arc::clone(&materialized);
+    let segment_count = Arc::new(AtomicUsize::new(0));
+    let segment_count_for_hook = Arc::clone(&segment_count);
+    let action_called = Arc::new(AtomicUsize::new(0));
+    let action_called_for_hook = Arc::clone(&action_called);
+    let mut runs = 0;
+    let first_run = || {
+        crate::modules::rsk::run::with_test_segment_action(
+            move || {
+                action_called_for_hook.fetch_add(1, Ordering::Relaxed);
+                late_session
+                    .db
+                    .write(
+                        OpSpec::new(AuditAction::RiskAnalyze, late_session.via)
+                            .target(&late_session.id),
+                        |tx| {
+                            store::enqueue_plan(tx, &late_doc, "incremental")?;
+                            Ok::<_, SqlError>(())
+                        },
+                    )
+                    .unwrap();
+            },
+            || {
+                crate::modules::rsk::run::with_test_segment_count(
+                    move |count| {
+                        segment_count_for_hook.fetch_max(count, Ordering::Relaxed);
+                    },
+                    || {
+                        crate::modules::rsk::run::with_test_segment_written(
+                            {
+                                let materialized_for_hook = Arc::clone(&materialized_for_hook);
+                                move |ids| {
+                                    materialized_for_hook
+                                        .lock()
+                                        .unwrap()
+                                        .extend(ids.iter().cloned());
+                                }
+                            },
+                            || {
+                                crate::modules::rsk::run::with_test_evidence_segment_limit(
+                                    0,
+                                    || {
+                                        crate::modules::rsk::run::with_test_segment_stop_after(
+                                            1,
+                                            || {
+                                                crate::modules::rsk::run::with_test_pipeline_attempts(1, || {
+                                                    command(
+                                                        &engine,
+                                                        "pipeline.run",
+                                                        json!({"segment":["risk"]}),
+                                                    )
+                                                })
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        )
+    };
+    first_run();
+    let materialized_for_resume = Arc::clone(&materialized);
+    crate::modules::rsk::run::with_test_segment_written(
+        move |ids| {
+            materialized_for_resume
+                .lock()
+                .unwrap()
+                .extend(ids.iter().cloned());
+        },
+        || {
+            while risk_row(&engine)["pending"].as_u64().unwrap_or(0) > 0 {
+                runs += 1;
+                crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+                    crate::modules::rsk::run::with_test_segment_stop_after(1, || {
+                        crate::modules::rsk::run::with_test_pipeline_attempts(1, || {
+                            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+                        })
+                    })
+                });
+                assert!(runs < 128, "混合待办续算没有收敛");
+            }
+        },
+    );
+    let mut counts = BTreeMap::<String, usize>::new();
+    for id in materialized.lock().unwrap().iter() {
+        *counts.entry(id.clone()).or_default() += 1;
+    }
+    assert!(
+        counts.values().any(|count| *count > 1),
+        "后来加入的较晚待办应使中间段发现重写：segments={}, actions={}, counts={counts:?}",
+        segment_count.load(Ordering::Relaxed),
+        action_called.load(Ordering::Relaxed)
+    );
+    assert!(segment_count.load(Ordering::Relaxed) >= 2);
+    assert!(action_called.load(Ordering::Relaxed) >= 1);
+}
+
+#[test]
+fn grf_008_split_pipeline_writes_existing_retired_and_disposed_findings_once() {
+    let (_env, engine, session, docs) = fixture();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(usize::MAX, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    });
+    let baseline: Vec<_> = snapshot(&session)["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item[0].as_str().unwrap().to_owned())
+        .collect();
+    assert!(baseline.len() >= 3, "夹具应有早就存在的发现");
+    let (retired_id, retired_key) = session
+        .db
+        .read(|view| {
+            view.query_opt(
+                "SELECT finding_id,reference_key FROM rsk_finding_evidence
+                 GROUP BY finding_id HAVING count(*)>=2 LIMIT 1",
+                &[],
+                |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+            )
+        })
+        .unwrap()
+        .expect("夹具应有可撤下一行旧证据的发现");
+    session
+        .db
+        .tamper_for_tests(&format!(
+            "UPDATE rsk_finding_evidence SET deleted=1 WHERE finding_id='{}' AND reference_key='{}'",
+            retired_id, retired_key
+        ))
+        .unwrap();
+    let disposed_id = baseline
+        .iter()
+        .find(|id| **id != retired_id)
+        .unwrap()
+        .clone();
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[disposed_id],"as":"fixed","reason":"access_restricted"}),
+    );
+    let new_doc = super::stage_risk_document(&engine, &session, 9);
+    enqueue_again(&session, &docs);
+    let materialized = Arc::new(Mutex::new(Vec::<String>::new()));
+    let materialized_for_hook = Arc::clone(&materialized);
+    crate::modules::rsk::run::with_test_segment_written(
+        move |ids| {
+            materialized_for_hook
+                .lock()
+                .unwrap()
+                .extend(ids.iter().cloned());
+        },
+        || {
+            let mut runs = 0;
+            while risk_row(&engine)["pending"].as_u64().unwrap_or(0) > 0 {
+                runs += 1;
+                crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+                    crate::modules::rsk::run::with_test_segment_stop_after(1, || {
+                        crate::modules::rsk::run::with_test_pipeline_attempts(1, || {
+                            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+                        })
+                    })
+                });
+                assert!(runs < 128, "含旧发现的分段续算没有收敛");
+            }
+        },
+    );
+    let mut counts = BTreeMap::<String, usize>::new();
+    for id in materialized.lock().unwrap().iter() {
+        *counts.entry(id.clone()).or_default() += 1;
+    }
+    assert!(
+        counts.values().all(|count| *count == 1),
+        "发现重复写入：{counts:?}"
+    );
+    assert!(
+        counts.get(&retired_id).copied().unwrap_or(0) <= 1,
+        "名下有撤下旧证据的发现不得重复写入：{counts:?}"
+    );
+    assert!(
+        counts.keys().any(|id| !baseline.contains(id)),
+        "应包含新发现"
+    );
+    assert!(
+        !counts.contains_key(&baseline[2]),
+        "内容未变的早期发现应走续写近路"
+    );
+    let shown = command(&engine, "finding.show", json!({"id":disposed_id}));
+    assert_eq!(shown["finding"]["state"], "fixed");
+    assert!(
+        command(&engine, "finding.list", json!({"doc":new_doc}))["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "新资料应产生风险发现"
+    );
+}
+
+#[test]
 fn grf_008_split_killed_after_first_segment_resumes_without_difference() {
     assert_resume_after_segment(1);
 }
@@ -440,6 +716,19 @@ fn finding_last_seen(session: &project::ProjectSession, id: &str) -> i64 {
         .unwrap()
 }
 
+fn finding_evidence_last_seen(session: &project::ProjectSession, id: &str) -> i64 {
+    session
+        .db
+        .read(|view| {
+            view.query_i64(
+                "SELECT coalesce(max(last_seen),0) FROM rsk_finding_evidence
+                 WHERE finding_id=?1 AND deleted=0",
+                &[id.into()],
+            )
+        })
+        .unwrap()
+}
+
 fn persisted_shortcut_draft(
     session: &project::ProjectSession,
 ) -> clairmap_rules::risk::FindingDraft {
@@ -485,6 +774,7 @@ fn grf_008_split_disposition_on_unwritten_finding_is_preserved_and_seen() {
         .find(|id| finding_last_seen(&session, id) == before[*id])
         .expect("第一段后应有尚未写入的发现")
         .clone();
+    let evidence_before = finding_evidence_last_seen(&session, &unwritten);
     command(
         &engine,
         "finding.decide",
@@ -496,6 +786,7 @@ fn grf_008_split_disposition_on_unwritten_finding_is_preserved_and_seen() {
     });
     let shown = command(&engine, "finding.show", json!({"id":unwritten}));
     assert!(finding_last_seen(&session, &unwritten) > before[&unwritten]);
+    assert!(finding_evidence_last_seen(&session, &unwritten) > evidence_before);
     assert_eq!(shown["decisions"], decisions);
     assert_eq!(shown["finding"]["state"], "fixed");
 }
