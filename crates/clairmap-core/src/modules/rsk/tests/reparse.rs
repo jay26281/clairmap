@@ -191,7 +191,7 @@ pub(super) fn recurred(count: u64) -> (String, u64) {
     ("recurred".into(), count)
 }
 
-fn private_key_body() -> &'static str {
+pub(super) fn private_key_body() -> &'static str {
     "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----"
 }
 

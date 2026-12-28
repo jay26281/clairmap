@@ -313,7 +313,7 @@ const ROW: &str = "SELECT e.finding_id,e.reference_key,e.document_id,e.payload,e
 /// 写一批发现之前先查一次：哪些带着旧版写的行，哪些有撤下的行。其余的不必逐条再查。
 ///
 /// 写的过程中不会再多出旧版的行；刚撤下的发现没有在用的证据，本来就走完整的配对。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::modules::rsk) struct History {
     legacy: BTreeSet<String>,
     retired: BTreeSet<String>,
