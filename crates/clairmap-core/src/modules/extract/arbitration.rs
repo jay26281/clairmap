@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "9b 的内部读接缝，本步不提前接图谱")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use clairmap_contracts::ontology::{EntityType, IdScheme, MentionPart, RelationType};
 use clairmap_rules::engine::arbitration::{
@@ -312,6 +312,18 @@ pub(crate) fn arbitrate_document(
         .iter()
         .map(|row| parse_enum(&row.entity_type).ok_or_else(|| SqlError::row_shape(6)))
         .collect::<Result<_, _>>()?;
+    let rejected_locations: BTreeSet<(String, u64, u64, EntityType)> = manual
+        .iter()
+        .filter(|(_, selection)| selection.rejected)
+        .map(|(key, selection)| {
+            (
+                key.location.block_id.to_owned(),
+                u64::from(key.location.start),
+                u64::from(key.location.end),
+                selection.entity_type,
+            )
+        })
+        .collect();
     let near_hits: Vec<NearPasswordHit<'_>> = rows
         .iter()
         .enumerate()
@@ -323,13 +335,12 @@ pub(crate) fn arbitrate_document(
             credential_kind_password: attributes[index].iter().any(|attribute| {
                 attribute.name == "credential_kind" && attribute.value == "password"
             }),
-            rejected: manual.iter().any(|(key, selection)| {
-                selection.rejected
-                    && selection.entity_type == types[index]
-                    && key.location.block_id == row.block_id
-                    && u64::from(key.location.start) == row.span_start
-                    && u64::from(key.location.end) == row.span_end
-            }),
+            rejected: rejected_locations.contains(&(
+                row.block_id.clone(),
+                row.span_start,
+                row.span_end,
+                types[index],
+            )),
         })
         .collect();
     let near_hits_by_block = near_password_hits_by_block(&near_hits);
