@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -111,12 +111,52 @@ fn snapshot(session: &project::ProjectSession) -> Value {
                 &[],
                 |row| Ok(json!([row.get_text(0)?, row.get_text(1)?])),
             )?;
+            let subjects = view.query_all(
+                "SELECT finding_id,entity_id,role,client_asset,deleted
+                 FROM rsk_finding_subject ORDER BY finding_id,entity_id,role",
+                &[],
+                |row| {
+                    Ok(json!([
+                        row.get_text(0)?,
+                        row.get_text(1)?,
+                        row.get_text(2)?,
+                        row.get_i64(3)?,
+                        row.get_i64(4)?,
+                    ]))
+                },
+            )?;
+            let profiles = view.query_all(
+                "SELECT document_id,input_revision,counters,exclusions,indexed,pii_summary,rules_fingerprint,
+                        published_winners
+                 FROM rsk_doc_profile ORDER BY document_id",
+                &[],
+                |row| {
+                    Ok(json!([
+                        row.get_text(0)?,
+                        row.get_text(1)?,
+                        row.get_text(2)?,
+                        row.get_text(3)?,
+                        row.get_i64(4)?,
+                        row.get_opt_text(5)?,
+                        row.get_opt_text(6)?,
+                        row.get_opt_text(7)?,
+                    ]))
+                },
+            )?;
+            let input_scope = view.query_all(
+                "SELECT document_id,scope_key FROM rsk_input_scope ORDER BY document_id,scope_key",
+                &[],
+                |row| Ok(json!([row.get_text(0)?, row.get_text(1)?])),
+            )?;
             Ok::<_, SqlError>(json!({
                 "findings": findings,
                 "bodies": bodies,
                 "evidence": evidence,
                 "counted": counted,
                 "decisions": decisions,
+                "subjects": subjects,
+                "profiles": profiles,
+                "input_scope": input_scope,
             }))
         })
         .unwrap()
@@ -138,7 +178,6 @@ fn comparable_snapshot(session: &project::ProjectSession) -> Value {
                 for value in array.iter_mut() {
                     normalize(value);
                 }
-                array.sort_by_key(|value| value.to_string());
             }
             Value::String(text) => {
                 let prefixes = ["fnd_", "ent_", "doc_", "men_", "blk_", "rel_"];
@@ -155,8 +194,20 @@ fn comparable_snapshot(session: &project::ProjectSession) -> Value {
                             text.replace_range(start..end, "<id>");
                         }
                     }
+                    for prefix in ["o:", "e:", "d:", "t:"] {
+                        while let Some(start) = text.find(prefix) {
+                            let end = start + prefix.len() + 32;
+                            if end > text.len() {
+                                break;
+                            }
+                            text.replace_range(start..end, "<id>");
+                        }
+                    }
                     if text.len() == 36 && text.matches('-').count() == 4 {
                         *text = "<id>".into();
+                    }
+                    if text.len() >= 15 && text.bytes().all(|byte| byte.is_ascii_digit()) {
+                        *text = "<hlc>".into();
                     }
                 }
             }
@@ -165,6 +216,20 @@ fn comparable_snapshot(session: &project::ProjectSession) -> Value {
     }
     let mut value = snapshot(session);
     normalize(&mut value);
+    for key in [
+        "findings",
+        "bodies",
+        "evidence",
+        "counted",
+        "decisions",
+        "subjects",
+        "profiles",
+        "input_scope",
+    ] {
+        if let Some(array) = value[key].as_array_mut() {
+            array.sort_by_key(|item| item.to_string());
+        }
+    }
     value
 }
 
@@ -244,32 +309,50 @@ fn grf_008_split_pipeline_resumes_after_each_segment_without_difference() {
     let mut runs = 0;
     let observed_segments = Arc::new(AtomicUsize::new(0));
     let observed_segments_for_hook = Arc::clone(&observed_segments);
+    let written = Arc::new(Mutex::new(Vec::<String>::new()));
+    let written_for_hook = Arc::clone(&written);
     crate::modules::rsk::run::with_test_segment_count(
         move |count| {
             observed_segments_for_hook.fetch_max(count, Ordering::Relaxed);
         },
         || {
-            while risk_row(&actual_engine)["pending"].as_u64().unwrap_or(0) > 0 {
-                runs += 1;
-                let run = || {
-                    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
-                        crate::modules::rsk::run::with_test_pipeline_attempts(1, || {
-                            command(&actual_engine, "pipeline.run", json!({"segment":["risk"]}))
-                        })
-                    })
-                };
-                if runs == 1 {
-                    crate::modules::rsk::run::with_test_segment_stop_after(1, run);
-                } else {
-                    run();
-                }
-            }
+            crate::modules::rsk::run::with_test_segment_written(
+                move |ids| {
+                    written_for_hook.lock().unwrap().extend(ids.iter().cloned());
+                },
+                || {
+                    while risk_row(&actual_engine)["pending"].as_u64().unwrap_or(0) > 0 {
+                        runs += 1;
+                        let run = || {
+                            crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+                                crate::modules::rsk::run::with_test_pipeline_attempts(1, || {
+                                    command(
+                                        &actual_engine,
+                                        "pipeline.run",
+                                        json!({"segment":["risk"]}),
+                                    )
+                                })
+                            })
+                        };
+                        crate::modules::rsk::run::with_test_segment_stop_after(1, run);
+                    }
+                },
+            )
         },
     );
     let observed_segments = observed_segments.load(Ordering::Relaxed);
     assert!(
         runs <= observed_segments + 2,
         "分段续算次数过多：{runs}/{observed_segments}"
+    );
+    let mut write_counts = BTreeMap::<String, usize>::new();
+    for id in written.lock().unwrap().iter() {
+        *write_counts.entry(id.clone()).or_default() += 1;
+    }
+    assert!(!write_counts.is_empty(), "至少应有一段真正写入发现");
+    assert!(
+        write_counts.values().all(|count| *count == 1),
+        "续算不应重复写入同一发现：{write_counts:?}"
     );
     let actual = comparable_snapshot(&actual_session);
     assert_eq!(actual, expected, "逐段续算必须逐条相同");
@@ -343,6 +426,199 @@ fn finding_hlc(session: &project::ProjectSession, id: &str) -> i64 {
             )
         })
         .unwrap()
+}
+
+fn finding_last_seen(session: &project::ProjectSession, id: &str) -> i64 {
+    session
+        .db
+        .read(|view| {
+            view.query_i64(
+                "SELECT last_seen FROM rsk_finding WHERE id=?1",
+                &[id.into()],
+            )
+        })
+        .unwrap()
+}
+
+fn persisted_shortcut_draft(
+    session: &project::ProjectSession,
+) -> clairmap_rules::risk::FindingDraft {
+    let mut finding = super::draft();
+    finding.id = "fnd_f0000000000000000000000000000010".into();
+    finding.evidence.push(super::evidence("doc_001"));
+    finding.documents.insert("doc_001".into());
+    finding.evidence_count = 1;
+    finding.document_count = 1;
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::persist(tx, &finding, "test-fingerprint")
+        })
+        .unwrap();
+    finding
+}
+
+#[test]
+fn grf_008_split_disposition_on_unwritten_finding_is_preserved_and_seen() {
+    let (_env, engine, session, docs) = fixture();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(usize::MAX, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    });
+    enqueue_again(&session, &docs);
+    let ids: Vec<_> = snapshot(&session)["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item[0].as_str().unwrap().to_owned())
+        .collect();
+    let before: BTreeMap<_, _> = ids
+        .iter()
+        .map(|id| (id.clone(), finding_last_seen(&session, id)))
+        .collect();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        crate::modules::rsk::run::with_test_segment_stop_after(1, || {
+            command(&engine, "finding.run", json!({"all":true}));
+        })
+    });
+    let unwritten = ids
+        .iter()
+        .find(|id| finding_last_seen(&session, id) == before[*id])
+        .expect("第一段后应有尚未写入的发现")
+        .clone();
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[unwritten],"as":"fixed","reason":"access_restricted","note":"段间处置"}),
+    );
+    let decisions = command(&engine, "finding.show", json!({"id":unwritten}))["decisions"].clone();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        command(&engine, "finding.run", json!({"all":true}));
+    });
+    let shown = command(&engine, "finding.show", json!({"id":unwritten}));
+    assert!(finding_last_seen(&session, &unwritten) > before[&unwritten]);
+    assert_eq!(shown["decisions"], decisions);
+    assert_eq!(shown["finding"]["state"], "fixed");
+}
+
+#[test]
+fn grf_008_split_old_alias_blocks_unchanged_shortcut() {
+    let env = Env::new();
+    let runtime = env.engine().runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = persisted_shortcut_draft(&session);
+    finding
+        .aliases
+        .push("fnd_f0000000000000000000000000000011".into());
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::persist(tx, &finding, "test-fingerprint")
+        })
+        .unwrap();
+    finding.aliases.clear();
+    let encoded = store::encode_drafts(&[&finding]).unwrap();
+    let unchanged = session
+        .db
+        .read(|view| store::unchanged_ids(view, &[&finding], &encoded, "test-fingerprint", 0))
+        .unwrap();
+    assert!(!unchanged.contains(&finding.id));
+}
+
+#[test]
+fn grf_008_split_mixed_pending_timestamps_use_latest_gate() {
+    let env = Env::new();
+    let runtime = env.engine().runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let finding = persisted_shortcut_draft(&session);
+    let encoded = store::encode_drafts(&[&finding]).unwrap();
+    let last_seen = finding_last_seen(&session, &finding.id);
+    let old_batch = session
+        .db
+        .read(|view| {
+            store::unchanged_ids(
+                view,
+                &[&finding],
+                &encoded,
+                "test-fingerprint",
+                last_seen - 1,
+            )
+        })
+        .unwrap();
+    assert!(old_batch.contains(&finding.id));
+    let mixed_batch = session
+        .db
+        .read(|view| {
+            store::unchanged_ids(
+                view,
+                &[&finding],
+                &encoded,
+                "test-fingerprint",
+                last_seen + 1,
+            )
+        })
+        .unwrap();
+    assert!(!mixed_batch.contains(&finding.id));
+}
+
+#[test]
+fn grf_008_split_changed_content_is_not_skipped() {
+    let env = Env::new();
+    let runtime = env.engine().runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = persisted_shortcut_draft(&session);
+    finding.title.push_str(" changed");
+    let encoded = store::encode_drafts(&[&finding]).unwrap();
+    let unchanged = session
+        .db
+        .read(|view| store::unchanged_ids(view, &[&finding], &encoded, "test-fingerprint", 0))
+        .unwrap();
+    assert!(!unchanged.contains(&finding.id));
+}
+
+#[test]
+fn grf_008_split_retired_evidence_is_ignored_by_unchanged_shortcut() {
+    let env = Env::new();
+    let runtime = env.engine().runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = persisted_shortcut_draft(&session);
+    finding.evidence.push(super::evidence("doc_002"));
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::persist(tx, &finding, "test-fingerprint")
+        })
+        .unwrap();
+    let retired_key = session
+        .db
+        .read(|view| {
+            view.query_text(
+                "SELECT reference_key FROM rsk_finding_evidence WHERE finding_id=?1 ORDER BY reference_key DESC LIMIT 1",
+                &[finding.id.as_str().into()],
+            )
+        })
+        .unwrap();
+    session
+        .db
+        .tamper_for_tests(&format!(
+            "UPDATE rsk_finding_evidence SET deleted=1 WHERE finding_id='{}' AND reference_key='{}'",
+            finding.id, retired_key
+        ))
+        .unwrap();
+    finding.evidence.pop();
+    let encoded = store::encode_drafts(&[&finding]).unwrap();
+    let unchanged = session
+        .db
+        .read(|view| store::unchanged_ids(view, &[&finding], &encoded, "test-fingerprint", 0))
+        .unwrap();
+    assert!(unchanged.contains(&finding.id));
 }
 
 fn assert_split_disposition_action(action: &str, reason: Option<&str>, until: Option<&str>) {
