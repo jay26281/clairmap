@@ -282,30 +282,44 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
     Ok(output)
 }
 
-/// 更新一份资料的计入名单。须在改动这份资料的汇总发现与摘要之前调用，旧结果要拿来做底。
-/// 返回只核了处数、没逐个核的已处置发现，只有换版后头一次才有。
-pub(in crate::modules::rsk) fn count_document(
-    tx: &mut Tx<'_>,
+/// 写计入名单所需的内容在拿锁前准备好。名单的时间戳在真正写入时补上。
+type CountLine = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    bool,
+);
+
+pub(in crate::modules::rsk) struct CountPlan {
+    lines: Vec<CountLine>,
+    count_only: Vec<String>,
+    renamed: BTreeSet<String>,
+    first_time: bool,
+    has_live: bool,
+}
+
+pub(in crate::modules::rsk) fn prepare_count(
+    view: &Query<'_>,
     doc: &str,
     values: &[CountedValue],
-) -> Result<Vec<String>, SqlError> {
-    let now = tx.hlc_packed();
-    let client = tx.client_id().to_owned();
+) -> Result<CountPlan, SqlError> {
     let mut lines = Vec::new();
     let mut count_only = Vec::new();
     let renamed: BTreeSet<String>;
     let (first_time, has_live);
     {
-        let view = tx.query_view();
-        let rows = seen(&view, doc)?;
+        let rows = seen(view, doc)?;
         first_time = rows.is_empty();
         has_live = rows.iter().any(|row| row.live);
         let base = if rows.is_empty() {
-            Some(legacy(&view, doc, values)?)
+            Some(legacy(view, doc, values)?)
         } else {
             None
         };
-        let mut unnamed = Unnamed::load(&view, &rows, values)?;
+        let mut unnamed = Unnamed::load(view, &rows, values)?;
         // 规则更新把同一个实体改到另一类个人信息，仍是以前计入过的那一个。
         let mut by_key: BTreeMap<(bool, &str), Times> = BTreeMap::new();
         for row in &rows {
@@ -319,25 +333,38 @@ pub(in crate::modules::rsk) fn count_document(
         }
         for (slot, value) in values.iter().enumerate() {
             let category = enum_code(&value.category)?;
-            let own = |id: &String| by_key.get(&(is_pii(&category), id.as_str())).copied();
+            let own = |id: &String| {
+                by_key
+                    .get(&(is_pii(&category), id.as_str()))
+                    .copied()
+                    .map(|(first, project)| (Some(first), project))
+            };
             // 以前计入过的再计入，沿用首次计入的时刻。整处都没见过的，再从换了编号的旧行与旧结果里找。
             // 并进旧值的新编号记自己的时刻，拆开后仍算新增；合并期间按整组最早的一个判断。
             let group = if value.ids.iter().any(|id| own(id).is_some()) {
                 None
             } else {
                 own(&value.canonical)
-                    .or_else(|| unnamed.take(value))
-                    .or_else(|| unnamed.take_unread(is_pii(&category)))
+                    .or_else(|| {
+                        unnamed
+                            .take(value)
+                            .map(|(first, project)| (Some(first), project))
+                    })
+                    .or_else(|| {
+                        unnamed
+                            .take_unread(is_pii(&category))
+                            .map(|(first, project)| (Some(first), project))
+                    })
                     .or_else(|| {
                         let base = base.as_ref()?;
                         match (base.first[slot], base.project[slot]) {
                             (None, None) => None,
-                            (first, project) => Some((first.unwrap_or(now), project)),
+                            (first, project) => Some((first, project)),
                         }
                     })
             };
             for id in &value.ids {
-                let (first, project) = own(id).or(group).unwrap_or((now, None));
+                let (first, project) = own(id).or(group).unwrap_or((None, None));
                 let lead = value.ids.first().unwrap_or(id);
                 lines.push((
                     category.clone(),
@@ -357,7 +384,7 @@ pub(in crate::modules::rsk) fn count_document(
         by_count.retain(|pii| unnamed.finish_unread(*pii));
         if !by_count.is_empty() {
             count_only.extend(
-                owners(&view, doc)?
+                owners(view, doc)?
                     .into_iter()
                     .filter(|owner| {
                         owner.decided && by_count.contains(&(owner.scope != Scope::Credential))
@@ -374,13 +401,36 @@ pub(in crate::modules::rsk) fn count_document(
                     id.clone(),
                     id,
                     String::new(),
-                    first,
+                    Some(first),
                     project,
                     true,
                 ));
             }
         }
     }
+    Ok(CountPlan {
+        lines,
+        count_only,
+        renamed,
+        first_time,
+        has_live,
+    })
+}
+
+pub(in crate::modules::rsk) fn apply_count(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    plan: CountPlan,
+) -> Result<Vec<String>, SqlError> {
+    let now = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    let CountPlan {
+        mut lines,
+        count_only,
+        renamed,
+        first_time,
+        has_live,
+    } = plan;
     if lines.is_empty() {
         if first_time {
             mark_checked(tx, doc)?;
@@ -388,6 +438,11 @@ pub(in crate::modules::rsk) fn count_document(
         }
         if !has_live {
             return Ok(count_only);
+        }
+    }
+    for line in &mut lines {
+        if line.4.is_none() {
+            line.4 = Some(now);
         }
     }
     if !renamed.is_empty() {
