@@ -118,6 +118,100 @@ pub(in crate::modules::rsk) fn encode_drafts<'a>(
     Ok(output)
 }
 
+/// 找出已经完整写入且内容仍相同的发现，供流水线跨时间片续写时跳过。
+pub(in crate::modules::rsk) fn unchanged_ids<'a>(
+    view: &Query<'_>,
+    drafts: &[&'a FindingDraft],
+    encoded: &BTreeMap<&'a str, Encoded>,
+    fingerprint: &str,
+    after_hlc: i64,
+) -> Result<BTreeSet<String>, SqlError> {
+    let mut unchanged = BTreeSet::new();
+    for draft in drafts {
+        if !draft.aliases.is_empty() {
+            continue;
+        }
+        let Some(encoded) = encoded.get(draft.id.as_str()) else {
+            continue;
+        };
+        let Some((active, prior_fingerprint, prior_payload, updated_hlc, prior_class)) = view.query_opt(
+            "SELECT f.active,f.fingerprint,coalesce(b.payload,f.payload),f.updated_hlc,
+               f.anchor_kind,f.anchor_key,f.finding_type,f.rule,f.severity,f.score,f.band,f.model_only
+             FROM rsk_finding f
+             LEFT JOIN rsk_finding_body b ON b.finding_id=f.id AND b.deleted=0
+             WHERE f.id=?1",
+            &[draft.id.as_str().into()],
+            |row| {
+                Ok((
+                    row.get_i64(0)? != 0,
+                    row.get_text(1)?,
+                    row.get_text(2)?,
+                    row.get_opt_i64(3)?.unwrap_or(0),
+                    Class {
+                        anchor_kind: row.get_text(4)?,
+                        anchor_key: row.get_text(5)?,
+                        finding_type: row.get_text(6)?,
+                        rule: row.get_text(7)?,
+                        severity: row.get_i64(8)?,
+                        score: row.get_f64(9)?,
+                        band: row.get_text(10)?,
+                        model_only: row.get_i64(11)?,
+                    },
+                ))
+            },
+        )? else {
+            continue;
+        };
+        if updated_hlc < after_hlc
+            || !active
+            || prior_fingerprint != fingerprint
+            || prior_payload != encoded.payload
+            || prior_class != Class::of(draft)?
+        {
+            continue;
+        }
+        let evidence = view.query_all(
+            "SELECT reference_key,payload,deleted,absent FROM rsk_finding_evidence
+             WHERE finding_id=?1",
+            &[draft.id.as_str().into()],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    row.get_text(1)?,
+                    row.get_i64(2)?,
+                    row.get_opt_i64(3)?,
+                ))
+            },
+        )?;
+        if evidence.len() != encoded.evidence.len()
+            || evidence.iter().any(|(key, payload, deleted, absent)| {
+                *deleted != 0
+                    || absent.is_some_and(|value| value != 0)
+                    || encoded.evidence.get(key) != Some(payload)
+            })
+        {
+            continue;
+        }
+        let subjects: BTreeSet<_> = view
+            .query_all(
+                "SELECT entity_id,role,client_asset FROM rsk_finding_subject
+                 WHERE finding_id=?1 AND deleted=0",
+                &[draft.id.as_str().into()],
+                |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)? != 0)),
+            )?
+            .into_iter()
+            .collect();
+        let expected = latest_subjects(draft)
+            .into_iter()
+            .map(|((entity, role), client_asset)| (entity, role, client_asset))
+            .collect::<BTreeSet<_>>();
+        if subjects == expected {
+            unchanged.insert(draft.id.clone());
+        }
+    }
+    Ok(unchanged)
+}
+
 struct Row<'a> {
     draft: &'a FindingDraft,
     payload: String,

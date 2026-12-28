@@ -66,11 +66,18 @@ pub(crate) struct RunOutcome {
 }
 
 #[cfg(test)]
+type TestSegmentCountAction = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
 thread_local! {
     static TEST_PIPELINE_ATTEMPTS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static TEST_EVIDENCE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static TEST_SEGMENT_STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static TEST_SEGMENT_ACTION: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    static TEST_SEGMENT_RELEASED: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    static TEST_SEGMENT_BEGIN: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    #[allow(clippy::type_complexity)]
+    static TEST_SEGMENT_COUNT: std::cell::RefCell<Option<TestSegmentCountAction>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -145,6 +152,54 @@ pub(super) fn with_test_segment_action<T>(
     f()
 }
 
+#[cfg(test)]
+pub(super) fn with_test_segment_released<T>(
+    action: impl FnMut() + 'static,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SEGMENT_RELEASED.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    TEST_SEGMENT_RELEASED.with(|cell| *cell.borrow_mut() = Some(Box::new(action)));
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+pub(super) fn with_test_segment_begin<T>(
+    action: impl FnMut() + 'static,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SEGMENT_BEGIN.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    TEST_SEGMENT_BEGIN.with(|cell| *cell.borrow_mut() = Some(Box::new(action)));
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+pub(super) fn with_test_segment_count<T>(
+    action: impl FnMut(usize) + 'static,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SEGMENT_COUNT.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    TEST_SEGMENT_COUNT.with(|cell| *cell.borrow_mut() = Some(Box::new(action)));
+    let _reset = Reset;
+    f()
+}
+
 fn test_segment_action() {
     #[cfg(test)]
     TEST_SEGMENT_ACTION.with(|cell| {
@@ -152,6 +207,35 @@ fn test_segment_action() {
             action();
         }
     });
+}
+
+fn test_segment_released() {
+    #[cfg(test)]
+    TEST_SEGMENT_RELEASED.with(|cell| {
+        if let Some(action) = cell.borrow_mut().as_mut() {
+            action();
+        }
+    });
+}
+
+fn test_segment_begin() {
+    #[cfg(test)]
+    TEST_SEGMENT_BEGIN.with(|cell| {
+        if let Some(action) = cell.borrow_mut().as_mut() {
+            action();
+        }
+    });
+}
+
+fn test_segment_count(count: usize) {
+    #[cfg(test)]
+    TEST_SEGMENT_COUNT.with(|cell| {
+        if let Some(action) = cell.borrow_mut().as_mut() {
+            action(count);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = count;
 }
 
 pub(crate) struct RunOptions<'a> {
@@ -830,11 +914,13 @@ fn process(
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
         let selection = select(session, &ready, &prepared, stale)?;
+        let selection = selection.skip_unchanged(session, &ready, &rules.fingerprint)?;
         let segments = selection.into_segments()?;
         let segment_count = segments.len();
+        test_segment_count(segment_count);
         let mut segment_written = BTreeSet::new();
         for (index, selection) in segments.into_iter().enumerate() {
-            if index > 0 && stopped(result) {
+            if index > 0 && stop_between_segments(result, &interrupted, options.yield_now) {
                 break 'process_loop;
             }
             let final_segment = index + 1 == segment_count;
@@ -842,6 +928,7 @@ fn process(
             if wide {
                 session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
             }
+            test_segment_begin();
             let segment = write_segment(
                 op,
                 session,
@@ -880,10 +967,14 @@ fn process(
                             break 'process_loop;
                         }
                     } else {
-                        // 事务已经释放写锁，让等待者先取得调度机会再开下一段。
-                        std::thread::yield_now();
+                        test_segment_released();
+                        // 事务已经释放写锁。锁的等待者每 100ms 才轮询一次，留 120ms
+                        // 才能让另一个操作实际取得写锁，而不是只在本线程中让出瞬间。
+                        std::thread::sleep(Duration::from_millis(120));
                         test_segment_action();
-                        if test_segment_stop_after(index + 1) || stopped(result) {
+                        if test_segment_stop_after(index + 1)
+                            || stop_between_segments(result, &interrupted, options.yield_now)
+                        {
                             result.yielded = true;
                             break 'process_loop;
                         }
@@ -931,6 +1022,16 @@ fn process(
     }
     outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
     Ok(outcome)
+}
+
+fn stop_between_segments(
+    result: &mut FindingRun,
+    interrupted: &impl Fn() -> bool,
+    yield_now: &dyn Fn() -> bool,
+) -> bool {
+    result.interrupted = interrupted();
+    result.yielded = !result.interrupted && yield_now();
+    result.interrupted || result.yielded
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1335,9 +1436,32 @@ struct Selection<'a> {
     encoded: BTreeMap<&'a str, store::Encoded>,
     counted: BTreeMap<String, store::CountPlan>,
     history: store::History,
+    skipped: BTreeSet<String>,
 }
 
 impl<'a> Selection<'a> {
+    fn skip_unchanged(
+        mut self,
+        session: &ProjectSession,
+        ready: &[store::Pending],
+        fingerprint: &str,
+    ) -> Result<Self, Error> {
+        let after_hlc = ready
+            .iter()
+            .map(|item| item.stamp)
+            .min()
+            .unwrap_or(i64::MAX);
+        let unchanged = session.db.read(|view| {
+            store::unchanged_ids(view, &self.drafts, &self.encoded, fingerprint, after_hlc)
+        })?;
+        if !unchanged.is_empty() {
+            self.drafts.retain(|draft| !unchanged.contains(&draft.id));
+            self.encoded.retain(|id, _| !unchanged.contains(*id));
+            self.skipped.extend(unchanged);
+        }
+        Ok(self)
+    }
+
     fn into_segments(self) -> Result<Vec<Self>, Error> {
         let total = self
             .drafts
@@ -1353,6 +1477,7 @@ impl<'a> Selection<'a> {
             encoded,
             counted,
             history,
+            skipped,
         } = self;
         let mut groups: Vec<Vec<&'a FindingDraft>> = Vec::new();
         let mut current = Vec::new();
@@ -1369,18 +1494,24 @@ impl<'a> Selection<'a> {
         if !current.is_empty() {
             groups.push(current);
         }
+        if groups.is_empty() {
+            groups.push(Vec::new());
+        }
 
         let last = groups.len() - 1;
-        let all_written: BTreeSet<String> = groups
-            .iter()
-            .flat_map(|group| {
-                group.iter().flat_map(|draft| {
-                    std::iter::once(draft.id.as_str())
-                        .chain(draft.aliases.iter().map(String::as_str))
+        let mut all_written: BTreeSet<String> = skipped;
+        all_written.extend(
+            groups
+                .iter()
+                .flat_map(|group| {
+                    group.iter().flat_map(|draft| {
+                        std::iter::once(draft.id.as_str())
+                            .chain(draft.aliases.iter().map(String::as_str))
+                    })
                 })
-            })
-            .map(str::to_owned)
-            .collect();
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>(),
+        );
         let final_affected: BTreeSet<String> = affected.difference(&all_written).cloned().collect();
         let mut segment_counted = (0..groups.len())
             .map(|_| BTreeMap::new())
@@ -1421,6 +1552,7 @@ impl<'a> Selection<'a> {
                     encoded: segment_encoded,
                     counted: std::mem::take(&mut segment_counted[index]),
                     history: history.clone(),
+                    skipped: BTreeSet::new(),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()
@@ -1538,6 +1670,7 @@ fn select<'a>(
         encoded,
         counted,
         history,
+        skipped: BTreeSet::new(),
     })
 }
 
@@ -1579,6 +1712,7 @@ fn apply(
         encoded,
         counted,
         history,
+        skipped,
     } = selection;
     let docs: BTreeSet<_> = ready
         .iter()
@@ -1593,6 +1727,10 @@ fn apply(
     // 可能撤下过证据的发现。新写的、证据没变的随后去掉。
     let mut written: BTreeSet<String> = affected.iter().cloned().collect();
     written.extend(prior_written.iter().cloned());
+    for id in skipped {
+        affected.remove(&id);
+        written.insert(id);
+    }
     for draft in &selected {
         written.insert(draft.id.clone());
         written.extend(draft.aliases.iter().cloned());

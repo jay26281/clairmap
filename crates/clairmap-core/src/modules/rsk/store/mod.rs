@@ -6,7 +6,7 @@ mod counted;
 mod query;
 pub(super) use bulk::{
     Encoded, Updated, encode_drafts, inline_payloads_left, move_inline_payloads, persist_many,
-    retire_many,
+    retire_many, unchanged_ids,
 };
 pub(super) use carry::{History, mark_absent};
 pub(super) use counted::{CountPlan, apply_count, count_project, forget_document, prepare_count};
