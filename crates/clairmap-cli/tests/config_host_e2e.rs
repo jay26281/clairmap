@@ -646,6 +646,13 @@ fn ext_006_real_ads_sync_keeps_playout_and_datasource_credentials_separate() {
         "playadmin",
         "Ys#Play2022"
     ));
+    assert_eq!(
+        rows(&outcome.relations)
+            .iter()
+            .filter(|edge| edge["type"] == "uses_credential")
+            .count(),
+        2
+    );
     assert!(has_edge(
         &outcome.relations,
         "has_account",
@@ -686,6 +693,13 @@ fn ext_006_real_erp_interface_keeps_mes_and_erp_credentials_separate() {
         "svc_mesif",
         "MesIf!Erp2026"
     ));
+    assert_eq!(
+        rows(&outcome.relations)
+            .iter()
+            .filter(|edge| edge["type"] == "uses_credential")
+            .count(),
+        2
+    );
     assert!(!has_any_edge(
         &outcome.relations,
         "has_account",
@@ -710,6 +724,13 @@ fn ext_006_real_aml_engine_keeps_dmp_and_aml_credentials_separate() {
         "dmp_etl",
         "Dmp#Hive2025"
     ));
+    assert_eq!(
+        rows(&outcome.relations)
+            .iter()
+            .filter(|edge| edge["type"] == "uses_credential")
+            .count(),
+        2
+    );
     assert!(!has_any_edge(
         &outcome.relations,
         "has_account",
@@ -734,6 +755,13 @@ fn ext_006_real_pms_service_keeps_rtdb_and_pms_credentials_separate() {
         "rtdb_reader",
         "Rtdb!Kunyu88"
     ));
+    assert_eq!(
+        rows(&outcome.relations)
+            .iter()
+            .filter(|edge| edge["type"] == "uses_credential")
+            .count(),
+        2
+    );
     assert!(has_edge(
         &outcome.relations,
         "has_account",
