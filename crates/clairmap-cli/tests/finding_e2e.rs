@@ -591,7 +591,8 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
             (left.id < right.id).then_some((sandbox, a, left, right, note))
         })
         .expect("取得预期顺序的账号代表成员");
-    import_nested_password(&sandbox, "C", "fictoperator", "\n", "192.0.2.51");
+    // 与 B 使用同一台主机，合并账号后该口令复用应不再满足跨主机条件。
+    import_nested_password(&sandbox, "C", "fictoperator", "\n", "192.0.2.50");
     recompute_findings(&sandbox, true);
     let reuse = active_findings(&sandbox, "password_reuse");
     assert_eq!(reuse[0]["subkind"], "cross_account");
@@ -651,6 +652,42 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
         }
     );
     assert_eq!(incremental, full, "账号支持变化后，增量与全量须一致");
+}
+
+#[test]
+fn grf_002_grf_008_nested_password_reuse_keeps_distinct_hosts_after_account_merge() {
+    let Some(sandbox) = production("nested-password-distinct-hosts") else {
+        return;
+    };
+    let a = import_nested_password(&sandbox, "A", "fictoperator", " ", "192.0.2.50");
+    let b = import_nested_password(&sandbox, "B", "fictreviewer", " ", "192.0.2.51");
+    let a_account = account_in_document(&sandbox, &a);
+    let b_account = account_in_document(&sandbox, &b);
+
+    recompute_findings(&sandbox, true);
+    let reuse = active_findings(&sandbox, "password_reuse");
+    assert_eq!(reuse.as_array().unwrap().len(), 1);
+    assert_eq!(reuse[0]["subkind"], "cross_account");
+    assert_eq!(reuse[0]["severity"], "high");
+
+    let (left, right) = if a_account.id < b_account.id {
+        (a_account, b_account)
+    } else {
+        (b_account, a_account)
+    };
+    let merged = sandbox.json_data(&["entity", "merge", &left.id, &right.id]);
+    assert_eq!(merged["canonical_entity_ids"][0], left.id);
+    recompute_findings(&sandbox, true);
+    let reuse = active_findings(&sandbox, "password_reuse");
+    assert_eq!(reuse.as_array().unwrap().len(), 1);
+    assert_eq!(reuse[0]["subkind"], "cross_account");
+    assert_eq!(reuse[0]["severity"], "high");
+
+    sandbox.json_data(&["doc", "delete", &a, "--yes"]);
+    recompute_findings(&sandbox, false);
+    let incremental = finding_state(&sandbox);
+    recompute_findings(&sandbox, true);
+    assert_eq!(incremental, finding_state(&sandbox));
 }
 
 fn import_nested_password(

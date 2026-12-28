@@ -463,6 +463,80 @@ fn left(view: &Query<'_>, item: &extract::EvidenceMention) -> Result<bool, SqlEr
     })
 }
 
+fn support_documents(
+    evidence: &FindingEvidence,
+    relations: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    match &evidence.reference {
+        EvidenceRef::Mention { document_id, .. }
+        | EvidenceRef::ExternalReference { document_id, .. }
+        | EvidenceRef::Document { document_id } => BTreeSet::from([document_id.clone()]),
+        EvidenceRef::Relation { relation_id } => {
+            relations.get(relation_id).cloned().unwrap_or_default()
+        }
+    }
+}
+
+/// 给新出现的 support 证据安排首次时间。subject 只从写入前的旧行取基准。
+fn carry_support_first(
+    view: &Query<'_>,
+    draft: &FindingDraft,
+    rows: &[Row],
+    plan: &mut Plan,
+    now: i64,
+) -> Result<(), SqlError> {
+    let subject_first = rows
+        .iter()
+        .filter(|row| row.last != SUCCEEDED)
+        .filter_map(|row| {
+            decode::<FindingEvidence>(&row.payload)
+                .ok()
+                .filter(|evidence| evidence.role == EvidenceRole::Subject)
+                .map(|_| row.first)
+        })
+        .min();
+    let relation_ids: BTreeSet<_> = draft
+        .evidence
+        .iter()
+        .filter_map(|evidence| match &evidence.reference {
+            EvidenceRef::Relation { relation_id } => Some(relation_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let relations = graph::relation_documents(view, &relation_ids)?;
+    let mut pending = Vec::new();
+    let mut documents = BTreeSet::new();
+    for evidence in &draft.evidence {
+        if evidence.role != EvidenceRole::Support {
+            continue;
+        }
+        let key = evidence_key(evidence)?;
+        if plan.first.contains_key(&key) {
+            continue;
+        }
+        let support_documents = support_documents(evidence, &relations);
+        documents.extend(support_documents.iter().cloned());
+        pending.push((key, support_documents));
+    }
+    let arrivals = ingest::document_arrival_hlcs(view, &documents)?;
+    for (key, support_documents) in pending {
+        let Some(subject_first) = subject_first else {
+            plan.first.insert(key, now);
+            continue;
+        };
+        let arrival = support_documents
+            .iter()
+            .filter_map(|document| arrivals.get(document).copied())
+            .min();
+        let Some(arrival) = arrival else {
+            plan.first.insert(key, now);
+            continue;
+        };
+        plan.first.insert(key, subject_first.max(arrival));
+    }
+    Ok(())
+}
+
 /// 旧版的结果里有没有随资料离开而退役的。
 pub(super) fn any_left(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<bool, SqlError> {
     for item in extract::evidence_mentions(view, ids)?.values() {
@@ -738,6 +812,7 @@ pub(super) fn plan(
             fresh.push((key, evidence));
         }
     }
+    carry_support_first(view, draft, &rows, &mut plan, now)?;
     if pool.is_empty() {
         return Ok(plan);
     }

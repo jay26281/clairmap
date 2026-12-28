@@ -265,6 +265,139 @@ fn ext_012_path_literals_do_not_act_as_nested_configuration_keys() {
     );
 }
 
+fn config_group(kind: clairmap_contracts::ir::FieldRecordKind, path: &[&str]) -> String {
+    use clairmap_contracts::ir::{FieldPathSegment, FieldRecord, FieldStructure};
+
+    let field = FieldStructure {
+        version: 1,
+        label: None,
+        record: FieldRecord { kind, start: 0 },
+        path: path
+            .iter()
+            .map(|name| FieldPathSegment::Key {
+                name: (*name).to_owned(),
+            })
+            .collect(),
+    };
+    super::ConfigField::new(
+        &field,
+        path.last().copied().unwrap_or_default(),
+        "doc_fixture",
+    )
+    .group
+}
+
+#[test]
+fn ext_006_section_records_share_the_same_parent_key_group() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    let same_database = [
+        config_group(FieldRecordKind::Section, &["app", "db", "host"]),
+        config_group(FieldRecordKind::Section, &["app", "db", "username"]),
+        config_group(FieldRecordKind::Section, &["app", "db", "password"]),
+    ];
+    assert!(
+        same_database
+            .windows(2)
+            .all(|groups| groups[0] == groups[1])
+    );
+
+    let root = [
+        config_group(FieldRecordKind::Section, &["host"]),
+        config_group(FieldRecordKind::Section, &["username"]),
+        config_group(FieldRecordKind::Section, &["password"]),
+    ];
+    assert!(root.windows(2).all(|groups| groups[0] == groups[1]));
+}
+
+#[test]
+fn ext_006_section_root_group_keeps_the_previous_group_key() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    let expected = super::super::matching::bind_group_id("doc_fixture", None, "config:Section:0");
+    assert_eq!(config_group(FieldRecordKind::Section, &["host"]), expected);
+}
+
+#[test]
+fn ext_006_section_records_keep_different_parent_key_groups() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["ds", "master", "host"]),
+        config_group(FieldRecordKind::Section, &["ds", "slave", "host"])
+    );
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["app", "db", "host"]),
+        config_group(FieldRecordKind::Section, &["notify", "smtp", "host"])
+    );
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["app", "db", "password"]),
+        config_group(FieldRecordKind::Section, &["app", "host"])
+    );
+}
+
+#[test]
+fn ext_006_section_records_strip_only_credential_wrappers() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    for wrapper in ["credentials", "credential", "auth"] {
+        for key in ["username", "password"] {
+            assert_eq!(
+                config_group(FieldRecordKind::Section, &["app", "db", wrapper, key]),
+                config_group(FieldRecordKind::Section, &["app", "db", "host"])
+            );
+        }
+    }
+}
+
+#[test]
+fn ext_006_section_records_strip_only_connection_pool_wrappers() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    for wrapper in ["hikari", "druid", "dbcp2", "tomcat"] {
+        for key in ["username", "password"] {
+            assert_eq!(
+                config_group(FieldRecordKind::Section, &["app", "db", wrapper, key]),
+                config_group(FieldRecordKind::Section, &["app", "db", "host"])
+            );
+        }
+    }
+}
+
+#[test]
+fn ext_006_section_records_pair_datasource_url_with_pool_credentials() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    assert_eq!(
+        config_group(
+            FieldRecordKind::Section,
+            &["spring", "datasource", "hikari", "username"]
+        ),
+        config_group(FieldRecordKind::Section, &["spring", "datasource", "url"])
+    );
+}
+
+#[test]
+fn ext_006_section_records_keep_jdbc_url_separate_from_unrelated_host() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    assert_ne!(
+        config_group(FieldRecordKind::Section, &["jdbc", "url"]),
+        config_group(FieldRecordKind::Section, &["notify", "smtp", "host"])
+    );
+}
+
+#[test]
+fn ext_006_non_section_records_keep_record_start_grouping() {
+    use clairmap_contracts::ir::FieldRecordKind;
+
+    // JSON / YAML / XML 的记录种类不按键路径改组，保持记录起点语义。
+    assert_eq!(
+        config_group(FieldRecordKind::Object, &["app", "db", "password"]),
+        config_group(FieldRecordKind::Object, &["notify", "smtp", "host"])
+    );
+}
+
 #[test]
 fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
     let kind = || BlockKind::Code { language: None };
@@ -292,6 +425,89 @@ fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
         blocks,
         ["block_0", "block_1", "block_2"].into_iter().collect()
     );
+}
+
+#[test]
+fn ext_012_bound_and_unbound_password_supports_are_not_ambiguous() {
+    let mentions = extract(
+        strict_builtin_rules(),
+        &[(
+            BlockKind::Paragraph,
+            "Server=192.0.2.50:1433;Database=erp;User ID=erp_ro;Password=Synthetic#52;",
+        )],
+    );
+    let password = mentions
+        .iter()
+        .find(|mention| {
+            mention.entity_type == EntityType::Credential && mention.raw == "Synthetic#52"
+        })
+        .expect("连接串口令应有一条提及");
+    assert!(password.parent.is_some(), "应保留连接串父提及");
+    assert!(password.rule.ends_with("/cred.conn-odbc"));
+    assert!(!crate::engine::support::read(&password.attributes).is_some_and(|hint| hint.ambiguous));
+}
+
+#[test]
+fn ext_012_datasource_binding_survives_a_duplicate_password_rule() {
+    use clairmap_contracts::ir::{FieldPathSegment, FieldRecord, FieldRecordKind, FieldStructure};
+
+    let rules = strict_builtin_rules();
+    let mut session = rules.begin(doc(), BUDGET);
+    for (seq, (key, value, leaf)) in [
+        (0, ("spring.datasource.username", "demo_app", "username")),
+        (
+            1,
+            ("spring.datasource.password", "Synthetic#53", "password"),
+        ),
+    ] {
+        session
+            .feed(&BlockInput {
+                seq,
+                block_id: if leaf == "username" {
+                    "datasource_username"
+                } else {
+                    "datasource_password"
+                },
+                parent_seq: None,
+                kind: &BlockKind::KeyValue { key: key.into() },
+                text: value,
+                locator: &Locator {
+                    structure: Some(FieldStructure {
+                        version: 1,
+                        label: None,
+                        record: FieldRecord {
+                            kind: FieldRecordKind::Object,
+                            start: 1,
+                        },
+                        path: key
+                            .split('.')
+                            .map(|name| FieldPathSegment::Key { name: name.into() })
+                            .collect(),
+                    }),
+                    ..Locator::default()
+                },
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("数据源配置块");
+    }
+    let mentions = session.finish().expect("结束抽取").mentions;
+    let password = mentions
+        .iter()
+        .find(|mention| mention.entity_type == EntityType::Credential)
+        .expect("数据源口令应有提及");
+    let account = mentions
+        .iter()
+        .find(|mention| mention.entity_type == EntityType::Account)
+        .expect("数据源账号应有提及");
+    assert_eq!(
+        attribute(password, "bind_group"),
+        attribute(account, "bind_group")
+    );
+    assert_eq!(attribute(account, "bind_role"), Some("username"));
+    assert_eq!(attribute(password, "bind_role"), Some("password"));
+    assert!(!crate::engine::support::read(&password.attributes).is_some_and(|hint| hint.ambiguous));
 }
 
 #[test]

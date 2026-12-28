@@ -1271,3 +1271,24 @@ pub(crate) fn relation_identities(
     }
     Ok(output)
 }
+
+/// 读取关系证据所属的资料，不读取关系证据的提及入库时间。
+pub(crate) fn relation_documents(
+    view: &Query<'_>,
+    ids: &std::collections::BTreeSet<&str>,
+) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, SqlError> {
+    let mut output: std::collections::BTreeMap<_, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for (relation, document) in view.query_all(
+        "SELECT relation_id,document_id FROM grf_relation_evidence
+         WHERE relation_id IN (SELECT value FROM json_each(?1)) AND deleted=0",
+        &[serde_json::to_string(ids)
+            .map_err(|_| SqlError::row_shape(0))?
+            .as_str()
+            .into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )? {
+        output.entry(relation).or_default().insert(document);
+    }
+    Ok(output)
+}
