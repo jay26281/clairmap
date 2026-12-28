@@ -1304,12 +1304,19 @@ mod tests {
                 let password =
                     candidate("direct-password", E::Credential, default_location(), 0.99);
                 let mut locks = lock(&account, &[]);
-                locks.values_mut().next().unwrap().protected = true;
+                let selection = locks.values_mut().next().unwrap();
+                selection.rejected = decision == "rejected";
+                selection.protected = decision != "rejected";
                 let outcome = run(&[password, account], &locks, &[], 1);
+                let expected = if decision == "rejected" {
+                    [E::Credential]
+                } else {
+                    [E::Account]
+                };
                 assert_eq!(
                     types(&outcome),
-                    [E::Account],
-                    "{decision} 在 {mode} 下不能被更强口令挤掉"
+                    expected,
+                    "{decision} 在 {mode} 下的决定语义"
                 );
             }
         }
