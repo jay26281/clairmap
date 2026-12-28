@@ -2,6 +2,7 @@
   import { ENTITY_SORTS, coreSortKey, relatedOf, type EntitySort } from "../lib/entity-find";
   import { graphBehind, rulesChanged } from "../lib/pipeline";
   import { currentStatus, failuresViewable, pipelineSource } from "../lib/pipeline-state.svelte";
+  import { entitiesMoving } from "../lib/follow-risk.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { BANDS, bandOfScore, confidenceText, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
@@ -34,7 +35,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
-  import { countText, evidenceByBase, evidenceTarget, locateParams, shortId, windowParts, type EntityTotals } from "../lib/graph";
+  import { countText, evidenceByBase, evidenceTarget, locateParams, partialHint, shortId, windowParts, type EntityTotals } from "../lib/graph";
   import { label, t, type MessageKey } from "../lib/i18n";
   import type { Outcome } from "../lib/ipc";
   import { DOCUMENT_TYPE } from "../lib/registry";
@@ -146,14 +147,44 @@
     }
     pageCursor = cursor;
     listLoading = false;
+    if (!totalsWanted) {
+      // 名单先出来，再数总数：两样都算急用，总数的第一页在前面就会挡住名单
+      totalsWanted = true;
+      void loadTotals();
+    }
   }
 
   // —— 计数（entity stats 沿游标链求和；图谱没投影完时只当“至少”） ——
   let totals = $state<EntityTotals | null>(null);
   async function loadTotals(): Promise<void> {
-    totals = await entityTotals();
+    const counted = await entityTotals({
+      moving: entitiesMoving,
+      alive: () => alive,
+      partial: (soFar) => {
+        // 手里已经有数完的，数新的途中不换成半截的
+        if (!totals || totals.counting) {
+          totals = soFar;
+        }
+      },
+    });
+    if (alive) {
+      totals = counted;
+    }
   }
-  void loadTotals();
+  let totalsWanted = false;
+  const totalsHint = $derived.by(() => {
+    const hint = totals ? partialHint(totals) : null;
+    return hint ? t(hint) : undefined;
+  });
+  // 后台做完了：刚才只数了第一页的，再数全
+  $effect(() => {
+    const moving = entitiesMoving();
+    untrack(() => {
+      if (!moving && totalsWanted && totals?.complete === false) {
+        void loadTotals();
+      }
+    });
+  });
   const categoryTotals = $derived.by(() => {
     const sums = new Map<string, number>();
     for (const [type, count] of totals?.byType ?? []) {
@@ -725,7 +756,7 @@
   <nav class="subnav" hidden={stacked} aria-label={t("graph.filter.type")}>
     <button type="button" class:on={view === "entities" && !route.type} onclick={() => pickType(undefined)}>
       <Icon name="entities" /><span class="grow ell">{t("graph.nav.all")}</span>
-      {#if totals}<span class="count" title={totals.complete ? undefined : t("graph.count.partial")}>{countBadge(totals.total)}</span>{/if}
+      {#if totals}<span class="count" title={totalsHint}>{countBadge(totals.total)}</span>{/if}
     </button>
     {#each entityTypeGroups as [category, types] (category)}
       {@const open = opened === category || activeCategory === category}
@@ -736,7 +767,7 @@
         onclick={() => (opened = open && activeCategory !== category ? null : category)}
       >
         <Icon name={categoryIcon(category)} /><span class="grow ell">{category}</span>
-        {#if totals}<span class="count" title={totals.complete ? undefined : t("graph.count.partial")}>{countBadge(categoryTotals.get(category))}</span>{/if}
+        {#if totals}<span class="count" title={totalsHint}>{countBadge(categoryTotals.get(category))}</span>{/if}
         <Icon name={open ? "down" : "expand"} size={14} />
       </button>
       {#if open}
