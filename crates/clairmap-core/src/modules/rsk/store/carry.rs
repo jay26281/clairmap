@@ -11,7 +11,7 @@ use clairmap_contracts::finding::{AnchorKind, EvidenceRef, FindingEvidence, Find
 use clairmap_contracts::{common::Span, finding::EvidenceRole, ir::TextOrigin};
 use clairmap_rules::risk::FindingDraft;
 
-use super::{decode, encode, enum_code, evidence_document, evidence_key};
+use super::{decode, encode, enum_code, evidence_key};
 use crate::infra::db::{Query, SqlError};
 use crate::modules::{extract, graph, ingest, parse, resolve};
 
@@ -43,8 +43,6 @@ pub(super) struct Plan {
     succeeded: Vec<String>,
     /// 重新抽取后暂时没有的旧键，再读出来时仍可认回。
     waiting: Vec<String>,
-    /// 资料注销后又回来，认回的证据要算作处置后的新证据。
-    pub returned: BTreeSet<String>,
 }
 
 /// 同一条发现里，组内的几处除位置外没有区别。带原值，不实现 Debug。
@@ -60,8 +58,6 @@ struct Old {
     after: i64,
     /// 中间少读过、这次才回来的，只有位置对得上才认，不按处数配。
     place_only: bool,
-    /// 这行来自注销后又回来的同一份资料。
-    returned: bool,
 }
 
 struct New {
@@ -384,17 +380,6 @@ fn rows(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<Vec<Row>, SqlError> {
     )
 }
 
-fn returning_rows(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<Vec<Row>, SqlError> {
-    view.query_all(
-        &format!(
-            "{ROW} FROM json_each(?1) j CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
-             WHERE e.last_seen<>{SUCCEEDED} OR e.deleted=1 ORDER BY e.finding_id,e.reference_key"
-        ),
-        &[encode(ids)?.as_str().into()],
-        row,
-    )
-}
-
 /// 项目级发现的证据横跨全部资料，只取一份资料的须走索引；在用的与撤下的各有一个。
 fn document_rows(view: &Query<'_>, id: &str, doc: &str) -> Result<Vec<Row>, SqlError> {
     view.query_all(
@@ -408,24 +393,6 @@ fn document_rows(view: &Query<'_>, id: &str, doc: &str) -> Result<Vec<Row>, SqlE
         &[id.into(), doc.into()],
         row,
     )
-}
-
-fn document_left(view: &Query<'_>, row: &Row) -> Result<bool, SqlError> {
-    let Some(document) = row.document.as_deref() else {
-        return Ok(false);
-    };
-    let Some(_gone) = row.gone else {
-        return Ok(false);
-    };
-    // 容器成员随父件撤下时不把成员本身当作用户注销的资料。普通文件和随手记的出处
-    // 撤下才触发“离开后回来”的复现语义。`absent` 只表示这一代内容没有读到，
-    // 不能单独证明用户注销了资料。
-    Ok(view.query_i64(
-        // xtask-allow(R1): 回迁配对需要确认同一资料的非容器出处是否曾被注销。
-        "SELECT EXISTS(SELECT 1 FROM ing_provenance
-           WHERE document_id=?1 AND deleted=1 AND method<>'member')",
-        &[document.into()],
-    )? != 0)
 }
 
 /// 哪些发现的旧证据可以拿来配。已并入别人的发现，它的证据早已并过去；这次才拆出来的用自己的旧证据。
@@ -584,7 +551,6 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
                     first: rows[i].first,
                     after: rows[i].last,
                     place_only: false,
-                    returned: false,
                 });
             }
         }
@@ -705,6 +671,16 @@ pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<boo
     Ok(true)
 }
 
+/// 还有没有等着读回来的旧证据。它们的 `last_seen` 要跟着每次计算往前走，不然下次就认不回了。
+pub(super) fn has_waiting(view: &Query<'_>, id: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM rsk_finding_evidence old WHERE old.finding_id=?1
+           AND old.deleted=1 AND old.last_seen<>0 AND old.last_seen IN (
+             SELECT last_seen FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0))",
+        &[id.into()],
+    )? != 0)
+}
+
 /// 算出每条证据的首次出现时间。须在改动任何发现行之前调用。
 pub(super) fn plan(
     view: &Query<'_>,
@@ -732,11 +708,7 @@ fn plan_with_left(
     now: i64,
     allow_left: bool,
 ) -> Result<Plan, SqlError> {
-    let mut rows = if allow_left {
-        returning_rows(view, ids)?
-    } else {
-        rows(view, ids)?
-    };
+    let mut rows = rows(view, ids)?;
     let mut plan = Plan::default();
     if rows.is_empty() {
         return Ok(plan);
@@ -760,12 +732,10 @@ fn plan_with_left(
     // 同一处可能同时在几条要合并的发现里，只留时间最早的一行。
     let mut pool: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
-        let latest_ok = latest[&(row.finding.as_str(), row.document.as_deref())] == row.last
-            || allow_left && row.last == LEFT;
-        if row.last == SUCCEEDED && row.gone.is_none()
+        if row.last == SUCCEEDED
             || row.last == LEFT && !allow_left
             || !sources.contains(&row.finding)
-            || !latest_ok
+            || latest[&(row.finding.as_str(), row.document.as_deref())] != row.last
         {
             continue;
         }
@@ -781,12 +751,6 @@ fn plan_with_left(
             plan.first.insert(key.clone(), first);
         }
         if let Some(index) = pool.remove(key.as_str()) {
-            if allow_left
-                && (evidence_document(&evidence.reference) == rows[index].document.as_deref()
-                    && document_left(view, &rows[index])?)
-            {
-                plan.returned.insert(key.clone());
-            }
             if is_unplaced(&rows[index].payload)? {
                 plan.unplaced.insert(key);
             }
@@ -812,19 +776,14 @@ fn plan_with_left(
     let mut old = Vec::new();
     for (index, evidence) in &gone {
         let row = &rows[*index];
-        let document_left = document_left(view, row)?;
-        let ocr_return = document_left
-            && decode::<FindingEvidence>(&row.payload)?.origin == Some(TextOrigin::Ocr);
         let returning = allow_left
-            && document_left
-            && !ocr_return
+            && row.last == LEFT
             && matches!(
                 &evidence.reference,
                 EvidenceRef::Mention { document_id, .. }
                     if row.document.as_deref() == Some(document_id.as_str())
             );
-        let eligible = !ocr_return
-            && !is_withdrawn(&withdrawn, evidence)
+        let eligible = !is_withdrawn(&withdrawn, evidence)
             && (returning
                 || renumbered(&facts, evidence, row.gone.unwrap_or(now))
                 || row.absent == Some(true)
@@ -843,7 +802,6 @@ fn plan_with_left(
                     _ => row.last,
                 },
                 place_only: row.gone.is_some() && !returns_by_count(view, &facts, evidence, row)?,
-                returned: returning,
             });
         }
     }
@@ -878,9 +836,6 @@ fn plan_with_left(
             continue;
         }
         let key = &new[item.new].key;
-        if old[item.old].returned {
-            plan.returned.insert(key.clone());
-        }
         let first = own
             .get(key.as_str())
             .map_or(row.first, |own| row.first.min(*own));
@@ -1209,7 +1164,6 @@ mod tests {
             first,
             after: 100,
             place_only: false,
-            returned: false,
         }
     }
 

@@ -180,8 +180,6 @@ pub struct ExtractSession<'r> {
     fingerprints: HashMap<(u32, &'static str), String>,
     /// OpenSSH 复合私钥中任一把带口令时，原文块的到达序号。
     encrypted_private_key_blocks: HashSet<u32>,
-    /// 解析器从 PEM 前置说明识别出的示例对象。
-    example_blocks: HashSet<u32>,
     tags: Vec<DocTagHit>,
     tag_seen: HashSet<(usize, String)>,
     /// 只打标签的规则的命中（样例与 `rule test` 用，带原文，所以有上限）。
@@ -228,7 +226,6 @@ impl<'r> ExtractSession<'r> {
             pending_keys: Vec::new(),
             fingerprints: HashMap::new(),
             encrypted_private_key_blocks: HashSet::new(),
-            example_blocks: HashSet::new(),
             tags: Vec::new(),
             tag_seen: HashSet::new(),
             tag_hits: Vec::new(),
@@ -665,7 +662,6 @@ impl<'r> ExtractSession<'r> {
                     mention.normalized = Some(value);
                     mention.canon_v = Some(CANON_VERSION);
                     self.mark_encrypted_private_key(mention_index, block_seq, entity_type);
-                    self.mark_example(mention_index, block_seq);
                 }
                 Err(CanonError::NeedsWorker) => {
                     push_attribute(
@@ -674,7 +670,6 @@ impl<'r> ExtractSession<'r> {
                         "worker",
                     );
                     self.mark_encrypted_private_key(mention_index, block_seq, entity_type);
-                    self.mark_example(mention_index, block_seq);
                 }
                 Err(CanonError::NotDeterministic) => {}
                 Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {
@@ -741,13 +736,6 @@ impl<'r> ExtractSession<'r> {
             return;
         }
         push_attribute(&mut self.mentions[mention].attributes, "encrypted", "true");
-    }
-
-    fn mark_example(&mut self, mention: usize, block_seq: u32) {
-        if self.example_blocks.contains(&block_seq) {
-            self.mentions[mention].example = true;
-            push_attribute(&mut self.mentions[mention].attributes, "example", "true");
-        }
     }
 }
 

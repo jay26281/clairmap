@@ -291,114 +291,125 @@ fn grf_008_private_key_mention_anchor_keeps_all_dispositions_after_reparse() {
 
 #[test]
 fn grf_008_private_key_and_password_return_after_document_deletion_keep_dispositions() {
-    let body = format!("{}\n{}", private_key_body(), secret(31));
-    for (action, reason) in DECISIONS {
-        let w = World::new();
-        let doc = w.add("注销后重新导入的资料");
-        w.parse(&doc, 1, &[&body]);
-        w.settle();
-        let items = command(&w.engine, "finding.list", json!({"doc":doc}))["items"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(items.len(), 2, "私钥与普通口令各一条");
-        let ids: Vec<_> = items
-            .iter()
-            .map(|item| item["id"].as_str().unwrap().to_owned())
-            .collect();
-        let before: BTreeMap<_, _> = ids
-            .iter()
-            .map(|id| {
-                w.decide_full(
-                    id,
-                    action,
-                    reason,
-                    Some("注销重导入备注"),
-                    (action == "accepted").then_some("2030-02-28"),
-                );
-                let finding = w.show(id)["finding"].clone();
-                (
-                    id.clone(),
+    for renumbered in [true, false] {
+        for (action, reason) in DECISIONS {
+            let expected_state = if renumbered && action == "fixed" {
+                "recurred"
+            } else {
+                action
+            };
+            let body = format!("{}\n{}", private_key_body(), secret(31));
+            let w = World::new();
+            let doc = w.add("注销后重新导入的资料");
+            w.parse(&doc, 1, &[&body]);
+            w.settle();
+            let items = command(&w.engine, "finding.list", json!({"doc":doc}))["items"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert_eq!(items.len(), 2, "私钥与普通口令各一条");
+            let ids: BTreeMap<_, _> = items
+                .iter()
+                .map(|item| {
+                    let id = item["id"].as_str().unwrap().to_owned();
+                    let subkind = w.show(&id)["finding"]["subkind"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    (subkind, id)
+                })
+                .collect();
+            assert_eq!(ids.len(), 2, "私钥与普通口令的类型应各不相同");
+            let before: BTreeMap<_, _> = ids
+                .iter()
+                .map(|(subkind, id)| {
+                    w.decide_full(
+                        id,
+                        action,
+                        reason,
+                        Some("注销重导入备注"),
+                        (action == "accepted").then_some("2030-02-28"),
+                    );
+                    let finding = w.show(id)["finding"].clone();
                     (
-                        finding["decisions"].clone(),
-                        finding["first_seen"].clone(),
-                        finding["evidence_count"].clone(),
-                    ),
-                )
-            })
-            .collect();
-        w.delete(&doc);
-        w.settle();
-        let returned = w.add("注销后重新导入的资料");
-        assert_eq!(returned, doc, "同一份资料应回到原资料编号");
-        w.parse(&returned, 2, &[&body]);
-        w.settle();
-        let current = command(&w.engine, "finding.list", json!({"doc":returned}))["items"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(current.len(), 2, "清单不应同时留下旧发现和新发现");
-        assert_eq!(
-            current
+                        subkind.clone(),
+                        (
+                            finding["decisions"].clone(),
+                            finding["first_seen"].clone(),
+                            finding["evidence_count"].clone(),
+                        ),
+                    )
+                })
+                .collect();
+            w.delete(&doc);
+            w.settle();
+            let returned = w.add("注销后重新导入的资料");
+            assert_eq!(returned, doc, "同一份资料应回到原资料编号");
+            let head = if renumbered { "换编号" } else { "甲" };
+            w.parse(&returned, 2, &[head, &body]);
+            w.settle();
+            let current = command(&w.engine, "finding.list", json!({"doc":returned}))["items"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert_eq!(current.len(), 2, "清单不应同时留下旧发现和新发现");
+            let current_ids: BTreeMap<_, _> = current
                 .iter()
-                .map(|item| item["id"].as_str().unwrap())
-                .collect::<BTreeSet<_>>(),
-            before.keys().map(String::as_str).collect::<BTreeSet<_>>()
-        );
-        let expected_state = match action {
-            "fixed" => "recurred",
-            "false_positive" => "false_positive",
-            "accepted" => "accepted",
-            "confirmed" => "confirmed",
-            _ => unreachable!(),
-        };
-        for item in &current {
-            let id = item["id"].as_str().unwrap();
-            let (history, first_seen, evidence_count) = &before[id];
-            let shown = w.show(id)["finding"].clone();
+                .map(|item| {
+                    let id = item["id"].as_str().unwrap().to_owned();
+                    let subkind = w.show(&id)["finding"]["subkind"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    (subkind, id)
+                })
+                .collect();
             assert_eq!(
-                shown["state"], expected_state,
-                "{action} 状态应符合复现规则: {id}"
+                current_ids.keys().collect::<BTreeSet<_>>(),
+                before.keys().collect()
             );
-            assert_eq!(shown["decisions"], *history, "{action} 的完整历史应保留");
-            assert_eq!(
-                shown["first_seen"], *first_seen,
-                "{action} 首次出现时间应保留"
+            for (subkind, id) in &current_ids {
+                let (history, first_seen, evidence_count) = &before[subkind];
+                let shown = w.show(id)["finding"].clone();
+                assert_eq!(
+                    shown["state"], expected_state,
+                    "{action} 的两类发现状态应一致"
+                );
+                assert_eq!(shown["decisions"], *history, "{action} 的完整历史应保留");
+                assert_eq!(shown["first_seen"], *first_seen, "首次出现时间应保留");
+                assert_eq!(shown["evidence_count"], *evidence_count, "证据数应保留");
+            }
+            let stats = command(&w.engine, "finding.stats", json!({}));
+            let stat_total: u64 = stats["by_type"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["count"].as_u64().unwrap())
+                .sum();
+            assert_eq!(stat_total, 2, "统计里每个发现只能算一条");
+            let export_path = w
+                .env
+                .root()
+                .join(format!("reimport-{action}-{renumbered}.json"));
+            command(
+                &w.engine,
+                "finding.export",
+                json!({
+                    "out": export_path,
+                    "format": "json",
+                    "rows": "finding",
+                    "without_values": true
+                }),
             );
-            assert_eq!(
-                shown["evidence_count"], *evidence_count,
-                "{action} 证据数应保留"
-            );
+            let exported: Vec<Value> =
+                serde_json::from_slice(&std::fs::read(export_path).unwrap()).unwrap();
+            assert_eq!(exported.len(), 2, "导出里每个发现只能算一条");
+
+            command(&w.engine, "finding.run", json!({"all":true}));
+            for id in current_ids.values() {
+                assert_eq!(w.state(id).0, expected_state, "全量重算不能改变状态");
+            }
         }
-        let stats = command(&w.engine, "finding.stats", json!({}));
-        let stat_total: u64 = stats["by_type"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["count"].as_u64().unwrap())
-            .sum();
-        assert_eq!(stat_total, 2, "统计里每个发现只能算一条");
-        let export_path = w.env.root().join(format!("reimport-{action}.json"));
-        command(
-            &w.engine,
-            "finding.export",
-            json!({
-                "out": export_path,
-                "format": "json",
-                "rows": "finding",
-                "without_values": true
-            }),
-        );
-        let exported: Vec<Value> =
-            serde_json::from_slice(&std::fs::read(export_path).unwrap()).unwrap();
-        assert_eq!(exported.len(), 2, "导出里每个发现只能算一条");
-        assert_eq!(
-            exported
-                .iter()
-                .map(|row| row["id"].as_str().unwrap())
-                .collect::<BTreeSet<_>>(),
-            before.keys().map(String::as_str).collect::<BTreeSet<_>>()
-        );
     }
 }
 
@@ -650,7 +661,7 @@ fn grf_008_occurrence_withdrawn_after_renumbering_still_leaves_the_new_one_new()
 
 #[test]
 fn grf_008_document_deleted_and_imported_again_recurs_when_renumbered() {
-    // 用户让内容离开过并完成一次风险计算，回来就算复现。删除尚未进入风险计算时，沿用同一批结果。
+    // 用户让内容离开过，回来就算复现，中间重没重算都一样。编号没变的目前仍沿用原来的时间。
     for (settled_between, renumbered) in
         [(true, true), (false, true), (true, false), (false, false)]
     {
@@ -671,11 +682,7 @@ fn grf_008_document_deleted_and_imported_again_recurs_when_renumbered() {
         w.parse(&doc, 2, &[head, &text, "中间一段", &text]);
         w.settle();
         assert_eq!(w.rows(&id).len(), 2);
-        let expected = if settled_between {
-            recurred(2)
-        } else {
-            unchanged()
-        };
+        let expected = if renumbered { recurred(2) } else { unchanged() };
         let context = format!("中间算过：{settled_between}，换了编号：{renumbered}");
         assert_eq!(w.state(&id), expected, "{context}");
         assert_eq!(w.show(&id)["decisions"], history, "处置的历史还在");
