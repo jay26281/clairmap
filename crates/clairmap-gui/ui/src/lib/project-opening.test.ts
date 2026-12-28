@@ -17,7 +17,12 @@ const project = (id: string): ProjectSummary => ({
 });
 
 const ok = (data: unknown): unknown => ({ ok: true, data, notices: [], suggestions: [] });
-const fail = (code: string, message: string, hint?: string): unknown => ({ ok: false, error: { code, message, hint }, notices: [], suggestions: [] });
+const fail = (code: string, message: string, advice?: string, hint?: string): unknown => ({
+  ok: false,
+  error: { code, message, hint, advice: advice && { code: advice, message: hint ?? "", params: {} } },
+  notices: [],
+  suggestions: [],
+});
 const BUSY = "数据库忙，等待超时";
 
 let listed: { projects: ProjectSummary[]; current_id: string | null } = { projects: [], current_id: null };
@@ -61,7 +66,7 @@ vi.mock("./commands", async (importOriginal) => ({
           return Promise.resolve(ok({ value: true }));
         case "finding.marks":
           return Promise.resolve(
-            marks.get(id) ?? (old.has(id) ? fail("CONFLICT", "项目库版本不匹配，请先升级项目库", "运行 clairmap project stats 升级项目库，再重试。") : ok({ items: [] })),
+            marks.get(id) ?? (old.has(id) ? fail("CONFLICT", "项目库版本不匹配，请先升级项目库", "database.behind", "运行 clairmap project stats 升级项目库，再重试。") : ok({ items: [] })),
           );
         case "project.stats": {
           const done = (): unknown => {
@@ -369,16 +374,38 @@ describe("先升级项目库再放出页面", () => {
     }
   });
 
-  it("prj_004 项目库比程序还新：不写正在升级，说明要升级程序", async () => {
-    marks.set("乙", fail("CONFLICT", "项目库版本不匹配，请先升级项目库"));
-    holdStats = true;
-    const switching = state.switchProject("乙");
-    await settle();
-    expect(state.app.opening?.phase).toBe("checking");
-    release("乙", fail("INTEGRITY", "版本高于本程序支持的，请升级程序", "运行 clairmap doctor 查看详情与修复建议"));
-    await switching;
-    expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "failed", reason: "newer" });
-    expect(state.app.opening?.error?.hint, "跑 doctor 帮不上").toBeUndefined();
+  it("prj_004 项目库比程序还新、坏了：核版本时就照实说，不去升级，两种分得清", async () => {
+    for (const [code, advice, reason] of [
+      ["CONFLICT", "database.newer", "newer"],
+      ["INTEGRITY", "database.damaged", "damaged"],
+    ] as const) {
+      marks.set("乙", fail(code, "核心的说明", advice, "核心的建议"));
+      calls.length = 0;
+      await state.switchProject("乙");
+      expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "failed", reason, error: { message: "核心的说明", hint: "核心的建议" } });
+      expect(calls).not.toContain("project.stats 乙");
+      await state.switchProject("甲");
+      expect(state.app.opening).toBeNull();
+    }
+  });
+
+  it("prj_004 升级时才发现的三种原因：各有各的说法，留住备份目录", async () => {
+    for (const [code, advice, reason] of [
+      ["INTERNAL", "database.backup_failed", "backup"],
+      ["INTEGRITY", "database.damaged", "damaged"],
+      ["CONFLICT", "database.newer", "newer"],
+    ] as const) {
+      old.add("乙");
+      holdStats = true;
+      const switching = state.switchProject("乙");
+      await settle();
+      expect(state.app.opening?.phase).toBe("upgrading");
+      release("乙", fail(code, "核心的说明", advice, "备份放在 D:/虚构/backups"));
+      await switching;
+      expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "failed", reason, error: { hint: "备份放在 D:/虚构/backups" } });
+      holdStats = false;
+      await state.switchProject("甲");
+    }
   });
 
   it("prj_004 核版本遇到别的错误：放出页面，由各块自己写没读到", async () => {

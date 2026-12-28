@@ -94,8 +94,14 @@ impl Env {
     pub(crate) fn open_parts(&self) -> (MasterKey, ClientIdentity, Db) {
         let master = load_master_key(&self.key_dir()).expect("读主密钥");
         let client = load_client(&self.data_dir(), &master).expect("读客户端记录");
-        let global = open_global_db(&self.data_dir(), &master, client.client_id(), Via::Cli)
-            .expect("打开全局库");
+        let global = open_global_db(
+            &self.data_dir(),
+            &master,
+            client.client_id(),
+            Via::Cli,
+            false,
+        )
+        .expect("打开全局库");
         (master, client, global)
     }
 

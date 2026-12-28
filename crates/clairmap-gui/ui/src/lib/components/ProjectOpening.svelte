@@ -1,8 +1,9 @@
 <script lang="ts">
   // 当前项目的页面还不能放出来时占住页面区：在升级项目库、等别的程序用完，或没打开。
   // 核版本一般只要一小会儿，那句“正在打开”晚一点才显出来，免得一闪。
-  import { t } from "../i18n";
+  import { t, type MessageKey } from "../i18n";
   import { app, openOverlay, retryOpening } from "../state.svelte";
+  import { openingKey } from "../project-opening";
   import ErrorBox from "./ErrorBox.svelte";
 
   const opening = $derived(app.opening);
@@ -31,12 +32,13 @@
     </section>
   {:else if opening?.phase === "failed"}
     {@const reason = opening.reason}
+    {@const key = openingKey(opening)}
     <section class="box">
-      <strong>{t(reason === "gone" ? "opening.gone" : reason === "newer" ? "opening.newer" : "opening.failed")}</strong>
+      <strong>{t(key)}</strong>
       <ErrorBox error={opening.error} />
-      <div class="muted">{t(reason === "gone" ? "opening.gone.hint" : reason === "newer" ? "opening.newer.hint" : "opening.failed.hint")}</div>
+      <div class="muted">{t(`${key}.hint` as MessageKey)}</div>
       <div class="row">
-        {#if reason !== "newer" && reason !== "gone"}{@render retry()}{/if}
+        {#if reason === "backup" || reason === "error" || reason === undefined}{@render retry()}{/if}
         {@render change()}
       </div>
     </section>

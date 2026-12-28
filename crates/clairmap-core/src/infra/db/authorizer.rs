@@ -73,9 +73,24 @@ pub(super) fn migration<R>(f: impl FnOnce() -> R) -> R {
     within(Scope::Migration, f)
 }
 
+#[cfg(test)]
+thread_local! {
+    static COMPILED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// 本线程到现在编译过多少个查询（子查询各算一个），换了绑定值而重新编译的也算。
+#[cfg(test)]
+pub(crate) fn compiled_queries() -> u64 {
+    COMPILED.get()
+}
+
 /// 给连接装上授权回调。打开序列走完之后调用：此后连接上的每条语句都要经过 [`decide`]。
 pub(super) fn install(conn: &mut Connection, policy: Policy) -> rusqlite::Result<()> {
     conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+        #[cfg(test)]
+        if matches!(ctx.action, AuthAction::Select) {
+            COMPILED.set(COMPILED.get() + 1);
+        }
         decide(policy, SCOPE.with(Cell::get), &ctx.action)
     }))
 }

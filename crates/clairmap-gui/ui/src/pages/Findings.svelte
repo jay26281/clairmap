@@ -31,6 +31,10 @@
     type DecideAction,
     type ExportFormat,
     type ExportRows,
+    caveatsOf,
+    emptyText,
+    exportCaveat,
+    type FindingCoverage,
     type FindingExportResult,
     type FindingDecideResult,
     type FindingEvidence,
@@ -43,6 +47,7 @@
     listParams,
     findingStep,
     receiptHolds,
+    unfinishedText,
     resumeOffered,
     rulesChangedMode,
   } from "../lib/findings";
@@ -76,9 +81,9 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
-  import { backgroundDoesRisk, notReadText, resultsIncomplete, unreadText, unsupportedText } from "../lib/pipeline";
+  import { backgroundDoesRisk, notReadText, sandboxBlocked, unfinishedLeft, unreadText, unsupportedText } from "../lib/pipeline";
   import { followRisk } from "../lib/follow-risk.svelte";
-  import { anyPaused, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStall, currentStatus, nudgeRunner, setAllPaused } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { latestOnly, oneByOne } from "../lib/click-reads";
   import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openFailures, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
@@ -871,7 +876,7 @@
     const data = outcome.data;
     if (outcome.ok && data) {
       const unread = unreadText(data);
-      pushNotice(`${t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items })}${unread}`, { sticky: unread !== "" });
+      pushNotice(`${t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items })}${exportCaveat(data)}${unread}`, { sticky: unread !== "" || exportCaveat(data) !== "" });
       exportOpen = false;
     } else if (outcome.error && revision === exportRevision && scope === exportScope()) {
       const error = outcome.error;
@@ -1032,6 +1037,40 @@
   </div>
 {/snippet}
 
+<!-- 还有几份没处理完、删掉的还在清理：不管下面是哪一步都写。没有别的步骤时，后台停着的原因与接着做的按钮也在这里。 -->
+{#snippet unfinishedBox(coverage: FindingCoverage)}
+  {@const status = currentStatus()}
+  {@const sandbox = status ? sandboxBlocked(status) : (coverage.unfinished_sandbox ?? 0)}
+  {@const only = step === "unfinished"}
+  {@const stall = anyPaused() ? null : currentStall()}
+  <!-- 份数随后台变，状态里的比这一页读到的新 -->
+  <div class="box notice" role="status">
+    <div>
+      {#if coverage.unfinished}{unfinishedText(unfinishedLeft(status) ?? coverage.unfinished, sandbox)}{/if}
+      {#if coverage.cleaning}{t("findings.cleaning")}{/if}
+      {#if anyPaused()}
+        {t("findings.halt.paused")}
+      {:else if only && stall}
+        {t(`findings.halt.${stall.why}`)}{#if stall.message}<SafeText value={stall.message} mode="content" />{/if}
+      {:else if only && !sandbox}
+        {t("findings.unfinished.itself")}
+      {/if}
+      <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+    </div>
+    {#if anyPaused()}
+      <div class="row"><button type="button" onclick={() => setAllPaused(false)}>{t("findings.halt.resume")}</button></div>
+    {:else if only && stall}
+      <div class="row">
+        {#if follow.halt?.riskOnly && runResume}
+          <button type="button" disabled={busy} onclick={() => run("resume")}>{running ? t("findings.run.busy") : t("findings.run.resume")}</button>
+        {:else}
+          <button type="button" onclick={nudgeRunner}>{t("findings.halt.continue")}</button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet coverageBox()}
   {#if running}
     <div class="box notice" role="status">
@@ -1062,6 +1101,7 @@
         {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
       </div>
     {/if}
+    {#if (coverage.unfinished || coverage.cleaning) && !projectArchived()}{@render unfinishedBox(coverage)}{/if}
     {#if projectArchived()}
       <!-- 归档项目什么都不能做：只说不全，不给点不了的按钮 -->
       {#if step !== null}<div class="box notice">{t("findings.coverage.archived")}</div>{/if}
@@ -1146,6 +1186,8 @@
         {#if runRetry && (step === "retry" || step === "wait" || step === "blocked")}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
+    {#if caveatsOf(coverage).includes("partly_read") && (list?.items.length ?? 0) > 0}<div class="muted small">{t("findings.partly_read")}</div>{/if}
+    {#if coverage.not_read?.nothing_read}<div class="box warn" role="status">{t("findings.empty.nothing_read")}</div>{/if}
     {#if notReadText(coverage.not_read) !== ""}<div class="box warn" role="status">{notReadText(coverage.not_read)}<NotReadList hint={coverage.not_read} /></div>{/if}
     <UnpublishedBox hint={coverage.unpublished} />
     <!-- 只是没用上模型词表的重抽可做可不做：前面没有别的步骤时才给。 -->
@@ -1323,7 +1365,7 @@
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
         {#if !listLoading && (list || !listError)}
-          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : coverage?.not_read?.nothing_read ? t("findings.empty.nothing_read") : coverage && (coverage.risk !== "current" || follow.hand !== "new") ? t("findings.empty.partial") : resultsIncomplete(coverage) ? t("findings.empty.unread") : t("findings.empty")}</div>
+          <div class="empty">{list?.document_processing ? t("findings.empty.processing") : list?.document_not_read ? t("findings.empty.not_read") : emptyText(coverage, unfinishedLeft(currentStatus()), follow.hand)}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
             <div class="box notice">

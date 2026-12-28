@@ -71,7 +71,7 @@ pub(crate) use self::manage::{
 #[cfg(test)]
 pub(crate) use self::manage::{config_rows_with_tombstones, store_config_row_for_tests};
 pub(crate) use self::manage::{
-    maintain_search_index, reserve_search_index, search_current, search_readable,
+    maintain_search_index, readable_current, reserve_search_index, search_current, search_readable,
     search_readable_in, try_reserve_pipeline_index,
 };
 #[allow(unused_imports)]

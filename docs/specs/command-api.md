@@ -128,6 +128,9 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完，`graph.totals_unavailable` 这一版图谱数不出总数（跑流水线也没用，文本不写命令）。后两条只在 CLI 给出。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 项目库 | `project.upgraded`：这次打开升级了旧版留下的项目库，写明旧版程序以后打不开这个项目、旧版窗口还开着的要关掉换新版再打开、退回去要用哪份备份（MCP 不给本机路径），带 `params.project`。升级那一次给出，之后不再提。 |
+| 全局库 | `data.upgraded`：这次打开升级了旧版留下的全局库，写明旧版程序以后打不开整个数据目录、退回去要用哪份备份（MCP 不给本机路径）。升级那一次给出。 |
+| 打不开库 | 错误里的 `advice`，全局库与项目库同一套：`database.newer`（`CONFLICT`，库比程序新，请升级程序，资料没有损坏）、`database.backup_failed`（`INTERNAL`，升级前的备份没有留成，库没有升级也没有改动，写明备份放在哪、约需多大）、`database.damaged`（`INTEGRITY`，坏页、缺表、版本记录或身份缺了、已应用的迁移被改动）、`database.behind`（`CONFLICT`，桌面上只读命令碰到还没升级的项目库，写明怎么升级）。界面按代码区分，不看说明文字；MCP 带同样的代码，说明换成不含本机路径的固定文字。 |
 | 项目问答 | `qa.citation_out_of_scope`（`params.segments`）、`qa.scope_insufficient`、`qa.history_retired`（`params.turns`）、`qa.history_trimmed`（`params.turns`、`params.records`）、`qa.not_searched`，含义见第 17 节。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding stats`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`、`reextracting`、`judgements_at_risk`（为真时文本先叫人配好模型并测过；不想配的，用 `extract status --outdated-judgements` 看是哪几份，其余的逐份 `extract run --doc`，因为 `--stale` 没有排除几份的办法），文本另写先 `extract run --stale`、再 `pipeline run` 两条命令。资料已经在重抽时改用 `extract.reextracting`，只叫人用 `pipeline run` 接着做。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
@@ -233,14 +236,14 @@ $ clairmap project create --short-name 临澜科技
 - 级别：`error` 表示保护目标未达成，`warning` 需要人工判断，`info` 只是提示（如尚未初始化）。没有 `error` 级发现时退出码为 0；有则以 `CHECK_FAILED`（退出码 11）结束，`--json` 的信封 `ok` 为 `false`，`data` 仍是完整报告。
 - 检查项：
   - 密钥目录的位置与权限（Windows ACL、Unix 模式位，SEC-002，由 `clairmap-platform` 检查并连同其下每个文件）；`master.key` 是否存在、是否是普通文件且非空（只读元数据）；数据目录里已有数据却找不到 `master.key`（`MASTER_KEY_LOST`，错误）；
-  - 状态检查（有主密钥时进行；密钥目录本身有错误级问题时不去读主密钥，只给一条 `DEEP_CHECK_SKIPPED`）：`master.key` 能读且 `key_id` 与内容一致（`MASTER_KEY_UNREADABLE`，错误）；`client.json` 能用主密钥解开并通过全部交叉校验（`CLIENT_RECORD_INVALID`，错误；已有数据却缺失为 `CLIENT_RECORD_MISSING`，错误）；`global.db` 能以只读方式打开，密钥不对或文件损坏同样报告为完整性错误、不区分原因（`GLOBAL_DB_INTEGRITY`，错误；其他打不开的原因为 `GLOBAL_DB_UNREADABLE`；有项目目录却没有全局库为 `GLOBAL_DB_MISSING`）；有无待执行的迁移（`MIGRATIONS_PENDING`，警告；库比程序新或有不认识的模块为 `DB_TOO_NEW`，已应用的迁移被改动为 `DB_MIGRATION_MISMATCH`，均为错误）；注册表里处于 `creating`（`PROJECT_CREATING`）、`deleting`（`PROJECT_DELETING`）或不认识的状态（`PROJECT_STATE_UNKNOWN`）的项目（警告；`deleting` 的报告里说明项目密钥是否已销毁），已登记的项目缺少 `project.key`（`PROJECT_KEY_MISSING`）或 `project.db`（`PROJECT_DB_MISSING`），项目 ID 不是合法的 UUIDv7（`PROJECT_ID_INVALID`）（错误）；**项目注册表丢失**：全局库里没有任何项目登记（空库，或 `prj` 还没迁移，如只拷了没带 `-wal` 的 `global.db`），而 `projects/` 下有项目目录（`GLOBAL_DB_EMPTY`，错误）；注册表非空但某个项目目录没有登记（`PROJECT_ORPHAN_DIR`，错误，每个目录一条）；初始化只做了一部分（`INIT_INCOMPLETE`，提示，建议运行 `clairmap init` 补齐）；
+  - 状态检查（有主密钥时进行；密钥目录本身有错误级问题时不去读主密钥，只给一条 `DEEP_CHECK_SKIPPED`）：`master.key` 能读且 `key_id` 与内容一致（`MASTER_KEY_UNREADABLE`，错误）；`client.json` 能用主密钥解开并通过全部交叉校验（`CLIENT_RECORD_INVALID`，错误；已有数据却缺失为 `CLIENT_RECORD_MISSING`，错误）；`global.db` 能以只读方式打开，密钥不对或文件损坏同样报告为完整性错误、不区分原因（`GLOBAL_DB_INTEGRITY`，错误；其他打不开的原因为 `GLOBAL_DB_UNREADABLE`；有项目目录却没有全局库为 `GLOBAL_DB_MISSING`）；有无待执行的迁移（`MIGRATIONS_PENDING`，警告；库比程序新或有不认识的模块为 `DB_TOO_NEW`，已应用的迁移被改动、有表却缺版本记录或身份为 `DB_MIGRATION_MISMATCH`，均为错误）；逐页核对全局库与每个项目库的文件（坏页在全局库报 `GLOBAL_DB_INTEGRITY`；项目库打不开、有坏页、版本记录缺了或库是空的，报 `PROJECT_DB_INTEGRITY`，错误，带项目 ID）。核对的用时随库的大小增加，几百 MB 要几秒；桌面一进设置页就自检，不逐页核对，其余照查；注册表里处于 `creating`（`PROJECT_CREATING`）、`deleting`（`PROJECT_DELETING`）或不认识的状态（`PROJECT_STATE_UNKNOWN`）的项目（警告；`deleting` 的报告里说明项目密钥是否已销毁），已登记的项目缺少 `project.key`（`PROJECT_KEY_MISSING`）或 `project.db`（`PROJECT_DB_MISSING`），项目 ID 不是合法的 UUIDv7（`PROJECT_ID_INVALID`）（错误）；**项目注册表丢失**：全局库里没有任何项目登记（空库，或 `prj` 还没迁移，如只拷了没带 `-wal` 的 `global.db`），而 `projects/` 下有项目目录（`GLOBAL_DB_EMPTY`，错误）；注册表非空但某个项目目录没有登记（`PROJECT_ORPHAN_DIR`，错误，每个目录一条）；初始化只做了一部分（`INIT_INCOMPLETE`，提示，建议运行 `clairmap init` 补齐）；
   - 密钥目录与数据目录重合或互相包含、位于云同步目录（PLT-007，警告）；进程加固读回与系统转储配置（SEC-008，ADR-0026 第 5、6 条）。OCR 组件见本节末尾（切片 6）；模型服务连通性随对应模块落地后加入。
   - 沙箱（D43、sandbox.md 第 15 节）：检查只读；两个平台都做不写任何东西的试启动，Windows 上另做网络与各卷的沙箱内自检；发现项的编码见本节末尾的表。
   - 密钥目录或数据目录在不能限制访问的位置上（FAT32、exFAT、NFS、SMB、FUSE 等，ADR-0033 的补充，2026-12-02）：各一条 `NO_ACL_SUPPORT`，**警告级**（此前一版是错误级）。
     密钥目录的说明是主密钥可能被别人读到，数据目录的说明是内容加密、但文件可能被别人改动或删除；修复建议是换到本机能限制访问的磁盘（`--key-dir`、`--data-dir`）。
     目录还不存在时按最近的已存在上级预先判断，`init` 之前就能看到。只有警告时退出码为 0。
 - **doctor 始终只读**：不迁移、不做启动恢复、不初始化、不写任何审计事件。库以只读方式打开；WAL 模式的库即使只读打开，SQLite 也可能在库旁创建 `-wal`、`-shm` 辅助文件，它们不改变库的内容（测试逐字节比较密钥目录与数据目录里的全部文件，确认不变）。待迁移与待恢复的事项只报告：待迁移的修复建议是运行任意需要数据的命令（如 `clairmap client info`），由它触发迁移；待恢复的 `creating` / `deleting` 项目，下次运行需要数据的命令时启动恢复会重试，**建议里同时说明重试失败时怎么办**（常见原因是 Windows 上文件被杀毒软件、索引服务、资源管理器占用：关闭占用，或手动删除该项目目录），而不是只写“再运行一次”这种会卡在同一处的话。
-- 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_ID_INVALID`（error）；规则包与抽取（切片 8）：`RULE_PACK_INVALID`、`EXTRACT_STALE`（warning）、`RULE_PACK_UNSIGNED`（info）、`EXTRACT_META_NEWER`（error）。
+- 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_DB_INTEGRITY`、`PROJECT_ID_INVALID`（error）；规则包与抽取（切片 8）：`RULE_PACK_INVALID`、`EXTRACT_STALE`（warning）、`RULE_PACK_UNSIGNED`（info）、`EXTRACT_META_NEWER`（error）。
 - 主密钥导入的待补记标记（SEC-014，第 8.1 节）：`KEY_IMPORT_PENDING`（info，有一条待补记的导入记录）、`KEY_IMPORT_PENDING_MISMATCH`（warning，标记属于另一把主密钥或读不出）、`KEY_IMPORT_INTERRUPTED`（warning，有标记而没有 `master.key`）。doctor 只报告，不补记。
 - 配置的环境变量层（ARC-013，第 11.7 节）：`CONFIG_ENV_UNKNOWN`（warning，以 `CLAIRMAP_` 开头、本程序不认识的环境变量，多半是拼错的配置键；只给变量名、不读值）。
 - 高吞吐模式（D178，第 11.2 节）：`HIGH_THROUGHPUT_ON`（warning，全局配置文件打开了高吞吐模式，说明固定为“高吞吐模式：开（数据库内存保护已关闭）”，修复建议 `clairmap config unset performance.high_throughput`）；`HIGH_THROUGHPUT_ENV`（warning，存在环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT`，不生效）。
@@ -762,7 +765,7 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
   - D201 将派发提示与 IR 声明扩展名分别传递。对显式指定的文本，给 worker 的 `format_hint` 是 `tsv`，核心用最早有效出处文件名的真实扩展名填 `declared_extension`，无扩展名时留空。实际读成 TSV 时 `detected = tsv`，显式指定本身不触发 `extension_mismatch`。worker 按收到的格式提示比对，所以显式指定的由核心按真实扩展名与识别出的格式重新比对，规则与 worker 相同：真的 `x.zip` 不算不符，`x.pdf` 实为文本仍算不符。与同内容 `.tsv` 的 TSV 结果相比，编码、解析器、表格块、提及定位与发现等价，IR 的 `format.declared_extension` 可不同，详情和回执还会反映各自的文件名、出处及用户选择。
   - 资料列表的 `--type` 仍筛真实扩展名，例如 `--type txt`，无扩展名用 `--type -`。`--format-group` 和桌面格式分面按识别结果分组，成功读成 TSV 的资料进入表格组（`spreadsheet`）。缺解析结果时沿用真实扩展名归组。
 - **`doc provenance <文档>`**：全部出处，按导入时间排列（首次在前），`--limit`、`--offset` 分页；每条有 `path`、`rel_path`、`file_name`、`size`、`file_modified_at`、`file_created_at`、`source`、`client_id`、`imported_at`，`appended_duplicate` 标出“内容重复时追加的出处”，随手记的出处没有路径。Windows 上有 Zone.Identifier 的信息（ING-008，D31）：`zone_id`（安全区域数字）、`origin_url`（下载地址，`HostUrl`）、`referrer_url`（引用页）与 `zone_raw_b64`（原始字节，至多 4096 字节，原样保存作为证据）。核心导入时按 ingest.md 第 9 节的边界解析，格式异常时解析字段为空而 `zone_raw_b64` 仍在；用户没填 `source` 而有下载地址时，输出里的 `source` 取 `origin_url` 且 `source_auto` 为 `true`（库里的 `source` 仍是 `NULL`）。文本输出显示下载地址、引用页与安全区域（数字加含义：0 本机、1 本地 Intranet、2 受信任的站点、3 Internet、4 受限制的站点），原始数据只显示字节数，内容在 `--json` 的 `zone_raw_b64`。URL 常带令牌，不渲染成可点击的链接，遮挡随 SEC-012（切片 9）。路径不是合法 Unicode 时 `path_lossy` 为真，无损字节在 `path_raw_b64`。
-- 三个只读命令都不写库、不记审计事件；归档项目可读。
+- 三个只读命令都不写业务数据、不记审计事件；归档项目可读。项目库是旧版留下的，先照正常打开升级（见第 18.3 节）。
 
 ### 12.4 `note add`
 
@@ -969,7 +972,7 @@ clairmap doc gc --dry-run --limit 100
 
 - 两者都需要全局状态（全新环境会自动初始化），都**不记审计事件**。
 - 两者的缺省范围不同：`log query` 只查当前项目，`log verify` 校验全部链。帮助与输出里都写明了范围。
-- 项目链一律**只读打开**：不迁移、不做启动恢复、不写任何事件。全局链读运行时里已打开的全局库。
+- 全局库与项目库一律**只读打开**：不迁移、不做启动恢复、不写任何事件，旧版留下的库照样能查。只有数据目录还没有全局库时，照常自动初始化一次。
 - 枚举本机全部审计链的函数（`commands::log::local_chains`）两者共用：全局链在前，随后是状态为正常或已归档的项目，按项目 ID 排序；创建中与删除中的项目不在其列。
 
 ### 13.2 `log query`
@@ -1528,7 +1531,15 @@ clairmap pipeline retry --segment parse --all
 
 ### 18.3 `pipeline status` 与 `pipeline failures`
 
+- **旧版留下的项目库**：只读命令要按这一版的表结构查时，先照正常打开升级这一个项目（留备份、记审计、给出 `project.upgraded`），再重新只读打开来查；`doc list` 这类命令一直如此，流水线、发现、实体与关系、按条件检索、原文定位、笔记历史、问答历史也一样，MCP 相同。
+  - 升级不了就停下，按第 4 节“打不开库”的几种说法分开报。备份留不下时主库与日志两个文件一个字节不动，旧版程序照常能打开；别的程序正在写时报 `CONFLICT`，说明稍后重试，只是开着、没在写的不耽误升级。只读打开来查的那些（流水线、发现、实体与关系、检索、原文定位、笔记历史、问答历史）碰上另一条命令正在升级，等它做完再答，版本一直没动的最多等 30 秒；`doc list` 这类自己打开项目库的和写命令照旧等几秒，等不到报 `CONFLICT`、稍后重试。升到一半被打断、再接着升的，会留两份备份，提示指最初那份完整的，不指文件名带 `-partial` 的那份。
+  - 缺表、缺索引、有坏页、版本记录或身份缺了的旧库，在留备份、动文件之前就查出来（storage.md 第 6.2 节），报 `INTEGRITY`，不当成空库或新库。
+  - 项目登记和项目层配置在全局库里。全局库也是旧版的，先照正常打开升级它再读登记，给出 `data.upgraded`；全局库比程序新、坏了、升不成时，同样照“打不开库”的说法报。
+  - 全程只读、两个库都不升级的只有 `doctor`、`log query`、`log verify`：旧库上照样答得对。其余只读命令要看项目库的都先升级，登记新的只读命令时要写明属于哪一种，漏了测试不过。
+  - 桌面打开项目时有单独的升级一步（gui.md 第 6.2 节），只读命令在桌面上不自己升级项目库：要新表结构的报 `CONFLICT`（`database.behind`），`search text`、`search index-status`、`doc facets` 直接查。
+
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
+  - `unfinished`（可选）：在排队或正在解析、抽取、整理图谱、算风险的资料数，与 `finding list` 的 `coverage.unfinished` 是同一个数，推进时只减不增；没有时省略。各段的待办不能相加：抽取段把分类也算在内，同一份资料会数两遍。沙箱用不了、解析不了的也算；删掉的资料还没清完时不算在内，另报 `cleaning`。归档项目都不给，归档时还没处理完的报 `archived_unfinished`。`pipeline run` 的回执只报各段的剩余，不带这个数。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
   - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`llm_stopped`（模型服务用不了，这一轮已停下，`count` 是还没做的份数；停在的那一份记失败，原因见 `pipeline failures`；一直写到测通或用户自己跑过为止，歇够了可以再推进时另带 `resumable`。这时 `caught_up` 可以为真，不表示都做完了）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）、`registered_entities`（还没补做文字识别，做了会让人工登记的实体失效，等用户逐份确认；这些资料不计入 `done`）、`registered_ocr_disabled` 与 `registered_ocr_unavailable`（同样的资料，但识别关着或没有可用的模型，眼下没有要确认的）。等待的项不计入失败。
   - `unpublished`（可选）：图谱最近一次没能更新的资料，不论原因，也不论以前发布过没有；抽取失败的不通知图谱，按抽取任务另查，`reason` 写 `extract_failed`。用户指定按表格读而大到读不完整、抽取被截断的也按放不下报，`reason` 写 `budget_exceeded`。`total` 是份数；`not_analyzed`（可选）是其中从没发布过、所以没有算风险的，`not_analyzed_by_cause` 把它按原因分开计数，加起来相等：`partial_parse`（只读了一部分）、`truncated_extraction`（抽取到了上限，或按设置的提及上限没有存全）、`extract_failed`（抽取失败，例如超时）、`value_too_frequent`（有一个值出现得太多，图谱放不下）、`too_large`（内容块或提及太多，图谱放不下）、`other`（别的原因，没有专门说法的都归到这里）；`documents` 里的这些资料另用 `not_analyzed` 写原因。放不下的细分原因在图谱拒收时就记下，查状态时只汇总；旧版登记的没有记过，算 `other`，升级后重抽一次才会记下。从没发布过、正在重新处理的不列，段里已有待办。`tables` 是其中指定按表格读而放不下的，`reprocessing`（可选）是其中解析或抽取任务还没做完的（不算进 `tables`，说明写“正在重新处理”，不写上一次的原因），`waiting_risk` 是与它们登记过相同风险输入（同一口令、账号等）或已经在等它们发布、风险也跟着停住的别的资料数，`documents` 至多列 20 份（`document_id`、`file_name`、`reason`，能改回来的带完整命令 `command`，每份拆多少行不在这里算，文本里指向 `doc show`，见第 12.2 节的 `over_limit.split`；不是指定读法造成的不给命令，只说明可能是新加的词典或规则让提及变多；原因不是 `budget_exceeded` 的指向 `pipeline failures`）。抽取失败的不使 `caught_up` 变假，也不算连累别的资料。归档的项目照样给这些说明，只是不带命令。`import` 的回执在遮挡时省略 `file_name`。`tables` 或 `reprocessing` 不为 0 时 `caught_up` 为假，图谱段与风险段没有别的活时是 `waiting`，不写已追平。`pipeline run`、`finding run` 与发现的 `coverage` 带同样的字段；此时 `finding run` 的 `caught_up` 为假，`coverage` 的风险状态不报 `current`。
@@ -1554,12 +1565,12 @@ clairmap pipeline retry --segment parse --all
 ### 18.5 `pipeline run`
 
 - **轮与批**：每一轮各段最多做一小批（约 1 秒或各段的条数上限，批内提交），所有段都没有可做的待办时结束。每一批先至少做一步，再看这约 1 秒用完没有；装规则、开库这些准备不算在内。机器再慢，一次运行也往前推，不会因为来不及而停在半路。只有和别的写入一直撞上、连着几批什么都写不下时才提前收尾。风险一批取的份数不随快慢变：不限时的前台运行每批 64 份；带预算或会让行的调用每批 8 份。装一次规则加算一批的时间可以超出 `--budget-secs`。一批里有一份做不了时，要对半拆到写成一批为止，这期间不看总预算；准备一次要十几秒的项目可能多跑几分钟，叫停照旧生效。带预算或让行的多段调用可先做元数据索引，再按其余段的顺序推进。同一引擎续跑时，从上一个已尝试批次的下一段恢复轮转。
-- **预算与让行**：`--budget-secs` 缺省不限（跑到追平）；预算到了在批边界收尾，图谱与风险已经开始的一步照样做完。解析逐份检查总预算与让行；已经派发的任务在小批内收尾。索引与图谱在小事务之间检查。协作调用在独立只读快照装配抽取规则，等待期间继续调度其他段。抽取只采用通过当前输入版本核对的装配结果。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）。界面后台每次调用给约 30 秒预算。
+- **预算与让行**：`--budget-secs` 缺省不限（跑到追平），从开头算完状态起算；预算再短、机器再忙，每次也让各段（模型段除外）至少做一小批再看预算，多跑几次总能做完，所以总用时大约是查状态的时间加预算，查状态用了 2 秒以上时结果带 `status_secs`；叫停与让行不等这一批。预算到了在批边界收尾，图谱与风险已经开始的一步照样做完。解析逐份检查总预算与让行；已经派发的任务在小批内收尾。索引与图谱在小事务之间检查。协作调用在独立只读快照装配抽取规则，等待期间继续调度其他段。抽取只采用通过当前输入版本核对的装配结果。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）；开头算状态时见到，就停在那里，一批也不做；收尾时不再重算状态，动过的段报做完最后一批时的数，没动过的段报开头的数，`caught_up` 为假，要准数另取 `pipeline status`。界面后台每次调用给约 30 秒预算。
 - **锁**：每段沿用自己的长操作与项目生命周期保留；某段的锁被别的进程占着就跳过这一段，结果里这一段为 `waiting_lock`，不等待、不报错。全部段都被占时照常成功返回。
 - **幂等与续跑**：只消费已登记的待办；重跑不重复处理已完成的工作。失败项不自动重试（各段原有的一次性重试除外），等 `pipeline retry`。
 - **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。导航摘要补齐属于可自动推进的派生维护，抽取段累计已提交的摘要到 `processed`。
 - **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
-- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。风险段的 `remaining` 与 `pipeline status` 的 `pending` 同口径，只计当前可推进的资料。文本输出每段一行摘要；停下时还有排着的，写明哪一段还有几份，并提示再运行一次；再跑也做不了的在该段给 `blocked`（`project_newer`、`classify_rules_too_large`），文本写明原因与该做什么，不提示重跑；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
+- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`、`status_secs`（开头和结尾算状态用的时间，整秒，舍去零头，不算在预算里；只在给了预算时有，不足 2 秒不写）。风险段的 `remaining` 与 `pipeline status` 的 `pending` 同口径，只计当前可推进的资料。文本输出每段一行摘要；停下时还有排着的，写明哪一段还有几份，并提示再运行一次；再跑也做不了的在该段给 `blocked`（`project_newer`、`classify_rules_too_large`），文本写明原因与该做什么，不提示重跑；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
 - **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、风险分析、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
 - **Ctrl+C（CLI）**：第一次在当前批结束后收尾，记各段的 done（标被中断）并输出到目前的结果，退出码 130；第二次立即结束（崩溃路径，未收尾的长操作下次打开项目库时补记 `interrupted`）。重跑同一条命令接着做。
 - 退出码：处理中有失败项不算命令失败（失败已记录、可重试），退出码 0；项目不存在、参数错误等按第 3 节。
@@ -1613,7 +1624,19 @@ clairmap finding run --all
 ### 19.2 读命令
 
 - **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`example_only`（布尔，缺省假；为真表示只有示例值支撑，严重度带降级因子 `example_value`，D190）、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
-- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、当前可推进的资料数 `pending_documents`、按旧规则计算的发现数。等待上游发布时另报 `waiting_upstream`，口径与风险段的 `upstream_publication` 相同。旧结果还没按现在的风险规则重算完时另报 `rules_changed`，其中 `recalculating` 为真表示要重算的都已有待办，不必再启动，`documents` 是还没有待办、要用户启动重算的资料数，与风险段的 `rules_changed.count` 相同；它不受 `pending` 影响。分析失败、等重试的待办数另报 `failed`。抽取规则变过、要先重抽的资料数另报 `reextract_first`，口径与 `pipeline status` 的 `reextract.rules_changed` 相同：不为空时先 `extract run --stale` 再 `pipeline run`，这些资料先算风险一份也不会做，文本与界面都只说这一步；已经排队或正在重抽的份数报 `reextracting`，做完以前说法不变。有资料在等、抽取与图谱都没有待办了、而其中有失败的，另报 `upstream_failed`（`extract`、`graph` 各几份，分类失败不算）：和它们有关联的不会自己好，文本与界面写明是哪一段、去哪里看。`pending_documents` 为 0 而跨资料的发现还可以接着算时，`shared_pending` 为真。这几个字段没有这种情况时都省略，归档项目什么都不能做，也都不给，只在覆盖里报 `archived`，文本写明已归档、不给命令；`finding run` 的结果带同样的 `reextract_first`、`reextracting`、`upstream_failed` 与 `shared_pending`；归档项目不能重算也不能重试，两个字段都不给。没用上模型词表不影响 `coverage`，CLI 另给提示 `extract.reextract`（第 4 节），`finding run`、`finding export` 相同。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、当前可推进的资料数 `pending_documents`、按旧规则计算的发现数。等待上游发布时另报 `waiting_upstream`，口径与风险段的 `upstream_publication` 相同。旧结果还没按现在的风险规则重算完时另报 `rules_changed`，其中 `recalculating` 为真表示要重算的都已有待办，不必再启动，`documents` 是还没有待办、要用户启动重算的资料数，与风险段的 `rules_changed.count` 相同；它不受 `pending` 影响。分析失败、等重试的待办数另报 `failed`。抽取规则变过、要先重抽的资料数另报 `reextract_first`，口径与 `pipeline status` 的 `reextract.rules_changed` 相同：不为空时先 `extract run --stale` 再 `pipeline run`，这些资料先算风险一份也不会做，文本与界面都只说这一步；已经排队或正在重抽的份数报 `reextracting`，做完以前说法不变。有资料在等、抽取与图谱都没有待办了、而其中有失败的，另报 `upstream_failed`（`extract`、`graph` 各几份，分类失败不算）：和它们有关联的不会自己好，文本与界面写明是哪一段、去哪里看。`pending_documents` 为 0 而跨资料的发现还可以接着算时，`shared_pending` 为真。这几个字段没有这种情况时都省略，归档项目什么都不能做，也都不给，只在覆盖里报 `archived`，文本写明已归档、不给命令；`finding run` 的结果带同样的 `reextract_first`、`reextracting`、`upstream_failed` 与 `shared_pending`；归档项目不能重算也不能重试，两个字段都不给。没用上模型词表不影响 `coverage`，CLI 另给提示 `extract.reextract`（第 4 节），`finding run`、`finding export` 相同。还没处理完的资料数另报 `unfinished`，与 `pipeline status` 的同名字段是同一个数：在排队或正在解析、抽取、整理图谱、算风险的，一份只数一次，没有时省略；其中因为沙箱用不了、解析不了的另报 `unfinished_sandbox`；删掉的资料还排着待办、没清完时不算在内，另报 `cleaning`；归档项目这几样都不给；等口令、暂缓和失败的不在内，它们不会自己做完，另按 `not_read` 等字段说明。这几样有一样，风险段的状态就不报 `current`。等口令、失败、不支持这些没读成的不影响风险段的状态：能不能下结论看下面的 `caveats`，不看 `risk`。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **`caveats`**（在 `coverage`、`cli.finding-export-result` 与 `cli.finding-run` 里）：结果现在还不能当成结论的缘由，有几样列几样，按下表的先后；核心只判断一次，命令行、回执与界面都照它说。空的清单、有内容的清单与导出都一样。**一样都没有，才写“没有发现”。**
+
+  | 次序 | `caveats` 的取值 | 写什么 |
+  |---|---|---|
+  | 1 | `unfinished` | 还有 N 份资料没处理完，现在还不能下结论。后面几行有什么都不能把它挤掉 |
+  | 2 | `cleaning` | 删掉的资料还在清理，结果可能还会变。它们不算进 N |
+  | 3 | `sandbox_unavailable` | 沙箱用不了，其中几份暂不能解析；不叫人去跑 `pipeline run`。暂停只有界面知道，由界面加一句 |
+  | 4 | `reextract`、`rules_changed`、`backfill_required`、`blocked`、`failed`、`behind` 至多一样 | 现在该做的那一步，按这个先后取一样；`behind` 是风险没算完、而前面都没有说到的 |
+  | 5 | `nothing_read` 或 `partly_read` | 一份都没读成，说不上有没有发现；或有资料没读成、没读全或还不支持，结果不全。后一样前四行都没有、又没有发现时，前面加“读到的资料里没有发现；”；清单与导出可能带着筛选，加“读到的资料里没有匹配的风险发现；”（界面写“没有符合条件的发现”），带没带都对 |
+  | 6 | 空 | 没有发现（不带“读到的资料里”） |
+
+  归档项目不给 `unfinished`、`cleaning`，也不给步骤；归档时没算完的只列 `archived`（没读成的照列），写“归档时还没处理完，结果不全”，`pipeline status` 另以 `archived_unfinished` 为真表示。
 - **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
 - **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
 - **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。
@@ -1641,7 +1664,7 @@ clairmap finding run --all
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
-- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`，有资料没算风险或图片没识别时带 `unpublished`、`ocr_skipped`、`partly_read`、`not_read`（第 18.3 节）；不回显路径。
+- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`、风险算到哪了 `risk` 、还没处理完的资料数 `unfinished` 与 `unfinished_sandbox`、`cleaning`、`caveats`（都同 `coverage`），导出 0 条时据此写明是哪一种；有资料没算风险或图片没识别时带 `unpublished`、`ocr_skipped`、`partly_read`、`not_read`（第 18.3 节）；不回显路径。
 - 审计 `export`（RPT-002）：项目链，`detail = {scope: "findings", format, rows, items, with_values, filters}`，`filters` 只有筛选项的代码与个数，不记路径、文件名与值。归档项目可以导出。
 - MCP 不开放这条命令（MCP 的导出由 MCP 那条线按 MCP-003 的允许根目录另定）。
 
@@ -1651,7 +1674,7 @@ clairmap finding run --all
 - `--all`：按全部资料重算（升级后的首次风险分析、诊断）；`--stale`：只重算按旧风险规则集指纹算出的发现（findings.md 第 7.4 节）；`--retry-failed`：重排风险段失败的资料。三者都只登记待办并在本次调用里推进风险段，直到追平或预算用完；没做完的由界面后台或 `pipeline run` 接着做。
 - 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的按钮启动（D155）。两种都用 `--all`：`--stale` 只重算还在的旧发现，够不着已消失的发现和没有发现的资料，做完后 `rules_changed` 仍在。能算的资料都按现在的规则算过，`rules_changed` 就消失，经重抽或普通增量算到的也算；中途停下（中断、预算用完、让行）时仍在；等上游的几份由 `waiting_upstream` 报告，失败的几份由失败数报告，发布或用 `--retry-failed` 重试以后按同一版规则算，不必再跑 `--all`。
 - Ctrl+C、预算、让行与第 18.5 节相同；被中断时退出码 130，结果的 `interrupted` 为真。
-- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、当前可推进的资料数 `pending`、失败数、是否追平。等待上游发布时另报 `waiting_upstream`，旧结果还没按现在的规则重算完时另报 `rules_changed`（与 `coverage` 同一结构），这两种情况下 `caught_up` 为假。
+- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、当前可推进的资料数 `pending`、失败数、是否追平。等待上游发布时另报 `waiting_upstream`，旧结果还没按现在的规则重算完时另报 `rules_changed`（与 `coverage` 同一结构），还有资料没处理完时另报 `unfinished` 与 `unfinished_sandbox`，删掉的资料还没清完时另报 `cleaning`，都与 `coverage` 同一口径；`caveats` 也一样；这三种情况下 `caught_up` 为假。
 - 审计 `risk_analyze`：项目链长操作，begin / done 各一条，`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`，失败只记固定 `error_class`；没有待办时不开长操作、不记审计。归档项目 `DENIED`。
 
 ### 19.6 MCP
