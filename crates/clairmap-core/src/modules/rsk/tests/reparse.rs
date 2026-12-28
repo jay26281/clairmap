@@ -1,6 +1,9 @@
 //! 资料没变、证据只换了编号时，处置照旧；真新增的一处不漏，数也对。
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::finding::{EvidenceRef, EvidenceRole, FindingEvidence};
@@ -10,7 +13,7 @@ use super::{Error, command, draft, evidence, store};
 use crate::{
     Engine,
     infra::db::{OpSpec, SqlError},
-    modules::{extract, graph, parse, project},
+    modules::{extract, graph, ingest, parse, project},
     runtime::test_support::Env,
 };
 
@@ -232,7 +235,13 @@ fn support_finding(
     finding
 }
 
-fn insert_relation_evidence(world: &World, relation_id: &str, document: &str, ordinal: u32) {
+fn insert_relation_evidence(
+    world: &World,
+    relation_id: &str,
+    relation_type: &str,
+    document: &str,
+    ordinal: u32,
+) {
     world
         .session
         .db
@@ -247,9 +256,10 @@ fn insert_relation_evidence(world: &World, relation_id: &str, document: &str, or
                     // xtask-allow(R1): 存储层回归测试必须写入真实关系表。
                     "INSERT INTO grf_relation(id,relation_type,from_basis_id,to_basis_id,from_entity_id,to_entity_id,
                      identity_attributes_json,attributes_json,state,confidence,sources_json,created_by,created_hlc)
-                     VALUES (?1,'has_account',?2,?3,?2,?3,'[]','[]','candidate',0.9,'[\"rule\"]',?4,?5)",
+                     VALUES (?1,?2,?3,?4,?3,?4,'[]','[]','candidate',0.9,'[\"rule\"]',?5,?6)",
                     &[
                         relation_id.into(),
+                        relation_type.into(),
                         from.as_str().into(),
                         to.as_str().into(),
                         client.as_str().into(),
@@ -310,14 +320,35 @@ fn support_case_with_action(
     new_relations: &[&str],
     action: &str,
 ) -> (String, u64) {
+    support_case_with_action_type(
+        password_document,
+        early_support_document,
+        late_support_document,
+        old_relations,
+        new_relations,
+        "has_account",
+        action,
+    )
+}
+
+fn support_case_with_action_type(
+    password_document: &str,
+    early_support_document: Option<&str>,
+    late_support_document: Option<&str>,
+    old_relations: &[&str],
+    new_relations: &[&str],
+    relation_type: &str,
+    action: &str,
+) -> (String, u64) {
     let world = World::new();
     let password_document = world.add(password_document);
     let early_support_document = early_support_document.map(|name| world.add(name));
-    let id = "fnd_f1370000000000000000000000000001";
+    let id = "fnd_f00d0000000000000000000000000001";
     for (ordinal, relation_id) in old_relations.iter().enumerate() {
         insert_relation_evidence(
             &world,
             relation_id,
+            relation_type,
             early_support_document
                 .as_deref()
                 .unwrap_or(&password_document),
@@ -345,6 +376,7 @@ fn support_case_with_action(
         insert_relation_evidence(
             &world,
             relation_id,
+            relation_type,
             late_support_document
                 .as_deref()
                 .or(early_support_document.as_deref())
@@ -380,12 +412,14 @@ fn support_case(
 #[test]
 fn grf_007_added_host_support_keeps_disposed_state() {
     assert_eq!(
-        support_case(
+        support_case_with_action_type(
             "口令资料",
             None,
             None,
             &[],
-            &["rel_f1370000000000000000000000000001"]
+            &["rel_f00d0000000000000000000000000001"],
+            "hosted_on",
+            "fixed",
         ),
         unchanged()
     );
@@ -394,12 +428,14 @@ fn grf_007_added_host_support_keeps_disposed_state() {
 #[test]
 fn grf_007_replaced_host_support_keeps_disposed_state() {
     assert_eq!(
-        support_case(
+        support_case_with_action_type(
             "口令资料",
             None,
             None,
-            &["rel_f1370000000000000000000000000002"],
-            &["rel_f1370000000000000000000000000003"],
+            &["rel_f00d0000000000000000000000000002"],
+            &["rel_f00d0000000000000000000000000003"],
+            "hosted_on",
+            "fixed",
         ),
         unchanged()
     );
@@ -408,12 +444,14 @@ fn grf_007_replaced_host_support_keeps_disposed_state() {
 #[test]
 fn grf_007_removed_host_support_keeps_disposed_state() {
     assert_eq!(
-        support_case(
+        support_case_with_action_type(
             "口令资料",
             None,
             None,
-            &["rel_f137000000000000000000000000000a"],
+            &["rel_f00d000000000000000000000000000a"],
             &[],
+            "hosted_on",
+            "fixed",
         ),
         unchanged()
     );
@@ -427,7 +465,7 @@ fn grf_007_added_account_support_keeps_disposed_state() {
             None,
             None,
             &[],
-            &["rel_f1370000000000000000000000000004"]
+            &["rel_f00d0000000000000000000000000004"]
         ),
         unchanged()
     );
@@ -441,7 +479,7 @@ fn grf_007_cross_document_old_support_keeps_disposed_state() {
             Some("关系资料乙"),
             None,
             &[],
-            &["rel_f1370000000000000000000000000005"],
+            &["rel_f00d0000000000000000000000000005"],
         ),
         unchanged()
     );
@@ -451,7 +489,7 @@ fn grf_007_cross_document_old_support_keeps_disposed_state() {
 fn grf_007_added_document_support_keeps_disposed_state() {
     let world = World::new();
     let document = world.add("带资料编号的支持");
-    let id = "fnd_f1370000000000000000000000000009";
+    let id = "fnd_f00d0000000000000000000000000009";
     persist_support_finding(&world, &support_finding(id, &document, &[]), false);
     command(
         &world.engine,
@@ -466,16 +504,80 @@ fn grf_007_added_document_support_keeps_disposed_state() {
 }
 
 #[test]
+fn grf_007_support_documents_keep_separate_arrival_times() {
+    let world = World::new();
+    let password_document = world.add("口令资料");
+    let id = "fnd_f00d0000000000000000000000000018";
+    persist_support_finding(&world, &support_finding(id, &password_document, &[]), false);
+    command(
+        &world.engine,
+        "finding.decide",
+        json!({"id":[id],"as":"fixed","reason":"access_restricted"}),
+    );
+    let first_support_document = world.add("批量支持资料甲");
+    let second_support_document = world.add("批量支持资料乙");
+    let mut second = draft();
+    second.id = id.into();
+    second.evidence = vec![
+        subject(&password_document),
+        support_document(&first_support_document),
+        support_document(&second_support_document),
+    ];
+    second.documents = [
+        password_document.clone(),
+        first_support_document.clone(),
+        second_support_document.clone(),
+    ]
+    .into_iter()
+    .collect();
+    second.evidence_count = 3;
+    second.document_count = 3;
+    persist_support_finding(&world, &second, true);
+
+    let documents = BTreeSet::from([
+        first_support_document.clone(),
+        second_support_document.clone(),
+    ]);
+    let expected = world
+        .session
+        .db
+        .read(|view| ingest::document_arrival_hlcs(view, &documents))
+        .unwrap();
+    assert_eq!(expected.len(), 2);
+    assert_ne!(
+        expected[&first_support_document],
+        expected[&second_support_document]
+    );
+    let actual: BTreeMap<_, _> = world
+        .session
+        .db
+        .read(|view| {
+            Ok(store::evidence(view, id, "", 10_000, true)?
+                .into_iter()
+                .filter_map(|(_, evidence, first)| match evidence.reference {
+                    EvidenceRef::Document { document_id } if document_id != password_document => {
+                        Some((document_id, first))
+                    }
+                    _ => None,
+                })
+                .collect())
+        })
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(world.state(id), recurred(2));
+}
+
+#[test]
 fn grf_007_all_dispositions_keep_support_only_changes() {
     for action in ["fixed", "false_positive", "accepted"] {
         for (old, new) in [
-            (Vec::new(), vec!["rel_f1370000000000000000000000000010"]),
-            (vec!["rel_f1370000000000000000000000000011"], Vec::new()),
+            (Vec::new(), vec!["rel_f00d0000000000000000000000000010"]),
+            (vec!["rel_f00d0000000000000000000000000011"], Vec::new()),
             (
-                vec!["rel_f1370000000000000000000000000012"],
-                vec!["rel_f1370000000000000000000000000013"],
+                vec!["rel_f00d0000000000000000000000000012"],
+                vec!["rel_f00d0000000000000000000000000013"],
             ),
-            (Vec::new(), vec!["rel_f1370000000000000000000000000014"]),
+            (Vec::new(), vec!["rel_f00d0000000000000000000000000014"]),
         ] {
             let expected = (action.to_owned(), 0);
             assert_eq!(
@@ -495,7 +597,7 @@ fn grf_008_late_cross_document_support_is_new_evidence() {
             None,
             Some("处置后导入的关系资料乙"),
             &[],
-            &["rel_f1370000000000000000000000000015"],
+            &["rel_f00d0000000000000000000000000015"],
         ),
         recurred(1)
     );
@@ -505,7 +607,7 @@ fn grf_008_late_cross_document_support_is_new_evidence() {
 fn grf_008_support_without_document_falls_back_to_now() {
     let world = World::new();
     let document = world.add("无法查资料的支持");
-    let id = "fnd_f1370000000000000000000000000016";
+    let id = "fnd_f00d0000000000000000000000000016";
     persist_support_finding(&world, &support_finding(id, &document, &[]), false);
     command(
         &world.engine,
@@ -514,7 +616,7 @@ fn grf_008_support_without_document_falls_back_to_now() {
     );
     persist_support_finding(
         &world,
-        &support_finding(id, &document, &["rel_f1370000000000000000000000000017"]),
+        &support_finding(id, &document, &["rel_f00d0000000000000000000000000017"]),
         true,
     );
     assert_eq!(world.state(id), recurred(1));
@@ -539,7 +641,7 @@ fn mention_subject(document: &str, mention: &str, start: u32) -> FindingEvidence
 fn grf_008_new_subject_in_same_document_still_recurred_once() {
     let world = World::new();
     let document = world.add("同资料新增口令位置");
-    let id = "fnd_f1370000000000000000000000000006";
+    let id = "fnd_f00d0000000000000000000000000006";
     let mut first = draft();
     first.id = id.into();
     first.evidence = vec![mention_subject(&document, "mention_old", 0)];
@@ -568,7 +670,7 @@ fn grf_008_compressed_member_reimport_uses_returned_arrival_for_support() {
     let world = World::new();
     let outer = world.import("support-reimport.zip", b"synthetic archive");
     let document = expand_member(&world.session, &outer, "config.txt", b"support member");
-    let id = "fnd_f1370000000000000000000000000007";
+    let id = "fnd_f00d0000000000000000000000000007";
     persist_support_finding(&world, &support_finding(id, &document, &[]), false);
     command(
         &world.engine,
@@ -587,13 +689,14 @@ fn grf_008_compressed_member_reimport_uses_returned_arrival_for_support() {
     );
     insert_relation_evidence(
         &world,
-        "rel_f1370000000000000000000000000008",
+        "rel_f00d0000000000000000000000000008",
+        "hosted_on",
         &document,
         40,
     );
     persist_support_finding(
         &world,
-        &support_finding(id, &document, &["rel_f1370000000000000000000000000008"]),
+        &support_finding(id, &document, &["rel_f00d0000000000000000000000000008"]),
         true,
     );
     assert_eq!(world.state(id), recurred(1));

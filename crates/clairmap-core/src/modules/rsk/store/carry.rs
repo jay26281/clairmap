@@ -504,6 +504,8 @@ fn carry_support_first(
         })
         .collect();
     let relations = graph::relation_documents(view, &relation_ids)?;
+    let mut pending = Vec::new();
+    let mut documents = BTreeSet::new();
     for evidence in &draft.evidence {
         if evidence.role != EvidenceRole::Support {
             continue;
@@ -512,17 +514,20 @@ fn carry_support_first(
         if plan.first.contains_key(&key) {
             continue;
         }
+        let support_documents = support_documents(evidence, &relations);
+        documents.extend(support_documents.iter().cloned());
+        pending.push((key, support_documents));
+    }
+    let arrivals = ingest::document_arrival_hlcs(view, &documents)?;
+    for (key, support_documents) in pending {
         let Some(subject_first) = subject_first else {
             plan.first.insert(key, now);
             continue;
         };
-        let documents = support_documents(evidence, &relations);
-        let mut arrival = None;
-        for document in documents {
-            if let Some(time) = ingest::document_arrival_hlc(view, &document)? {
-                arrival = Some(arrival.map_or(time, |old: i64| old.min(time)));
-            }
-        }
+        let arrival = support_documents
+            .iter()
+            .filter_map(|document| arrivals.get(document).copied())
+            .min();
         let Some(arrival) = arrival else {
             plan.first.insert(key, now);
             continue;

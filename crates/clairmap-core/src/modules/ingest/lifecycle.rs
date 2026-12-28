@@ -1,5 +1,7 @@
 //! 资料生命周期的只读接缝（D162–D165）。仅历史可由版本入口读，不能当活证据。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use clairmap_contracts::{common::Hlc, location::EvidenceRevision};
 
 use crate::infra::db::{Query, SqlError};
@@ -99,6 +101,7 @@ pub(crate) fn origin_retired_since(
 }
 
 /// 资料当前仍在用的出处中，最早一次放进项目的时间。
+#[allow(dead_code)]
 pub(crate) fn document_arrival_hlc(
     view: &Query<'_>,
     document: &str,
@@ -111,6 +114,25 @@ pub(crate) fn document_arrival_hlc(
             |row| row.get_opt_i64(0),
         )?
         .flatten())
+}
+
+/// 多份资料各自当前仍在用的出处中，分别取最早一次放进项目的时间。
+pub(crate) fn document_arrival_hlcs(
+    view: &Query<'_>,
+    documents: &BTreeSet<String>,
+) -> Result<BTreeMap<String, i64>, SqlError> {
+    if documents.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT p.document_id, min(coalesce(p.updated_hlc,p.created_hlc))
+         FROM json_each(?1) j JOIN ing_provenance p ON p.document_id=j.value
+         WHERE p.deleted=0 GROUP BY p.document_id",
+        &[documents.as_str().into()],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+    )
+    .map(|rows| rows.into_iter().collect())
 }
 
 /// 问答引用边界只接受当前资料的 epoch。还须核项目、所用出处/版本、有效解析代及提及修订；
