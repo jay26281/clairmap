@@ -746,6 +746,64 @@ fn ext_010_nte_003_a_loss_is_told_once_while_the_graph_is_behind() {
     assert_eq!(told.len(), 1, "一共说了 {} 次", told.len());
 }
 
+/// 图谱换代弄没了一处登记，收尾前正好要让行：收尾的状态不算了，弄没的照样点名。下一轮拿新的作底，就再也说不出来。
+#[test]
+fn ext_010_plt_019_a_loss_is_told_even_when_the_run_gives_way() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    world.import(0, vec![line(NAMES[0], "", false)], false);
+    world.publish();
+    let mention = world.mentions(0)[0].id.clone();
+    let person = canonical(&ok(
+        &world.engine,
+        "entity.create",
+        json!({"mention":mention}),
+    ));
+    let path = world.project.env.root().join("names.dict.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(NAMES[0], "欧阳若水")).unwrap();
+    ok(
+        &world.engine,
+        "dict.import",
+        json!({"path":path,"to_project":true}),
+    );
+    ok(&world.engine, "extract.run", json!({"stale":true}));
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    // 图谱刚发布完一份，前台就来了。
+    let flag = Arc::new(AtomicBool::new(false));
+    let raise = flag.clone();
+    let engine = world
+        .project
+        .env
+        .engine()
+        .with_pipeline_yield(flag)
+        .with_progress(move |event| {
+            if matches!(
+                event.phase,
+                crate::commands::ProgressPhase::Projecting { .. }
+            ) && event.completed > 0
+            {
+                raise.store(true, Ordering::Relaxed);
+            }
+        });
+    let run = ok(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph"]}),
+    );
+    assert_eq!(run["yielded"], true, "{run}");
+    assert_eq!(run["caught_up"], false, "{run}");
+    assert!(
+        run["registered_loss"].to_string().contains(&person),
+        "让行也要说：{run}"
+    );
+    let later = ok(&world.engine, "pipeline.run", json!({}));
+    assert!(later.get("registered_loss").is_none(), "只说一次：{later}");
+}
+
 /// 反过来：决定写在乙上，人的证据只在甲上。重做甲也要列他；乙换过读法、别名早没了，就不再列。
 #[test]
 fn ext_010_nte_003_an_alias_from_elsewhere_lists_its_owner_while_it_stands() {

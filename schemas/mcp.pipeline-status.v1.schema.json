@@ -2284,6 +2284,15 @@
           },
           "type": "array"
         },
+        "status_secs": {
+          "description": "开头和结尾算状态用的秒数，不算在预算里。给了预算、又用了 2 秒以上时才给出。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "unpublished": {
           "anyOf": [
             {
@@ -2345,8 +2354,16 @@
       "additionalProperties": false,
       "description": "`pipeline status` 的输出。",
       "properties": {
+        "archived_unfinished": {
+          "description": "项目已归档，归档时还没处理完：不给份数，也不能接着做。没有这种情况时省略。",
+          "type": "boolean"
+        },
         "caught_up": {
           "description": "各段都没有可做的待办（等待条件与失败不算待办）。",
+          "type": "boolean"
+        },
+        "cleaning": {
+          "description": "删掉的资料还在清理，剩下的结果可能还会变；它们不算在 `unfinished` 里。没有时省略。",
           "type": "boolean"
         },
         "not_read": {
@@ -2399,6 +2416,15 @@
             "$ref": "#/$defs/SegmentStatus"
           },
           "type": "array"
+        },
+        "unfinished": {
+          "description": "在排队或正在解析、抽取、整理图谱、算风险的资料数，与发现覆盖里的同名字段是同一个数。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "unpublished": {
           "anyOf": [
