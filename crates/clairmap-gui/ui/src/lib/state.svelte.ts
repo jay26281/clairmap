@@ -21,7 +21,7 @@ import {
   type ProjectSummary,
 } from "./commands";
 import { newToken } from "./format";
-import { sumEntityStats, type EntityTotals } from "./graph";
+import { STATS_ENOUGH, STATS_PAGE, sumEntityStats, type EntityTotals } from "./graph";
 import { runCounts } from "./llm";
 import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
@@ -777,10 +777,33 @@ function rotatePageQueue(): void {
   void cancelCommand(left).catch(() => false);
 }
 
-async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
+/** 本窗口还没回来的读取（定时的、`giveWay` 的不算），和最近一条什么时候回来的。 */
+let readsOpen = 0;
+let readEndedAt = 0;
+/** 别的读取歇下来这么久，才接着翻页：页面的几条读取常常一条接一条，中间的空当不算歇下来。 */
+const QUIET_MS = 200;
+
+/** 等本窗口别的读取都回来、并且歇下来；`stop` 为真就不等了。 */
+async function readsQuiet(stop: () => boolean): Promise<void> {
+  while (!stop() && (readsOpen > 0 || Date.now() - readEndedAt < QUIET_MS)) {
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS / 4));
+  }
+}
+
+/** `giveWay`：这条是给别的读取让路的翻页，不算在“还没回来的读取”里。 */
+async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string, giveWay = false): Promise<Outcome<T>> {
   const epoch = projectEpoch;
   const projectId = app.currentId;
-  const done = beforeCommand(name);
+  const written = beforeCommand(name);
+  const counted = !background && !giveWay && manifest.get(name)?.effect === "read_only";
+  readsOpen += counted ? 1 : 0;
+  const done = (): void => {
+    if (counted) {
+      readsOpen -= 1;
+      readEndedAt = Date.now();
+    }
+    written();
+  };
   let outcome: Outcome<T>;
   try {
     outcome = await run<T>(name, params, token, urgent, background, queue);
@@ -836,16 +859,99 @@ export function withProject<T extends object>(params: T): T & { project?: string
   return app.currentId ? { ...params, project: app.currentId } : params;
 }
 
-/** 当前项目的实体计数（概览与实体子导航用）：沿 `entity stats` 的游标链逐页求和；没有这条命令或取不到时为 null。 */
-export async function entityTotals(): Promise<EntityTotals | null> {
+/** 要实体总数的一处页面。 */
+export interface TotalsReader {
+  /** 后台还在往下做，数还会变：头 `STATS_ENOUGH` 个就够了，做完了由页面再要一次。 */
+  moving?: () => boolean;
+  /** 页面还在不在：要这个数的页面都走了，就不再往下翻。 */
+  alive?: () => boolean;
+  /** 翻过头 `STATS_ENOUGH` 个以后，每翻完一页、后面还有时，交出目前数到的。 */
+  partial?: (soFar: EntityTotals) => void;
+}
+
+/** 正在翻的那一条：同一个项目同时只翻一条，后来的加进来一起等。`stopped`：没翻完就停了。 */
+let totalsRun: { project: string | null; readers: TotalsReader[]; soFar: EntityTotals | null; stopped: boolean; result: Promise<EntityTotals | null> } | null = null;
+
+/**
+ * 当前项目的实体计数（概览与实体子导航用）：沿 `entity stats` 的游标链逐页求和；没有这条命令或取不到时为 null。
+ * 实体上万的项目要翻几十页，每页都占着读取的位子，所以：只有第一页算急用；后面的页等本窗口别的读取歇下来才翻，
+ * 别的读取至多被它挡一页。还要不要往下翻，每一页都问一遍在等的页面。
+ */
+export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTotals | null> {
+  const project = app.currentId;
   if (!available("entity.stats")) {
     return null;
   }
-  return sumEntityStats(async (cursor) => {
-    // 实体页与概览一打开就要的数（BUG-14）：排到只读队列的队首。
-    const outcome = await callUrgent<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
+  const here = (each: TotalsReader): boolean => app.currentId === project && each.alive?.() !== false;
+  const wanted = (each: TotalsReader): boolean => here(each) && each.moving?.() !== true;
+  if (totalsRun?.project === project) {
+    const run = totalsRun;
+    run.readers.push(reader);
+    if (run.soFar) {
+      reader.partial?.(run.soFar);
+    }
+    const joined = await run.result;
+    // 刚决定停下时才加进来的：自己再翻
+    return run.stopped && wanted(reader) ? entityTotals(reader) : joined;
+  }
+  const readers = [reader];
+  const gone = (): boolean => !readers.some(here);
+  const run: NonNullable<typeof totalsRun> = { project, readers, soFar: null, stopped: false, result: Promise.resolve(null) };
+  const stop = (stopping: boolean): boolean => {
+    run.stopped ||= stopping;
+    return stopping;
+  };
+  /** 读成的几页一共问了多少个；数到的会少几个，有的页带着不算的。 */
+  let asked = 0;
+  let failed = false;
+  const read = async (limit: number, cursor?: string): Promise<EntityStats | null> => {
+    const params = withProject({ limit, ...(cursor ? { cursor } : {}) });
+    const outcome = await (cursor ? callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, true) : callUrgent<EntityStats>("entity.stats", params));
+    failed = !outcome.ok;
+    asked += outcome.ok ? limit : 0;
     return outcome.ok ? (outcome.data ?? null) : null;
+  };
+  const count = async (): Promise<EntityTotals | null> => {
+    const totals = await sumEntityStats(
+      async (cursor) => {
+        if (cursor) {
+          await readsQuiet(gone);
+        }
+        if (stop(gone())) {
+          return null;
+        }
+        // 后台还在做：图谱一变，下一页就读不成，第一页就取够
+        return read(!cursor && !readers.some(wanted) ? STATS_ENOUGH : STATS_PAGE, cursor);
+      },
+      undefined,
+      (soFar) => {
+        const plenty = asked >= STATS_ENOUGH;
+        if (stop(plenty ? !readers.some(wanted) : gone())) {
+          return true;
+        }
+        if (!plenty) {
+          return false;
+        }
+        run.soFar = { ...soFar, byType: new Map(soFar.byType), complete: false, counting: true };
+        for (const each of readers.filter(here)) {
+          each.partial?.(run.soFar);
+        }
+        return false;
+      },
+    );
+    if (totals && failed && asked < STATS_ENOUGH && !gone()) {
+      // 头几页翻到一半图谱变了：不写“250+”这种半截数，一次取够头一批
+      return sumEntityStats(() => read(STATS_ENOUGH), 1);
+    }
+    return totals;
+  };
+  run.result = count().finally(() => {
+    if (totalsRun === run) {
+      totalsRun = null;
+    }
   });
+  totalsRun = run;
+  return run.result;
 }
 
 export function currentProject(): ProjectSummary | null {
