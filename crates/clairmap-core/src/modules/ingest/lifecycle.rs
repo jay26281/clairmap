@@ -124,22 +124,6 @@ pub(crate) fn origin_retired_since(
     )? != 0)
 }
 
-/// 资料当前仍在用的出处中，最早一次放进项目的时间。
-#[allow(dead_code)]
-pub(crate) fn document_arrival_hlc(
-    view: &Query<'_>,
-    document: &str,
-) -> Result<Option<i64>, SqlError> {
-    Ok(view
-        .query_opt(
-            "SELECT min(coalesce(updated_hlc,created_hlc)) FROM ing_provenance
-             WHERE document_id=?1 AND deleted=0",
-            &[document.into()],
-            |row| row.get_opt_i64(0),
-        )?
-        .flatten())
-}
-
 /// 多份资料各自当前仍在用的出处中，分别取最早一次放进项目的时间。
 pub(crate) fn document_arrival_hlcs(
     view: &Query<'_>,
@@ -151,7 +135,7 @@ pub(crate) fn document_arrival_hlcs(
     let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         "SELECT p.document_id, min(coalesce(p.updated_hlc,p.created_hlc))
-         FROM json_each(?1) j JOIN ing_provenance p ON p.document_id=j.value
+         FROM json_each(?1) j CROSS JOIN ing_provenance p ON p.document_id=j.value
          WHERE p.deleted=0 GROUP BY p.document_id",
         &[documents.as_str().into()],
         |row| Ok((row.get_text(0)?, row.get_i64(1)?)),

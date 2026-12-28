@@ -418,7 +418,7 @@ fn grf_007_added_host_support_keeps_disposed_state() {
             None,
             &[],
             &["rel_f00d0000000000000000000000000001"],
-            "hosted_on",
+            "has_account",
             "fixed",
         ),
         unchanged()
@@ -434,7 +434,7 @@ fn grf_007_replaced_host_support_keeps_disposed_state() {
             None,
             &["rel_f00d0000000000000000000000000002"],
             &["rel_f00d0000000000000000000000000003"],
-            "hosted_on",
+            "has_account",
             "fixed",
         ),
         unchanged()
@@ -450,7 +450,7 @@ fn grf_007_removed_host_support_keeps_disposed_state() {
             None,
             &["rel_f00d000000000000000000000000000a"],
             &[],
-            "hosted_on",
+            "has_account",
             "fixed",
         ),
         unchanged()
@@ -460,12 +460,14 @@ fn grf_007_removed_host_support_keeps_disposed_state() {
 #[test]
 fn grf_007_added_account_support_keeps_disposed_state() {
     assert_eq!(
-        support_case(
+        support_case_with_action_type(
             "口令资料",
             None,
             None,
             &[],
-            &["rel_f00d0000000000000000000000000004"]
+            &["rel_f00d0000000000000000000000000004"],
+            "uses_credential",
+            "fixed",
         ),
         unchanged()
     );
@@ -690,7 +692,7 @@ fn grf_008_compressed_member_reimport_uses_returned_arrival_for_support() {
     insert_relation_evidence(
         &world,
         "rel_f00d0000000000000000000000000008",
-        "hosted_on",
+        "has_account",
         &document,
         40,
     );

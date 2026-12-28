@@ -74,8 +74,6 @@ pub(crate) use deletion::{
     RemovalPlan, advance_epoch, file_removal, gc_candidates, quota_document_len, removal_plan,
     retire_visibility,
 };
-#[allow(unused_imports)]
-pub(crate) use lifecycle::document_arrival_hlc;
 pub(crate) use lifecycle::document_arrival_hlcs;
 #[cfg(test)]
 pub(crate) use lifecycle::visibility_fixture;
