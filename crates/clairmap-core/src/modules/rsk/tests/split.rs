@@ -506,11 +506,13 @@ fn grf_008_split_partial_views_report_pending_until_the_last_segment() {
     assert!(risk_row(&engine)["pending"].as_u64().unwrap_or(0) > 0);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("partial.json");
-    command(
+    let export = command(
         &engine,
         "finding.export",
         json!({"out":out,"format":"json","rows":"finding","without_values":true}),
     );
+    assert_ne!(export["risk"], "current");
+    assert!(export["unfinished"].as_u64().unwrap_or(0) > 0);
     assert!(std::fs::read(&out).unwrap().len() > 2);
 }
 
