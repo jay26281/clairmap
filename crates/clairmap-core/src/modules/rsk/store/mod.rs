@@ -1,10 +1,15 @@
 //! 风险模块的私有 SQL，只访问 rsk 表。
 
+mod bulk;
 mod carry;
 mod counted;
 mod query;
+pub(super) use bulk::{
+    Encoded, Updated, encode_drafts, inline_payloads_left, move_inline_payloads, persist_many,
+    retire_many, unchanged_ids,
+};
 pub(super) use carry::{History, mark_absent};
-pub(super) use counted::{count_document, count_project, forget_document};
+pub(super) use counted::{CountPlan, apply_count, count_project, forget_document, prepare_count};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
     identities, marks, page, related, since, stale, stale_documents, unplaced, with_new_evidence,
@@ -406,6 +411,17 @@ pub(super) fn initialize_totals(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
+/// 清掉旧版留在项目状态里的整份排除统计，现在另有明细表，没有代码再读它们。
+/// 计数触发器每写一行都要读一次项目状态，这两列在旧项目里能有上万个对象，几千行就要整段读上几千遍。
+pub(super) fn clear_legacy_exclusions(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE rsk_state SET exclusions='{}',entity_exclusions='{}'
+         WHERE key='project' AND (exclusions<>'{}' OR entity_exclusions<>'{}')",
+        &[],
+    )?;
+    Ok(())
+}
+
 pub(super) fn set_mode(
     tx: &mut Tx<'_>,
     mode: RiskRunMode,
@@ -614,11 +630,6 @@ pub(super) fn update_exclusions(
     scopes: &BTreeSet<String>,
     exclusions: &BTreeMap<String, Vec<ScopedExclusion>>,
 ) -> Result<(), SqlError> {
-    let scope_ids = encode(scopes)?;
-    tx.execute(
-        "DELETE FROM rsk_exclusion_scope WHERE scope_key IN (SELECT value FROM json_each(?1))",
-        &[scope_ids.as_str().into()],
-    )?;
     let mut rows = BTreeMap::new();
     for scope in scopes {
         for exclusion in exclusions.get(scope).into_iter().flatten() {
@@ -637,9 +648,55 @@ pub(super) fn update_exclusions(
             }
         }
     }
-    if !rows.is_empty() {
+    // 一份资料能牵连几千个对象，它们的排除多半没变，只写有出入的行。
+    let scope_ids = encode(scopes)?;
+    let mut current = BTreeMap::new();
+    for ((scope, kind, id, reason), count) in rows {
+        current.insert(
+            (
+                scope.to_owned(),
+                kind.to_owned(),
+                id.to_owned(),
+                enum_code(&reason)?,
+            ),
+            i64::try_from(count).map_err(|_| SqlError::row_shape(4))?,
+        );
+    }
+    let mut gone = Vec::new();
+    for (key, count) in tx.query_all(
+        "SELECT x.scope_key,x.subject_kind,x.subject_id,x.reason,x.count
+         FROM json_each(?1) j CROSS JOIN rsk_exclusion_scope x ON x.scope_key=j.value",
+        &[scope_ids.as_str().into()],
+        |row| {
+            Ok((
+                (
+                    row.get_text(0)?,
+                    row.get_text(1)?,
+                    row.get_text(2)?,
+                    row.get_text(3)?,
+                ),
+                row.get_i64(4)?,
+            ))
+        },
+    )? {
+        if current.get(&key) == Some(&count) {
+            current.remove(&key);
+        } else {
+            gone.push(key);
+        }
+    }
+    if !gone.is_empty() {
+        let gone = encode(&gone)?;
+        tx.execute(
+            "DELETE FROM rsk_exclusion_scope WHERE (scope_key,subject_kind,subject_id,reason) IN (
+               SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+                      json_extract(value,'$[3]') FROM json_each(?1))",
+            &[gone.as_str().into()],
+        )?;
+    }
+    if !current.is_empty() {
         let data = encode(
-            &rows
+            &current
                 .into_iter()
                 .map(|((scope, kind, id, reason), count)| (scope, kind, id, reason, count))
                 .collect::<Vec<_>>(),
@@ -1179,6 +1236,14 @@ fn subjects(draft: &FindingDraft) -> BTreeSet<(&str, &str, bool)> {
     subjects
 }
 
+/// 同一对象同一角色出现两次时以后一项为准，与按次序写入相同。
+fn latest_subjects(draft: &FindingDraft) -> BTreeMap<(String, String), bool> {
+    subjects(draft)
+        .into_iter()
+        .map(|(entity, role, asset)| ((entity.to_owned(), role.to_owned()), asset))
+        .collect()
+}
+
 pub(super) fn persist_fresh(
     tx: &mut Tx<'_>,
     drafts: &[&FindingDraft],
@@ -1301,10 +1366,10 @@ pub(super) fn persist_known(
     }
     let old_rows: BTreeMap<_, _> = if prior.is_some() {
         tx.query_all(
-            "SELECT reference_key,payload FROM rsk_finding_evidence
+            "SELECT reference_key,payload,created_hlc FROM rsk_finding_evidence
              WHERE finding_id=?1 AND deleted=0",
             &[draft.id.as_str().into()],
-            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+            |row| Ok((row.get_text(0)?, (row.get_text(1)?, row.get_i64(2)?))),
         )?
         .into_iter()
         .collect()
@@ -1318,7 +1383,7 @@ pub(super) fn persist_known(
         && !(history.has_retired(&draft.id) && carry::has_waiting(&tx.query_view(), &draft.id)?);
     let mut plan = if same {
         let mut plan = carry::Plan::default();
-        for (key, payload) in &old_rows {
+        for (key, (payload, _)) in &old_rows {
             if carry::is_unplaced(payload)? {
                 plan.unplaced.insert(key.clone());
             }
@@ -1348,8 +1413,6 @@ pub(super) fn persist_known(
             }
         }
     }
-    let old_keys: BTreeSet<_> = old_rows.into_iter().collect();
-    let mut current_keys = BTreeSet::new();
     if prior.is_some() {
         let detached = tx.query_all(
             "SELECT id FROM rsk_finding WHERE canonical_id=?1
@@ -1393,24 +1456,57 @@ pub(super) fn persist_known(
             group.as_str().into(),
         ],
     )?;
-    for page in current.chunks(256) {
-        let mut rows = Vec::with_capacity(page.len());
-        for (key, evidence) in page {
-            let data = if plan.unplaced.contains(key) {
-                let mut evidence = (*evidence).clone();
-                evidence.unplaced = true;
-                encode(&evidence)?
-            } else {
-                encode(evidence)?
-            };
-            rows.push((
-                key.clone(),
-                evidence_document(&evidence.reference),
-                data,
-                plan.first.get(key).copied().unwrap_or(now),
-            ));
+    // 先撤下没有了的，它们的最近时间停在上一次；仍在用的都往前推，再只写有出入的行。
+    // 一条发现可能有几万条证据，每次计算多半只变几条。
+    let current_keys: BTreeSet<_> = current.iter().map(|(key, _)| key.as_str()).collect();
+    let gone: Vec<_> = old_rows
+        .keys()
+        .filter(|key| !current_keys.contains(key.as_str()))
+        .collect();
+    let unique = current_keys.len() == current.len();
+    let mut evidence_changed = !gone.is_empty();
+    if !gone.is_empty() {
+        tx.execute(
+            "UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
+             WHERE finding_id=?1 AND deleted=0 AND reference_key IN (SELECT value FROM json_each(?4))",
+            &[
+                draft.id.as_str().into(),
+                client.as_str().into(),
+                now.into(),
+                encode(&gone)?.as_str().into(),
+            ],
+        )?;
+    }
+    if old_rows.len() != gone.len() {
+        tx.execute(
+            "UPDATE rsk_finding_evidence SET last_seen=?3,updated_by=?2,updated_hlc=?3,absent=0
+             WHERE finding_id=?1 AND deleted=0",
+            &[draft.id.as_str().into(), client.as_str().into(), now.into()],
+        )?;
+    }
+    let mut rows = Vec::new();
+    for (key, evidence) in &current {
+        let data = if plan.unplaced.contains(key) {
+            let mut evidence = (*evidence).clone();
+            evidence.unplaced = true;
+            encode(&evidence)?
+        } else {
+            encode(evidence)?
+        };
+        let first = plan.first.get(key).copied().unwrap_or(now);
+        if let Some((payload, created)) = old_rows.get(key) {
+            // 编号重复的以后一项为准，要按次序全写。
+            if unique && *payload == data && (same || *created == first) {
+                continue;
+            }
+            evidence_changed |= *payload != data;
+        } else {
+            evidence_changed = true;
         }
-        let rows_data = serde_json::to_string(&rows).map_err(|_| Error::Integrity)?;
+        rows.push((key, evidence_document(&evidence.reference), data, first));
+    }
+    for page in rows.chunks(256) {
+        let rows_data = serde_json::to_string(page).map_err(|_| Error::Integrity)?;
         tx.execute(
             "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc,absent)
              SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3,
@@ -1422,42 +1518,69 @@ pub(super) fn persist_known(
                updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0,absent=0",
             &[draft.id.as_str().into(), now.into(), client.as_str().into(), rows_data.as_str().into(), same.into()],
         )?;
-        current_keys.extend(rows.into_iter().map(|(key, _, data, _)| (key, data)));
-    }
-    if prior.is_some() && old_keys != current_keys {
-        let live_keys = encode(&current_keys.iter().map(|(key, _)| key).collect::<Vec<_>>())?;
-        tx.execute("UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
-            WHERE finding_id=?1 AND deleted=0 AND reference_key NOT IN (SELECT value FROM json_each(?4))",
-            &[draft.id.as_str().into(), client.as_str().into(), now.into(), live_keys.as_str().into()])?;
     }
     carry::settle(tx, &draft.id, &plan, now)?;
-    let current_subjects = subjects(draft);
-    let subject_keys = encode(&current_subjects)?;
-    if prior.is_some() {
+    write_subjects(tx, draft, prior.is_some())?;
+    Ok((
+        prior.is_none(),
+        changed || prior.is_some() && evidence_changed,
+    ))
+}
+
+/// 一条发现可能牵连几千个对象，先读旧的比出差别，只写有出入的行。
+fn write_subjects(tx: &mut Tx<'_>, draft: &FindingDraft, known: bool) -> Result<(), Error> {
+    let now = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    let old: BTreeMap<_, _> = if known {
+        tx.query_all(
+            "SELECT entity_id,role,client_asset FROM rsk_finding_subject WHERE finding_id=?1 AND deleted=0",
+            &[draft.id.as_str().into()],
+            |row| Ok(((row.get_text(0)?, row.get_text(1)?), row.get_i64(2)? != 0)),
+        )?
+        .into_iter()
+        .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let current = latest_subjects(draft);
+    let gone: Vec<_> = old
+        .keys()
+        .filter(|key| !current.contains_key(*key))
+        .collect();
+    if !gone.is_empty() {
         tx.execute(
             "UPDATE rsk_finding_subject SET deleted=1,updated_by=?2,updated_hlc=?3
-        WHERE finding_id=?1 AND deleted=0 AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
-            WHERE json_extract(j.value,'$[0]')=entity_id AND json_extract(j.value,'$[1]')=role)",
+             WHERE finding_id=?1 AND deleted=0 AND (entity_id,role) IN (
+               SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]') FROM json_each(?4) j)",
             &[
                 draft.id.as_str().into(),
                 client.as_str().into(),
                 now.into(),
-                subject_keys.as_str().into(),
+                encode(&gone)?.as_str().into(),
             ],
         )?;
     }
-    if !current_subjects.is_empty() {
-        tx.execute("INSERT INTO rsk_finding_subject(finding_id,entity_id,role,client_asset,created_by,created_hlc)
-            SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3
-            FROM json_each(?4) j WHERE 1
-            ON CONFLICT(finding_id,entity_id,role) DO UPDATE SET client_asset=excluded.client_asset,
-                updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0",
-            &[draft.id.as_str().into(), client.as_str().into(), now.into(), subject_keys.as_str().into()])?;
+    let rows: Vec<_> = current
+        .iter()
+        .filter(|(key, asset)| old.get(*key) != Some(asset))
+        .map(|((entity, role), asset)| (entity, role, asset))
+        .collect();
+    if !rows.is_empty() {
+        tx.execute(
+            "INSERT INTO rsk_finding_subject(finding_id,entity_id,role,client_asset,created_by,created_hlc)
+             SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3
+             FROM json_each(?4) j WHERE 1
+             ON CONFLICT(finding_id,entity_id,role) DO UPDATE SET client_asset=excluded.client_asset,
+               updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0",
+            &[
+                draft.id.as_str().into(),
+                client.as_str().into(),
+                now.into(),
+                encode(&rows)?.as_str().into(),
+            ],
+        )?;
     }
-    Ok((
-        prior.is_none(),
-        changed || prior.is_some() && old_keys != current_keys,
-    ))
+    Ok(())
 }
 
 pub(super) fn enum_code(value: &impl Serialize) -> Result<String, SqlError> {
