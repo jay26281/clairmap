@@ -124,18 +124,39 @@ pub(in crate::modules::rsk) fn unchanged_ids<'a>(
     drafts: &[&'a FindingDraft],
     encoded: &BTreeMap<&'a str, Encoded>,
     fingerprint: &str,
-    after_hlc: i64,
+    latest_pending: i64,
 ) -> Result<BTreeSet<String>, SqlError> {
     let mut unchanged = BTreeSet::new();
+    let ids = encode(&drafts.iter().map(|draft| &draft.id).collect::<Vec<_>>())?;
+    let recent: BTreeSet<String> = view
+        .query_all(
+            "SELECT f.id FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value
+             WHERE f.last_seen>?2",
+            &[ids.as_str().into(), latest_pending.into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect();
+    if recent.is_empty() {
+        return Ok(unchanged);
+    }
+    let candidate_ids = encode(
+        &drafts
+            .iter()
+            .filter(|draft| recent.contains(&draft.id))
+            .flat_map(|draft| std::iter::once(&draft.id).chain(draft.aliases.iter()))
+            .collect::<Vec<_>>(),
+    )?;
+    let grouped = grouped(view, &candidate_ids)?;
     for draft in drafts {
-        if !draft.aliases.is_empty() {
+        if !recent.contains(&draft.id) || !draft.aliases.is_empty() || grouped.contains(&draft.id) {
             continue;
         }
         let Some(encoded) = encoded.get(draft.id.as_str()) else {
             continue;
         };
-        let Some((active, prior_fingerprint, prior_payload, updated_hlc, prior_class)) = view.query_opt(
-            "SELECT f.active,f.fingerprint,coalesce(b.payload,f.payload),f.updated_hlc,
+        let Some((active, prior_fingerprint, prior_payload, prior_class)) = view.query_opt(
+            "SELECT f.active,f.fingerprint,coalesce(b.payload,f.payload),
                f.anchor_kind,f.anchor_key,f.finding_type,f.rule,f.severity,f.score,f.band,f.model_only
              FROM rsk_finding f
              LEFT JOIN rsk_finding_body b ON b.finding_id=f.id AND b.deleted=0
@@ -146,24 +167,22 @@ pub(in crate::modules::rsk) fn unchanged_ids<'a>(
                     row.get_i64(0)? != 0,
                     row.get_text(1)?,
                     row.get_text(2)?,
-                    row.get_opt_i64(3)?.unwrap_or(0),
                     Class {
-                        anchor_kind: row.get_text(4)?,
-                        anchor_key: row.get_text(5)?,
-                        finding_type: row.get_text(6)?,
-                        rule: row.get_text(7)?,
-                        severity: row.get_i64(8)?,
-                        score: row.get_f64(9)?,
-                        band: row.get_text(10)?,
-                        model_only: row.get_i64(11)?,
+                        anchor_kind: row.get_text(3)?,
+                        anchor_key: row.get_text(4)?,
+                        finding_type: row.get_text(5)?,
+                        rule: row.get_text(6)?,
+                        severity: row.get_i64(7)?,
+                        score: row.get_f64(8)?,
+                        band: row.get_text(9)?,
+                        model_only: row.get_i64(10)?,
                     },
                 ))
             },
         )? else {
             continue;
         };
-        if updated_hlc < after_hlc
-            || !active
+        if !active
             || prior_fingerprint != fingerprint
             || prior_payload != encoded.payload
             || prior_class != Class::of(draft)?
@@ -171,23 +190,14 @@ pub(in crate::modules::rsk) fn unchanged_ids<'a>(
             continue;
         }
         let evidence = view.query_all(
-            "SELECT reference_key,payload,deleted,absent FROM rsk_finding_evidence
-             WHERE finding_id=?1",
+            "SELECT reference_key,payload,absent FROM rsk_finding_evidence
+             WHERE finding_id=?1 AND deleted=0",
             &[draft.id.as_str().into()],
-            |row| {
-                Ok((
-                    row.get_text(0)?,
-                    row.get_text(1)?,
-                    row.get_i64(2)?,
-                    row.get_opt_i64(3)?,
-                ))
-            },
+            |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_opt_i64(2)?)),
         )?;
         if evidence.len() != encoded.evidence.len()
-            || evidence.iter().any(|(key, payload, deleted, absent)| {
-                *deleted != 0
-                    || absent.is_some_and(|value| value != 0)
-                    || encoded.evidence.get(key) != Some(payload)
+            || evidence.iter().any(|(key, payload, absent)| {
+                *absent != Some(0) || encoded.evidence.get(key) != Some(payload)
             })
         {
             continue;
@@ -210,6 +220,18 @@ pub(in crate::modules::rsk) fn unchanged_ids<'a>(
         }
     }
     Ok(unchanged)
+}
+
+fn grouped(view: &Query<'_>, ids: &str) -> Result<BTreeSet<String>, SqlError> {
+    view.query_all(
+        "SELECT f.id FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value
+         WHERE f.canonical_id<>f.id
+         UNION SELECT f.canonical_id FROM json_each(?1) j CROSS JOIN rsk_finding f
+           ON f.canonical_id=j.value WHERE f.canonical_id<>f.id",
+        &[ids.into()],
+        |row| row.get_text(0),
+    )
+    .map(|ids| ids.into_iter().collect())
 }
 
 struct Row<'a> {
@@ -254,17 +276,7 @@ fn persist_page<'a>(
     let client = tx.client_id().to_owned();
     let ids = encode(&page.iter().map(|draft| &draft.id).collect::<Vec<_>>())?;
     // 只要旧行归过别的发现，或名下还有别的旧行，就要拆分归属，留给逐条写。
-    let grouped: BTreeSet<String> = tx
-        .query_all(
-            "SELECT f.id FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value
-             WHERE f.canonical_id<>f.id
-             UNION SELECT f.canonical_id FROM json_each(?1) j CROSS JOIN rsk_finding f
-               ON f.canonical_id=j.value WHERE f.canonical_id<>f.id",
-            &[ids.as_str().into()],
-            |row| row.get_text(0),
-        )?
-        .into_iter()
-        .collect();
+    let grouped = grouped(&tx.query_view(), &ids)?;
     let mut rows = Vec::with_capacity(page.len());
     for draft in page.iter().filter(|draft| !grouped.contains(&draft.id)) {
         let Encoded { payload, evidence } =

@@ -54,11 +54,12 @@ struct ProcessOutcome {
 struct SegmentOutcome {
     changes: (u64, u64, u64),
     written: BTreeSet<String>,
+    materialized: BTreeSet<String>,
     more: bool,
     count_only: BTreeSet<String>,
 }
 
-type ApplyOutcome = ((u64, u64, u64), BTreeSet<String>);
+type ApplyOutcome = ((u64, u64, u64), BTreeSet<String>, BTreeSet<String>);
 
 pub(crate) struct RunOutcome {
     pub(crate) summary: FindingRun,
@@ -67,6 +68,8 @@ pub(crate) struct RunOutcome {
 
 #[cfg(test)]
 type TestSegmentCountAction = Box<dyn FnMut(usize)>;
+#[cfg(test)]
+type TestSegmentWrittenAction = Box<dyn FnMut(&BTreeSet<String>)>;
 
 #[cfg(test)]
 thread_local! {
@@ -78,6 +81,8 @@ thread_local! {
     static TEST_SEGMENT_BEGIN: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     #[allow(clippy::type_complexity)]
     static TEST_SEGMENT_COUNT: std::cell::RefCell<Option<TestSegmentCountAction>> = const { std::cell::RefCell::new(None) };
+    #[allow(clippy::type_complexity)]
+    static TEST_SEGMENT_WRITTEN: std::cell::RefCell<Option<TestSegmentWrittenAction>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -200,6 +205,22 @@ pub(super) fn with_test_segment_count<T>(
     f()
 }
 
+#[cfg(test)]
+pub(super) fn with_test_segment_written<T>(
+    action: impl FnMut(&BTreeSet<String>) + 'static,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SEGMENT_WRITTEN.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    TEST_SEGMENT_WRITTEN.with(|cell| *cell.borrow_mut() = Some(Box::new(action)));
+    let _reset = Reset;
+    f()
+}
+
 fn test_segment_action() {
     #[cfg(test)]
     TEST_SEGMENT_ACTION.with(|cell| {
@@ -236,6 +257,15 @@ fn test_segment_count(count: usize) {
     });
     #[cfg(not(test))]
     let _ = count;
+}
+
+#[cfg(test)]
+fn test_segment_written(written: &BTreeSet<String>) {
+    TEST_SEGMENT_WRITTEN.with(|cell| {
+        if let Some(action) = cell.borrow_mut().as_mut() {
+            action(written);
+        }
+    });
 }
 
 pub(crate) struct RunOptions<'a> {
@@ -924,9 +954,14 @@ fn process(
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
         let selection = select(session, &ready, &prepared, stale)?;
-        let selection = selection.skip_unchanged(session, &ready, &rules.fingerprint)?;
+        let selection = if selection.needs_segments() {
+            selection.skip_unchanged(session, &ready, &rules.fingerprint)?
+        } else {
+            selection
+        };
         let segments = selection.into_segments()?;
         let segment_count = segments.len();
+        #[cfg(test)]
         test_segment_count(segment_count);
         let mut segment_written = BTreeSet::new();
         for (index, selection) in segments.into_iter().enumerate() {
@@ -938,6 +973,7 @@ fn process(
             if wide {
                 session.db.set_writer_page_cache_kib(WIDE_CACHE_KIB);
             }
+            #[cfg(test)]
             test_segment_begin();
             let segment = write_segment(
                 op,
@@ -960,6 +996,8 @@ fn process(
             }
             match segment {
                 Ok(segment) => {
+                    #[cfg(test)]
+                    test_segment_written(&segment.materialized);
                     result.count_only.extend(segment.count_only);
                     segment_written.extend(segment.written);
                     result.findings_new += segment.changes.0;
@@ -977,14 +1015,21 @@ fn process(
                             break 'process_loop;
                         }
                     } else {
+                        #[cfg(test)]
                         test_segment_released();
                         // 事务已经释放写锁。锁的等待者每 100ms 才轮询一次，留 120ms
                         // 才能让另一个操作实际取得写锁，而不是只在本线程中让出瞬间。
+                        if stop_between_segments(result, &interrupted, options.yield_now) {
+                            break 'process_loop;
+                        }
                         std::thread::sleep(Duration::from_millis(120));
+                        if stop_between_segments(result, &interrupted, options.yield_now) {
+                            break 'process_loop;
+                        }
+                        #[cfg(test)]
                         test_segment_action();
-                        if test_segment_stop_after(index + 1)
-                            || stop_between_segments(result, &interrupted, options.yield_now)
-                        {
+                        #[cfg(test)]
+                        if test_segment_stop_after(index + 1) {
                             result.yielded = true;
                             break 'process_loop;
                         }
@@ -1080,7 +1125,7 @@ fn write_segment(
             store::clear_legacy_exclusions(tx)?;
             store::initialize_totals(tx)?;
             let mut count_only = BTreeSet::new();
-            let (mut changes, written) = apply(
+            let (mut changes, written, materialized) = apply(
                 tx,
                 session,
                 signer,
@@ -1171,13 +1216,14 @@ fn write_segment(
             } else {
                 true
             };
-            Ok::<_, Error>((changes, written, more, count_only))
+            Ok::<_, Error>((changes, written, materialized, more, count_only))
         }))
     })?;
-    let (changes, written, more, count_only) = batch?;
+    let (changes, written, materialized, more, count_only) = batch?;
     Ok(SegmentOutcome {
         changes,
         written,
+        materialized,
         more,
         count_only,
     })
@@ -1450,19 +1496,35 @@ struct Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
+    fn needs_segments(&self) -> bool {
+        self.drafts.len() >= 2
+            && self
+                .drafts
+                .iter()
+                .map(|draft| draft.evidence.len())
+                .sum::<usize>()
+                > evidence_segment_limit()
+    }
+
     fn skip_unchanged(
         mut self,
         session: &ProjectSession,
         ready: &[store::Pending],
         fingerprint: &str,
     ) -> Result<Self, Error> {
-        let after_hlc = ready
+        let latest_pending = ready
             .iter()
             .map(|item| item.stamp)
-            .min()
+            .max()
             .unwrap_or(i64::MAX);
         let unchanged = session.db.read(|view| {
-            store::unchanged_ids(view, &self.drafts, &self.encoded, fingerprint, after_hlc)
+            store::unchanged_ids(
+                view,
+                &self.drafts,
+                &self.encoded,
+                fingerprint,
+                latest_pending,
+            )
         })?;
         if !unchanged.is_empty() {
             self.drafts.retain(|draft| !unchanged.contains(&draft.id));
@@ -1724,6 +1786,7 @@ fn apply(
         history,
         skipped,
     } = selection;
+    let mut materialized = BTreeSet::new();
     let docs: BTreeSet<_> = ready
         .iter()
         .filter(|s| s.kind == "document")
@@ -1742,6 +1805,8 @@ fn apply(
         written.insert(id);
     }
     for draft in &selected {
+        materialized.insert(draft.id.clone());
+        materialized.extend(draft.aliases.iter().cloned());
         written.insert(draft.id.clone());
         written.extend(draft.aliases.iter().cloned());
     }
@@ -1790,7 +1855,7 @@ fn apply(
         changes.2 += store::retire_many(tx, &affected)?;
         store::mark_absent(tx, &docs, &written.iter().map(String::as_str).collect())?;
     }
-    Ok((changes, written))
+    Ok((changes, written, materialized))
 }
 
 fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::Profile> {
