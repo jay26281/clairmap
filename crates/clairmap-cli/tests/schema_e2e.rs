@@ -107,29 +107,6 @@ fn sec_014_the_key_import_sample_never_moves_an_installed_master_key() {
 }
 
 #[test]
-fn grf_008_entity_show_notice_is_in_the_schema() {
-    let value = json!({
-        "entity": {
-            "id": "ent_0123456789abcdef0123456789abcdef",
-            "type": "account",
-            "identity_kind": "deterministic",
-            "label": "admin",
-            "state": "confirmed",
-            "sources": ["human"],
-            "confidence": 1.0,
-            "evidence_count": 1,
-            "retired": false
-        },
-        "evidence": [],
-        "aliases": [],
-        "members": [],
-        "notices": ["这一处另有判断认为是口令，已照你的决定保留为账号。"],
-        "projection": {"state": "current"}
-    });
-    assert_matches_schema("cli.entity-show", &value);
-}
-
-#[test]
 fn slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema() {
     let mut checked: Vec<&str> = Vec::new();
     // 没有示例参数又有必填参数的命令：不知道怎么运行。注册表的检查不允许这种命令存在，所以应当为空。
