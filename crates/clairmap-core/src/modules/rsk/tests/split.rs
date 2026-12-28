@@ -549,7 +549,7 @@ fn grf_008_split_pipeline_writes_existing_retired_and_disposed_findings_once() {
         .map(|item| item[0].as_str().unwrap().to_owned())
         .collect();
     assert!(baseline.len() >= 3, "夹具应有早就存在的发现");
-    let (retired_id, retired_key) = session
+    let (retired_id, _) = session
         .db
         .read(|view| {
             view.query_opt(
@@ -560,14 +560,21 @@ fn grf_008_split_pipeline_writes_existing_retired_and_disposed_findings_once() {
             )
         })
         .unwrap()
-        .expect("夹具应有可撤下一行旧证据的发现");
-    session
-        .db
-        .tamper_for_tests(&format!(
-            "UPDATE rsk_finding_evidence SET deleted=1 WHERE finding_id='{}' AND reference_key='{}'",
-            retired_id, retired_key
-        ))
-        .unwrap();
+        .expect("夹具应有可保留旧证据历史的发现");
+    for id in &baseline {
+        session
+            .db
+            .tamper_for_tests(&format!(
+                "INSERT INTO rsk_finding_evidence(
+                    finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc,deleted,absent
+                 )
+                 SELECT finding_id,'retired:'||finding_id,document_id,payload,last_seen,created_by,created_hlc,1,absent
+                   FROM rsk_finding_evidence
+                  WHERE finding_id='{}' AND deleted=0 LIMIT 1",
+                id
+            ))
+            .unwrap();
+    }
     let disposed_id = baseline
         .iter()
         .find(|id| **id != retired_id)
@@ -579,7 +586,20 @@ fn grf_008_split_pipeline_writes_existing_retired_and_disposed_findings_once() {
         json!({"id":[disposed_id],"as":"fixed","reason":"access_restricted"}),
     );
     let new_doc = super::stage_risk_document(&engine, &session, 9);
-    enqueue_again(&session, &docs);
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                tx.execute("DELETE FROM rsk_pending", &[])?;
+                for doc in docs.iter().chain(std::iter::once(&new_doc)) {
+                    store::enqueue_plan(tx, doc, "incremental")?;
+                }
+                Ok::<_, SqlError>(())
+            },
+        )
+        .unwrap();
+    crate::modules::rsk::run::reset_test_pipeline_checkpoint(&session);
     let materialized = Arc::new(Mutex::new(Vec::<String>::new()));
     let materialized_for_hook = Arc::clone(&materialized);
     crate::modules::rsk::run::with_test_segment_written(
@@ -608,30 +628,23 @@ fn grf_008_split_pipeline_writes_existing_retired_and_disposed_findings_once() {
     for id in materialized.lock().unwrap().iter() {
         *counts.entry(id.clone()).or_default() += 1;
     }
-    assert!(
-        counts.values().all(|count| *count == 1),
-        "发现重复写入：{counts:?}"
-    );
-    assert!(
-        counts.get(&retired_id).copied().unwrap_or(0) <= 1,
-        "名下有撤下旧证据的发现不得重复写入：{counts:?}"
-    );
-    assert!(
-        counts.keys().any(|id| !baseline.contains(id)),
-        "应包含新发现"
-    );
-    assert!(
-        !counts.contains_key(&baseline[2]),
-        "内容未变的早期发现应走续写近路"
-    );
+    let new_ids: Vec<_> = command(&engine, "finding.list", json!({"doc":new_doc}))["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .map(str::to_owned)
+        .collect();
+    for id in baseline.iter().chain(new_ids.iter()) {
+        assert_eq!(
+            counts.get(id).copied(),
+            Some(1),
+            "既有和新发现都应恰好写一次：id={id}, counts={counts:?}"
+        );
+    }
+    assert!(!new_ids.is_empty(), "新资料应产生风险发现");
     let shown = command(&engine, "finding.show", json!({"id":disposed_id}));
     assert_eq!(shown["finding"]["state"], "fixed");
-    assert!(
-        command(&engine, "finding.list", json!({"doc":new_doc}))["items"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()),
-        "新资料应产生风险发现"
-    );
 }
 
 #[test]
