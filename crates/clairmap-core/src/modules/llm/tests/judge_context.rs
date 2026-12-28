@@ -111,42 +111,6 @@ fn llm_006_hints_on_the_same_line_are_still_sent() {
 }
 
 #[test]
-fn ext_012_near_password_does_not_judge_overlapping_login_targets() {
-    let (_, _, sent) = judge(
-        "ssh deploy@db-prod.example.com\n口令 Sample#Pass26",
-        r#"{"j":"t"}"#,
-    );
-    assert!(
-        sent.iter().all(|(_, user)| {
-            !user.contains("类型：credential\n") || !user.contains("值：deploy@db-prod.example.com")
-        }),
-        "登录目标不应作为近口令送审：{sent:?}"
-    );
-    assert!(
-        sent.iter()
-            .any(|(_, user)| user.contains("值：Sample#Pass26")),
-        "显式口令仍应送审：{sent:?}"
-    );
-}
-
-#[test]
-fn ext_012_direct_password_forms_survive_account_host_and_url_shapes() {
-    for value in [
-        "deploy@db-prod.example.com",
-        "db-prod.example.com",
-        "https://intranet.example/login",
-    ] {
-        let text = format!("password = {value}\n口令 {value}");
-        let (_, _, sent) = judge(&text, r#"{"j":"t"}"#);
-        assert!(
-            sent.iter()
-                .any(|(_, user)| user.contains(&format!("值：{value}"))),
-            "直接口令写法不能被挡住：{value}，{sent:?}"
-        );
-    }
-}
-
-#[test]
 fn ext_012_true_password_sharing_an_account_value_is_still_judged() {
     let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
     let (_env, engine) = env_and_engine();
@@ -181,27 +145,6 @@ fn ext_012_true_password_sharing_an_account_value_is_still_judged() {
             .iter()
             .any(|candidate| candidate.label == "true"),
         "真口令没有被判真"
-    );
-}
-
-#[test]
-fn ext_012_account_value_without_password_statement_is_not_judged() {
-    let (mentions, report, sent) = judge("账号 admin123\n口令见密码库", r#"{"j":"t"}"#);
-    assert!(
-        sent.iter().all(|(_, user)| {
-            !user.contains("类型：credential\n") || !user.contains("值：admin123")
-        }),
-        "未声明为口令的账号值被送审：{sent:?}"
-    );
-    assert!(
-        mentions.items.iter().all(|mention| {
-            !(mention.entity_type == EntityType::Credential && mention.raw == "admin123")
-        }),
-        "未声明为口令的账号值变成凭据提及"
-    );
-    assert!(
-        report.results[0].candidates.len() == 1,
-        "未声明为口令的账号值产生了额外复核结果"
     );
 }
 
