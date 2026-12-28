@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
 use clairmap_contracts::ontology::EntityType;
 use clairmap_rules::engine::arbitration::{
-    arbitrate, Candidate, DocumentInput, Evidence, Identity, Location, ManualSelection,
-    ManualSelections, SelectionKey, Slot, SupportKey,
+    Candidate, DocumentInput, Evidence, Identity, Location, ManualSelection, ManualSelections,
+    SelectionKey, Slot, SupportKey, arbitrate,
 };
+use std::collections::BTreeMap;
 
 fn candidate(id: &'static str, kind: EntityType, span: (u32, u32)) -> Candidate<'static> {
     let identity = match kind.id_scheme() {
@@ -11,11 +11,18 @@ fn candidate(id: &'static str, kind: EntityType, span: (u32, u32)) -> Candidate<
         clairmap_contracts::ontology::IdScheme::Random => Identity::Unanchored,
     };
     Candidate::new(
-        SupportKey { mention_id: id, source: "rule" },
+        SupportKey {
+            mention_id: id,
+            source: "rule",
+        },
         Evidence {
             document_id: "doc",
             ir_revision: 7,
-            location: Location { block_id: "one", start: span.0, end: span.1 },
+            location: Location {
+                block_id: "one",
+                start: span.0,
+                end: span.1,
+            },
             parts: &[],
         },
         kind,
@@ -30,7 +37,10 @@ fn run(candidates: &[Candidate<'static>], selected: Option<usize>) -> Vec<String
     if let Some(index) = selected {
         let c = &candidates[index];
         manual.insert(
-            SelectionKey { location: c.evidence.location, slot: Slot::Default },
+            SelectionKey {
+                location: c.evidence.location,
+                slot: Slot::Default,
+            },
             ManualSelection {
                 mention_id: c.key.mention_id,
                 entity_type: c.entity_type,
@@ -38,7 +48,8 @@ fn run(candidates: &[Candidate<'static>], selected: Option<usize>) -> Vec<String
                 identity: c.identity,
                 binding: None,
                 parents: &[],
-                rejected: false, protected: false,
+                rejected: false,
+                protected: false,
             },
         );
     }
@@ -53,18 +64,25 @@ fn run(candidates: &[Candidate<'static>], selected: Option<usize>) -> Vec<String
         },
         candidates,
         &manual,
-    ).expect("合成仲裁输入");
+    )
+    .expect("合成仲裁输入");
     let winners = outcome
         .winners
         .iter()
-        .map(|winner| format!("{}:{:?}", winner.representative.key.mention_id, winner.representative.entity_type))
+        .map(|winner| {
+            format!(
+                "{}:{:?}",
+                winner.representative.key.mention_id, winner.representative.entity_type
+            )
+        })
         .collect::<Vec<_>>();
     if let Some(index) = selected {
         assert!(
             outcome
                 .winners
                 .iter()
-                .any(|winner| winner.representative.key.mention_id == candidates[index].key.mention_id),
+                .any(|winner| winner.representative.key.mention_id
+                    == candidates[index].key.mention_id),
             "selected candidate did not win: selected={} winners={:?}",
             candidates[index].key.mention_id,
             winners
@@ -123,24 +141,41 @@ fn ers_005_manual_decision_enumeration_covers_explanation_and_position_combinati
                         .iter()
                         .enumerate()
                         .map(|(index, kind)| {
-                            candidate(Box::leak(format!("enum-{a}-{b}-{c}-{relation}-{index}").into_boxed_str()), *kind, spans[index])
+                            candidate(
+                                Box::leak(
+                                    format!("enum-{a}-{b}-{c}-{relation}-{index}").into_boxed_str(),
+                                ),
+                                *kind,
+                                spans[index],
+                            )
                         })
                         .collect::<Vec<_>>();
                     let none = run(&candidates, None);
                     output_lines.push(format!("{count}:{a}:{b}:{c}:{relation}:none:{none:?}"));
                     for selected in 0..count {
                         let winners = run(&candidates, Some(selected));
-                        output_lines.push(format!("{count}:{a}:{b}:{c}:{relation}:selected:{selected}:{winners:?}"));
+                        output_lines.push(format!(
+                            "{count}:{a}:{b}:{c}:{relation}:selected:{selected}:{winners:?}"
+                        ));
                     }
                     combinations += 1 + count;
                 }
             }
         }
     }
-    println!("ENUM_COMBINATIONS={} OUTPUT_LINES={}", combinations, output_lines.len());
+    println!(
+        "ENUM_COMBINATIONS={} OUTPUT_LINES={}",
+        combinations,
+        output_lines.len()
+    );
     for line in &output_lines {
         println!("{line}");
     }
-    assert_eq!(combinations, output_lines.iter().filter(|line| line.contains(":none:") || line.contains(":selected:")).count());
+    assert_eq!(
+        combinations,
+        output_lines
+            .iter()
+            .filter(|line| line.contains(":none:") || line.contains(":selected:"))
+            .count()
+    );
 }
-
