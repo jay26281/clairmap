@@ -353,6 +353,7 @@
           evidence: [...entity.evidence, ...page.evidence],
           aliases: [...entity.aliases, ...page.aliases],
           members: [...entity.members, ...page.members],
+          notices: [...new Set([...(entity.notices ?? []), ...(page.notices ?? [])])],
         };
         void loadEvidence(page.evidence);
         if (page.evidence.length + page.aliases.length + page.members.length > 0) {

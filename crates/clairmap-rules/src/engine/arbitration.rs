@@ -276,6 +276,7 @@ struct State {
     depth: u8,
     valid: bool,
     active: bool,
+    rejected: bool,
     manual: u8,
     location: usize,
 }
@@ -363,24 +364,20 @@ pub fn arbitrate<'a>(
         diagnostics: Diagnostics::default(),
     };
     let mut state = validate(&doc, candidates, &mut out.diagnostics)?;
+    // 驳回的解释仍保留为证据，但排在同一处的其它解释之后。
+    // 这样有直接口令等其它解释时由其它解释胜出，没有其它解释时仍能显示原证据。
     for (key, selection) in manual {
         if !selection.rejected {
             continue;
         }
-        let rejected = candidates
-            .iter()
-            .enumerate()
-            .filter_map(|(i, candidate)| {
-                (candidate.evidence.location == key.location
-                    && candidate.entity_type == selection.entity_type
-                    && state[i].valid
-                    && matches_selection(i, candidates, &state, selection))
-                .then_some(i)
-            })
-            .collect::<Vec<_>>();
-        for i in rejected {
-            state[i].valid = false;
-            out.diagnostics.ineligible += 1;
+        for (i, candidate) in candidates.iter().enumerate() {
+            if candidate.evidence.location == key.location
+                && candidate.entity_type == selection.entity_type
+                && state[i].valid
+                && matches_selection(i, candidates, &state, selection)
+            {
+                state[i].rejected = true;
+            }
         }
     }
     let mut locks: BTreeMap<_, LockSummary> = BTreeMap::new();
@@ -408,14 +405,17 @@ pub fn arbitrate<'a>(
         }
         let key = selection_key(c);
         if let Some(m) = manual.get(&key)
-            && !m.rejected
             && matches_selection(i, candidates, &state, m)
         {
-            state[i].manual = if m.protected || m.mention_id == c.key.mention_id {
-                2
+            if m.rejected {
+                state[i].rejected = true;
             } else {
-                1
-            };
+                state[i].manual = if m.protected || m.mention_id == c.key.mention_id {
+                    2
+                } else {
+                    1
+                };
+            }
         }
         state[i].location = locations.binary_search(&key.location).expect("已登记位置");
         stages
@@ -790,8 +790,18 @@ fn confidence(c: &Candidate<'_>) -> f32 {
 }
 
 fn rank(a: &Candidate<'_>, sa: State, b: &Candidate<'_>, sb: State) -> Ordering {
-    (sb.manual, b.hints.structure, b.hints.context)
-        .cmp(&(sa.manual, a.hints.structure, a.hints.context))
+    (
+        sb.manual,
+        u8::from(!sb.rejected),
+        b.hints.structure,
+        b.hints.context,
+    )
+        .cmp(&(
+            sa.manual,
+            u8::from(!sa.rejected),
+            a.hints.structure,
+            a.hints.context,
+        ))
         // 已验证为有限数，-0 与 +0 同分；上下文不再加到分数上。
         .then_with(|| {
             confidence(b)
@@ -1244,7 +1254,19 @@ mod tests {
         let candidate = candidate("account", E::Account, default_location(), 0.9);
         let mut locks = lock(&candidate, &[]);
         locks.values_mut().next().expect("人工锁").rejected = true;
-        assert!(run(&[candidate], &locks, &[], 1).winners.is_empty());
+        // 没有其它解释时保留驳回证据，用户仍可在详情中重新确认。
+        assert_eq!(run(&[candidate], &locks, &[], 1).winners.len(), 1);
+    }
+
+    #[test]
+    fn ext_012_rejected_account_yields_to_a_direct_password_at_the_same_location() {
+        let at = default_location();
+        let account = candidate("account", E::Account, at, 0.9);
+        let password = candidate("password", E::Credential, at, 0.1);
+        let mut locks = lock(&account, &[]);
+        locks.values_mut().next().expect("人工锁").rejected = true;
+        let outcome = run(&[account, password], &locks, &[], 1);
+        assert_eq!(types(&outcome), [E::Credential]);
     }
 
     #[test]

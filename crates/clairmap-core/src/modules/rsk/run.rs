@@ -1043,24 +1043,34 @@ fn refresh_project_pii(
         }
         let current = store::finding(&tx.query_view(), &draft.id)?.ok_or(Error::Integrity)?;
         let (_, new_label) = finding_label(&current)?;
-        let change = prior
-            .as_ref()
-            .and_then(|old| finding_label(old).ok())
-            .and_then(|(old_title, old_label)| {
-                (old_title != draft.title || old_label != new_label).then_some(RiskChange {
-                    id: draft.id.clone(),
-                    title: draft.title.clone(),
-                    from: old_label,
-                    to: new_label.clone(),
-                })
+        let reappeared = prior.as_ref().is_some_and(|old| !old.active);
+        let change = reappeared
+            .then(|| RiskChange {
+                id: draft.id.clone(),
+                title: draft.title.clone(),
+                from: "新增".to_owned(),
+                to: new_label.clone(),
             })
             .or_else(|| {
-                created.then_some(RiskChange {
-                    id: draft.id.clone(),
-                    title: draft.title.clone(),
-                    from: "新增".to_owned(),
-                    to: new_label,
-                })
+                prior
+                    .as_ref()
+                    .and_then(|old| finding_label(old).ok())
+                    .and_then(|(old_title, old_label)| {
+                        (old_title != draft.title || old_label != new_label).then_some(RiskChange {
+                            id: draft.id.clone(),
+                            title: draft.title.clone(),
+                            from: old_label,
+                            to: new_label.clone(),
+                        })
+                    })
+                    .or_else(|| {
+                        created.then_some(RiskChange {
+                            id: draft.id.clone(),
+                            title: draft.title.clone(),
+                            from: "新增".to_owned(),
+                            to: new_label,
+                        })
+                    })
             });
         Ok(Some((u64::from(created), u64::from(changed), 0, change)))
     } else {

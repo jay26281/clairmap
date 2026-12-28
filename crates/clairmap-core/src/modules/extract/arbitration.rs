@@ -31,6 +31,20 @@ pub(crate) struct NearPasswordHit<'a> {
     pub(crate) rule: Option<&'a str>,
     pub(crate) span: (u64, u64),
     pub(crate) credential_kind_password: bool,
+    pub(crate) rejected: bool,
+}
+
+pub(crate) fn near_password_hits_by_block<'a>(
+    hits: &'a [NearPasswordHit<'a>],
+) -> HashMap<&'a str, Vec<NearPasswordHit<'a>>> {
+    let mut grouped = HashMap::new();
+    for hit in hits {
+        grouped
+            .entry(hit.block_id)
+            .or_insert_with(Vec::new)
+            .push(*hit);
+    }
+    grouped
 }
 
 fn is_near_password_rule(rule: Option<&str>) -> bool {
@@ -109,7 +123,8 @@ pub(crate) fn near_password_is_shadowed(
         return false;
     }
     let account_overlap = hits.iter().any(|other| {
-        other.block_id == candidate.block_id
+        !other.rejected
+            && other.block_id == candidate.block_id
             && spans_overlap(candidate.span, other.span)
             && other.kind == EntityType::Account
     });
@@ -118,7 +133,8 @@ pub(crate) fn near_password_is_shadowed(
         return false;
     }
     let has_direct_password = hits.iter().any(|other| {
-        other.block_id == candidate.block_id
+        !other.rejected
+            && other.block_id == candidate.block_id
             && spans_overlap(candidate.span, other.span)
             && other.kind == EntityType::Credential
             && !is_near_password_rule(other.rule)
@@ -128,7 +144,8 @@ pub(crate) fn near_password_is_shadowed(
         return false;
     }
     hits.iter().any(|other| {
-        other.block_id == candidate.block_id
+        !other.rejected
+            && other.block_id == candidate.block_id
             && spans_overlap(candidate.span, other.span)
             && matches!(
                 other.kind,
@@ -306,8 +323,16 @@ pub(crate) fn arbitrate_document(
             credential_kind_password: attributes[index].iter().any(|attribute| {
                 attribute.name == "credential_kind" && attribute.value == "password"
             }),
+            rejected: manual.iter().any(|(key, selection)| {
+                selection.rejected
+                    && selection.entity_type == types[index]
+                    && key.location.block_id == row.block_id
+                    && u64::from(key.location.start) == row.span_start
+                    && u64::from(key.location.end) == row.span_end
+            }),
         })
         .collect();
+    let near_hits_by_block = near_password_hits_by_block(&near_hits);
     let tokens: Vec<Option<String>> = rows
         .iter()
         .zip(&types)
@@ -385,7 +410,10 @@ pub(crate) fn arbitrate_document(
                 || hint.is_some_and(|h| h.unsupported)
                 || near_password_is_shadowed(
                     &near_hits[index],
-                    &near_hits,
+                    near_hits_by_block
+                        .get(row.block_id.as_str())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]),
                     texts.get(row.block_id.as_str()).map(String::as_str),
                 ),
             ambiguous,

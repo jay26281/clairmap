@@ -62,7 +62,9 @@ use super::template_mapping::{self, BLOCK_LIMIT, Table};
 use crate::infra::db::{AuditDetail, Db, DbError, OpHandle, OpSpec, Query, SqlError};
 use crate::infra::ids::uuid_v7;
 use crate::modules::audit::details;
-use crate::modules::extract::arbitration::{NearPasswordHit, near_password_is_shadowed};
+use crate::modules::extract::arbitration::{
+    NearPasswordHit, near_password_hits_by_block, near_password_is_shadowed,
+};
 use crate::modules::extract::{
     self, ColumnHint, ColumnSource, ExtractCommit, ModelPartition, RelaxGrouping, RelaxSnapshot,
     RelaxVerdict, SourceMention, SourceReplacement,
@@ -459,32 +461,38 @@ fn hit_judge_works(
         .map(|block| (block.block_id.as_str(), block))
         .collect();
     let hits = extract::rule_hit_samples(view, &doc.id, doc.input.generation)?;
+    let shadow_hits = hits
+        .iter()
+        .map(|other| NearPasswordHit {
+            block_id: &other.block_id,
+            kind: other.kind,
+            rule: Some(other.rule.as_str()),
+            span: (u64::from(other.span.0), u64::from(other.span.1)),
+            credential_kind_password: other.credential_kind.as_deref() == Some("password"),
+            rejected: false,
+        })
+        .collect::<Vec<_>>();
+    let shadow_hits_by_block = near_password_hits_by_block(&shadow_hits);
     let headers = header_labels(&doc.blocks);
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for hit in &hits {
         if cached.contains(&hit.id) {
             continue;
         }
-        let shadow_hits = hits
-            .iter()
-            .map(|other| NearPasswordHit {
-                block_id: &other.block_id,
-                kind: other.kind,
-                rule: Some(other.rule.as_str()),
-                span: (u64::from(other.span.0), u64::from(other.span.1)),
-                credential_kind_password: other.credential_kind.as_deref() == Some("password"),
-            })
-            .collect::<Vec<_>>();
         let candidate = NearPasswordHit {
             block_id: &hit.block_id,
             kind: hit.kind,
             rule: Some(hit.rule.as_str()),
             span: (u64::from(hit.span.0), u64::from(hit.span.1)),
             credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
+            rejected: false,
         };
         if near_password_is_shadowed(
             &candidate,
-            &shadow_hits,
+            shadow_hits_by_block
+                .get(hit.block_id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
             blocks
                 .get(hit.block_id.as_str())
                 .map(|block| block.text.as_str()),
@@ -575,6 +583,7 @@ fn plan_relaxed(
             rule: Some(hit.rule.as_str()),
             span: (u64::from(hit.span.0), u64::from(hit.span.1)),
             credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
+            rejected: false,
         })
         .collect::<Vec<_>>();
     shadow_hits.extend(rows.iter().map(|row| NearPasswordHit {
@@ -583,7 +592,9 @@ fn plan_relaxed(
         rule: Some(row.rule.as_str()),
         span: (u64::from(row.span.0), u64::from(row.span.1)),
         credential_kind_password: row.credential_kind.as_deref() == Some("password"),
+        rejected: false,
     }));
+    let shadow_hits_by_block = near_password_hits_by_block(&shadow_hits);
     let blocks: HashMap<_, _> = document
         .blocks
         .iter()
@@ -598,10 +609,14 @@ fn plan_relaxed(
             rule: Some(row.rule.as_str()),
             span: (u64::from(row.span.0), u64::from(row.span.1)),
             credential_kind_password: row.credential_kind.as_deref() == Some("password"),
+            rejected: false,
         };
         let shadowed = near_password_is_shadowed(
             &candidate,
-            &shadow_hits,
+            shadow_hits_by_block
+                .get(row.block.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
             blocks
                 .get(row.block.as_str())
                 .map(|block| block.text.as_str()),
@@ -4016,7 +4031,7 @@ mod sample_tests {
     };
     use crate::modules::extract::{
         RuleHitSample,
-        arbitration::{NearPasswordHit, near_password_is_shadowed},
+        arbitration::{NearPasswordHit, near_password_hits_by_block, near_password_is_shadowed},
     };
     use clairmap_contracts::ontology::EntityType;
 
@@ -4031,6 +4046,7 @@ mod sample_tests {
                 rule: Some(hit.rule.as_str()),
                 span: (u64::from(hit.span.0), u64::from(hit.span.1)),
                 credential_kind_password: hit.credential_kind.as_deref() == Some("password"),
+                rejected: false,
             })
             .collect::<Vec<_>>();
         near_password_is_shadowed(&converted[0], &converted, text)
@@ -4116,6 +4132,55 @@ mod sample_tests {
             },
         ];
         assert!(!shadowed(&hits, None));
+    }
+
+    #[test]
+    fn ext_012_near_password_grouping_keeps_results_and_ignores_rejected_overlap() {
+        let mut converted = vec![
+            NearPasswordHit {
+                block_id: "one",
+                kind: EntityType::Credential,
+                rule: Some(NEAR_PASSWORD_RULE),
+                span: (0, 5),
+                credential_kind_password: false,
+                rejected: false,
+            },
+            NearPasswordHit {
+                block_id: "one",
+                kind: EntityType::Account,
+                rule: Some("sys.account-label"),
+                span: (0, 5),
+                credential_kind_password: false,
+                rejected: false,
+            },
+            NearPasswordHit {
+                block_id: "two",
+                kind: EntityType::Account,
+                rule: Some("sys.account-label"),
+                span: (0, 5),
+                credential_kind_password: false,
+                rejected: false,
+            },
+        ];
+        let grouped = near_password_hits_by_block(&converted);
+        let empty = Vec::new();
+        assert!(near_password_is_shadowed(
+            &converted[0],
+            grouped.get("one").unwrap(),
+            None
+        ));
+        assert!(!near_password_is_shadowed(
+            &converted[0],
+            grouped.get("two").unwrap_or(&empty),
+            None
+        ));
+        converted[1].rejected = true;
+        let grouped = near_password_hits_by_block(&converted);
+        assert!(!near_password_is_shadowed(
+            &converted[0],
+            grouped.get("one").unwrap(),
+            None
+        ));
     }
 
     #[test]

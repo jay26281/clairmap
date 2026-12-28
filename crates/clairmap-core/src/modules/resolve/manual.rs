@@ -641,8 +641,8 @@ fn manual_selections<T>(
                     binding,
                     parents,
                     rejected: lock.rejected,
-                    // 每条候选选择都来自用户决定，重抽时必须压住同处的自动候选。
-                    protected: true,
+                    // 驳回只保留证据并排在最后，其他人工决定才压住自动候选。
+                    protected: !lock.rejected,
                 },
             )
         })
@@ -724,6 +724,13 @@ pub(in crate::modules) fn with_manual_selections<T>(
                     continue;
                 }
                 let key = candidate_key(&fact);
+                if rejected {
+                    for lock in &mut locks {
+                        if lock.key == key {
+                            lock.rejected = true;
+                        }
+                    }
+                }
                 if locks.iter().any(|lock| lock.key == key) {
                     continue;
                 }
@@ -737,9 +744,9 @@ pub(in crate::modules) fn with_manual_selections<T>(
                     interpretation,
                     operation_id: format!("protected:{basis_id}"),
                     pending: false,
-                    // 驳回状态由实体状态控制风险资格。候选仍要保留为受保护
-                    // 的图谱证据，供用户显式重新确认，不能把证据本身标成退役。
-                    rejected: false,
+                    // 驳回状态由实体状态控制风险资格。候选仍要保留为证据，
+                    // 但不再以人工保护优先级压住同处的其它解释。
+                    rejected,
                 });
             }
         }
