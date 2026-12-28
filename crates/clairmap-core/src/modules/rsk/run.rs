@@ -54,6 +54,7 @@ struct ProcessOutcome {
 struct SegmentOutcome {
     changes: (u64, u64, u64),
     written: BTreeSet<String>,
+    #[allow(dead_code)]
     materialized: BTreeSet<String>,
     more: bool,
     count_only: BTreeSet<String>,
@@ -117,16 +118,9 @@ pub(super) fn with_test_evidence_segment_limit<T>(limit: usize, f: impl FnOnce()
     f()
 }
 
+#[cfg(test)]
 fn test_segment_stop_after(segment: usize) -> bool {
-    #[cfg(test)]
-    {
-        TEST_SEGMENT_STOP_AFTER.with(|cell| cell.get().is_some_and(|stop| stop == segment))
-    }
-    #[cfg(not(test))]
-    {
-        let _ = segment;
-        false
-    }
+    TEST_SEGMENT_STOP_AFTER.with(|cell| cell.get().is_some_and(|stop| stop == segment))
 }
 
 #[cfg(test)]
@@ -221,8 +215,8 @@ pub(super) fn with_test_segment_written<T>(
     f()
 }
 
+#[cfg(test)]
 fn test_segment_action() {
-    #[cfg(test)]
     TEST_SEGMENT_ACTION.with(|cell| {
         if let Some(action) = cell.borrow_mut().as_mut() {
             action();
@@ -230,8 +224,8 @@ fn test_segment_action() {
     });
 }
 
+#[cfg(test)]
 fn test_segment_released() {
-    #[cfg(test)]
     TEST_SEGMENT_RELEASED.with(|cell| {
         if let Some(action) = cell.borrow_mut().as_mut() {
             action();
@@ -239,8 +233,8 @@ fn test_segment_released() {
     });
 }
 
+#[cfg(test)]
 fn test_segment_begin() {
-    #[cfg(test)]
     TEST_SEGMENT_BEGIN.with(|cell| {
         if let Some(action) = cell.borrow_mut().as_mut() {
             action();
@@ -248,15 +242,13 @@ fn test_segment_begin() {
     });
 }
 
+#[cfg(test)]
 fn test_segment_count(count: usize) {
-    #[cfg(test)]
     TEST_SEGMENT_COUNT.with(|cell| {
         if let Some(action) = cell.borrow_mut().as_mut() {
             action(count);
         }
     });
-    #[cfg(not(test))]
-    let _ = count;
 }
 
 #[cfg(test)]
