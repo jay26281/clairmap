@@ -421,6 +421,7 @@ fn document_left(view: &Query<'_>, row: &Row) -> Result<bool, SqlError> {
     // 撤下才触发“离开后回来”的复现语义。`absent` 只表示这一代内容没有读到，
     // 不能单独证明用户注销了资料。
     Ok(view.query_i64(
+        // xtask-allow(R1): 回迁配对需要确认同一资料的非容器出处是否曾被注销。
         "SELECT EXISTS(SELECT 1 FROM ing_provenance
            WHERE document_id=?1 AND deleted=1 AND method<>'member')",
         &[document.into()],
