@@ -1470,3 +1470,352 @@ fn llm_006_table_cells_and_key_values_go_through_the_whole_flow() {
         assert_eq!(server.seen().len(), seen.len());
     }
 }
+
+struct RouteFlow {
+    sent: Vec<String>,
+    mentions: Vec<(String, EntityType, String)>,
+    winners: Vec<(EntityType, String)>,
+    relaxed_candidates: usize,
+}
+
+fn run_route_flow(text: &str, relaxed: bool) -> RouteFlow {
+    use crate::infra::ids::HmacIds;
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::llm::run::{self, Models};
+    use crate::modules::project;
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use std::time::Duration;
+
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text": "路由夹具", "no_parse": true}),
+    )["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_owned();
+    let runtime = engine.runtime().expect("运行时");
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .expect("项目会话");
+    crate::modules::graph::stage_paragraphs(&session, &doc, 0, false, &[text]);
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Document(doc.clone()),
+        threads: 1,
+        doc_timeout: Duration::from_secs(30),
+        max_mentions: 30_000,
+        interrupt: None,
+        yara_max_mb: 32,
+        sandbox: None,
+    };
+    extract::run_extract_configured(
+        &session,
+        &runtime.global,
+        &request,
+        None,
+        Some(&crate::modules::graph::invalidate_document),
+        RulesetOptions {
+            relax_level: if relaxed {
+                RelaxLevel::L1
+            } else {
+                RelaxLevel::L0
+            },
+            ..Default::default()
+        },
+    )
+    .expect("抽取");
+    let relaxed_candidates = session
+        .db
+        .read(|view| {
+            let head = crate::modules::parse::current_ir(view, &doc)?.expect("当前 IR");
+            Ok(
+                extract::relaxed_samples(view, &doc, head.generation, RelaxLevel::L1)?
+                    .map_or(0, |(_, rows)| rows.len()),
+            )
+        })
+        .expect("放宽候选");
+    let mut models = Models::load(&runtime.global).expect("模型配置");
+    if relaxed {
+        models.admit_relaxation_for_test();
+    }
+    let params = serde_json::from_value(json!({
+        "document": doc,
+        "task": "hit_judge",
+        "config": "judge"
+    }))
+    .expect("命中判断参数");
+    let report = run::run(&session, &models, &params, &|_| {}).expect("命中判断");
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].job.state, "done");
+
+    let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let mentions = list
+        .items
+        .iter()
+        .map(|row| (row.id.clone(), row.entity_type, row.raw.clone()))
+        .collect::<Vec<_>>();
+    let ids = HmacIds::new(session.keys.id_key());
+    let winner_ids = session
+        .db
+        .read(|view| extract::arbitrate_document(view, &doc, &ids, &Default::default()))
+        .expect("仲裁")
+        .expect("完整仲裁");
+    let winners = winner_ids
+        .winners
+        .iter()
+        .filter_map(|id| {
+            mentions
+                .iter()
+                .find(|(mention_id, _, _)| mention_id == id)
+                .map(|(_, kind, raw)| (*kind, raw.clone()))
+        })
+        .collect();
+    RouteFlow {
+        sent: server.seen().iter().map(|request| request.user()).collect(),
+        mentions,
+        winners,
+        relaxed_candidates,
+    }
+}
+
+fn assert_route_shape(
+    route: &str,
+    text: &str,
+    flow: &RouteFlow,
+    send_credential: bool,
+    winner: &[EntityType],
+) {
+    let credential_sent = flow
+        .sent
+        .iter()
+        .any(|user| user.contains("类型：credential\n") && user.contains("值：admin123"));
+    assert_eq!(
+        credential_sent, send_credential,
+        "{route} 路 {text} 的送审结果"
+    );
+    let winner_types = flow
+        .winners
+        .iter()
+        .filter_map(|(kind, raw)| (raw == "admin123").then_some(*kind))
+        .collect::<Vec<_>>();
+    assert_eq!(winner_types, winner, "{route} 路 {text} 的胜者与风险输入");
+    if !send_credential {
+        assert!(
+            flow.mentions
+                .iter()
+                .all(|(_, kind, raw)| *kind != EntityType::Credential || raw != "admin123"),
+            "{route} 路 {text} 不应留下被压住的假口令"
+        );
+    }
+}
+
+#[test]
+fn ext_012_strict_route_filters_every_account_password_shape() {
+    let cases = [
+        (
+            "账号 admin123\n口令见密码库",
+            false,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号：admin123\n密码：admin123",
+            true,
+            [EntityType::Account, EntityType::Credential].as_slice(),
+        ),
+        (
+            "账号 admin123，口令同账号",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+        (
+            "口令和账号分开发送，账号 admin123",
+            false,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号密码均为 admin123",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+    ];
+    for (text, send, winners) in cases {
+        let flow = run_route_flow(text, false);
+        assert_route_shape("严格", text, &flow, send, winners);
+    }
+}
+
+#[test]
+fn ext_012_relaxed_route_filters_every_account_password_shape() {
+    let cases = [
+        (
+            "账号 admin123\n口令见密码库",
+            false,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号：admin123\n密码：admin123",
+            true,
+            [EntityType::Account, EntityType::Credential].as_slice(),
+        ),
+        (
+            "账号 admin123，口令同账号",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+        (
+            "口令和账号分开发送，账号 admin123",
+            false,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号密码均为 admin123",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+    ];
+    let mut saw_relaxed_candidate = false;
+    for (text, send, winners) in cases {
+        let flow = run_route_flow(text, true);
+        saw_relaxed_candidate |= flow.relaxed_candidates > 0;
+        assert_route_shape("放宽", text, &flow, send, winners);
+    }
+    assert!(saw_relaxed_candidate, "放宽路测试必须实际处理放宽候选");
+}
+
+#[test]
+fn ext_012_model_account_and_true_near_password_keep_the_account() {
+    use crate::infra::ids::HmacIds;
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::llm::run::{self, Models};
+    use crate::modules::project;
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use std::time::Duration;
+
+    let server = FakeServer::start(|request, _| {
+        if request.user().contains("结构：") {
+            openai_stream(r#"{"j":"t"}"#)
+        } else {
+            openai_stream(r#"{"entities":[{"type":"account","text":"admin123"}]}"#)
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(&engine, "账号 admin123\n口令见密码库");
+    let runtime = engine.runtime().expect("运行时");
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .expect("项目会话");
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Document(doc.clone()),
+        threads: 1,
+        doc_timeout: Duration::from_secs(30),
+        max_mentions: 1000,
+        interrupt: None,
+        yara_max_mb: 32,
+        sandbox: None,
+    };
+    extract::run_extract_configured(
+        &session,
+        &runtime.global,
+        &request,
+        None,
+        None,
+        RulesetOptions {
+            relax_level: RelaxLevel::L1,
+            ..Default::default()
+        },
+    )
+    .expect("抽取");
+    let rule_account: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let rule_account = rule_account
+        .items
+        .iter()
+        .find(|row| row.entity_type == EntityType::Account && row.raw == "admin123")
+        .expect("规则账号");
+    let block_id = rule_account.block_id.clone().expect("账号块");
+    let span = rule_account.span.expect("账号坐标");
+    let generation = session
+        .db
+        .read(|view| crate::modules::parse::current_ir(view, &doc))
+        .expect("当前 IR")
+        .expect("解析结果")
+        .generation;
+    session
+        .db
+        .write(
+            crate::infra::db::OpSpec::new(
+                clairmap_contracts::audit::AuditAction::LlmCall,
+                session.via,
+            ),
+            |tx| {
+                extract::replace_source_mentions(
+                    tx,
+                    extract::SourceReplacement {
+                        document_id: &doc,
+                        parse_generation: generation,
+                        partition: extract::ModelPartition::Note,
+                        mentions: &[extract::SourceMention {
+                            block_seq: 0,
+                            block_id,
+                            span,
+                            kind: EntityType::Person,
+                            column: None,
+                            template: "note_extract.entities".into(),
+                            template_version: 1,
+                            model: "fake-4b".into(),
+                            tier: "2A".into(),
+                        }],
+                        collect_terms: false,
+                        column_hints: &[],
+                    },
+                    Some(&crate::modules::graph::invalidate_document),
+                )?;
+                tx.execute(
+                    "UPDATE ext_mention SET entity_type='account' WHERE document_id=?1 AND extractor_id='clairmap.llm' AND deleted=0",
+                    &[doc.as_str().into()],
+                )?;
+                tx.execute(
+                    "UPDATE ext_mention SET deleted=1 WHERE document_id=?1 AND extractor_id=?2 AND entity_type='account' AND deleted=0",
+                    &[doc.as_str().into(), clairmap_rules::ENGINE_ID.into()],
+                )?;
+                Ok::<_, crate::infra::db::SqlError>(())
+            },
+        )
+        .expect("写入模型账号");
+    let mut models = Models::load(&runtime.global).expect("模型配置");
+    models.admit_relaxation_for_test();
+    let params =
+        serde_json::from_value(json!({"document": doc, "task": "hit_judge", "config": "judge"}))
+            .expect("命中判断参数");
+    run::run(&session, &models, &params, &|_| {}).expect("命中判断");
+    let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    assert!(
+        list.items
+            .iter()
+            .any(|row| row.entity_type == EntityType::Account && row.raw == "admin123")
+    );
+    let ids = HmacIds::new(session.keys.id_key());
+    let snapshot = session
+        .db
+        .read(|view| extract::arbitrate_document(view, &doc, &ids, &Default::default()))
+        .expect("仲裁")
+        .expect("完整仲裁");
+    assert!(!snapshot.winners.iter().any(|id| {
+        list.items
+            .iter()
+            .any(|row| row.id == *id && row.entity_type == EntityType::Credential)
+    }));
+    assert!(
+        server
+            .seen()
+            .iter()
+            .any(|request| request.user().contains("类型：credential"))
+    );
+}
