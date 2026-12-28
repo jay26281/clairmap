@@ -14,7 +14,7 @@ use super::{
 };
 use crate::infra::db::{
     AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, SqlErrorKind, Tx, WriteError,
-    meta_get, meta_set, parse_enum,
+    meta_get, meta_get_each, meta_set, parse_enum,
 };
 use crate::infra::ids::is_uuid_v7;
 use crate::infra::jobs::{self, JobKind, TaskState};
@@ -615,16 +615,22 @@ pub(crate) fn invalidate_source_change(tx: &mut Tx<'_>, doc: &str) -> Result<(),
     register(tx, doc, old.as_ref(), observed)
 }
 
+const HISTORY_PREFIX: &str = "grf_history_only_v1:";
+
 fn history_key(doc: &str) -> String {
-    format!("grf_history_only_v1:{doc}")
+    format!("{HISTORY_PREFIX}{doc}")
+}
+
+fn is_history(value: &str) -> Result<bool, SqlError> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(SqlError::row_shape(0)),
+    }
 }
 
 pub(super) fn history_only(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
-    match meta_get(view, &history_key(doc))?.as_deref() {
-        None | Some("0") => Ok(false),
-        Some("1") => Ok(true),
-        _ => Err(SqlError::row_shape(0)),
-    }
+    meta_get(view, &history_key(doc))?.map_or(Ok(false), |value| is_history(&value))
 }
 
 /// 10b：拥有方确认没有其他活出处后，在保留笔记旧版本的同一事务调用。只退役活动图，不丢历史。
@@ -1722,6 +1728,18 @@ pub(crate) struct PipelineCounts {
     pub(crate) failed: Vec<clairmap_contracts::parse_cmd::ReasonCount>,
 }
 
+/// 抽取做完、等着发布到图谱的资料。项目还没补建图谱时要等用户同意，不算。
+pub(crate) fn queued_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    if checkpoint(view)?.phase == ProjectionState::BackfillRequired {
+        return Ok(Vec::new());
+    }
+    view.query_all(
+        "SELECT document_id FROM grf_doc_projection WHERE state='pending' AND reason='queued'",
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
 pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlError> {
     let projection = store::coverage(view)?.1;
     let count = |sql| -> Result<u64, SqlError> {
@@ -1783,6 +1801,11 @@ pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32
             ))
         },
     )
+}
+
+/// 里面 [`risk_input`] 有值的份数。
+pub(crate) fn risk_inputs_among(view: &Query<'_>, docs: &[String]) -> Result<u64, SqlError> {
+    Ok(published_among(view, docs)?.len() as u64)
 }
 
 pub(crate) fn risk_input(view: &Query<'_>, doc: &str) -> Result<Option<u32>, SqlError> {
@@ -1894,19 +1917,47 @@ pub(crate) fn risk_republishing_documents(view: &Query<'_>) -> Result<Vec<String
     current_risk_sources(view, candidates)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ONE_BY_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 期间改回一份一份查，供测试比对。
+#[cfg(test)]
+pub(super) fn checking_one_by_one<T>(f: impl FnOnce() -> T) -> T {
+    ONE_BY_ONE.set(true);
+    let result = f();
+    ONE_BY_ONE.set(false);
+    result
+}
+
 fn current_risk_sources(
     view: &Query<'_>,
     candidates: Vec<String>,
 ) -> Result<Vec<String>, SqlError> {
-    let mut waiting = Vec::new();
-    for doc in candidates {
-        if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)
-            && !history_only(view, &doc)?
-        {
-            waiting.push(doc);
+    #[cfg(test)]
+    if ONE_BY_ONE.get() {
+        let mut current = Vec::new();
+        for doc in candidates {
+            if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)
+                && !history_only(view, &doc)?
+            {
+                current.push(doc);
+            }
+        }
+        return Ok(current);
+    }
+    // 重抽以后全部资料都在等发布，状态、发现清单和流水线的每一批都要查一遍，所以成批查。
+    let mut current = ingest::current_documents(view, &candidates)?;
+    for (doc, value) in meta_get_each(view, HISTORY_PREFIX, &candidates)? {
+        if current.contains(&doc) && is_history(&value)? {
+            current.remove(&doc);
         }
     }
-    Ok(waiting)
+    Ok(candidates
+        .into_iter()
+        .filter(|doc| current.contains(doc))
+        .collect())
 }
 
 pub(crate) fn published_risk_count(view: &Query<'_>) -> Result<u64, SqlError> {
@@ -1996,6 +2047,77 @@ mod tests {
             .as_str()
             .expect("文档 ID")
             .to_owned()
+    }
+
+    #[test]
+    fn grf_008_plt_019_sources_checked_together_match_checking_them_one_by_one() {
+        use ingest::DocumentVisibility::{Current, Deleted, History};
+        let project = TestProject::new();
+        let docs: Vec<_> = (0..7)
+            .map(|n| insert_document(&project, &format!("测试样本·虚拟数据 {n}")))
+            .collect();
+        write_tx(&project.session, |tx| {
+            for (doc, visibility) in docs.iter().zip([Current, History, Deleted]) {
+                ingest::visibility_fixture(tx, doc, visibility)?;
+            }
+            meta_set(tx, &history_key(&docs[3]), "1")?;
+            meta_set(tx, &history_key(&docs[4]), "0")?;
+            meta_set(tx, &history_key(&docs[1]), "1").map(drop)
+        });
+        let missing = "doc_00000000000000000000000000000000".to_owned();
+        // 次序与重复照原样留着，调用方自己去重。
+        let mut candidates: Vec<_> = docs.iter().rev().cloned().collect();
+        candidates.extend([missing, docs[5].clone()]);
+        project
+            .session
+            .db
+            .read(|view| {
+                let expected =
+                    checking_one_by_one(|| current_risk_sources(view, candidates.clone()))?;
+                assert_eq!(expected.len(), 5, "要有留下的也有去掉的");
+                // 一条语句带几千个编号也不分批，条数多少都一样。
+                for count in [1, 999, 1000, 1001, 2032] {
+                    let mut many: Vec<_> = (0..count).map(|n| format!("doc_{n:032x}")).collect();
+                    many[count - 1] = docs[5].clone();
+                    assert_eq!(
+                        current_risk_sources(view, many)?,
+                        [docs[5].clone()],
+                        "{count}"
+                    );
+                }
+                assert_eq!(current_risk_sources(view, candidates.clone())?, expected);
+                assert!(current_risk_sources(view, Vec::new())?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        // 查的中途别处提交了改动：这一次读到的仍全是之前的。
+        project
+            .session
+            .db
+            .read(|view| {
+                let before = current_risk_sources(view, docs.clone())?;
+                write_tx(&project.session, |tx| {
+                    ingest::visibility_fixture(tx, &docs[5], History)?;
+                    meta_set(tx, &history_key(&docs[6]), "1").map(drop)
+                });
+                assert_eq!(current_risk_sources(view, docs.clone())?, before);
+                Ok(())
+            })
+            .unwrap();
+        let after = project
+            .session
+            .db
+            .read(|view| current_risk_sources(view, docs.clone()))
+            .unwrap();
+        assert!(!after.contains(&docs[5]) && !after.contains(&docs[6]));
+        write_tx(&project.session, |tx| {
+            meta_set(tx, &history_key(&docs[0]), "坏值").map(drop)
+        });
+        let broken = project
+            .session
+            .db
+            .read(|view| current_risk_sources(view, docs.clone()));
+        assert!(broken.is_err(), "标记读不懂时照旧报错，不当成现行");
     }
 
     /// 只认这一个指纹时的发布代次。

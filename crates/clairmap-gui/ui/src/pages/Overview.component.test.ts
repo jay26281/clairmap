@@ -53,7 +53,7 @@ async function show(check: (root: HTMLElement) => Promise<void>): Promise<void> 
   document.body.appendChild(root);
   const view = mount(Overview, { target: root });
   const settle = async (): Promise<void> => {
-    for (let turn = 0; turn < 30; turn += 1) {
+    for (let turn = 0; turn < 200; turn += 1) {
       await Promise.resolve();
     }
     await tick();
@@ -162,4 +162,136 @@ test("grf_008 重抽、重算在后台做完，概览自己换成新结果", asy
     expect(block(root, "风险发现")?.textContent).not.toContain("统计");
   });
   setStatus(null);
+});
+
+test("grf_001 总数还在往下数：先写数到的，不空着；手里有数完的不换成半截的；离开以后告诉它不用数了", async () => {
+  call.mockResolvedValue(failure);
+  let finish: (totals: unknown) => void = () => {};
+  entityTotals.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const graph = (state: string, pending: number) => ({ caught_up: pending === 0, segments: [{ segment: "graph", state, total: 9, done: 9 - pending, running: 0, pending, failed: 0 }] });
+  setStatus(graph("running", 3));
+  let reader: { moving: () => boolean; alive: () => boolean; partial: (soFar: unknown) => void } | null = null;
+  const half = { total: 1000, byType: new Map(), complete: false, counting: true };
+  await show(async (root) => {
+    reader = entityTotals.mock.calls[0]![0];
+    expect(reader!.moving(), "图谱还在做").toBe(true);
+    setStatus(graph("idle", 0));
+    await tick();
+    expect(reader!.moving()).toBe(false);
+    expect(reader!.alive()).toBe(true);
+    reader!.partial(half);
+    await tick();
+    expect(block(root, "实体")?.textContent).toContain(`${(1000).toLocaleString()}+`);
+    expect(block(root, "实体")?.textContent).toContain("还在往下数");
+    finish({ total: 64_007, byType: new Map(), complete: true });
+    for (let turn = 0; turn < 10; turn += 1) {
+      await tick();
+    }
+    reader!.partial(half);
+    await tick();
+    expect(block(root, "实体")?.textContent).toContain((64_007).toLocaleString());
+    expect(block(root, "实体")?.textContent).not.toContain("+");
+  });
+  expect(reader!.alive()).toBe(false);
+  setStatus(null);
+});
+
+test("nfr_002 后台做完重读时不等实体总数：总数还在数，风险没读到的照样过一会儿自己再读", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const risk = (state: string, pending = 0) => ({ caught_up: state === "idle", segments: [{ segment: "risk", state, total: 2, done: 2 - pending, running: 0, pending, failed: 0 }] });
+  const asked = (): number => call.mock.calls.filter(([name]) => name === "finding.stats").length;
+  vi.useFakeTimers();
+  try {
+    call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: findings } : failure));
+    entityTotals.mockImplementation(() => new Promise(() => {}));
+    setStatus(risk("running", 1));
+    await show(async () => {
+      call.mockResolvedValue(failure);
+      const before = asked();
+      setStatus(risk("idle"));
+      await vi.advanceTimersByTimeAsync(0);
+      await tick();
+      expect(asked()).toBe(before + 1);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(asked(), "没读到，自己再读一次").toBe(before + 2);
+    });
+  } finally {
+    vi.useRealTimers();
+    setStatus(null);
+  }
+});
+
+test("grf_001 停在概览不动：解析做完、只剩索引，实体总数自己换成准的", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const row = (segment: string, pending: number) => ({ segment, state: pending > 0 ? "running" : "idle", total: 9, done: 9 - pending, running: 0, pending, failed: 0 });
+  call.mockResolvedValue(failure);
+  entityTotals.mockResolvedValue({ total: 1000, byType: new Map(), complete: false });
+  setStatus({ caught_up: false, segments: [row("parse", 3), row("index", 9)] });
+  await show(async (root) => {
+    expect(block(root, "实体")?.textContent).toContain("+");
+    entityTotals.mockResolvedValue({ total: 1234, byType: new Map(), complete: true });
+    setStatus({ caught_up: false, segments: [row("parse", 0), row("index", 5)] });
+    for (let turn = 0; turn < 10; turn += 1) {
+      await tick();
+      await Promise.resolve();
+    }
+    expect(block(root, "实体")?.textContent).toContain((1234).toLocaleString());
+    expect(block(root, "实体")?.textContent).not.toContain("+");
+  });
+  setStatus(null);
+});
+
+test("nfr_002 次序是别的几块、总数的头一批、抽取状态、剩下的总数；刚开窗时后台状态到了引起的重读也不插队", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const open: { name: string; back: (outcome: unknown) => void }[] = [];
+  const sent: string[] = [];
+  call.mockImplementation((name: string) => {
+    sent.push(name);
+    return new Promise((resolve) => open.push({ name, back: resolve }));
+  });
+  entityTotals.mockImplementation(() => new Promise(() => {}));
+  setStatus(null);
+  await show(async (root) => {
+    const settle = async (): Promise<void> => {
+      for (let turn = 0; turn < 60; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+    };
+    // 第一次读还没回来，后台状态到了，引起一次重读
+    setStatus({ caught_up: false, segments: [{ segment: "risk", state: "running", total: 2, done: 1, running: 0, pending: 1, failed: 0 }] });
+    await settle();
+    expect(sent.filter((name) => name === "finding.stats")).toHaveLength(2);
+    const back = async (name: string): Promise<void> => {
+      const at = open.findIndex((each) => each.name === name);
+      expect(at, name).toBeGreaterThanOrEqual(0);
+      open.splice(at, 1)[0]!.back(name === "finding.stats" ? { ok: true, data: findings } : { ok: true, data: name === "llm.config-list" ? { configs: [] } : null });
+      await settle();
+    };
+    for (const name of ["finding.stats", "finding.stats", "project.show", "llm.config-list", "batch.list"]) {
+      expect(entityTotals, name).not.toHaveBeenCalled();
+      await back(name);
+    }
+    expect(entityTotals, "别的都回来了，才数总数，只数一次").toHaveBeenCalledTimes(1);
+    expect(block(root, "实体")?.textContent, "先占着位子").toContain("统计");
+    expect(sent, "头一批还没数完").not.toContain("extract.status");
+    // 头一批一数完，当场就发抽取状态，不等翻页接着往下翻
+    entityTotals.mock.calls[0]![0].partial({ total: 1000, byType: new Map(), complete: false, counting: true });
+    expect(open.map((each) => each.name), "只读一条").toEqual(["extract.status"]);
+    await tick();
+    expect(block(root, "实体")?.textContent).toContain(`${(1000).toLocaleString()}+`);
+  });
+  setStatus(null);
+});
+
+test("nfr_002 总数一次就数完或没读到时，接着读抽取状态", async () => {
+  for (const totals of [{ total: 7, byType: new Map(), complete: true }, null]) {
+    call.mockReset();
+    call.mockResolvedValue(failure);
+    entityTotals.mockResolvedValue(totals);
+    await show(async () => {
+      expect(call.mock.calls.filter(([name]) => name === "extract.status")).toHaveLength(1);
+    });
+  }
 });

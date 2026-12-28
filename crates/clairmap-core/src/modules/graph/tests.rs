@@ -73,10 +73,11 @@ pub(crate) fn stage_partial_publication(
             Ok::<_, SqlError>(())
         })
         .unwrap();
+    // 这里只备料，要一次做完。几十份资料在很忙的机器上要好几分钟。
     maintain_batch(
         session,
         runtime,
-        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        std::time::Instant::now() + std::time::Duration::from_secs(600),
         || false,
     )
     .unwrap();

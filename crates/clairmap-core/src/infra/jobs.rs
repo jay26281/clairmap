@@ -2053,6 +2053,15 @@ pub(crate) fn pipeline_moving_extractions(view: &Query<'_>) -> Result<Vec<String
     extractions_in(view, &[JobKind::Extract], "'queued','running'")
 }
 
+/// 还在排队、正在解析或抽取的资料。分类不算：它不影响风险，沙箱用不了时还会一直排着。
+pub(crate) fn unfinished_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    extractions_in(
+        view,
+        &[JobKind::Parse, JobKind::Extract],
+        "'queued','running'",
+    )
+}
+
 /// `states` 是写死的状态名单。
 fn extractions_in(
     view: &Query<'_>,

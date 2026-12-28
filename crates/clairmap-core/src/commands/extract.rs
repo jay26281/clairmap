@@ -234,18 +234,19 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
 }
 
 /// 用户启动重抽时，旧版里注销过、没重算过风险的资料也登记上，流水线一并算掉，不用再点全部重算。
-/// 只在用户启动时做，自动接续不走这里（D155）。没有这种资料时不写库。
+/// 只在用户启动时做，自动接续不走这里（D155）。先在写锁外面找，没有这种资料时不写库。
 fn settle_left_behind(runtime: &Runtime, session: &ProjectSession) -> Result<(), DbError> {
-    let fingerprint = runtime.global.read(|global| {
+    let (fingerprint, found) = runtime.global.read(|global| {
         Ok(session.db.read(|view| {
             let fingerprint = RiskRules::fingerprint(global, view)?;
-            Ok(rsk::has_left_behind(view, &fingerprint)?.then_some(fingerprint))
+            let found = rsk::left_behind(view, &fingerprint)?;
+            Ok((fingerprint, found))
         }))
     })??;
-    if let Some(fingerprint) = fingerprint {
+    if !found.is_empty() {
         session.db.write(
             OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
-            |tx| rsk::enqueue_left_behind(tx, &fingerprint),
+            |tx| rsk::enqueue_left_behind(tx, &fingerprint, &found),
         )?;
     }
     Ok(())

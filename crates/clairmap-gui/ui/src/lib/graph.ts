@@ -24,13 +24,21 @@ export function evidenceTarget(item: GraphEvidence, step?: number): DocTarget | 
   };
 }
 
-/** 实体计数沿游标链最多翻这么多页（每页至多 1000 个实体）；超过了按不完整处理。 */
-export const STATS_MAX_PAGES = 200;
+/** 数实体总数一页这么多个：正在翻的一页不能中断，别的读取都等它，所以取得小。 */
+export const STATS_PAGE = 250;
+
+/** 实体计数沿游标链最多翻这么多页（合 20 万个实体）；超过了按不完整处理。 */
+export const STATS_MAX_PAGES = 800;
+
+/** 翻过这么多才先写出来（“1,000+”）；后台还在往下做时，第一页就取这么多，取完就停。 */
+export const STATS_ENOUGH = 1000;
 
 export interface EntityTotals {
   total: number;
   /** 按实体类型的计数。 */
   byType: Map<string, number>;
+  /** 还在往下数，这是目前数到的；数完那次不带。 */
+  counting?: true;
   /** 走完了游标链，并且每一页的图谱投影都是最新的：只有这时才是完整总数。 */
   complete: boolean;
 }
@@ -38,10 +46,12 @@ export interface EntityTotals {
 /**
  * 从首页沿同一游标链逐页求和 `entity stats`（核心只给本页计数，空页也可能有下一页）。
  * 某一页取不到时：一页都没取到返回 null；已取到的照样返回，但不算完整。
+ * `enough`：翻完一页、后面还有时，拿目前数到的问一次，为真就到此为止，也不算完整。
  */
 export async function sumEntityStats(
   fetchPage: (cursor?: string) => Promise<EntityStats | null>,
   maxPages = STATS_MAX_PAGES,
+  enough: (soFar: EntityTotals) => boolean = () => false,
 ): Promise<EntityTotals | null> {
   const totals: EntityTotals = { total: 0, byType: new Map(), complete: true };
   let cursor: string | undefined;
@@ -68,13 +78,22 @@ export async function sumEntityStats(
     if (!stats.next_cursor) {
       return totals;
     }
+    if (enough(totals)) {
+      totals.complete = false;
+      return totals;
+    }
     cursor = stats.next_cursor;
   }
 }
 
+/** 不是准数时说明为什么：还在数，或图谱还在更新。 */
+export function partialHint(totals: EntityTotals): "graph.count.counting" | "graph.count.partial" | null {
+  return totals.counting ? "graph.count.counting" : totals.complete ? null : "graph.count.partial";
+}
+
 /** 计数怎么写：不完整时写成“至少”（N+），不把它当总数。 */
 export function countText(count: number, complete: boolean): string {
-  return complete ? String(count) : `${count}+`;
+  return complete ? count.toLocaleString() : `${count.toLocaleString()}+`;
 }
 
 /**

@@ -51,6 +51,8 @@ use rusqlite::Connection;
 
 #[allow(unused_imports)]
 pub(crate) use audit_api::{AuditDraft, Auditor, OpSpec};
+#[cfg(test)]
+pub(crate) use authorizer::compiled_queries;
 #[allow(unused_imports)]
 pub(crate) use backups::remove_migration_backups;
 #[allow(unused_imports)]
@@ -67,7 +69,7 @@ pub(crate) use error::{
 #[allow(unused_imports)]
 pub(crate) use inspect::{MigrationStatus, ModuleVersion, ReadOnlyDb, ScanDeadline};
 #[allow(unused_imports)]
-pub(crate) use meta::{meta_any, meta_get, meta_scan, meta_set};
+pub(crate) use meta::{meta_any, meta_get, meta_get_each, meta_scan, meta_set};
 #[allow(unused_imports)]
 pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]

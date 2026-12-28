@@ -2,7 +2,7 @@
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
 import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, pushNotice, withProject } from "./state.svelte";
-import { coreSource, hasWork, isRisk, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type Stall, stallOf, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
+import { coreSource, hasWork, isRisk, mockSource, overall, type Overall, PIPELINE_COMMANDS, type RiskMark, riskReached, runLoop, SEGMENTS, type Stall, stallOf, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
 let mock: PipelineSource | null = null;
@@ -35,6 +35,8 @@ export const pipeline = $state({
   stamp: 0,
   /** 后台做过几次风险：发现页与概览据此看出“两次刷新之间就做完了”。 */
   riskRuns: 0,
+  /** 顶上写的风险份数（`riskReached`）。 */
+  risk: null as RiskMark | null,
   /** 后台白跑了一轮、正隔一会儿再试：是哪个项目、为什么。有进展就清掉。 */
   stall: null as (Stall & { projectId: string }) | null,
   /** 本窗口的后台推进正在跑。 */
@@ -75,6 +77,12 @@ export function allPaused(): boolean {
 /** 暂停了任意一段（含整体暂停）：这时后台调用的 `segment` 列表里没有风险段，风险段也跟着停了（R1-1）。 */
 export function anyPaused(): boolean {
   return SEGMENTS.some((segment) => isPaused(segment));
+}
+
+/** 顶栏与面板顶上的总进度；还没取到状态时为 null。两处用同一个，写的话才一样。 */
+export function currentOverall(): Overall | null {
+  const status = currentStatus();
+  return status ? overall(status, { paused: anyPaused(), allPaused: allPaused(), riskDone: pipeline.risk?.done, resting: currentStall() !== null, ownRun: pipeline.running }) : null;
 }
 
 /** 后台现在不推这一段。风险段没有自己的开关，暂停了任意一段它就跟着停。 */
@@ -136,6 +144,7 @@ async function readPipeline(after: boolean): Promise<Outcome<PipelineStatus> | n
   try {
     const outcome = await source.status();
     if (app.currentId === project && outcome.data) {
+      pipeline.risk = riskReached(pipeline.projectId === project ? pipeline.risk : null, outcome.data);
       pipeline.status = outcome.data;
       pipeline.projectId = project;
     }

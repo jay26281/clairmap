@@ -10,6 +10,37 @@ pub(crate) fn search_document(view: &Query<'_>, document: &str) -> Result<bool, 
     )? == 1)
 }
 
+/// 已经删掉、不在用的全部资料。登记的行只打墓碑、不删，都在这张表里；通常很少，多数项目一份也没有。
+pub(crate) fn gone_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    view.query_all(
+        &format!(
+            "SELECT d.document_id FROM ing_document d WHERE NOT (d.deleted=0 {current})
+             ORDER BY d.document_id"
+        ),
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
+/// `documents` 里已经删掉、不在用的那几份。
+pub(crate) fn gone_among<'a>(
+    view: &Query<'_>,
+    documents: impl IntoIterator<Item = &'a String>,
+) -> Result<Vec<String>, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    let documents: Vec<_> = documents.into_iter().collect();
+    let ids = serde_json::to_string(&documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!(
+            "SELECT value FROM json_each(?1) WHERE NOT EXISTS(
+               SELECT 1 FROM ing_document d WHERE d.document_id=value AND d.deleted=0 {current})"
+        ),
+        &[ids.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(crate) fn search_document_ids(
     view: &Query<'_>,
     after: &str,
