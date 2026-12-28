@@ -295,6 +295,19 @@ pub(crate) fn arbitrate_document(
         .iter()
         .map(|row| parse_enum(&row.entity_type).ok_or_else(|| SqlError::row_shape(6)))
         .collect::<Result<_, _>>()?;
+    let near_hits: Vec<NearPasswordHit<'_>> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| NearPasswordHit {
+            block_id: &row.block_id,
+            kind: types[index],
+            rule: row.rule.as_deref(),
+            span: (row.span_start, row.span_end),
+            credential_kind_password: attributes[index].iter().any(|attribute| {
+                attribute.name == "credential_kind" && attribute.value == "password"
+            }),
+        })
+        .collect();
     let tokens: Vec<Option<String>> = rows
         .iter()
         .zip(&types)
@@ -371,43 +384,8 @@ pub(crate) fn arbitrate_document(
             unsupported: !covered
                 || hint.is_some_and(|h| h.unsupported)
                 || near_password_is_shadowed(
-                    &NearPasswordHit {
-                        block_id: &row.block_id,
-                        kind: types[index],
-                        rule: row.rule.as_deref(),
-                        span: (row.span_start, row.span_end),
-                        credential_kind_password: serde_json::from_str::<
-                            Vec<clairmap_contracts::ontology::AttributePair>,
-                        >(&row.attributes)
-                        .ok()
-                        .is_some_and(|attributes| {
-                            attributes.iter().any(|attribute| {
-                                attribute.name == "credential_kind" && attribute.value == "password"
-                            })
-                        }),
-                    },
-                    &rows
-                        .iter()
-                        .enumerate()
-                        .map(|(other_index, other)| NearPasswordHit {
-                            block_id: &other.block_id,
-                            kind: types[other_index],
-                            rule: other.rule.as_deref(),
-                            span: (other.span_start, other.span_end),
-                            credential_kind_password: serde_json::from_str::<
-                                Vec<clairmap_contracts::ontology::AttributePair>,
-                            >(
-                                &other.attributes
-                            )
-                            .ok()
-                            .is_some_and(|attributes| {
-                                attributes.iter().any(|attribute| {
-                                    attribute.name == "credential_kind"
-                                        && attribute.value == "password"
-                                })
-                            }),
-                        })
-                        .collect::<Vec<_>>(),
+                    &near_hits[index],
+                    &near_hits,
                     texts.get(row.block_id.as_str()).map(String::as_str),
                 ),
             ambiguous,
