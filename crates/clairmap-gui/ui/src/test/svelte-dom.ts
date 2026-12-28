@@ -99,6 +99,17 @@ class TestElement extends TestNode {
   attrs = new Map<string, string>();
   checked = false;
   disabled = false;
+  /** 只认整条写入与逐项改写；同一项改几次时以最后一次为准。 */
+  readonly style = {
+    cssText: "",
+    setProperty(name: string, value: string) {
+      this.removeProperty(name);
+      this.cssText += `${name}: ${value};`;
+    },
+    removeProperty(name: string) {
+      this.cssText = this.cssText.split(";").filter((rule) => rule.trim() !== "" && rule.split(":")[0]?.trim() !== name).map((rule) => `${rule};`).join("");
+    },
+  };
   private inputValue = "";
 
   constructor(name: string) { super(1, name.toUpperCase()); }
