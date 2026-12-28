@@ -43,6 +43,7 @@ pub(crate) use maintenance::{
     restore_historical_document,
 };
 pub(crate) use overview::{neighbors, relation_counts};
+pub(crate) use read::relation_documents;
 pub(crate) use read::{
     RelationFilter, RelationIdentity, RiskReadError, degree, enrich_entity_list,
     incident_relations, list_degrees, relation_detail, relation_identities, relation_page,

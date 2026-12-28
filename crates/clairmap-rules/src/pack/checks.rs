@@ -79,6 +79,18 @@ pub(crate) fn static_rule_issues(rule: &Rule, index: usize) -> Vec<PackIssue> {
     {
         issues.push(schema_issue(&rule.id, format!("rules[{index}].matcher")));
     }
+    for (binding_index, binding) in rule.bind_siblings.iter().enumerate() {
+        if rule
+            .produces
+            .and_then(|parent| sibling_relation(parent, binding.entity_type, binding.relation))
+            .is_none()
+        {
+            issues.push(schema_issue(
+                &rule.id,
+                format!("rules[{index}].bind_siblings[{binding_index}]"),
+            ));
+        }
+    }
     issues
 }
 
@@ -102,16 +114,82 @@ pub(crate) fn nested_compatible(
     nested: EntityType,
     relation: NestedRelation,
 ) -> bool {
-    let relation_type = match relation {
-        NestedRelation::PartOf => RelationType::PartOf,
-        NestedRelation::PointsTo => RelationType::PointsTo,
-        NestedRelation::ServedBy => RelationType::ServedBy,
+    nested_relation(main, nested, relation).is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RelationMapping {
+    pub relation: RelationType,
+    /// `true` means the edge goes from the main/parent candidate to the sibling/child candidate.
+    pub main_to_nested: bool,
+}
+
+impl RelationMapping {
+    pub(crate) fn endpoints(
+        self,
+        main: EntityType,
+        nested: EntityType,
+    ) -> (EntityType, EntityType) {
+        if self.main_to_nested {
+            (main, nested)
+        } else {
+            (nested, main)
+        }
+    }
+
+    fn allows(self, main: EntityType, nested: EntityType) -> bool {
+        let (from, to) = self.endpoints(main, nested);
+        self.relation.allows(from, to)
+    }
+}
+
+fn relation_mapping(relation: NestedRelation) -> RelationMapping {
+    match relation {
+        NestedRelation::PartOf => RelationMapping {
+            relation: RelationType::PartOf,
+            main_to_nested: false,
+        },
+        NestedRelation::PointsTo => RelationMapping {
+            relation: RelationType::PointsTo,
+            main_to_nested: true,
+        },
+        NestedRelation::ServedBy => RelationMapping {
+            relation: RelationType::ServedBy,
+            main_to_nested: true,
+        },
+    }
+}
+
+pub(crate) fn nested_relation(
+    main: EntityType,
+    nested: EntityType,
+    declared: NestedRelation,
+) -> Option<RelationMapping> {
+    let mapping = relation_mapping(declared);
+    mapping.allows(main, nested).then_some(mapping)
+}
+
+/// 同级键的声明沿用 `NestedRelation` 字段，但账号和云密钥的秘密半边不是复合值子项。
+/// 只有本体已有的配对关系才能作为同级父子关系发布。
+pub(crate) fn sibling_relation(
+    parent: EntityType,
+    sibling: EntityType,
+    declared: NestedRelation,
+) -> Option<RelationMapping> {
+    let mapping = match (parent, sibling, declared) {
+        (EntityType::Credential, EntityType::Account, NestedRelation::PartOf) => RelationMapping {
+            relation: RelationType::UsesCredential,
+            main_to_nested: false,
+        },
+        (EntityType::AccessKey, EntityType::Credential, NestedRelation::PartOf) => {
+            RelationMapping {
+                relation: RelationType::PairsWith,
+                main_to_nested: true,
+            }
+        }
+        _ => relation_mapping(declared),
     };
-    let (from, to) = match relation {
-        NestedRelation::PartOf => (nested, main),
-        NestedRelation::PointsTo | NestedRelation::ServedBy => (main, nested),
-    };
-    relation_type.allows(from, to)
+    mapping.allows(parent, sibling).then_some(mapping)
 }
 
 /// 每个校验器相容的类型；`None` 表示对任何类型都相容。
@@ -263,6 +341,20 @@ mod tests {
         )
         .expect("键值匹配器");
         assert!(static_rule_issues(&key_value, 0).is_empty());
+
+        let mut bad_sibling = rule();
+        bad_sibling.produces = Some(EntityType::Credential);
+        bad_sibling.bind_siblings = serde_json::from_value(serde_json::json!([
+            { "key": "host", "type": "url", "relation": "part_of" }
+        ]))
+        .expect("同级绑定");
+        assert_eq!(
+            static_rule_issues(&bad_sibling, 0)
+                .into_iter()
+                .filter_map(|issue| issue.field)
+                .collect::<Vec<_>>(),
+            ["rules[0].bind_siblings[0]"]
+        );
     }
 
     #[test]
@@ -350,5 +442,19 @@ mod tests {
             E::Credential,
             NestedRelation::ServedBy
         ));
+        assert_eq!(
+            sibling_relation(E::Credential, E::Account, NestedRelation::PartOf)
+                .map(|mapping| mapping.relation),
+            Some(RelationType::UsesCredential)
+        );
+        assert_eq!(
+            sibling_relation(E::AccessKey, E::Credential, NestedRelation::PartOf)
+                .map(|mapping| mapping.relation),
+            Some(RelationType::PairsWith)
+        );
+        assert_eq!(
+            sibling_relation(E::Credential, E::Url, NestedRelation::PartOf),
+            None
+        );
     }
 }
