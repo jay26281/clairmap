@@ -688,26 +688,6 @@ pub(super) fn plan(
     ids: &BTreeSet<&str>,
     now: i64,
 ) -> Result<Plan, SqlError> {
-    plan_with_left(view, draft, ids, now, false)
-}
-
-/// 资料注销后又回到同一份资料时，允许只认回这份资料留下的证据。
-pub(super) fn plan_returning(
-    view: &Query<'_>,
-    draft: &FindingDraft,
-    ids: &BTreeSet<&str>,
-    now: i64,
-) -> Result<Plan, SqlError> {
-    plan_with_left(view, draft, ids, now, true)
-}
-
-fn plan_with_left(
-    view: &Query<'_>,
-    draft: &FindingDraft,
-    ids: &BTreeSet<&str>,
-    now: i64,
-    allow_left: bool,
-) -> Result<Plan, SqlError> {
     let mut rows = rows(view, ids)?;
     let mut plan = Plan::default();
     if rows.is_empty() {
@@ -733,7 +713,7 @@ fn plan_with_left(
     let mut pool: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if row.last == SUCCEEDED
-            || row.last == LEFT && !allow_left
+            || row.last == LEFT
             || !sources.contains(&row.finding)
             || latest[&(row.finding.as_str(), row.document.as_deref())] != row.last
         {
@@ -776,16 +756,8 @@ fn plan_with_left(
     let mut old = Vec::new();
     for (index, evidence) in &gone {
         let row = &rows[*index];
-        let returning = allow_left
-            && row.last == LEFT
-            && matches!(
-                &evidence.reference,
-                EvidenceRef::Mention { document_id, .. }
-                    if row.document.as_deref() == Some(document_id.as_str())
-            );
         let eligible = !is_withdrawn(&withdrawn, evidence)
-            && (returning
-                || renumbered(&facts, evidence, row.gone.unwrap_or(now))
+            && (renumbered(&facts, evidence, row.gone.unwrap_or(now))
                 || row.absent == Some(true)
                     && facts
                         .mention(evidence)
@@ -903,7 +875,7 @@ pub(crate) fn augment_mention_aliases(
         let mut matches = Vec::new();
         for (id, anchor) in candidates {
             let ids = BTreeSet::from([id.as_str()]);
-            let candidate_plan = plan_returning(view, draft, &ids, now)?;
+            let candidate_plan = plan(view, draft, &ids, now)?;
             let covered = current.iter().all(|key| {
                 candidate_plan.first.contains_key(key) || candidate_plan.unplaced.contains(key)
             });
