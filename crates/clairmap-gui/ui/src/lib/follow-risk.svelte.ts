@@ -36,6 +36,23 @@ export interface Reading {
   end(): void;
 }
 
+/** 后台还剩多少份在往下做，停着时为 null（`chainLeft`）：发现页、概览与实体页同一个判断。 */
+export function backgroundLeft(): number | null {
+  return chainLeft(currentStatus(), isPaused, anyPaused(), { resting: currentStall() !== null, ownRun: pipeline.running });
+}
+
+/**
+ * 实体数还会变：抽取、图谱、风险还在往下做，或还有资料在解析。索引不改变实体，不算；等口令、解析失败、暂停了的也不算。
+ * 只给实体总数用，别处照 `backgroundLeft`。
+ */
+export function entitiesMoving(): boolean {
+  const status = currentStatus();
+  const parse = status?.segments.find((segment) => segment.segment === "parse");
+  // 解析照抽取的规矩判断在不在做
+  const parsing = status && parse ? chainLeft({ ...status, segments: [{ ...parse, segment: "extract" }] }, () => isPaused("parse"), false, { resting: currentStall() !== null, ownRun: pipeline.running }) : null;
+  return parsing !== null || backgroundLeft() !== null;
+}
+
 /** 重读没读到，隔多久自动再试一次。 */
 const REREAD_MS = 5000;
 
@@ -72,7 +89,7 @@ export function followRisk(reread: () => Promise<void>, held: () => number | nul
   });
   const extracting = $derived(app.job?.kind === "extract" && app.job.projectId === app.currentId);
   const stall = $derived(currentStall());
-  const moving = $derived(chainLeft(currentStatus(), isPaused, anyPaused(), { resting: stall !== null, ownRun: pipeline.running }));
+  const moving = $derived(backgroundLeft());
   const hand = $derived.by((): Hand => {
     const mark = held();
     if (mark === null ? !failed() : mark > staleUpTo) {
