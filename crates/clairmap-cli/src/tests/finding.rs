@@ -219,7 +219,10 @@ fn grf_008_finding_run_labels_changed_gone_and_reappeared_findings_individually(
             ]
         }),
     );
-    assert!(text.contains("大量个人信息暴露  中 2.00 → 高 4.00"), "{text}");
+    assert!(
+        text.contains("大量个人信息暴露  中 2.00 → 高 4.00"),
+        "{text}"
+    );
     assert!(text.contains("高权限账号暴露  高 5.30 → 已消失"), "{text}");
     assert!(text.contains("凭据集中存放  已消失 → 高 5.30"), "{text}");
 }
