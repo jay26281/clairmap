@@ -23,6 +23,8 @@ fn worker() -> PathBuf {
 struct Outcome {
     relations: Value,
     findings: Value,
+    mentions: Value,
+    entities: Value,
 }
 
 fn run_case(tag: &str, body: &str) -> Outcome {
@@ -40,6 +42,8 @@ fn run_case(tag: &str, body: &str) -> Outcome {
     Outcome {
         relations: sandbox.json_data(&["relation", "list", "--doc", &document, "--limit", "100"]),
         findings: sandbox.json_data(&["finding", "list", "--doc", &document, "--limit", "100"]),
+        mentions: sandbox.json_data(&["mention", "list", "--doc", &document, "--limit", "1000"]),
+        entities: sandbox.json_data(&["entity", "list", "--doc", &document, "--limit", "1000"]),
     }
 }
 
@@ -92,6 +96,13 @@ fn has_credential_node(value: &Value) -> bool {
     rows(value)
         .iter()
         .any(|edge| edge["from"]["type"] == "credential" || edge["to"]["type"] == "credential")
+}
+
+fn credential_items(value: &Value) -> Vec<&Value> {
+    rows(value)
+        .iter()
+        .filter(|row| row["type"] == "credential")
+        .collect()
 }
 
 #[test]
@@ -441,5 +452,27 @@ fn ext_006_toml_empty_password_values_do_not_become_credentials() {
                 .any(|finding| finding["type"] == "plaintext_credential"),
             "{tag}"
         );
+        let mentions = credential_items(&outcome.mentions);
+        assert!(
+            mentions.is_empty(),
+            "{tag}: credential mentions {mentions:?}"
+        );
+        let entities = credential_items(&outcome.entities);
+        assert!(
+            entities.is_empty(),
+            "{tag}: credential entities {entities:?}"
+        );
     }
+}
+
+#[test]
+fn ext_006_toml_nonempty_password_has_credential_mention_and_entity() {
+    let outcome = run_case(
+        "toml-password-credential-lists",
+        "app.db.host = \"db-lists.corp.example\"\napp.db.username = \"svc_lists\"\napp.db.password = \"Tl#Fiction2026\"\n",
+    );
+    let mentions = credential_items(&outcome.mentions);
+    assert!(!mentions.is_empty(), "credential mentions: {mentions:?}");
+    let entities = credential_items(&outcome.entities);
+    assert!(!entities.is_empty(), "credential entities: {entities:?}");
 }
