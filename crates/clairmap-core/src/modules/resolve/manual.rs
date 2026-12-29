@@ -648,7 +648,22 @@ fn near_password_decisions(
         else {
             continue;
         };
-        let current = replay.canonical.get(&canon).unwrap_or(&canon);
+        let assignment = replay.assignments.get(&SupportSlot {
+            basis_entity_id: canon.clone(),
+            mention_id: mention.id.clone(),
+            role: "direct".to_owned(),
+        });
+        let assigned = assignment.map(|item| item.entity_id.as_str());
+        let current = assigned
+            .and_then(|id| replay.canonical.get(id))
+            .or_else(|| replay.canonical.get(&canon))
+            .unwrap_or(&canon);
+        let split_out = assigned.is_some_and(|id| id != canon);
+        let merged_members = replay
+            .canonical
+            .values()
+            .filter(|id| id.as_str() == current.as_str())
+            .count();
         if replay.entity_states.get(current) == Some(&Status::Rejected) {
             decisions.rejected.insert((
                 mention.block_id.clone(),
@@ -657,9 +672,9 @@ fn near_password_decisions(
                 mention.entity_type,
             ));
         }
-        if replay.entity_states.get(current) == Some(&Status::Confirmed)
-            || replay.canonical.contains_key(&canon)
-        {
+        let protected = replay.entity_states.get(current) == Some(&Status::Confirmed)
+            || (replay.entity_states.get(current).is_none() && (split_out || merged_members > 1));
+        if protected {
             decisions.protected.insert((
                 mention.block_id,
                 u64::from(mention.span.start),

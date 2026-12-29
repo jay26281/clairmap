@@ -86,7 +86,9 @@ fn severity_label(severity: clairmap_contracts::common::Severity) -> &'static st
     }
 }
 
-fn finding_label(finding: &store::Finding) -> Result<(String, String), SqlError> {
+fn finding_label(
+    finding: &store::Finding,
+) -> Result<(String, String, clairmap_contracts::common::Severity), SqlError> {
     let payload = finding.payload()?;
     Ok((
         payload.title,
@@ -95,46 +97,76 @@ fn finding_label(finding: &store::Finding) -> Result<(String, String), SqlError>
             severity_label(payload.severity.level),
             payload.score.score
         ),
+        payload.severity.level,
     ))
 }
 
 fn collect_risk_changes(
     view: &Query<'_>,
-    before: &BTreeMap<String, (String, String)>,
+    before: &BTreeMap<String, (String, String, clairmap_contracts::common::Severity)>,
     tracked: &BTreeSet<String>,
 ) -> Result<Vec<RiskChange>, SqlError> {
+    struct OrderedChange {
+        change: RiskChange,
+        category: u8,
+        severity: clairmap_contracts::common::Severity,
+    }
     let mut changes = Vec::new();
     for id in tracked {
         let Some(current) = store::finding(view, id)? else {
             continue;
         };
-        if let Some((old_title, old_label)) = before.get(id) {
-            let (title, new_label) = if current.active {
+        if let Some((old_title, old_label, old_severity)) = before.get(id) {
+            let (title, new_label, new_severity) = if current.active {
                 finding_label(&current)?
             } else {
-                (old_title.clone(), "已消失".to_owned())
+                (old_title.clone(), "已消失".to_owned(), *old_severity)
             };
             if old_title == &title && old_label == &new_label {
                 continue;
             }
-            changes.push(RiskChange {
-                id: id.clone(),
-                title,
-                from: old_label.clone(),
-                to: new_label,
+            let category = if !current.active {
+                0
+            } else if old_severity > &new_severity {
+                1
+            } else {
+                2
+            };
+            changes.push(OrderedChange {
+                change: RiskChange {
+                    id: id.clone(),
+                    title,
+                    from: old_label.clone(),
+                    to: new_label,
+                },
+                category,
+                severity: if category == 0 || category == 1 {
+                    *old_severity
+                } else {
+                    new_severity
+                },
             });
         } else if current.active {
-            let (title, label) = finding_label(&current)?;
-            changes.push(RiskChange {
-                id: id.clone(),
-                title,
-                from: "新增".to_owned(),
-                to: label,
+            let (title, label, severity) = finding_label(&current)?;
+            changes.push(OrderedChange {
+                change: RiskChange {
+                    id: id.clone(),
+                    title,
+                    from: "新增".to_owned(),
+                    to: label,
+                },
+                category: 2,
+                severity,
             });
         }
     }
-    changes.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(changes)
+    changes.sort_by(|a, b| {
+        a.category
+            .cmp(&b.category)
+            .then_with(|| b.severity.cmp(&a.severity))
+            .then_with(|| a.change.id.cmp(&b.change.id))
+    });
+    Ok(changes.into_iter().map(|item| item.change).collect())
 }
 
 fn project_pii_finding_id(ids: &HmacIds) -> Result<String, Error> {
@@ -1051,7 +1083,9 @@ fn process(
             if !risk_tracked.insert(id.clone()) {
                 continue;
             }
-            if let Some(row) = session.db.read(|view| store::finding(view, &id))? {
+            if let Some(row) = session.db.read(|view| store::finding(view, &id))?
+                && row.active
+            {
                 risk_before.insert(id, finding_label(&row)?);
             }
         }
@@ -1114,11 +1148,6 @@ fn process(
                     result.findings_new += segment.changes.0;
                     result.findings_changed += segment.changes.1;
                     result.findings_gone += segment.changes.2;
-                    let changes = session
-                        .db
-                        .read(|view| collect_risk_changes(view, &risk_before, &risk_tracked))?;
-                    result.risk_changes_total = changes.len() as u64;
-                    result.risk_changes = changes.into_iter().take(20).collect();
                     if final_segment {
                         wrote = true;
                         checkpoint.after = ready.last().map(store::Pending::position);
@@ -1177,6 +1206,11 @@ fn process(
             }
         }
     }
+    let changes = session
+        .db
+        .read(|view| collect_risk_changes(view, &risk_before, &risk_tracked))?;
+    result.risk_changes_total = changes.len() as u64;
+    result.risk_changes = changes.into_iter().take(20).collect();
     // 拆到一半被叫停、一批都没写成时，下片先检查一个待办，避免反复拆开同一批。
     checkpoint.single_next = !wrote && !batches.is_empty();
     let save_checkpoint = pipeline && deferred && checkpoint != saved;
