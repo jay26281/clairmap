@@ -165,6 +165,132 @@ fn ext_012_grf_001_expanded_sec1_key_publishes_fingerprinted_entity() {
     assert!(entity["normalized"] == expected, "私钥实体指纹错误");
 }
 
+fn openssh_private_key_sample(keys: usize, cipher: &str, kdf: &str) -> Vec<u8> {
+    use base64::Engine as _;
+
+    fn ssh_string(value: &[u8]) -> Vec<u8> {
+        let mut output = (value.len() as u32).to_be_bytes().to_vec();
+        output.extend_from_slice(value);
+        output
+    }
+
+    let blob = {
+        let mut blob = ssh_string(b"ssh-ed25519");
+        blob.extend(ssh_string(&[7; 32]));
+        blob
+    };
+    let mut wire = b"openssh-key-v1\0".to_vec();
+    wire.extend(ssh_string(cipher.as_bytes()));
+    wire.extend(ssh_string(kdf.as_bytes()));
+    wire.extend(ssh_string(&[]));
+    wire.extend((keys as u32).to_be_bytes());
+    for _ in 0..keys {
+        wire.extend(ssh_string(&blob));
+    }
+    wire.extend(ssh_string(b"synthetic private section"));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(wire);
+    let mut pem = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+    for chunk in encoded.as_bytes().chunks(70) {
+        pem.push_str(std::str::from_utf8(chunk).expect("base64 是 ASCII"));
+        pem.push('\n');
+    }
+    pem.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+    pem.into_bytes()
+}
+
+#[test]
+fn prs_003_grf_002_openssh_encryption_properties_reach_risk_results() {
+    if !cfg!(any(windows, target_os = "linux")) {
+        return;
+    }
+    let exe = need_prod_worker!();
+    let bench = Bench::new(&exe, true, 2, 120);
+    let files = [
+        (
+            "encrypted-single.pem",
+            openssh_private_key_sample(1, "aes256-ctr", "bcrypt"),
+        ),
+        (
+            "encrypted-multi.pem",
+            openssh_private_key_sample(2, "aes256-ctr", "bcrypt"),
+        ),
+        (
+            "plain-multi.pem",
+            openssh_private_key_sample(2, "none", "none"),
+        ),
+    ];
+    let docs = import_files(&bench.project.session, &files);
+    assert_eq!(run_production(&bench).counts.done, 3);
+    let engine = bench.project.env.engine();
+    let command = |name, params| {
+        let reply = engine.run_command(name, params).expect("命令已登记");
+        assert!(reply.error.is_none(), "命令失败：{name}");
+        reply.data
+    };
+    command(
+        "pipeline.run",
+        serde_json::json!({"segment": ["extract", "graph"]}),
+    );
+    command("finding.run", serde_json::json!({"all": true}));
+    for (doc, expected) in docs.iter().zip(["medium", "medium", "high"]) {
+        let listing = command("finding.list", serde_json::json!({"doc": doc}));
+        let items = listing["items"]
+            .as_array()
+            .expect("发现列表")
+            .iter()
+            .filter(|item| item["subkind"] == "private_key")
+            .collect::<Vec<_>>();
+        assert!(!items.is_empty(), "{doc} 应有私钥发现");
+        assert!(
+            items.iter().all(|item| item["severity"] == expected),
+            "{doc}: {items:?}"
+        );
+    }
+}
+
+fn pem_with_preamble(preamble: &str) -> Vec<u8> {
+    format!("{preamble}\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+        .into_bytes()
+}
+
+#[test]
+fn prs_003_grf_002_private_key_preambles_do_not_lower_risk_results() {
+    if !cfg!(any(windows, target_os = "linux")) {
+        return;
+    }
+    let exe = need_prod_worker!();
+    let bench = Bench::new(&exe, true, 2, 120);
+    let files = [
+        ("hash-example-key.pem", pem_with_preamble("# example key")),
+        ("chinese-example-key.pem", pem_with_preamble("示例私钥")),
+    ];
+    let docs = import_files(&bench.project.session, &files);
+    assert_eq!(run_production(&bench).counts.done, 2);
+    let engine = bench.project.env.engine();
+    let command = |name, params| {
+        let reply = engine.run_command(name, params).expect("命令已登记");
+        assert!(reply.error.is_none(), "命令失败：{name}");
+        reply.data
+    };
+    command(
+        "pipeline.run",
+        serde_json::json!({"segment": ["extract", "graph"]}),
+    );
+    command("finding.run", serde_json::json!({"all": true}));
+    for doc in docs {
+        let listing = command("finding.list", serde_json::json!({"doc": doc}));
+        let items = listing["items"]
+            .as_array()
+            .expect("发现列表")
+            .iter()
+            .filter(|item| item["subkind"] == "private_key")
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), 1, "{doc} 应有一条私钥发现");
+        assert_eq!(items[0]["severity"], "high", "{doc}");
+        assert_eq!(items[0]["example_only"], false, "{doc}");
+    }
+}
+
 /// 解析中途、尚未提交时的落盘状态（SEC-006）：worker 已交回含标记的 IR、核心已校验并写进加密暂存，消费线程停在提交之前，
 /// 这时扫描这次运行用到的全部目录（数据目录、密钥目录、程序与运行时目录）。进程在这一刻被杀留下的就是这些文件——被杀的进程
 /// 不会再写任何东西；核心里不能起子进程（`cargo xtask arch` 的 R13），真实的强杀在 `clairmap-cli` 的
