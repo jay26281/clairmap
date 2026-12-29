@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "9b 的内部读接缝，本步不提前接图谱")]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use clairmap_contracts::ontology::{EntityType, IdScheme, MentionPart, RelationType};
@@ -78,7 +79,7 @@ static PASSWORD_ACCOUNT_PATTERNS: LazyLock<Vec<String>> = LazyLock::new(|| {
         ("和", "一样"),
         ("跟", "一样"),
     ];
-    let mut patterns = Vec::new();
+    let mut patterns = Vec::with_capacity(secrets.len() * accounts.len() * connectors.len() * 2);
     for secret in secrets {
         for account in accounts {
             for (prefix, suffix) in connectors {
@@ -90,87 +91,80 @@ static PASSWORD_ACCOUNT_PATTERNS: LazyLock<Vec<String>> = LazyLock::new(|| {
     patterns
 });
 
-#[derive(Default)]
-struct NearPasswordBlockCache {
-    lines: Vec<(usize, usize, bool)>,
+struct NearPasswordBlockCache<'a> {
+    text: &'a str,
+    matching_lines: Vec<Range<usize>>,
 }
 
-impl NearPasswordBlockCache {
-    fn new(text: Option<&str>) -> Self {
-        let Some(text) = text else {
-            return Self::default();
-        };
-        let mut lines = Vec::new();
+impl<'a> NearPasswordBlockCache<'a> {
+    fn new(text: &'a str) -> Self {
+        let mut matching_lines = Vec::new();
         let mut start = 0;
-        for (index, character) in text.char_indices() {
-            if matches!(character, '\n' | '\r') {
-                lines.push((
-                    start,
-                    index,
-                    Self::line_has_password_account_phrase(&text[start..index]),
-                ));
-                start = index + character.len_utf8();
+        let ends = text
+            .match_indices(['\r', '\n'])
+            .map(|(index, _)| index)
+            .chain(std::iter::once(text.len()));
+        let mut compact = String::new();
+        for end in ends {
+            let range = start..end;
+            if text
+                .get(range.clone())
+                .is_some_and(|line| line_has_password_account_phrase(line, &mut compact))
+            {
+                matching_lines.push(range);
             }
+            let Some(next_start) = end.checked_add(1) else {
+                break;
+            };
+            start = next_start;
         }
-        lines.push((
-            start,
-            text.len(),
-            Self::line_has_password_account_phrase(&text[start..]),
-        ));
-        Self { lines }
+        Self {
+            text,
+            matching_lines,
+        }
     }
 
-    fn line_has_password_account_phrase(line: &str) -> bool {
-        let compact: String = line
-            .chars()
-            .filter(|ch| {
-                !ch.is_whitespace() && !matches!(ch, ':' | '：' | '也' | '都' | '均' | '为' | '是')
-            })
-            .collect();
-        PASSWORD_ACCOUNT_PATTERNS
-            .iter()
-            .any(|pattern| compact.contains(pattern))
-    }
-
-    fn line_for_span(&self, start: usize, end: usize) -> Option<(usize, usize)> {
-        let mut low = 0;
-        let mut high = self.lines.len();
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.lines[middle].1 < start {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
+    fn says_password_equals_account(&self, span: (u64, u64)) -> bool {
+        let (Ok(start), Ok(end)) = (usize::try_from(span.0), usize::try_from(span.1)) else {
+            return false;
+        };
+        let Some(value) = self.text.get(start..end) else {
+            return false;
+        };
+        let index = self.matching_lines.partition_point(|line| line.end < start);
+        // 已核过候选区间。同一行包含整个区间，就一定包含该值。
+        if self
+            .matching_lines
+            .get(index)
+            .is_some_and(|line| line.start <= start && end <= line.end)
+        {
+            return true;
         }
-        let &(line_start, line_end, qualified) = self.lines.get(low)?;
-        (qualified && start >= line_start && end <= line_end).then_some((line_start, line_end))
+        // cred.password-near-cn 只捕获可打印 ASCII。若已有提及的区间跨行，
+        // 仍按旧办法取区间两端外侧的换行符，合在一起查。
+        value.contains(['\r', '\n'])
+            && self
+                .text
+                .get(..start)
+                .zip(self.text.get(end..))
+                .and_then(|(before, after)| {
+                    let line_start = before.rfind(['\r', '\n']).and_then(|i| i.checked_add(1));
+                    let line_end = after.find(['\r', '\n']).and_then(|i| end.checked_add(i));
+                    self.text
+                        .get(line_start.unwrap_or(0)..line_end.unwrap_or(self.text.len()))
+                })
+                .is_some_and(|line| line_has_password_account_phrase(line, &mut String::new()))
     }
 }
 
-fn says_password_equals_account(
-    text: &str,
-    span: (u64, u64),
-    account_overlap: bool,
-    cache: &NearPasswordBlockCache,
-) -> bool {
-    if !account_overlap {
-        return false;
-    }
-    let Ok(start) = usize::try_from(span.0) else {
-        return false;
-    };
-    let Ok(end) = usize::try_from(span.1) else {
-        return false;
-    };
-    let Some(value) = text.get(start..end) else {
-        return false;
-    };
-    let Some((line_start, line_end)) = cache.line_for_span(start, end) else {
-        return false;
-    };
-    text.get(line_start..line_end)
-        .is_some_and(|line| line.contains(value))
+fn line_has_password_account_phrase(line: &str, compact: &mut String) -> bool {
+    compact.clear();
+    compact.extend(line.chars().filter(|ch| {
+        !ch.is_whitespace() && !matches!(ch, ':' | '：' | '也' | '都' | '均' | '为' | '是')
+    }));
+    PASSWORD_ACCOUNT_PATTERNS
+        .iter()
+        .any(|pattern| compact.contains(pattern))
 }
 
 pub(crate) fn near_password_is_shadowed(
@@ -178,12 +172,14 @@ pub(crate) fn near_password_is_shadowed(
     hits: &[NearPasswordHit<'_>],
     text: Option<&str>,
 ) -> bool {
-    let cache = NearPasswordBlockCache::new(text);
-    near_password_is_shadowed_with_cache(
+    near_password_is_shadowed_with_decisions(
         candidate,
         hits,
-        text,
-        &cache,
+        |span| {
+            text.is_some_and(|text| {
+                NearPasswordBlockCache::new(text).says_password_equals_account(span)
+            })
+        },
         &NearPasswordDecisions::default(),
     )
 }
@@ -191,18 +187,7 @@ pub(crate) fn near_password_is_shadowed(
 pub(crate) fn near_password_is_shadowed_with_decisions(
     candidate: &NearPasswordHit<'_>,
     hits: &[NearPasswordHit<'_>],
-    text: Option<&str>,
-    decisions: &NearPasswordDecisions,
-) -> bool {
-    let cache = NearPasswordBlockCache::new(text);
-    near_password_is_shadowed_with_cache(candidate, hits, text, &cache, decisions)
-}
-
-fn near_password_is_shadowed_with_cache(
-    candidate: &NearPasswordHit<'_>,
-    hits: &[NearPasswordHit<'_>],
-    text: Option<&str>,
-    cache: &NearPasswordBlockCache,
+    says_password_equals_account: impl FnOnce((u64, u64)) -> bool,
     decisions: &NearPasswordDecisions,
 ) -> bool {
     if !is_near_password_rule(candidate.rule) || candidate.kind != EntityType::Credential {
@@ -223,9 +208,7 @@ fn near_password_is_shadowed_with_cache(
             && other.block_id == candidate.block_id
             && other.kind == EntityType::Account
     });
-    if text.is_some_and(|text| {
-        says_password_equals_account(text, candidate.span, account_overlap, cache)
-    }) {
+    if account_overlap && says_password_equals_account(candidate.span) {
         return false;
     }
     let has_direct_password = hits.iter().any(|other| {
@@ -439,7 +422,7 @@ pub(crate) fn arbitrate_document(
         })
         .collect();
     let near_hits_by_block = near_password_hits_by_block(&near_hits);
-    let mut near_password_caches = HashMap::<&str, NearPasswordBlockCache>::new();
+    let mut near_password_caches = HashMap::new();
     let tokens: Vec<Option<String>> = rows
         .iter()
         .zip(&types)
@@ -508,30 +491,33 @@ pub(crate) fn arbitrate_document(
         };
         let ambiguous = hint.is_some_and(|h| h.ambiguous)
             || (hint.is_none() && (row.parent_id.is_some() || attr("bind_group").is_some()));
-        let near_password_shadowed = if is_near_password_rule(row.rule.as_deref()) {
-            let block_id = row.block_id.as_str();
-            let cache = near_password_caches.entry(block_id).or_insert_with(|| {
-                NearPasswordBlockCache::new(texts.get(block_id).map(String::as_str))
-            });
-            near_password_is_shadowed_with_cache(
-                &near_hits[index],
-                near_hits_by_block
-                    .get(block_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]),
-                texts.get(block_id).map(String::as_str),
-                cache,
-                decisions,
-            )
-        } else {
-            false
-        };
+        let block_id = row.block_id.as_str();
         candidate.flags = Flags {
             retired: row.deleted,
             partial: row.partial,
             unbound: row.unbound,
             example: row.example,
-            unsupported: !covered || hint.is_some_and(|h| h.unsupported) || near_password_shadowed,
+            unsupported: !covered
+                || hint.is_some_and(|h| h.unsupported)
+                || near_password_is_shadowed_with_decisions(
+                    &near_hits[index],
+                    near_hits_by_block
+                        .get(block_id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]),
+                    |span| {
+                        near_password_caches
+                            .entry(block_id)
+                            .or_insert_with(|| {
+                                texts
+                                    .get(block_id)
+                                    .map(|text| NearPasswordBlockCache::new(text))
+                            })
+                            .as_ref()
+                            .is_some_and(|cache| cache.says_password_equals_account(span))
+                    },
+                    decisions,
+                ),
             ambiguous,
             low_entropy: hint.is_some_and(|h| h.low_entropy),
             worker_pending: attr("canon_pending") == Some("worker"),
@@ -745,7 +731,7 @@ mod near_password_tests {
                 let shadowed = near_password_is_shadowed_with_decisions(
                     &candidate,
                     &[candidate, blocker],
-                    None,
+                    |_| false,
                     &decisions,
                 );
                 let expected = !matches!(near_state, "selected" | "confirmed" | "merged")
@@ -759,8 +745,8 @@ mod near_password_tests {
     }
 
     #[test]
-    fn ext_012_near_password_same_line_phrase_only_suppresses_same_line() {
-        let check = |text: &str, expected| {
+    fn ext_012_password_equals_account_phrase_only_applies_on_the_same_line() {
+        let check = |text: &str, shadowed| {
             let start = text.find("Fict#102").expect("候选值");
             let candidate = NearPasswordHit {
                 block_id: "block",
@@ -779,93 +765,121 @@ mod near_password_tests {
                 rejected: false,
             };
             assert_eq!(
-                near_password_is_shadowed_with_decisions(
-                    &candidate,
-                    &[candidate, blocker],
-                    Some(text),
-                    &NearPasswordDecisions::default(),
-                ),
-                expected,
+                near_password_is_shadowed(&candidate, &[candidate, blocker], Some(text)),
+                shadowed,
                 "文本={text:?}"
             );
         };
 
-        check("账号 Fict#102，口令和账号一样\n下一行", false);
-        check("账号 Fict#102，口令和账号一样\r\n下一行", false);
-        check("账号 Fict#102，口令和账号一样\r下一行", false);
-        check("口令和账号一样\n账号 Fict#102", true);
-        check("账号 Fict#102\n口令和账号一样", true);
+        for separator in ["\n", "\r\n", "\r"] {
+            let phrase = "口令和账号一样";
+            let candidate = "账号 Fict#102";
+            check(
+                &format!("上行{separator}{candidate}，{phrase}{separator}下行"),
+                false,
+            );
+            check(&format!("{phrase}{separator}{candidate}"), true);
+            check(&format!("{candidate}{separator}{phrase}"), true);
+        }
     }
 
     #[test]
     fn ext_012_near_password_fast_check_matches_the_previous_writing() {
-        // cred.password-near-cn 的 value 只允许 ASCII 可打印字符，因此候选值不会跨行。
-        let connectors = [
-            ("同", ""),
-            ("与", "相同"),
-            ("和", "相同"),
-            ("跟", "相同"),
-            ("与", "一致"),
-            ("和", "一致"),
-            ("跟", "一致"),
-            ("与", "一样"),
-            ("和", "一样"),
-            ("跟", "一样"),
-        ];
-        let secrets = ["口令", "密码"];
-        let accounts = ["账号", "帐号", "用户名", "登录名"];
+        let mut phrases = Vec::new();
+        for secret in ["口令", "密码"] {
+            for account in ["账号", "帐号", "用户名", "登录名"] {
+                phrases.push(format!("{secret}同{account}"));
+                phrases.push(format!("{account}同{secret}"));
+                for join in ["与", "和", "跟"] {
+                    for equal in ["相同", "一致", "一样"] {
+                        phrases.push(format!("{secret}{join}{account}{equal}"));
+                        phrases.push(format!("{account}{join}{secret}{equal}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(phrases.len(), 160);
+        let mut seed = 0x6f24_bbb1_u32;
+        let mut sample = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % bound
+        };
         let separators = ["\n", "\r\n", "\r"];
-        let mut candidates = 0usize;
-
-        for case in 0..3_000usize {
-            let secret = secrets[case % secrets.len()];
-            let account = accounts[(case / secrets.len()) % accounts.len()];
-            let (prefix, suffix) =
-                connectors[(case / (secrets.len() * accounts.len())) % connectors.len()];
-            let phrase = format!("{secret}{account}{prefix}{suffix}");
-            let decorated = match case % 3 {
-                0 => format!("{secret}：也 {account} 都 {prefix}{suffix}"),
-                1 => format!("{secret}:{account}均{prefix}{suffix}"),
-                _ => phrase.clone(),
+        let inserts = [
+            "", "也", "都", "均", "为", "是", ":", "：", " ", "\t", "\u{a0}", "\u{3000}",
+        ];
+        let mut candidates = 0;
+        const TEXTS: usize = 3_200;
+        for case in 0..TEXTS {
+            let (phrase, placement) = if case < phrases.len() {
+                (&phrases[case], 0)
+            } else {
+                (&phrases[sample(phrases.len())], sample(4))
             };
-            let separator = separators[case % separators.len()];
-            let placement = case % 4;
-            let count = if case % 100 == 0 { 200 } else { 1 + case % 4 };
+            let mut decorated = String::new();
+            for ch in phrase.chars() {
+                decorated.push(ch);
+                decorated.push_str(inserts[sample(inserts.len())]);
+            }
+            let separator = separators[sample(separators.len())];
+            let count = if case % 400 == 0 { 220 } else { 1 + sample(5) };
             let mut text = String::new();
             if placement == 1 {
                 text.push_str(&decorated);
                 text.push_str(separator);
             }
             let mut spans = Vec::with_capacity(count);
+            if placement == 0 {
+                text.push_str(&decorated);
+                text.push('，');
+            }
             for index in 0..count {
-                if index > 0 {
-                    text.push(' ');
-                }
                 text.push_str("账号 ");
                 let value = format!("Fict{case}_{index}102");
                 let start = text.len();
                 text.push_str(&value);
                 text.push('，');
-                if placement == 0 {
-                    text.push_str(&decorated);
-                } else if placement != 1 {
-                    text.push_str("普通说明");
-                }
                 spans.push((start as u64, (start + value.len()) as u64));
             }
             if placement == 2 {
                 text.push_str(separator);
                 text.push_str(&decorated);
             }
-            let account_overlap = case % 11 != 0;
-            for span in spans {
+            if case >= phrases.len() && sample(2) == 0 {
+                text.push_str(separator);
+                text.push_str("账号 ");
+                let start = text.len();
+                text.push_str("FictExtra102");
+                spans.push((start as u64, text.len() as u64));
+                text.push('，');
+                text.push_str(&decorated);
+            }
+            let cache = NearPasswordBlockCache::new(&text);
+            for (index, span) in spans.into_iter().enumerate() {
+                let account_overlap = (index == 0 && case < phrases.len()) || sample(2) == 0;
                 let old = says_password_equals_account_before(&text, span, account_overlap);
-                let cache = NearPasswordBlockCache::new(Some(&text));
-                let new = says_password_equals_account(&text, span, account_overlap, &cache);
-                assert_eq!(new, old, "case={case} span={span:?} text={text:?}");
+                if index == 0 && case < phrases.len() {
+                    assert!(old, "句式 {case} 未进入旧判断的正例");
+                }
+                let new = account_overlap && cache.says_password_equals_account(span);
+                assert_eq!(
+                    new, old,
+                    "样例 {case}，范围 {span:?}，与账号重叠 {account_overlap}，合成文本 {text:?}"
+                );
                 candidates += 1;
             }
         }
-        assert!(candidates > 8_000, "对照候选数={candidates}");
+        println!("对照 {TEXTS} 份合成文本、{candidates} 个候选");
+    }
+
+    #[test]
+    fn ext_012_password_equals_account_ignores_invalid_spans() {
+        let text = "口令同账号，账号 Fict102";
+        let cache = NearPasswordBlockCache::new(text);
+        for span in [(1, 4), (0, 1), (3, 0), (0, u64::MAX), (u64::MAX, u64::MAX)] {
+            assert!(!cache.says_password_equals_account(span), "范围 {span:?}");
+        }
     }
 }
