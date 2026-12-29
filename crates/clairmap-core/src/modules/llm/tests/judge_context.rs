@@ -157,11 +157,13 @@ fn ext_012_direct_password_forms_survive_account_host_and_url_shapes() {
         "/admin/login",
     ] {
         let text = format!("password = {value}\n口令 {value}");
-        let (_, _, sent) = judge(&text, r#"{"j":"t"}"#);
+        let flow = run_route_flow(&text, false);
         assert!(
-            sent.iter()
-                .any(|(_, user)| user.contains(&format!("值：{value}"))),
-            "直接口令写法不能被挡住：{value}，{sent:?}"
+            flow.winners
+                .iter()
+                .any(|(kind, raw)| *kind == EntityType::Credential && raw == value),
+            "直接口令写法没有胜出：{value}，{:?}",
+            flow.winners
         );
     }
 }
