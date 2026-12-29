@@ -156,8 +156,61 @@ impl<'a> Walker<'a> {
             Some(decoded) => decoded.to_owned(),
             None => self.text.get(start..end).unwrap_or("").to_owned(),
         };
+        let before = self.out.accounted_blocks();
         common::emit_leaf(self.out, self.lines, path, &text, start, end);
+        if self.out.accounted_blocks() > before {
+            self.mark_verified_assignment(path, start);
+        }
     }
+
+    /// 补记解析库为隐式 dotted 表复用、因而没有位置的前缀。只有当前行等号左侧的裸键
+    /// 与完整路径或当前表头下的相对路径一致时才接受，避免把叶值所在整行冒充为已读。
+    fn mark_verified_assignment(&mut self, path: &KeyPath, value_start: usize) {
+        let Some(expected) = path.to_text(common::MAX_KEY_BYTES) else {
+            return;
+        };
+        let Some((start, end, raw_key)) = assignment_key(self.text, value_start) else {
+            return;
+        };
+        if raw_key.contains(['"', '\'']) || !key_matches_path(&raw_key, &expected) {
+            return;
+        }
+        self.out.coverage.mark(start..end);
+    }
+}
+
+fn assignment_key(text: &str, value_start: usize) -> Option<(usize, usize, String)> {
+    let value_start = value_start.min(text.len());
+    let line_start = text[..value_start]
+        .rfind('\n')
+        .map_or(0, |offset| offset.saturating_add(1));
+    let line_end = text[value_start..]
+        .find('\n')
+        .map_or(text.len(), |offset| value_start + offset);
+    let before_value = &text[line_start..value_start];
+    let equal = before_value.rfind('=')?;
+    let key_end = line_start + equal;
+    let key_len = text[line_start..key_end]
+        .trim_end_matches([' ', '\t', '\r'])
+        .len();
+    let key_end = line_start + key_len;
+    let mut key_start = text[line_start..key_end]
+        .rfind(['{', ','])
+        .map_or(line_start, |offset| line_start + offset + 1);
+    while key_start < key_end && matches!(text.as_bytes()[key_start], b' ' | b'\t') {
+        key_start += 1;
+    }
+    if key_start >= key_end || key_end > line_end {
+        return None;
+    }
+    Some((key_start, key_end, text.get(key_start..key_end)?.to_owned()))
+}
+
+fn key_matches_path(raw_key: &str, expected: &str) -> bool {
+    raw_key == expected
+        || expected
+            .strip_suffix(raw_key)
+            .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
 /// TOML 的注释扫描（`toml_edit` 解析后把各项前面的注释存成显式字符串、不带 span，拿不到位置，所以自己扫）：
@@ -257,4 +310,131 @@ fn trim_end(bytes: &[u8]) -> usize {
         end -= 1;
     }
     end
+}
+
+#[cfg(test)]
+mod tests {
+    use clairmap_contracts::ir::BlockKind;
+
+    use super::super::ConfigFormat;
+    use super::super::common::{Collected, LineIndex};
+    use super::*;
+
+    fn missing_ranges(text: &str) -> Vec<(usize, String)> {
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        let mut result = Vec::new();
+        let mut offset = 0;
+        for raw in text.split_inclusive('\n') {
+            let line = raw.trim_end_matches(['\r', '\n']);
+            out.coverage
+                .visit_line(line, offset, ConfigFormat::Toml, |range| {
+                    result.push((offset, text[range].to_owned()));
+                });
+            offset += raw.len();
+        }
+        result
+    }
+
+    fn key_paths(text: &str) -> Vec<String> {
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        out.blocks
+            .into_iter()
+            .filter_map(|block| match block.spec.kind {
+                BlockKind::KeyValue { key } => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn prs_007_toml_dotted_key_forms_keep_verified_coverage() {
+        for (name, text, expected) in [
+            (
+                "top-level",
+                "app.db.host = \"db-probe.corp.example\"\napp.db.username = \"svc_probe\"\napp.db.password = \"Pr#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "section",
+                "[app]\ndb.host = \"db-section-probe.corp.example\"\ndb.username = \"svc_section_probe\"\ndb.password = \"Ps#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "split-prefix",
+                "app.db.host = \"db-split-probe.corp.example\"\n# 同一个前缀在另一处继续出现\napp.db.username = \"svc_split_probe\"\napp.db.password = \"Pt#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "header",
+                "[app.db]\nhost = \"db-header-probe.corp.example\"\nusername = \"svc_header_probe\"\npassword = \"Ph#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "inline",
+                "app = { db.host = \"db-inline-probe.corp.example\", db.username = \"svc_inline_probe\", db.password = \"Pi#Probe2026\" }\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "array-table",
+                "[[app]]\ndb.host = \"db-array-probe.corp.example\"\ndb.username = \"svc_array_probe\"\ndb.password = \"Pa#Probe2026\"\n",
+                vec!["app[0].db.host", "app[0].db.username", "app[0].db.password"],
+            ),
+            (
+                "mixed",
+                "app.db.host = \"db-mixed-dotted.corp.example\"\napp.db.username = \"svc_mixed_dotted\"\napp.db.password = \"Pm#ProbeDotted2026\"\n[header.db]\nhost = \"db-mixed-header.corp.example\"\nusername = \"svc_mixed_header\"\npassword = \"Pm#ProbeHeader2026\"\n",
+                vec![
+                    "app.db.host",
+                    "app.db.username",
+                    "app.db.password",
+                    "header.db.host",
+                    "header.db.username",
+                    "header.db.password",
+                ],
+            ),
+        ] {
+            assert!(missing_ranges(text).is_empty(), "{name}");
+            assert_eq!(
+                key_paths(text),
+                expected.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_dotted_keys_remain_uncovered() {
+        let text = "\"app.db\".host = \"db-quoted-probe.corp.example\"\n\"app.db\".username = \"svc_quoted_probe\"\n\"app.db\".password = \"Pq#Probe2026\"\n";
+        assert_eq!(
+            missing_ranges(text),
+            vec![
+                (47, "\"app.db\".".to_owned()),
+                (86, "\"app.db\".".to_owned())
+            ]
+        );
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        assert!(super::super::collect(
+            text,
+            &lines,
+            ConfigFormat::Toml,
+            &mut out
+        ));
+        let missing = out
+            .coverage
+            .missing(text, ConfigFormat::Toml)
+            .expect("带引号键应有缺口");
+        assert!(missing.needs_plain_text(), "带引号键应退回纯文本");
+    }
 }
