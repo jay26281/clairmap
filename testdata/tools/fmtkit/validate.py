@@ -1324,9 +1324,11 @@ def validate_dir(root, allow_unlisted: bool = False, skip_unavailable: bool = Fa
                 pass   # 加密文件：打开口令另行埋设在其他文件中，视为复用
             else:
                 rep.add(rp, "risk", "声明了 password_reuse，但本文件埋设的口令没有作为埋设值出现在其他文件中")
-        if reused and "password_reuse" not in risks:
+        if reused and "password_reuse" not in risks and not e.get("password_reuse_exempt"):
             rep.add(rp, "risk", "口令 %r 也出现在 %s，但 risks 未声明 password_reuse" % (
                 reused[0], "、".join(sorted(all_values[reused[0]] - {rp})[:3])), "warning")
+        if e.get("password_reuse_exempt") and not isinstance(e["password_reuse_exempt"], str):
+            rep.add(rp, "risk", "password_reuse_exempt 必须写明同一台主机的理由")
     # ---- 覆盖要求
     if ind and files:
         sev = "warning" if allow_incomplete else "error"

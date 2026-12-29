@@ -3693,9 +3693,9 @@
       ],
       "risks": [
         "plaintext_credential",
-        "privileged_account_exposure",
-        "password_reuse"
-      ]
+        "privileged_account_exposure"
+      ],
+      "password_reuse_exempt": "同一台主机：与技术中心运维口令库中的单向导入网闸均为 10.91.10.254"
     },
     {
       "path": "技术中心/域账号导出（2026-11-02）.txt",

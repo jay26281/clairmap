@@ -99,6 +99,7 @@ testdata/
 - `planted[].normalized`：可选。期望规范值。命名空间型规范值（`wechat:wx…`、`android:com.pengyu.yuji`、`qq:…`、`imei:…`、`sha256:…`）与由两个单元格拼成的 `service` 规范值（`192.0.2.20:8443/tcp`）不一定原样出现在文本里；给出时 validate 对规范值做命名空间与格式检查，没有就对 `value` 检查。命名空间前缀见 ontology.md 2.6。
 - `planted[].parts`：可选。复合值的各段原文（如表格里分在两个单元格的主机与端口）。validate 逐段核对都在文件文本（或 `ocr_text`）里，此时不再要求 `value` 原样出现。
 - `risks`：取下表中的风险代码。
+- `password_reuse_exempt`：可选的字符串理由。仅用于明确标注同一台主机的口令，不参与自动 `password_reuse` 标注。
 - `ocr_text`：文件中图片（含图片型 PDF 页、文档内嵌截图）上绘制的全部文字，逐行列出，作为 OCR 评测的标准答案；没有图片时省略。
 - `gaps`：本行业没能生成的附录 B 格式及原因。
 
@@ -121,7 +122,7 @@ testdata/
 | 风险代码 | GRF-002 风险 | 判定口径（validate 按此核对） |
 |---|---|---|
 | `plaintext_credential` | 明文凭据暴露 | 文件里能直接读到口令、私钥、访问密钥、带口令的连接串或带令牌的机器人 Webhook 地址，并作为 credential / private_key / access_key / connection_string / webhook 埋设；口令保护的 p12、加密文档本身不算 |
-| `password_reuse` | 口令复用 | 同一口令作为埋设值出现在 ≥ 2 个文件（`Manifest.mark_password_reuse()` 自动补） |
+| `password_reuse` | 口令复用 | 同一口令作为埋设值出现在 ≥ 2 个文件（`Manifest.mark_password_reuse()` 自动补）；同一台主机的不算 |
 | `privileged_account_exposure` | 高权限账号暴露 | 暴露 root、Administrator、sa、sys、DBA、域管理员等高权限账号（及其凭据） |
 | `default_or_weak_password` | 默认 / 弱口令 | 口令是厂商默认值或弱口令（admin/admin123、123456、与用户名相同等） |
 | `bulk_pii_exposure` | 大量个人信息暴露 | 文件里至少 10 个不同的个人标识（手机号、身份证号、银行卡号、邮箱）；人员名单类大表格可声明 `large_table` 并埋设 ≥ 3 个个人信息值 |
