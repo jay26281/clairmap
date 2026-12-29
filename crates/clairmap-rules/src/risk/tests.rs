@@ -1514,6 +1514,146 @@ fn grf_008_confirmed_low_confidence_credentials_stay_in_bulk_thresholds() {
 }
 
 #[test]
+fn grf_008_confirmed_low_confidence_pii_counts_stay_in_document_thresholds() {
+    let ids: Vec<_> = (0..10).map(|i| format!("pii-confirmed-{i}")).collect();
+    let entities: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let mut item = entity(id, E::Email);
+            item.confirmed = true;
+            item
+        })
+        .collect();
+    let mention_ids: Vec<_> = (0..10).map(|i| format!("pii-mention-{i}")).collect();
+    let mentions: Vec<_> = ids
+        .iter()
+        .zip(&mention_ids)
+        .map(|(id, mention_id)| MentionFact {
+            confidence: 0.10,
+            source: Source::Model,
+            ..mention(mention_id, "d", id, E::Email)
+        })
+        .collect();
+    let documents = [DocumentFact {
+        id: "d",
+        sensitivity: Some(Sensitivity::Core),
+    }];
+    let finding = one(
+        FindingType::BulkPiiExposure,
+        Facts {
+            entities: &entities,
+            mentions: &mentions,
+            documents: &documents,
+            ..Default::default()
+        },
+        "low",
+    );
+    assert_eq!(finding.evidence_counts[0].count, 10);
+}
+
+#[test]
+fn grf_008_confirmed_low_confidence_same_record_identity_count_stays() {
+    let attrs = attrs(&[("line_kind", "mobile")]);
+    let entity_ids = ["person-confirmed", "id-confirmed", "phone-confirmed"];
+    let kinds = [E::Person, E::IdCard, E::Phone];
+    let mention_ids = ["record-mention-0", "record-mention-1", "record-mention-2"];
+    let entities: Vec<_> = entity_ids
+        .iter()
+        .zip(kinds)
+        .map(|(id, kind)| {
+            let mut item = entity(id, kind);
+            item.confirmed = true;
+            item
+        })
+        .collect();
+    let mentions: Vec<_> = entity_ids
+        .iter()
+        .zip(kinds)
+        .zip(mention_ids)
+        .map(|((id, kind), mention_id)| MentionFact {
+            confidence: 0.10,
+            source: Source::Model,
+            attributes: if kind == E::Phone { &attrs } else { &[] },
+            record: Some("record-1"),
+            record_role: None,
+            ..mention(mention_id, "d", id, kind)
+        })
+        .collect();
+    let profiles = pii_profiles(Facts {
+        entities: &entities,
+        mentions: &mentions,
+        ..Default::default()
+    });
+    assert_eq!(profiles["d"].0.triples, 1);
+}
+
+#[test]
+fn grf_008_confirmed_low_confidence_project_pii_profiles_stay() {
+    let ids: Vec<_> = (0..10).map(|i| format!("profile-confirmed-{i}")).collect();
+    let entities: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let mut item = entity(id, E::Phone);
+            item.confirmed = true;
+            item
+        })
+        .collect();
+    let mobile = attrs(&[("line_kind", "mobile")]);
+    let mention_ids: Vec<_> = (0..10).map(|i| format!("profile-mention-{i}")).collect();
+    let mentions: Vec<_> = ids
+        .iter()
+        .zip(&mention_ids)
+        .map(|(id, mention_id)| MentionFact {
+            confidence: 0.10,
+            source: Source::Model,
+            attributes: &mobile,
+            ..mention(mention_id, "d", id, E::Phone)
+        })
+        .collect();
+    let profiles = pii_profiles(Facts {
+        entities: &entities,
+        mentions: &mentions,
+        ..Default::default()
+    });
+    let summary = &profiles["d"].0;
+    assert_eq!(
+        summary.counts.iter().map(|item| item.count).sum::<u64>(),
+        10
+    );
+}
+
+#[test]
+fn grf_008_confirmed_low_confidence_counted_values_stay_after_disposition() {
+    let ids: Vec<_> = (0..3).map(|i| format!("counted-confirmed-{i}")).collect();
+    let entities: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let mut item = entity(id, E::Credential);
+            item.confirmed = true;
+            item
+        })
+        .collect();
+    let properties = attrs(&[("credential_kind", "password")]);
+    let mention_ids: Vec<_> = (0..3).map(|i| format!("counted-mention-{i}")).collect();
+    let mentions: Vec<_> = ids
+        .iter()
+        .zip(&mention_ids)
+        .map(|(id, mention_id)| MentionFact {
+            confidence: 0.10,
+            source: Source::Model,
+            attributes: &properties,
+            ..mention(mention_id, "d", id, E::Credential)
+        })
+        .collect();
+    let values = counted_values(Facts {
+        entities: &entities,
+        mentions: &mentions,
+        ..Default::default()
+    });
+    assert_eq!(values["d"].len(), 3);
+}
+
+#[test]
 fn grf_008_risk_pack_validates_scope_and_fingerprints_changes() {
     let disabled = BTreeSet::new();
     let fingerprint =

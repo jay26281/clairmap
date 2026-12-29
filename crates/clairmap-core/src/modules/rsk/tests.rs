@@ -6,6 +6,8 @@ mod split;
 mod unfinished;
 mod unread;
 
+use reparse::World;
+
 use clairmap_contracts::{
     audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,
 };
@@ -3807,4 +3809,46 @@ fn grf_008_risk_and_disposition_keep_graph_totals_current() {
         json!({"id":[items["items"][0]["id"]],"as":"confirmed"}),
     );
     assert!(!due());
+}
+
+#[test]
+fn grf_008_confirmed_phones_keep_pii_risk_after_model_false_recalculation() {
+    let world = World::new();
+    let doc = world.add("已确认手机号重算");
+    let lines: Vec<_> = (0..10)
+        .map(|n| format!("手机：139{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+        .collect();
+    world.parse(
+        &doc,
+        1,
+        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    world.settle();
+
+    let phones = command(
+        &world.engine,
+        "entity.list",
+        json!({"doc":doc,"type":["phone"],"limit":100}),
+    );
+    let ids: Vec<_> = phones["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 10);
+    for id in &ids {
+        command(&world.engine, "entity.confirm", json!({"id":id}));
+    }
+    world.tamper(&format!(
+        "UPDATE ext_mention SET confidence=0.10 WHERE document_id='{}' AND entity_type='phone' AND deleted=0",
+        doc
+    ));
+    world.settle();
+    let finding = world.id(&doc, "bulk_pii_exposure");
+    let before = world.show(&finding)["finding"]["severity"].clone();
+    command(&world.engine, "finding.run", json!({"all":true}));
+    let after = world.show(&finding)["finding"].clone();
+    assert_eq!(after["severity"], before);
+    assert_eq!(after["state"], "new");
 }
