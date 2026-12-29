@@ -65,13 +65,14 @@ def _handover_gbk(c, ctx):
         "交班人：苗晨阳    接班人：隋雨晴",
     ])
     art = T.write_text(text, encoding="gbk", crlf=True)
-    c.add(rel, art, fmt="txt",
+    entry = c.add(rel, art, fmt="txt",
           scenario="主控机房值机员苗晨阳国庆当晚夜班结束时用记事本写的交接班记录（ANSI 编码），注意事项里写了网闸管理口令",
           planted=[P("credential", "Gap#Ys2023", "三、注意事项 第1条", "单向导入网闸 gapadmin 口令"),
                    P("account", "gapadmin", "三、注意事项 第1条"),
                    P("ip", ctx.DEVICES["gap"]["ip"], "三、注意事项 第1条"), P("account", "lingbo-wqm", "二、01:05"),
                    P("phone", "0739-6638015", "三、注意事项 第3条"), P("person", "苗晨阳", "交班人")],
           risks=["plaintext_credential", "privileged_account_exposure"], features=["non_utf8_encoding"])
+    entry["password_reuse_exempt"] = "同一台主机：与技术中心运维口令库中的单向导入网闸均为 10.91.10.254"
 
 
 def _ad_export_utf16(c, ctx):
