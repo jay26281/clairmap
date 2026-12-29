@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::sync::{LazyLock, OnceLock};
 
 use clairmap_contracts::classify::Sensitivity;
-use clairmap_contracts::common::{Hlc, Span};
+use clairmap_contracts::common::{Hlc, Severity, Span};
 use clairmap_contracts::ir::{ExternalRefKind as K, HiddenReason, TextOrigin};
 use clairmap_contracts::location::EvidenceRevision;
 use clairmap_contracts::ontology::{AttributePair, EntityType as E, RelationType as R, Source};
@@ -225,6 +225,7 @@ fn grf_002_plaintext_credential_positive_and_negative() {
         "cloud_key",
     );
     assert!(finding.anchor.key == "x");
+    assert_eq!(finding.severity.level, Severity::High);
     assert!(
         finding
             .evidence
