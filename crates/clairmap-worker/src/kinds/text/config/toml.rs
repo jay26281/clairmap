@@ -2,14 +2,14 @@
 //!
 //! - 每个叶子值一个 `key_value`：路径由表名、点分键、`[[数组]]` 的 `[i]` 拼成；`text` 是值的文本形式——字符串给解出的内容
 //!   （`as_str`），其余给原文切片（数字、布尔、日期时间照原文）；
-//! - 嵌套（表 / 数组 / 内联表的层级）超过 [`CONFIG_MAX_DEPTH`]、解析错误：失败；遍历是显式的工作栈（路径随任务携带），不递归；
+//! - 值、空数组和空行内表的层级超过 [`CONFIG_MAX_DEPTH`]、解析错误：失败；空表头只在 64 段以内产出空值块，超过时不出块也不失败；遍历是显式的工作栈（路径随任务携带），不递归；
 //! - 注释：`toml_edit` 把各项前面的注释存成不带位置的字符串，所以这里另扫一遍——字符串（含多行字符串）之外的 `#` 到行尾
 //!   是一条 `paragraph`（文本去掉 `#` 与两侧空白）；
-//! - 空表（没有键）不产出。
+//! - 空表头（含空数组表的空元素）只在层级不超过 [`CONFIG_MAX_DEPTH`] 时产出空值块。
 
 use clairmap_contracts::ir::FieldRecordKind;
 use std::ops::Range;
-use toml_edit::{Document, Item, Value};
+use toml_edit::{Document, Item, Key, Value};
 
 use super::CONFIG_MAX_DEPTH;
 use super::common::{self, Collected, KeyPath, LineIndex};
@@ -87,17 +87,45 @@ impl<'a> Walker<'a> {
                 } else {
                     path.restore_record(None);
                 }
+                if !path.is_empty()
+                    && path.len() <= CONFIG_MAX_DEPTH
+                    && table.is_empty()
+                    && let Some(span) = table.span()
+                {
+                    common::emit_leaf(self.out, self.lines, &path, "", span.start, span.end);
+                }
                 // 反着压，弹出来的顺序才与源文件一致（indexmap 保插入序）
                 for (key, item) in table.iter().collect::<Vec<_>>().into_iter().rev() {
                     let next = push_key(&path, key);
                     // 用子树自己的计数判定键是否由叶子交代，不能借后续兄弟的块抵账。
-                    let task = match item {
-                        Item::Value(value) => Task::Value(next, value),
-                        Item::Table(sub) => Task::Table(next, sub),
-                        Item::ArrayOfTables(array) => Task::ArrayOfTables(next, array),
+                    let (task, span) = match item {
+                        Item::Value(value) => {
+                            let key_span = table.key(key).and_then(Key::span);
+                            let span = match value {
+                                Value::InlineTable(inline) if !inline.is_empty() => {
+                                    key_span.map(|span| self.recognized_key_span(span, &next))
+                                }
+                                _ => key_span.map(|span| self.recognized_key_span(span, &next)),
+                            };
+                            (Task::Value(next.clone(), value), span)
+                        }
+                        Item::Table(sub) => (
+                            Task::Table(next.clone(), sub),
+                            table
+                                .key(key)
+                                .and_then(Key::span)
+                                .map(|span| self.recognized_key_span(span, &next)),
+                        ),
+                        Item::ArrayOfTables(array) => (
+                            Task::ArrayOfTables(next.clone(), array),
+                            table
+                                .key(key)
+                                .and_then(Key::span)
+                                .map(|span| self.recognized_key_span(span, &next)),
+                        ),
                         Item::None => continue,
                     };
-                    stack.push((table.key(key).and_then(toml_edit::Key::span), task));
+                    stack.push((span, task));
                 }
             }
             Task::ArrayOfTables(path, array) => {
@@ -118,14 +146,33 @@ impl<'a> Walker<'a> {
                         if let Some(span) = inline.span() {
                             path.set_record(FieldRecordKind::Object, span.start);
                         }
+                        if inline.is_empty()
+                            && let Some(span) = inline.span()
+                        {
+                            common::emit_leaf(
+                                self.out, self.lines, &path, "", span.start, span.end,
+                            );
+                        }
                         for (key, inner) in inline.iter().collect::<Vec<_>>().into_iter().rev() {
-                            stack.push((
-                                inline.key(key).and_then(toml_edit::Key::span),
-                                Task::Value(push_key(&path, key), inner),
-                            ));
+                            let next = push_key(&path, key);
+                            let key_span = inline.key(key).and_then(Key::span);
+                            let span = match inner {
+                                Value::InlineTable(child) if !child.is_empty() => {
+                                    key_span.map(|span| self.recognized_key_span(span, &next))
+                                }
+                                _ => key_span.map(|span| self.recognized_key_span(span, &next)),
+                            };
+                            stack.push((span, Task::Value(next, inner)));
                         }
                     }
                     Value::Array(array) => {
+                        if array.is_empty()
+                            && let Some(span) = value.span()
+                        {
+                            common::emit_leaf(
+                                self.out, self.lines, &path, "", span.start, span.end,
+                            );
+                        }
                         let items: Vec<_> = array.iter().collect();
                         for (i, inner) in items.into_iter().enumerate().rev() {
                             let mut next = push_index(&path, i);
@@ -158,6 +205,60 @@ impl<'a> Walker<'a> {
         };
         common::emit_leaf(self.out, self.lines, path, &text, start, end);
     }
+
+    /// 压栈时认键，认不出时只保留解析库给出的最后一段键。
+    fn recognized_key_span(&self, span: Range<usize>, path: &KeyPath) -> Range<usize> {
+        let Some((start, end)) = key_range(self.text, &span) else {
+            return span;
+        };
+        let Some(raw_key) = self.text.get(start..end) else {
+            return span;
+        };
+        if raw_key.len() > common::MAX_KEY_BYTES {
+            return span;
+        }
+        if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
+            if let Ok(parsed) = Key::parse(raw_key)
+                && let Some(last) = parsed.last().and_then(Key::span)
+            {
+                return start + last.start..start + last.end;
+            }
+            return span;
+        }
+        let Ok(parsed) = Key::parse(raw_key) else {
+            return span;
+        };
+        let names: Vec<_> = parsed.iter().map(Key::get).collect();
+        if path.matches_key_suffix(&names) {
+            start..end
+        } else {
+            span
+        }
+    }
+}
+
+/// 从最后一段键自己的 span 向前走到当前键表达式边界，不按每个值重新扫描整行。
+fn key_range(text: &str, span: &Range<usize>) -> Option<(usize, usize)> {
+    let end = span.end.min(text.len());
+    let mut start = span.start.min(end);
+    if start == end {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    while start > 0 {
+        match bytes[start - 1] {
+            b'\n' | b'\r' | b'{' | b',' => break,
+            _ => start -= 1,
+        }
+    }
+    while start < end && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    let mut key_end = end;
+    while key_end > start && bytes[key_end - 1].is_ascii_whitespace() {
+        key_end -= 1;
+    }
+    (start < key_end).then_some((start, key_end))
 }
 
 /// TOML 的注释扫描（`toml_edit` 解析后把各项前面的注释存成显式字符串、不带 span，拿不到位置，所以自己扫）：
@@ -257,4 +358,527 @@ fn trim_end(bytes: &[u8]) -> usize {
         end -= 1;
     }
     end
+}
+
+#[cfg(test)]
+mod tests {
+    use clairmap_contracts::ir::{BlockKind, QualityFlag};
+
+    use super::super::ConfigFormat;
+    use super::super::common::{Collected, LineIndex};
+    use super::*;
+
+    fn missing_ranges(text: &str) -> Vec<(usize, String)> {
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        let mut result = Vec::new();
+        let mut offset = 0;
+        for raw in text.split_inclusive('\n') {
+            let line = raw.trim_end_matches(['\r', '\n']);
+            out.coverage
+                .visit_line(line, offset, ConfigFormat::Toml, |range| {
+                    result.push((offset, text[range].to_owned()));
+                });
+            offset += raw.len();
+        }
+        result
+    }
+
+    fn key_paths(text: &str) -> Vec<String> {
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        out.blocks
+            .into_iter()
+            .filter_map(|block| match block.spec.kind {
+                BlockKind::KeyValue { key } => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn missing_texts(text: &str) -> Vec<String> {
+        missing_ranges(text)
+            .into_iter()
+            .map(|(_, range)| range)
+            .collect()
+    }
+
+    fn parses(text: &str) -> bool {
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        parse(text, &lines, &mut out)
+    }
+
+    fn dotted_path(segments: usize) -> String {
+        (0..segments)
+            .map(|index| format!("a{index}"))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    #[test]
+    fn prs_007_toml_dotted_key_forms_keep_verified_coverage() {
+        for (name, text, expected) in [
+            (
+                "top-level",
+                "app.db.host = \"db-probe.corp.example\"\napp.db.username = \"svc_probe\"\napp.db.password = \"Pr#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "section",
+                "[app]\ndb.host = \"db-section-probe.corp.example\"\ndb.username = \"svc_section_probe\"\ndb.password = \"Ps#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "split-prefix",
+                "app.db.host = \"db-split-probe.corp.example\"\n# 同一个前缀在另一处继续出现\napp.db.username = \"svc_split_probe\"\napp.db.password = \"Pt#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "header",
+                "[app.db]\nhost = \"db-header-probe.corp.example\"\nusername = \"svc_header_probe\"\npassword = \"Ph#Probe2026\"\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "inline",
+                "app = { db.host = \"db-inline-probe.corp.example\", db.username = \"svc_inline_probe\", db.password = \"Pi#Probe2026\" }\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "array-table",
+                "[[app]]\ndb.host = \"db-array-probe.corp.example\"\ndb.username = \"svc_array_probe\"\ndb.password = \"Pa#Probe2026\"\n",
+                vec!["app[0].db.host", "app[0].db.username", "app[0].db.password"],
+            ),
+            (
+                "mixed",
+                "app.db.host = \"db-mixed-dotted.corp.example\"\napp.db.username = \"svc_mixed_dotted\"\napp.db.password = \"Pm#ProbeDotted2026\"\n[header.db]\nhost = \"db-mixed-header.corp.example\"\nusername = \"svc_mixed_header\"\npassword = \"Pm#ProbeHeader2026\"\n",
+                vec![
+                    "app.db.host",
+                    "app.db.username",
+                    "app.db.password",
+                    "header.db.host",
+                    "header.db.username",
+                    "header.db.password",
+                ],
+            ),
+        ] {
+            assert!(missing_ranges(text).is_empty(), "{name}");
+            assert_eq!(
+                key_paths(text),
+                expected.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_dotted_keys_keep_verified_coverage() {
+        let text = "\"app.db\".host = \"db-quoted-probe.corp.example\"\n\"app.db\".username = \"svc_quoted_probe\"\n\"app.db\".password = \"Pq#Probe2026\"\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(
+            key_paths(text),
+            vec![
+                "app.db.host".to_owned(),
+                "app.db.username".to_owned(),
+                "app.db.password".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_inline_quoted_comma_key_remains_uncovered() {
+        let text = "app = { \"db,x\".host = \"db-unrecognized-probe.corp.example\", \"db,x\".username = \"svc_unrecognized_probe\", \"db,x\".password = \"Pu#Probe2026\" }\n";
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        let missing = out
+            .coverage
+            .missing(text, ConfigFormat::Toml)
+            .expect("认不出的行内键应有缺口");
+        assert!(missing.needs_plain_text(), "认不出的行内键应退回纯文本");
+    }
+
+    #[test]
+    fn prs_007_toml_empty_containers_keep_line_coverage() {
+        let text = "[app.db]\nhost = \"db-empty-probe.corp.example\"\nusername = \"svc_empty_probe\"\npassword = \"Pe#Probe2026\"\ntags = []\nopts = {}\n[other]\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(
+            key_paths(text),
+            vec![
+                "app.db.host".to_owned(),
+                "app.db.username".to_owned(),
+                "app.db.password".to_owned(),
+                "app.db.tags".to_owned(),
+                "app.db.opts".to_owned(),
+                "other".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_assignment_positions_cover_edge_forms() {
+        let cases = [
+            (
+                "equals",
+                "app.db.host = \"db=probe.corp.example\"\napp.db.username = 'svc=probe'\napp.db.password = \"Peq#Probe2026\" # note=x=y\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "multiline-array",
+                "app.db.host = \"db-array-lines.corp.example\"\napp.db.username = \"svc_array_lines\"\napp.db.password = \"Pma#Probe2026\"\napp.db.ports = [\n  5432,\n  5433,\n]\n",
+                vec![
+                    "app.db.host",
+                    "app.db.username",
+                    "app.db.password",
+                    "app.db.ports[0]",
+                    "app.db.ports[1]",
+                ],
+            ),
+            (
+                "windows",
+                "\"应用\" . \"数据库\" . \"主机\" = \"db-windows.corp.example\"\r\n\"应用\" . \"数据库\" . \"用户名\" = \"svc_windows\"\r\n\"应用\" . \"数据库\" . \"口令\" = \"Pw#Probe2026\"\r\n",
+                vec!["应用.数据库.主机", "应用.数据库.用户名", "应用.数据库.口令"],
+            ),
+        ];
+        for (name, text, expected) in cases {
+            let lines = LineIndex::new(text);
+            let mut out = Collected::default();
+            out.max_blocks = 128;
+            out.max_bytes = 1 << 20;
+            assert!(parse(text, &lines, &mut out), "{name}");
+            assert!(missing_ranges(text).is_empty(), "{name}");
+            assert_eq!(
+                key_paths(text),
+                expected.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_007_toml_array_table_second_element_and_repeated_table_name() {
+        let array_text = "[[app]]\ndb.host = \"db-a.corp.example\"\ndb.username = \"svc_a\"\ndb.password = \"Pa#Probe2026\"\n[[app]]\ndb.host = \"db-b.corp.example\"\ndb.username = \"svc_b\"\ndb.password = \"Pb#Probe2026\"\n";
+        assert!(missing_ranges(array_text).is_empty());
+        assert_eq!(
+            key_paths(array_text),
+            vec![
+                "app[0].db.host".to_owned(),
+                "app[0].db.username".to_owned(),
+                "app[0].db.password".to_owned(),
+                "app[1].db.host".to_owned(),
+                "app[1].db.username".to_owned(),
+                "app[1].db.password".to_owned(),
+            ]
+        );
+
+        let repeated =
+            "[app]\nhost = \"db-repeat.corp.example\"\n[app]\nusername = \"svc_repeat\"\n";
+        let lines = LineIndex::new(repeated);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        assert!(!parse(repeated, &lines, &mut out));
+    }
+
+    #[test]
+    fn prs_007_toml_inline_many_values_keep_coverage() {
+        let values = (0..2_000)
+            .map(|index| format!("k{index:04} = \"v{index}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let text = format!("app = {{ {values} }}\n");
+        assert!(missing_ranges(&text).is_empty());
+    }
+
+    #[test]
+    fn prs_007_toml_empty_table_and_array_table_depth_limits_match_the_gate() {
+        let within = dotted_path(64);
+        assert_eq!(key_paths(&format!("[{within}]\n")), vec![within.clone()]);
+        let array_within = dotted_path(63);
+        assert_eq!(
+            key_paths(&format!("[[{array_within}]]\n")),
+            vec![format!("{array_within}[0]")]
+        );
+
+        let over = dotted_path(65);
+        assert!(key_paths(&format!("[{over}]\n")).is_empty());
+        let array_over = dotted_path(64);
+        assert!(key_paths(&format!("[[{array_over}]]\n")).is_empty());
+
+        let mut text = String::new();
+        for index in 0..6 {
+            text.push_str(&format!("ok{index} = {index}\n"));
+        }
+        text.push_str(&format!("[{over}]\n# only comment\n"));
+        assert_eq!(
+            key_paths(&text),
+            (0..6).map(|index| format!("ok{index}")).collect::<Vec<_>>()
+        );
+
+        let mut array_text = String::new();
+        for index in 0..6 {
+            array_text.push_str(&format!("ok{index} = {index}\n"));
+        }
+        array_text.push_str(&format!("[[{over}]]\n# only comment\n"));
+        assert_eq!(
+            key_paths(&array_text),
+            (0..6).map(|index| format!("ok{index}")).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_depth_safe_values_and_inline_forms_stay_structured() {
+        let path = dotted_path(64);
+        assert!(parses(&format!("{path} = 1\n")));
+        assert_eq!(key_paths(&format!("{path} = []\n")), vec![path.clone()]);
+        assert_eq!(key_paths(&format!("{path} = {{}}\n")), vec![path]);
+
+        let over = dotted_path(65);
+        for value in ["1", "[]", "{}"] {
+            assert!(!parses(&format!("{over} = {value}\n")), "{value}");
+        }
+
+        let nested = "a = { b = { c.d = 1, c.e = [] } }\n";
+        assert_eq!(
+            key_paths(nested),
+            ["a.b.c.d".to_owned(), "a.b.c.e".to_owned()]
+        );
+        let inline_arrays = "a = [{ b.c = 1, b.d = 2 }, { b.c = 3 }]\n";
+        assert_eq!(
+            key_paths(inline_arrays),
+            [
+                "a[0].b.c".to_owned(),
+                "a[0].b.d".to_owned(),
+                "a[1].b.c".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_empty_nested_containers_and_table_order_keep_blocks() {
+        assert_eq!(
+            key_paths("a = [[], {}]\n"),
+            ["a[0]".to_owned(), "a[1]".to_owned()]
+        );
+        assert_eq!(key_paths("a = [[[]]]\n"), ["a[0][0]".to_owned()]);
+        assert_eq!(key_paths("[a]\n[a.b]\n"), ["a.b".to_owned()]);
+        assert_eq!(key_paths("[a.b]\n[a]\n"), ["a.b".to_owned()]);
+        let only_comment = "[a]\n# only comment";
+        assert_eq!(key_paths(only_comment), ["a".to_owned()]);
+        assert!(missing_ranges(only_comment).is_empty());
+        assert_eq!(
+            key_paths("password = []\npassword2 = {}\n[password3]\n"),
+            [
+                "password".to_owned(),
+                "password2".to_owned(),
+                "password3".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_empty_container_limits_and_comments_follow_existing_budgets() {
+        let long_key = "k".repeat(super::super::common::MAX_KEY_BYTES + 128);
+        let long_text = format!("{long_key} = []\n");
+        let lines = LineIndex::new(&long_text);
+        let mut long_out = Collected::default();
+        long_out.max_blocks = 128;
+        long_out.max_bytes = 1 << 20;
+        long_out.coverage = super::super::coverage::Coverage::new(long_text.len());
+        assert!(parse(&long_text, &lines, &mut long_out));
+        assert!(long_out.quality.contains(&QualityFlag::Truncated));
+
+        let budget_text = "a = []\nb = []\n";
+        let lines = LineIndex::new(budget_text);
+        let mut budget_out = Collected::default();
+        budget_out.max_blocks = 1;
+        budget_out.max_bytes = 1 << 20;
+        budget_out.coverage = super::super::coverage::Coverage::new(budget_text.len());
+        assert!(parse(budget_text, &lines, &mut budget_out));
+        assert!(budget_out.omitted > 0);
+        assert!(
+            budget_out
+                .coverage
+                .missing(budget_text, ConfigFormat::Toml)
+                .is_none()
+        );
+
+        let comment_array = "a = [\n# inside empty array\n]\n";
+        let lines = LineIndex::new(comment_array);
+        let mut comment_out = Collected::default();
+        comment_out.max_blocks = 128;
+        comment_out.max_bytes = 1 << 20;
+        comment_out.coverage = super::super::coverage::Coverage::new(comment_array.len());
+        assert!(parse(comment_array, &lines, &mut comment_out));
+        assert!(
+            comment_out
+                .blocks
+                .iter()
+                .any(|block| matches!(block.spec.kind, BlockKind::Paragraph))
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "app = { \"db,x\".host = \"v\" }\n";
+        assert!(missing_ranges(once).is_empty());
+
+        let twice = "app = { \"db,x\".host = \"v\", \"db,x\".port = 1 }\n";
+        let missing = missing_texts(twice);
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].contains("\"db,x\"."));
+        assert!(!missing[0].contains("port"));
+        assert!(!missing[0].contains("host"));
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_comma_inline_container_is_covered() {
+        let text = "app = { \"a,b\" = { x = 1 } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a,b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_brace_inline_container_is_covered() {
+        let text = "app = { \"a{b\" = { x = 1 } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a{b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_equals_inline_container_is_covered() {
+        let text = "users = { \"cn=app,dc=x\" = { username = \"svc\", password = \"secret\" } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(
+            key_paths(text),
+            [
+                "users.cn=app,dc=x.username".to_owned(),
+                "users.cn=app,dc=x.password".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_long_key_inline_container_is_covered() {
+        let key = "k".repeat(super::super::common::MAX_KEY_BYTES + 128);
+        let text = format!("app = {{ {key} = {{ x = 1 }} }}\n");
+        assert!(missing_ranges(&text).is_empty());
+        let paths = key_paths(&text);
+        assert_eq!(paths.len(), 1);
+        assert!(!paths[0].is_empty());
+        assert!(paths[0].len() <= super::super::common::MAX_KEY_BYTES);
+    }
+
+    #[test]
+    fn prs_007_toml_table_child_container_is_covered() {
+        let text = "[app.\"a,b\"]\nx = 1\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a,b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_array_table_child_container_is_covered() {
+        let text = "[[app.\"a,b\"]]\nx = 1\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a,b[0].x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_nested_inline_container_is_covered() {
+        let text = "app = { outer = { \"a,b\" = { x = 1 } } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.outer.a,b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_top_level_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "\"db,x\".host = \"v\"\n";
+        assert!(missing_ranges(once).is_empty());
+        let twice = "\"db,x\".host = \"v\"\n\"db,x\".port = 1\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert_eq!(
+            key_paths(twice),
+            ["db,x.host".to_owned(), "db,x.port".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_table_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "[app]\n\"db,x\".host = \"v\"\n";
+        assert!(missing_ranges(once).is_empty());
+        let twice = "[app]\n\"db,x\".host = \"v\"\n\"db,x\".port = 1\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert_eq!(
+            key_paths(twice),
+            ["app.db,x.host".to_owned(), "app.db,x.port".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_array_table_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "[[app]]\n\"db,x\".host = \"v\"\n";
+        assert!(missing_ranges(once).is_empty());
+        let twice = "[[app]]\n\"db,x\".host = \"v\"\n\"db,x\".port = 1\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert_eq!(
+            key_paths(twice),
+            ["app[0].db,x.host".to_owned(), "app[0].db,x.port".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_six_keys_then_64_segment_array_header_keeps_partial_failure() {
+        let path = dotted_path(64);
+        let mut text = String::new();
+        for index in 0..6 {
+            text.push_str(&format!("ok{index} = {index}\n"));
+        }
+        text.push_str(&format!("[[{path}]]\n# only comment\n"));
+        assert_eq!(
+            key_paths(&text),
+            (0..6).map(|index| format!("ok{index}")).collect::<Vec<_>>()
+        );
+        assert!(!missing_ranges(&text).is_empty());
+    }
+
+    #[test]
+    fn prs_007_toml_empty_array_at_byte_budget_is_omitted_but_verified() {
+        let probe_text = "a = []\n";
+        let lines = LineIndex::new(probe_text);
+        let mut probe = Collected::default();
+        probe.max_blocks = 128;
+        probe.max_bytes = 1 << 20;
+        probe.coverage = super::super::coverage::Coverage::new(probe_text.len());
+        assert!(parse(probe_text, &lines, &mut probe));
+        let budget = match &probe.blocks[0].spec.kind {
+            BlockKind::KeyValue { key } => key.len() + probe.blocks[0].spec.text.len(),
+            _ => panic!("探针应产出键值块"),
+        };
+
+        let text = "a = []\nb = []\n";
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = budget;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        assert_eq!(out.blocks.len(), 1);
+        assert_eq!(out.omitted, 1);
+        assert!(out.quality.contains(&QualityFlag::Truncated));
+        assert!(out.coverage.missing(text, ConfigFormat::Toml).is_none());
+    }
 }

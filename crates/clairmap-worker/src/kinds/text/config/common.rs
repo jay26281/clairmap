@@ -385,6 +385,19 @@ impl KeyPath {
         self.segments.len()
     }
 
+    /// 逐段核对键名是否与当前路径的末尾一致。数组下标不能充当键段。
+    pub(crate) fn matches_key_suffix(&self, names: &[&str]) -> bool {
+        if names.is_empty() || names.len() > self.segments.len() {
+            return false;
+        }
+        self.segments[self.segments.len() - names.len()..]
+            .iter()
+            .zip(names)
+            .all(|(segment, name)| {
+                matches!(segment, FieldPathSegment::Key { name: actual } if actual == name)
+            })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
