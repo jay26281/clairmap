@@ -673,7 +673,7 @@ fn near_password_decisions(
             ));
         }
         let protected = replay.entity_states.get(current) == Some(&Status::Confirmed)
-            || (replay.entity_states.get(current).is_none() && (split_out || merged_members > 1));
+            || (!replay.entity_states.contains_key(current) && (split_out || merged_members > 1));
         if protected {
             decisions.protected.insert((
                 mention.block_id,
