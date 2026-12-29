@@ -1316,6 +1316,8 @@ def validate_dir(root, allow_unlisted: bool = False, skip_unavailable: bool = Fa
     for _, e in entries_ok:
         rp = e["path"]
         risks = e.get("risks") if _str_list(e.get("risks")) else []
+        if e.get("password_reuse_exempt") and "password_reuse" in risks:
+            rep.add(rp, "risk", "password_reuse_exempt 不能与 password_reuse 同时标注", "error")
         mine = [p["value"] for p in e.get("planted") or [] if isinstance(p, dict) and p.get("type") == "credential"
                 and _str(p.get("value"))]
         reused = [v for v in mine if (all_values.get(v, set()) - {rp})]
