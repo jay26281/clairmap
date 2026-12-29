@@ -1809,8 +1809,10 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         RejectPassword,
         SelectPassword,
         SelectThenConfirm,
-        RejectSplitChild,
-        RejectSplitRemainder,
+        RejectMovedSamePlace,
+        RejectOtherAfterMovingSamePlace,
+        RejectSamePlaceAfterMovingOther,
+        RejectMovedOther,
         MergeLeft,
         MergeRight,
     }
@@ -1821,7 +1823,10 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
         let text = if matches!(
             decision,
-            Decision::RejectSplitChild | Decision::RejectSplitRemainder
+            Decision::RejectMovedSamePlace
+                | Decision::RejectOtherAfterMovingSamePlace
+                | Decision::RejectSamePlaceAfterMovingOther
+                | Decision::RejectMovedOther
         ) {
             "账号 admin123，口令现在还是 admin123\n账号 admin124"
         } else {
@@ -1949,6 +1954,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
             Decision::RejectAccount => {
                 let entity = entity_ids("account").into_iter().next().expect("账号实体");
                 let _: Value = ok(&engine, "entity.reject", json!({"id": entity}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
                 let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
@@ -1995,6 +2001,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     ))
                     .expect("提高近口令分数");
                 let _: Value = ok(&engine, "entity.reject", json!({"id": entity}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Account]);
                 let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Account]);
@@ -2005,6 +2012,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     "entity.select-mention",
                     json!({"mention": password}),
                 );
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
                 let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
@@ -2015,12 +2023,18 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     "entity.select-mention",
                     json!({"mention": password}),
                 );
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
                 let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
                 let entity = entity_ids("credential")
                     .into_iter()
                     .next()
                     .expect("口令实体");
                 let _: Value = ok(&engine, "entity.confirm", json!({"id": entity}));
+                let after_confirm: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(
+                    winner_types(&doc, &after_confirm),
+                    vec![EntityType::Credential]
+                );
                 let _: Value = ok(&engine, "extract.run", json!({"all": true}));
                 run::run(
                     &session,
@@ -2038,7 +2052,10 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
             }
-            Decision::RejectSplitChild | Decision::RejectSplitRemainder => {
+            Decision::RejectMovedSamePlace
+            | Decision::RejectOtherAfterMovingSamePlace
+            | Decision::RejectSamePlaceAfterMovingOther
+            | Decision::RejectMovedOther => {
                 let account_mentions = mentions
                     .items
                     .iter()
@@ -2085,30 +2102,55 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     .expect("合并后账号实体")
                     .to_owned();
                 let _: Value = ok(&engine, "extract.run", json!({"all": true}));
-                let moved = if matches!(decision, Decision::RejectSplitRemainder) {
-                    other_mention
-                } else {
+                let move_same_place = matches!(
+                    decision,
+                    Decision::RejectMovedSamePlace | Decision::RejectOtherAfterMovingSamePlace
+                );
+                let reject_same_place = matches!(
+                    decision,
+                    Decision::RejectMovedSamePlace | Decision::RejectSamePlaceAfterMovingOther
+                );
+                let moved = if move_same_place {
                     account_mentions[0].clone()
+                } else {
+                    other_mention.clone()
                 };
                 let split: Value = ok(
                     &engine,
                     "entity.split",
                     json!({"id":account,"mention":[moved]}),
                 );
-                let child = split["basis_entity_ids"][1]
-                    .as_str()
-                    .expect("拆出实体")
+                let sides = split["canonical_entity_ids"]
+                    .as_array()
+                    .expect("拆分后的当前实体")
+                    .iter()
+                    .map(|id| id.as_str().expect("实体编号").to_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(sides.len(), 2, "拆分应有两边：{split}");
+                let rejected_label = if reject_same_place {
+                    "admin123"
+                } else {
+                    "admin124"
+                };
+                let listed: Value = ok(&engine, "entity.list", json!({"type":["account"]}));
+                let rejected = listed["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["label"] == rejected_label)
+                    .and_then(|item| item["id"].as_str())
+                    .expect("拆分后清单里的对应实体")
                     .to_owned();
-                let rejected = child;
                 let _: Value = ok(&engine, "entity.reject", json!({"id": rejected}));
-                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
-                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
-                let winners = winner_types(&doc, &mentions);
-                let expected = if matches!(decision, Decision::RejectSplitChild) {
+                let expected = if reject_same_place {
                     vec![EntityType::Credential]
                 } else {
                     vec![EntityType::Account]
                 };
+                assert_eq!(winner_types(&doc, &mentions), expected);
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                let winners = winner_types(&doc, &mentions);
                 assert_eq!(winners, expected);
             }
             Decision::MergeLeft | Decision::MergeRight => {
@@ -2185,6 +2227,13 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     json!({"a": left, "b": right, "current": false}),
                 );
                 assert_eq!(merged["canonical_entity_ids"].as_array().unwrap().len(), 1);
+                let first_now: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                let second_now: MentionList = ok(&engine, "mention.list", json!({"doc": other}));
+                assert_eq!(winner_types(&doc, &first_now), vec![EntityType::Credential]);
+                assert_eq!(
+                    winner_types(&other, &second_now),
+                    vec![EntityType::Credential]
+                );
                 let _: Value = ok(&engine, "extract.run", json!({"all": true}));
                 let first: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 let second: MentionList = ok(&engine, "mention.list", json!({"doc": other}));
@@ -2201,8 +2250,10 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         Decision::RejectPassword,
         Decision::SelectPassword,
         Decision::SelectThenConfirm,
-        Decision::RejectSplitChild,
-        Decision::RejectSplitRemainder,
+        Decision::RejectMovedSamePlace,
+        Decision::RejectOtherAfterMovingSamePlace,
+        Decision::RejectSamePlaceAfterMovingOther,
+        Decision::RejectMovedOther,
         Decision::MergeLeft,
         Decision::MergeRight,
     ] {
