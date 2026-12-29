@@ -127,10 +127,10 @@
       "no_ocr": true,
       "total": {
         "example_only": 5,
-        "expected": 73,
-        "matched": 73,
+        "expected": 74,
+        "matched": 74,
         "precision": 1.0,
-        "predicted": 73,
+        "predicted": 74,
         "recall": 1.0
       },
       "types": {
@@ -184,10 +184,10 @@
         },
         "plaintext_credential": {
           "example_only": 2,
-          "expected": 8,
-          "matched": 8,
+          "expected": 9,
+          "matched": 9,
           "precision": 1.0,
-          "predicted": 8,
+          "predicted": 9,
           "recall": 1.0
         },
         "privileged_account_exposure": {

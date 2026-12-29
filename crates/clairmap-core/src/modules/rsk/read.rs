@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
-use clairmap_contracts::{common::Severity, finding::*, pipeline::UnpublishedHint};
+use clairmap_contracts::{
+    common::Severity, finding::*, ontology::EntityType, pipeline::UnpublishedHint,
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Error, decision, run::snapshot_error, store};
@@ -55,6 +57,16 @@ impl Filter {
         self.state.sort_unstable();
         self.state.dedup();
     }
+}
+
+fn display_entity_label(entity: Option<clairmap_contracts::relation::RelationEndpoint>) -> String {
+    entity.map_or_else(String::new, |entity| {
+        if entity.entity_type == EntityType::PrivateKey {
+            String::new()
+        } else {
+            entity.label
+        }
+    })
 }
 
 pub(crate) struct ReadContext<'a, 'view, 'db> {
@@ -336,7 +348,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                         .as_ref()
                         .map_or_else(|| row.anchor.key.clone(), |e| e.id.clone()),
                     entity_type: kind,
-                    label: entity.map_or_else(String::new, |e| e.label),
+                    label: display_entity_label(entity),
                 }
             }
             AnchorKind::Document => FindingSubject::Document {
@@ -346,7 +358,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             AnchorKind::Mention => FindingSubject::Mention {
                 mention_id: row.anchor.key.clone(),
                 label: extract::graph_mention(self.graph.view, &row.anchor.key)?
-                    .filter(|m| !m.retired)
+                    .filter(|m| !m.retired && m.entity_type != EntityType::PrivateKey)
                     .map(|m| m.raw),
             },
             AnchorKind::Project => FindingSubject::Project,
@@ -593,8 +605,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let mut non_client_impact = Vec::new();
         for reference in payload.impact {
             let label = if reference.entity_type.is_some() {
-                self.entity_label(&reference.id)?
-                    .map_or_else(String::new, |e| e.label)
+                display_entity_label(self.entity_label(&reference.id)?)
             } else {
                 self.filename(&reference.id)?
             };
@@ -831,6 +842,25 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn grf_002_private_key_entity_label_is_hidden_from_finding_display() {
+        let endpoint = clairmap_contracts::relation::RelationEndpoint {
+            id: "ent_private".into(),
+            entity_type: EntityType::PrivateKey,
+            label: "-----BEGIN OPENSSH PRIVATE KEY-----".into(),
+            normalized: None,
+        };
+        assert_eq!(display_entity_label(Some(endpoint)), "");
+
+        let endpoint = clairmap_contracts::relation::RelationEndpoint {
+            id: "ent_credential".into(),
+            entity_type: EntityType::Credential,
+            label: "ordinary-value".into(),
+            normalized: None,
+        };
+        assert_eq!(display_entity_label(Some(endpoint)), "ordinary-value");
     }
 
     fn assert_cursor_pages(ctx: &ReadContext<'_, '_, '_>, ids: &[String]) {

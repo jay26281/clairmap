@@ -50,11 +50,14 @@ impl NoiseFilter for HashLikeCommit {
     }
 }
 
-/// 过滤器只看的类型：口令哈希、凭据、访问密钥。
+/// 过滤器只看的类型：口令哈希、凭据、访问密钥与私钥。
 pub(crate) fn is_secret_type(entity_type: EntityType) -> bool {
     matches!(
         entity_type,
-        EntityType::PasswordHash | EntityType::Credential | EntityType::AccessKey
+        EntityType::PasswordHash
+            | EntityType::Credential
+            | EntityType::AccessKey
+            | EntityType::PrivateKey
     )
 }
 

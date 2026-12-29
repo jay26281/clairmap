@@ -126,9 +126,26 @@ impl World {
     }
 
     fn decide(&self, id: &str, action: &str, reason: Option<&str>) {
+        self.decide_full(id, action, reason, None, None);
+    }
+
+    fn decide_full(
+        &self,
+        id: &str,
+        action: &str,
+        reason: Option<&str>,
+        note: Option<&str>,
+        until: Option<&str>,
+    ) {
         let mut args = json!({"id":[id],"as":action});
         if let Some(reason) = reason {
             args["reason"] = reason.into();
+        }
+        if let Some(note) = note {
+            args["note"] = note.into();
+        }
+        if let Some(until) = until {
+            args["until"] = until.into();
         }
         command(&self.engine, "finding.decide", args);
     }
@@ -173,6 +190,164 @@ pub(super) fn unchanged() -> (String, u64) {
 
 pub(super) fn recurred(count: u64) -> (String, u64) {
     ("recurred".into(), count)
+}
+
+pub(super) fn private_key_body() -> &'static str {
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----"
+}
+
+#[test]
+fn grf_008_private_key_mention_anchor_keeps_all_dispositions_after_reparse() {
+    for (action, expected) in [
+        ("confirmed", "confirmed"),
+        ("false_positive", "false_positive"),
+        ("fixed", "fixed"),
+        ("accepted", "accepted"),
+    ] {
+        let w = World::new();
+        let doc = w.add("私钥提及锚点换版");
+        w.parse(&doc, 1, &[private_key_body()]);
+        w.settle();
+        let old = w.id(&doc, "plaintext_credential");
+        let reason = match action {
+            "false_positive" => Some("not_secret"),
+            "fixed" => Some("access_restricted"),
+            "accepted" => Some("business_need"),
+            _ => None,
+        };
+        w.decide_full(
+            &old,
+            action,
+            reason,
+            Some("重解析保留备注"),
+            (action == "accepted").then_some("2030-01-31"),
+        );
+        let before = w.show(&old)["finding"]["decisions"].clone();
+        let first_seen = w.show(&old)["finding"]["first_seen"].clone();
+        let evidence_count = w.show(&old)["finding"]["evidence_count"].clone();
+        w.parse(&doc, 2, &["换版前置段", private_key_body()]);
+        w.settle();
+        let shown = w.show(&old)["finding"].clone();
+        assert_eq!(shown["state"], expected, "{action} 处置应接回");
+        assert_eq!(shown["decisions"], before, "{action} 的处置详情应接回");
+        assert_eq!(
+            shown["first_seen"], first_seen,
+            "{action} 首次出现时间应保留"
+        );
+        assert_eq!(
+            shown["evidence_count"], evidence_count,
+            "{action} 证据数应保留"
+        );
+    }
+}
+
+#[test]
+fn grf_008_private_key_and_password_return_after_document_deletion_keep_dispositions() {
+    for (action, reason) in DECISIONS {
+        let body = format!("{}\n{}", private_key_body(), secret(31));
+        let w = World::new();
+        let doc = w.add("注销后重新导入的资料");
+        w.parse(&doc, 1, &["甲", &body]);
+        w.settle();
+        let items = command(&w.engine, "finding.list", json!({"doc":doc}))["items"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(items.len(), 2, "私钥与普通口令各一条");
+        let ids: BTreeMap<_, _> = items
+            .iter()
+            .map(|item| {
+                let id = item["id"].as_str().unwrap().to_owned();
+                let subkind = w.show(&id)["finding"]["subkind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                (subkind, id)
+            })
+            .collect();
+        assert_eq!(ids.len(), 2, "私钥与普通口令的类型应各不相同");
+        let before: BTreeMap<_, _> = ids
+            .iter()
+            .map(|(subkind, id)| {
+                w.decide_full(
+                    id,
+                    action,
+                    reason,
+                    Some("注销重导入备注"),
+                    (action == "accepted").then_some("2030-02-28"),
+                );
+                let finding = w.show(id)["finding"].clone();
+                (
+                    subkind.clone(),
+                    (
+                        finding["decisions"].clone(),
+                        finding["first_seen"].clone(),
+                        finding["evidence_count"].clone(),
+                    ),
+                )
+            })
+            .collect();
+        w.delete(&doc);
+        w.settle();
+        let returned = w.add("注销后重新导入的资料");
+        assert_eq!(returned, doc, "同一份资料应回到原资料编号");
+        w.parse(&returned, 2, &["甲", &body]);
+        w.settle();
+        let current = command(&w.engine, "finding.list", json!({"doc":returned}))["items"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(current.len(), 2, "清单不应同时留下旧发现和新发现");
+        let current_ids: BTreeMap<_, _> = current
+            .iter()
+            .map(|item| {
+                let id = item["id"].as_str().unwrap().to_owned();
+                let subkind = w.show(&id)["finding"]["subkind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                (subkind, id)
+            })
+            .collect();
+        assert_eq!(
+            current_ids.keys().collect::<BTreeSet<_>>(),
+            before.keys().collect()
+        );
+        for (subkind, id) in &current_ids {
+            let (history, first_seen, evidence_count) = &before[subkind];
+            let shown = w.show(id)["finding"].clone();
+            assert_eq!(shown["state"], action, "{action} 的两类发现状态应保持不变");
+            assert_eq!(shown["decisions"], *history, "{action} 的完整历史应保留");
+            assert_eq!(shown["first_seen"], *first_seen, "首次出现时间应保留");
+            assert_eq!(shown["evidence_count"], *evidence_count, "证据数应保留");
+        }
+        let stats = command(&w.engine, "finding.stats", json!({}));
+        let stat_total: u64 = stats["by_type"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(stat_total, 2, "统计里每个发现只能算一条");
+        let export_path = w.env.root().join(format!("reimport-{action}.json"));
+        command(
+            &w.engine,
+            "finding.export",
+            json!({
+                "out": export_path,
+                "format": "json",
+                "rows": "finding",
+                "without_values": true
+            }),
+        );
+        let exported: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(export_path).unwrap()).unwrap();
+        assert_eq!(exported.len(), 2, "导出里每个发现只能算一条");
+        command(&w.engine, "finding.run", json!({"all":true}));
+        for id in current_ids.values() {
+            assert_eq!(w.state(id).0, action, "全量重算不能改变状态");
+        }
+    }
 }
 
 fn subject(document: &str) -> FindingEvidence {

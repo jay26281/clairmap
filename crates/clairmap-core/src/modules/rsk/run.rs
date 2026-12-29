@@ -1463,6 +1463,8 @@ fn prepare(
                 }
             }
         }
+        // 只用来找旧编号，首次出现时间仍由锁内的 plan 计算。
+        store::augment_mention_aliases(view, &mut detection.findings, i64::MAX)?;
         Ok(Some(Prepared::new(
             snapshot.generation,
             PreparedInputs {

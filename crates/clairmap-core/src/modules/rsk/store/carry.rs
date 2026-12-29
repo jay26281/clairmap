@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use clairmap_contracts::finding::{EvidenceRef, FindingEvidence};
+use clairmap_contracts::finding::{AnchorKind, EvidenceRef, FindingEvidence, FindingType};
 use clairmap_contracts::{common::Span, finding::EvidenceRole, ir::TextOrigin};
 use clairmap_rules::risk::FindingDraft;
 
@@ -900,6 +900,73 @@ pub(super) fn plan(
         .map(|(_, item)| rows[item.row].key.clone())
         .collect();
     Ok(plan)
+}
+
+/// 给没有规范值的私钥提及寻找换版前的发现编号。
+///
+/// 私钥本身按原值和位置对得上且候选唯一时接回，佐证的账号、主机不参与判断，因为每条佐证都会安排时间。
+/// 眼下私钥没有佐证，图谱不建 `uses_credential` 关系，结构化记录也不给它角色。
+/// 以后私钥连上账号或主机时，要补同一把写在两处、各连各账号的测试。
+/// 同值私钥有两处时按原值和位置配对，候选不唯一，两处都不接。
+pub(crate) fn augment_mention_aliases(
+    view: &Query<'_>,
+    drafts: &mut [FindingDraft],
+    now: i64,
+) -> Result<(), SqlError> {
+    for draft in drafts {
+        if draft.anchor.kind != AnchorKind::Mention
+            || draft.finding_type != FindingType::PlaintextCredential
+            || draft.subkind != "private_key"
+            || !draft.aliases.is_empty()
+        {
+            continue;
+        }
+        let documents: BTreeSet<_> = draft
+            .evidence
+            .iter()
+            .filter_map(|evidence| match &evidence.reference {
+                EvidenceRef::Mention { document_id, .. } => Some(document_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if documents.is_empty() {
+            continue;
+        }
+        let documents_json = encode(&documents)?;
+        let candidates: Vec<(String, String)> = view.query_all(
+            "SELECT DISTINCT f.id,f.anchor_key FROM rsk_finding f
+             JOIN rsk_finding_body b ON b.finding_id=f.id
+             JOIN rsk_finding_evidence e ON e.finding_id=f.id
+             WHERE f.id<>?1 AND f.anchor_kind='mention'
+               AND f.finding_type='plaintext_credential'
+               AND json_extract(b.payload,'$.subkind')='private_key'
+               AND e.document_id IN (SELECT value FROM json_each(?2))",
+            &[draft.id.as_str().into(), documents_json.as_str().into()],
+            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+        )?;
+        let current: BTreeSet<_> = draft
+            .evidence
+            .iter()
+            .map(evidence_key)
+            .collect::<Result<_, _>>()?;
+        let mut matches = Vec::new();
+        for (id, anchor) in candidates {
+            let ids = BTreeSet::from([id.as_str()]);
+            let candidate_plan = plan(view, draft, &ids, now)?;
+            let covered = current.iter().all(|key| {
+                candidate_plan.first.contains_key(key) || candidate_plan.unplaced.contains(key)
+            });
+            if covered {
+                matches.push((id, anchor));
+            }
+        }
+        if matches.len() == 1 {
+            let (id, anchor) = matches.pop().expect("唯一候选");
+            draft.aliases.push(id.clone());
+            draft.alias_anchors.insert(id, anchor);
+        }
+    }
+    Ok(())
 }
 
 /// 旧的几处换了编号，新编号在这次计算之前又被用户撤下的。它们不在这次的证据里，但占着旧的处数。

@@ -103,6 +103,7 @@ fn fingerprint_name(entity_type: EntityType) -> Option<&'static str> {
 fn fingerprint_block_name(name: &str) -> Option<&'static str> {
     match name {
         "private_key.public_key_fingerprint" => Some("private_key.public_key_fingerprint"),
+        "private_key.encrypted" => Some("private_key.encrypted"),
         "public_key.sha256_fingerprint" => Some("public_key.sha256_fingerprint"),
         "certificate.sha256_fingerprint" => Some("certificate.sha256_fingerprint"),
         _ => None,
@@ -177,6 +178,8 @@ pub struct ExtractSession<'r> {
     pub(crate) pending_keys: Vec<PendingKey>,
     /// 解析器算好的密钥指纹：`(原文块的到达序号, 元数据块的名字)` → 指纹。
     fingerprints: HashMap<(u32, &'static str), String>,
+    /// OpenSSH 复合私钥中任一把带口令时，原文块的到达序号。
+    encrypted_private_key_blocks: HashSet<u32>,
     tags: Vec<DocTagHit>,
     tag_seen: HashSet<(usize, String)>,
     /// 只打标签的规则的命中（样例与 `rule test` 用，带原文，所以有上限）。
@@ -222,6 +225,7 @@ impl<'r> ExtractSession<'r> {
             max_mentions: budget.max_mentions as usize,
             pending_keys: Vec::new(),
             fingerprints: HashMap::new(),
+            encrypted_private_key_blocks: HashSet::new(),
             tags: Vec::new(),
             tag_seen: HashSet::new(),
             tag_hits: Vec::new(),
@@ -347,6 +351,17 @@ impl<'r> ExtractSession<'r> {
         {
             self.fingerprints
                 .insert((parent, name), block.text.to_string());
+        }
+        if let (BlockKind::Metadata { name }, Some(parent)) = (&block.kind, block.parent_seq)
+            && name
+                .strip_prefix("private_key[")
+                .and_then(|name| name.strip_suffix("].encrypted"))
+                .is_some_and(|index| {
+                    !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            && block.text.trim().eq_ignore_ascii_case("true")
+        {
+            self.encrypted_private_key_blocks.insert(parent);
         }
         // 先处理上一单元，再把新块放进缓冲：处理上一单元可能压缩缓冲（丢掉已处理的前缀），
         // 压缩之后才取新块的下标。否则新单元会记着压缩前的下标，处理它时越界。
@@ -626,34 +641,40 @@ impl<'r> ExtractSession<'r> {
         let mut invalid: Vec<usize> = Vec::new();
         for position in latest {
             let pending = &self.pending_keys[position];
+            let mention_index = pending.mention;
+            let block_seq = pending.block_seq;
+            let entity_type = pending.entity_type;
+            let value = pending.value.clone();
             let scope = pending.scope.scope(&self.document_id);
-            let fingerprint = fingerprint_name(pending.entity_type)
-                .and_then(|name| self.fingerprints.get(&(pending.block_seq, name)))
+            let fingerprint = fingerprint_name(entity_type)
+                .and_then(|name| self.fingerprints.get(&(block_seq, name)))
                 .map(String::as_str);
             match canon::canonical(
-                pending.entity_type,
+                entity_type,
                 &canon::CanonInput {
-                    raw: &pending.value,
+                    raw: &value,
                     scope,
                     worker_fingerprint: fingerprint,
                 },
             ) {
                 Ok(value) => {
-                    let mention = &mut self.mentions[pending.mention];
+                    let mention = &mut self.mentions[mention_index];
                     mention.normalized = Some(value);
                     mention.canon_v = Some(CANON_VERSION);
+                    self.mark_encrypted_private_key(mention_index, block_seq, entity_type);
                 }
                 Err(CanonError::NeedsWorker) => {
                     push_attribute(
-                        &mut self.mentions[pending.mention].attributes,
+                        &mut self.mentions[mention_index].attributes,
                         "canon_pending",
                         "worker",
                     );
+                    self.mark_encrypted_private_key(mention_index, block_seq, entity_type);
                 }
                 Err(CanonError::NotDeterministic) => {}
                 Err(CanonError::Invalid | CanonError::TooLong | CanonError::ContainsNul) => {
                     self.stats.dropped_invalid += 1;
-                    invalid.push(pending.mention);
+                    invalid.push(mention_index);
                 }
             }
         }
@@ -697,6 +718,24 @@ impl<'r> ExtractSession<'r> {
         for at in self.index.values_mut() {
             *at -= removed_before[*at];
         }
+    }
+
+    fn mark_encrypted_private_key(
+        &mut self,
+        mention: usize,
+        block_seq: u32,
+        entity_type: EntityType,
+    ) {
+        if entity_type != EntityType::PrivateKey
+            || !(self
+                .fingerprints
+                .get(&(block_seq, "private_key.encrypted"))
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                || self.encrypted_private_key_blocks.contains(&block_seq))
+        {
+            return;
+        }
+        push_attribute(&mut self.mentions[mention].attributes, "encrypted", "true");
     }
 }
 
