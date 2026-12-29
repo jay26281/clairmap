@@ -1097,3 +1097,135 @@ fn grf_008_document_without_counted_values_is_checked_against_old_results_once()
     w.settle();
     assert_eq!(w.state(&id), recurred(1));
 }
+
+fn receipt_change(run: &serde_json::Value, id: &str, title: &str, from: &str, to: &str) {
+    let changes = run["risk_changes"].as_array().expect("风险变化名单");
+    let item = changes
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("回执缺少 {id}：{run}"));
+    assert!(
+        item["title"]
+            .as_str()
+            .is_some_and(|value| value.starts_with(title)),
+        "发现标题：期望以 {title} 开头，实际 {}",
+        item["title"]
+    );
+    assert_eq!(item["from"], from, "变化前");
+    assert_eq!(item["to"], to, "变化后");
+    assert_eq!(run["risk_changes_total"], changes.len(), "回执总数");
+}
+
+fn receipt_change_by_title(run: &serde_json::Value, title: &str, from: &str, to: &str) {
+    let changes = run["risk_changes"].as_array().expect("风险变化名单");
+    let item = changes
+        .iter()
+        .find(|item| {
+            item["title"]
+                .as_str()
+                .is_some_and(|value| value.starts_with(title))
+        })
+        .unwrap_or_else(|| panic!("回执缺少标题 {title}：{run}"));
+    let id = item["id"].as_str().expect("变化发现 ID");
+    assert!(id.starts_with("fnd_"), "变化发现编号：{id}");
+    receipt_change(run, id, title, from, to);
+}
+
+fn project_finding_id(world: &World) -> String {
+    command(
+        &world.engine,
+        "finding.list",
+        json!({"type":["bulk_pii_exposure"]}),
+    )["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["subject"]["kind"] == "project")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn receipt_phone_values(from: u32, count: u32) -> Vec<String> {
+    (from..from + count)
+        .map(|n| format!("手机：139{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+        .collect()
+}
+
+fn tamper_finding_to_low(world: &World, id: &str) {
+    world
+        .session
+        .db
+        .tamper_for_tests(&format!(
+            "UPDATE rsk_finding SET payload=json_set(payload,'$.severity.level','info','$.score.score',0.1) WHERE id='{id}';\
+             UPDATE rsk_finding_body SET payload=json_set(payload,'$.severity.level','info','$.score.score',0.1) WHERE finding_id='{id}' AND deleted=0"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn grf_008_finding_run_receipts_cover_document_changes() {
+    let severe = vec![
+        "username=admin".to_owned(),
+        "password=Synthetic-Receipt-1-u73!".to_owned(),
+    ];
+
+    let changed = World::new();
+    let doc = changed.add("普通发现等级变化");
+    parse(&changed, &doc, 1, "正文", &severe);
+    changed.publish();
+    command(&changed.engine, "finding.run", json!({}));
+    let id = changed.id(&doc, "privileged_account_exposure");
+    tamper_finding_to_low(&changed, &id);
+    parse(&changed, &doc, 2, "同一处重算", &severe);
+    changed.publish();
+    let changed_run = command(&changed.engine, "finding.run", json!({}));
+    receipt_change_by_title(&changed_run, "高权限账号暴露", "提示 0.10", "低 1.40");
+
+    let gone = World::new();
+    let doc = gone.add("普通发现消失");
+    parse(&gone, &doc, 1, "正文", &severe);
+    gone.settle();
+    parse(&gone, &doc, 2, "资料已清空", &[]);
+    gone.publish();
+    let gone_run = command(&gone.engine, "finding.run", json!({}));
+    receipt_change_by_title(&gone_run, "高权限账号暴露", "低 1.40", "已消失");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_cover_project_pii_changes() {
+    let first = receipt_phone_values(0, 70);
+    let second = receipt_phone_values(70, 70);
+
+    let changed = World::new();
+    let docs = [
+        changed.add("项目个人信息等级变化甲"),
+        changed.add("项目个人信息等级变化乙"),
+    ];
+    parse(&changed, &docs[0], 1, "甲", &first);
+    parse(&changed, &docs[1], 1, "乙", &second);
+    changed.settle();
+    let _ = project_finding_id(&changed);
+    let mut more = first.clone();
+    more.extend(receipt_phone_values(200, 70));
+    parse(&changed, &docs[0], 2, "甲增加三人", &more);
+    changed.publish();
+    let changed_run = command(&changed.engine, "finding.run", json!({}));
+    receipt_change_by_title(&changed_run, "大量个人信息暴露", "低 1.80", "中 3.50");
+
+    let gone = World::new();
+    let docs = [
+        gone.add("项目个人信息消失甲"),
+        gone.add("项目个人信息消失乙"),
+    ];
+    parse(&gone, &docs[0], 1, "甲", &first);
+    parse(&gone, &docs[1], 1, "乙", &second);
+    gone.settle();
+    let _ = project_finding_id(&gone);
+    parse(&gone, &docs[0], 2, "甲清空", &[]);
+    parse(&gone, &docs[1], 2, "乙清空", &[]);
+    gone.publish();
+    let gone_run = command(&gone.engine, "finding.run", json!({}));
+    receipt_change_by_title(&gone_run, "大量个人信息暴露", "低 1.80", "已消失");
+}
