@@ -685,12 +685,21 @@ fn run(value: &Value) -> Option<String> {
     }
     count_only(&mut out, &value.count_only);
     if value.risk_changes_total != 0 {
-        let _ = writeln!(
-            out,
-            "本轮有 {} 条风险发生变化，列出 {} 条：",
-            value.risk_changes_total,
-            value.risk_changes.len()
-        );
+        if value.interrupted || value.budget_reached || value.yielded {
+            let _ = writeln!(
+                out,
+                "还没算完，到现在为止有 {} 条风险变了，列出 {} 条：",
+                value.risk_changes_total,
+                value.risk_changes.len()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "本轮有 {} 条风险发生变化，列出 {} 条：",
+                value.risk_changes_total,
+                value.risk_changes.len()
+            );
+        }
         for change in &value.risk_changes {
             let _ = writeln!(
                 out,
@@ -702,7 +711,7 @@ fn run(value: &Value) -> Option<String> {
             );
         }
         if value.risk_changes_total > value.risk_changes.len() as u64 {
-            out.push_str("  其余变化请用 clairmap finding list 查看\n");
+            out.push_str("  其余变化请用 clairmap finding list --include-gone 查看\n");
         }
     }
     if let Some(why) = why.filter(|_| held) {

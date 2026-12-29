@@ -215,7 +215,7 @@ fn grf_008_finding_run_labels_changed_gone_and_reappeared_findings_individually(
             "risk_changes": [
                 {"id":"fnd_00000000000000000000000000000001", "title":"大量个人信息暴露", "from":"中 2.00", "to":"高 4.00"},
                 {"id":"fnd_00000000000000000000000000000002", "title":"高权限账号暴露", "from":"高 5.30", "to":"已消失"},
-                {"id":"fnd_00000000000000000000000000000003", "title":"凭据集中存放", "from":"已消失", "to":"高 5.30"}
+                {"id":"fnd_00000000000000000000000000000003", "title":"凭据集中存放", "from":"新增", "to":"高 5.30"}
             ]
         }),
     );
@@ -224,5 +224,5 @@ fn grf_008_finding_run_labels_changed_gone_and_reappeared_findings_individually(
         "{text}"
     );
     assert!(text.contains("高权限账号暴露  高 5.30 → 已消失"), "{text}");
-    assert!(text.contains("凭据集中存放  已消失 → 高 5.30"), "{text}");
+    assert!(text.contains("凭据集中存放  新增 → 高 5.30"), "{text}");
 }
