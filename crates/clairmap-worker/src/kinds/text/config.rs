@@ -629,7 +629,11 @@ mod tests {
     #[test]
     fn prs_007_config_gate_rejects_unrepresented_content_in_other_formats() {
         for (format, text, first) in [
-            (ConfigFormat::Toml, "used = true\n[unused]\n", 2),
+            (
+                ConfigFormat::Toml,
+                "used = true\napp = { \"a,b\".c = 1, \"a,b\".d = 2 }\n",
+                2,
+            ),
             (ConfigFormat::Xml, "<root>yes</root>\noutside\n", 2),
             (ConfigFormat::DotEnv, "USED=true # unrepresented tail\n", 1),
         ] {
@@ -668,6 +672,7 @@ mod tests {
                 "{\"used\": true, \"array\": [], \"object\": {}}",
             ),
             (ConfigFormat::Yaml, "used: true\narray: []\nobject: {}\n"),
+            (ConfigFormat::Toml, "used = true\narray = []\nobject = {}\n"),
         ] {
             let (outcome, blocks) = run(format, text);
             parsed(outcome);
@@ -685,6 +690,17 @@ mod tests {
                 "{format:?}"
             );
         }
+
+        let (outcome, blocks) = run(ConfigFormat::Toml, "used = true\n[unused]\n");
+        parsed(outcome);
+        let pairs: Vec<_> = key_values(&blocks)
+            .into_iter()
+            .map(|kv| (kv.0, kv.1))
+            .collect();
+        assert_eq!(
+            pairs,
+            [("used".into(), "true".into()), ("unused".into(), "".into())]
+        );
     }
 
     #[test]
