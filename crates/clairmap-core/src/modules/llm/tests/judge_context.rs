@@ -2095,7 +2095,21 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     .as_str()
                     .expect("拆出实体")
                     .to_owned();
-                let rejected = child;
+                let rejected = if matches!(decision, Decision::RejectSplitChild) {
+                    child
+                } else {
+                    entity_ids("account")
+                        .into_iter()
+                        .find(|id| {
+                            let shown: Value = ok(&engine, "entity.show", json!({"id": id}));
+                            shown["evidence"].as_array().is_some_and(|rows| {
+                                rows.iter().any(|row| {
+                                    row["mention_id"].as_str() == Some(account_mentions[0].as_str())
+                                })
+                            })
+                        })
+                        .expect("拆分后留下的账号实体")
+                };
                 let _: Value = ok(&engine, "entity.reject", json!({"id": rejected}));
                 let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
