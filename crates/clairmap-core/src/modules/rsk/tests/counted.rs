@@ -1229,3 +1229,46 @@ fn grf_008_finding_run_receipts_cover_project_pii_changes() {
     let gone_run = command(&gone.engine, "finding.run", json!({}));
     receipt_change_by_title(&gone_run, "大量个人信息暴露", "低 1.80", "已消失");
 }
+
+#[test]
+fn grf_008_finding_run_receipts_report_document_reappearance_as_new() {
+    let severe = vec![
+        "username=admin".to_owned(),
+        "password=Synthetic-Receipt-1-u73!".to_owned(),
+    ];
+    let world = World::new();
+    let doc = world.add("普通发现重新出现");
+    parse(&world, &doc, 1, "正文", &severe);
+    world.settle();
+    parse(&world, &doc, 2, "资料已清空", &[]);
+    world.publish();
+    command(&world.engine, "finding.run", json!({}));
+    parse(&world, &doc, 3, "资料恢复", &severe);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    receipt_change_by_title(&run, "高权限账号暴露", "新增", "低 1.40");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_report_project_pii_reappearance_as_new() {
+    let first = receipt_phone_values(0, 70);
+    let second = receipt_phone_values(70, 70);
+    let world = World::new();
+    let docs = [
+        world.add("项目个人信息重新出现甲"),
+        world.add("项目个人信息重新出现乙"),
+    ];
+    parse(&world, &docs[0], 1, "甲", &first);
+    parse(&world, &docs[1], 1, "乙", &second);
+    world.settle();
+    let _ = project_finding_id(&world);
+    parse(&world, &docs[0], 2, "甲清空", &[]);
+    parse(&world, &docs[1], 2, "乙清空", &[]);
+    world.publish();
+    command(&world.engine, "finding.run", json!({}));
+    parse(&world, &docs[0], 3, "甲恢复", &first);
+    parse(&world, &docs[1], 3, "乙恢复", &second);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    receipt_change_by_title(&run, "大量个人信息暴露", "新增", "低 1.80");
+}
