@@ -212,6 +212,9 @@ impl<'a> Walker<'a> {
         let Some(raw_key) = self.text.get(start..end) else {
             return span;
         };
+        if raw_key.len() > common::MAX_KEY_BYTES {
+            return span;
+        }
         if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
             if let Ok(parsed) = Key::parse(raw_key)
                 && let Some(last) = parsed.last().and_then(Key::span)
@@ -238,6 +241,9 @@ impl<'a> Walker<'a> {
     ) -> Option<Range<usize>> {
         let (start, end) = key_range(self.text, &span)?;
         let raw_key = self.text.get(start..end)?;
+        if raw_key.len() > common::MAX_KEY_BYTES {
+            return None;
+        }
         if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
             return None;
         }
