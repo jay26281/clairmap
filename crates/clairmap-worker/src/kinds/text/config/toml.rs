@@ -5,24 +5,25 @@
 //! - 嵌套（表 / 数组 / 内联表的层级）超过 [`CONFIG_MAX_DEPTH`]、解析错误：失败；遍历是显式的工作栈（路径随任务携带），不递归；
 //! - 注释：`toml_edit` 把各项前面的注释存成不带位置的字符串，所以这里另扫一遍——字符串（含多行字符串）之外的 `#` 到行尾
 //!   是一条 `paragraph`（文本去掉 `#` 与两侧空白）；
-//! - 空表（没有键）不产出。
+//! - 空表（没有键）产出一个空值块。
 
 use clairmap_contracts::ir::FieldRecordKind;
 use std::ops::Range;
-use toml_edit::{Document, Item, Value};
+use toml_edit::{Document, Item, Key, Value};
 
 use super::CONFIG_MAX_DEPTH;
 use super::common::{self, Collected, KeyPath, LineIndex};
 
 /// 工作栈的一项：路径段与要处理的节点。
 enum Task<'a> {
-    Table(KeyPath, &'a toml_edit::Table),
-    ArrayOfTables(KeyPath, &'a toml_edit::ArrayOfTables),
-    Value(KeyPath, &'a Value),
+    Table(KeyPath, Vec<String>, &'a toml_edit::Table),
+    ArrayOfTables(KeyPath, Vec<String>, &'a toml_edit::ArrayOfTables),
+    Value(KeyPath, Vec<String>, &'a Value),
     KeySpan(Range<usize>, u64),
+    AssignmentSpan(Range<usize>, Vec<String>, u64),
 }
 
-type Work<'a> = Vec<(Option<Range<usize>>, Task<'a>)>;
+type Work<'a> = Vec<(Option<(Range<usize>, Vec<String>)>, Task<'a>)>;
 
 struct Walker<'a> {
     text: &'a str,
@@ -41,13 +42,19 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         out,
         failed: false,
     };
-    let mut stack = vec![(None, Task::Table(KeyPath::default(), document.as_table()))];
+    let mut stack = vec![(
+        None,
+        Task::Table(KeyPath::default(), Vec::new(), document.as_table()),
+    )];
     while let Some((span, task)) = stack.pop() {
         if walker.failed {
             return false;
         }
-        if let Some(span) = span {
-            stack.push((None, Task::KeySpan(span, walker.out.accounted_blocks())));
+        if let Some((span, names)) = span {
+            stack.push((
+                None,
+                Task::AssignmentSpan(span, names, walker.out.accounted_blocks()),
+            ));
         }
         walker.run(task, &mut stack);
     }
@@ -75,10 +82,16 @@ fn push_index(path: &KeyPath, index: usize) -> KeyPath {
     next
 }
 
+fn push_name(names: &[String], name: &str) -> Vec<String> {
+    let mut next = names.to_vec();
+    next.push(name.to_owned());
+    next
+}
+
 impl<'a> Walker<'a> {
     fn run(&mut self, task: Task<'a>, stack: &mut Work<'a>) {
         match task {
-            Task::Table(mut path, table) => {
+            Task::Table(mut path, names, table) => {
                 if path.is_empty() {
                     path.set_record(FieldRecordKind::Section, 0);
                 } else if let Some(span) = table.span() {
@@ -87,28 +100,41 @@ impl<'a> Walker<'a> {
                 } else {
                     path.restore_record(None);
                 }
+                if !path.is_empty()
+                    && table.is_empty()
+                    && let Some(span) = table.span()
+                {
+                    common::emit_leaf(self.out, self.lines, &path, "", span.start, span.end);
+                }
                 // 反着压，弹出来的顺序才与源文件一致（indexmap 保插入序）
                 for (key, item) in table.iter().collect::<Vec<_>>().into_iter().rev() {
                     let next = push_key(&path, key);
+                    let next_names = push_name(&names, key);
                     // 用子树自己的计数判定键是否由叶子交代，不能借后续兄弟的块抵账。
                     let task = match item {
-                        Item::Value(value) => Task::Value(next, value),
-                        Item::Table(sub) => Task::Table(next, sub),
-                        Item::ArrayOfTables(array) => Task::ArrayOfTables(next, array),
+                        Item::Value(value) => Task::Value(next, next_names.clone(), value),
+                        Item::Table(sub) => Task::Table(next, next_names.clone(), sub),
+                        Item::ArrayOfTables(array) => {
+                            Task::ArrayOfTables(next, next_names.clone(), array)
+                        }
                         Item::None => continue,
                     };
-                    stack.push((table.key(key).and_then(toml_edit::Key::span), task));
+                    let span = table
+                        .key(key)
+                        .and_then(Key::span)
+                        .map(|span| (span, next_names));
+                    stack.push((span, task));
                 }
             }
-            Task::ArrayOfTables(path, array) => {
+            Task::ArrayOfTables(path, names, array) => {
                 let items: Vec<_> = array.iter().collect();
                 for (i, item) in items.into_iter().enumerate().rev() {
                     let next = push_index(&path, i);
                     // 每个数组元素自己的表头注释在它的 decor 前缀里
-                    stack.push((None, Task::Table(next, item)));
+                    stack.push((None, Task::Table(next, names.clone(), item)));
                 }
             }
-            Task::Value(mut path, value) => {
+            Task::Value(mut path, names, value) => {
                 if path.len() > CONFIG_MAX_DEPTH {
                     self.failed = true;
                     return;
@@ -118,21 +144,39 @@ impl<'a> Walker<'a> {
                         if let Some(span) = inline.span() {
                             path.set_record(FieldRecordKind::Object, span.start);
                         }
+                        if inline.is_empty()
+                            && let Some(span) = inline.span()
+                        {
+                            common::emit_leaf(
+                                self.out, self.lines, &path, "", span.start, span.end,
+                            );
+                        }
                         for (key, inner) in inline.iter().collect::<Vec<_>>().into_iter().rev() {
+                            let next_names = push_name(&names, key);
                             stack.push((
-                                inline.key(key).and_then(toml_edit::Key::span),
-                                Task::Value(push_key(&path, key), inner),
+                                inline
+                                    .key(key)
+                                    .and_then(Key::span)
+                                    .map(|span| (span, next_names.clone())),
+                                Task::Value(push_key(&path, key), next_names, inner),
                             ));
                         }
                     }
                     Value::Array(array) => {
+                        if array.is_empty()
+                            && let Some(span) = value.span()
+                        {
+                            common::emit_leaf(
+                                self.out, self.lines, &path, "", span.start, span.end,
+                            );
+                        }
                         let items: Vec<_> = array.iter().collect();
                         for (i, inner) in items.into_iter().enumerate().rev() {
                             let mut next = push_index(&path, i);
                             if let Some(span) = inner.span() {
                                 next.set_record(FieldRecordKind::ArrayElement, span.start);
                             }
-                            stack.push((None, Task::Value(next, inner)));
+                            stack.push((None, Task::Value(next, names.clone(), inner)));
                         }
                     }
                     _ => self.emit_value(&path, value),
@@ -141,6 +185,11 @@ impl<'a> Walker<'a> {
             Task::KeySpan(span, before) => {
                 if self.out.accounted_blocks() > before {
                     self.out.coverage.mark(span);
+                }
+            }
+            Task::AssignmentSpan(span, names, before) => {
+                if self.out.accounted_blocks() > before {
+                    self.mark_verified_key(&span, &names);
                 }
             }
         }
@@ -156,61 +205,58 @@ impl<'a> Walker<'a> {
             Some(decoded) => decoded.to_owned(),
             None => self.text.get(start..end).unwrap_or("").to_owned(),
         };
-        let before = self.out.accounted_blocks();
         common::emit_leaf(self.out, self.lines, path, &text, start, end);
-        if self.out.accounted_blocks() > before {
-            self.mark_verified_assignment(path, start);
-        }
     }
 
-    /// 补记解析库为隐式 dotted 表复用、因而没有位置的前缀。只有当前行等号左侧的裸键
-    /// 与完整路径或当前表头下的相对路径一致时才接受，避免把叶值所在整行冒充为已读。
-    fn mark_verified_assignment(&mut self, path: &KeyPath, value_start: usize) {
-        let Some(expected) = path.to_text(common::MAX_KEY_BYTES) else {
+    /// 只在解析库交代的键下面确实出了块时补记键的原文位置。
+    fn mark_verified_key(&mut self, span: &Range<usize>, expected: &[String]) {
+        self.out.coverage.mark(span.clone());
+        let Some((start, end)) = key_range(self.text, span) else {
             return;
         };
-        let Some((start, end, raw_key)) = assignment_key(self.text, value_start) else {
+        let Some(raw_key) = self.text.get(start..end) else {
             return;
         };
-        if raw_key.contains(['"', '\'']) || !key_matches_path(&raw_key, &expected) {
+        let Ok(parsed) = Key::parse(raw_key) else {
+            return;
+        };
+        if parsed.is_empty() || parsed.len() > expected.len() {
+            return;
+        }
+        let expected = &expected[expected.len() - parsed.len()..];
+        if !parsed
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| actual.get() == expected)
+        {
             return;
         }
         self.out.coverage.mark(start..end);
     }
 }
 
-fn assignment_key(text: &str, value_start: usize) -> Option<(usize, usize, String)> {
-    let value_start = value_start.min(text.len());
-    let line_start = text[..value_start]
-        .rfind('\n')
-        .map_or(0, |offset| offset.saturating_add(1));
-    let line_end = text[value_start..]
-        .find('\n')
-        .map_or(text.len(), |offset| value_start + offset);
-    let before_value = &text[line_start..value_start];
-    let equal = before_value.rfind('=')?;
-    let key_end = line_start + equal;
-    let key_len = text[line_start..key_end]
-        .trim_end_matches([' ', '\t', '\r'])
-        .len();
-    let key_end = line_start + key_len;
-    let mut key_start = text[line_start..key_end]
-        .rfind(['{', ','])
-        .map_or(line_start, |offset| line_start + offset + 1);
-    while key_start < key_end && matches!(text.as_bytes()[key_start], b' ' | b'\t') {
-        key_start += 1;
-    }
-    if key_start >= key_end || key_end > line_end {
+/// 从最后一段键自己的 span 向前走到当前键表达式边界，不按每个值重新扫描整行。
+fn key_range(text: &str, span: &Range<usize>) -> Option<(usize, usize)> {
+    let end = span.end.min(text.len());
+    let mut start = span.start.min(end);
+    if start == end {
         return None;
     }
-    Some((key_start, key_end, text.get(key_start..key_end)?.to_owned()))
-}
-
-fn key_matches_path(raw_key: &str, expected: &str) -> bool {
-    raw_key == expected
-        || expected
-            .strip_suffix(raw_key)
-            .is_some_and(|prefix| prefix.ends_with('.'))
+    let bytes = text.as_bytes();
+    while start > 0 {
+        match bytes[start - 1] {
+            b'\n' | b'\r' | b'{' | b',' => break,
+            _ => start -= 1,
+        }
+    }
+    while start < end && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    let mut key_end = end;
+    while key_end > start && bytes[key_end - 1].is_ascii_whitespace() {
+        key_end -= 1;
+    }
+    (start < key_end).then_some((start, key_end))
 }
 
 /// TOML 的注释扫描（`toml_edit` 解析后把各项前面的注释存成显式字符串、不带 span，拿不到位置，所以自己扫）：
@@ -412,29 +458,124 @@ mod tests {
     }
 
     #[test]
-    fn prs_007_toml_quoted_dotted_keys_remain_uncovered() {
+    fn prs_007_toml_quoted_dotted_keys_keep_verified_coverage() {
         let text = "\"app.db\".host = \"db-quoted-probe.corp.example\"\n\"app.db\".username = \"svc_quoted_probe\"\n\"app.db\".password = \"Pq#Probe2026\"\n";
+        assert!(missing_ranges(text).is_empty());
         assert_eq!(
-            missing_ranges(text),
+            key_paths(text),
             vec![
-                (47, "\"app.db\".".to_owned()),
-                (86, "\"app.db\".".to_owned())
+                "app.db.host".to_owned(),
+                "app.db.username".to_owned(),
+                "app.db.password".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn prs_007_toml_inline_quoted_comma_key_remains_uncovered() {
+        let text = "app = { \"db,x\".host = \"db-unrecognized-probe.corp.example\", \"db,x\".username = \"svc_unrecognized_probe\", \"db,x\".password = \"Pu#Probe2026\" }\n";
         let lines = LineIndex::new(text);
         let mut out = Collected::default();
         out.max_blocks = 128;
         out.max_bytes = 1 << 20;
-        assert!(super::super::collect(
-            text,
-            &lines,
-            ConfigFormat::Toml,
-            &mut out
-        ));
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
         let missing = out
             .coverage
             .missing(text, ConfigFormat::Toml)
-            .expect("带引号键应有缺口");
-        assert!(missing.needs_plain_text(), "带引号键应退回纯文本");
+            .expect("认不出的行内键应有缺口");
+        assert!(missing.needs_plain_text(), "认不出的行内键应退回纯文本");
+    }
+
+    #[test]
+    fn prs_007_toml_empty_containers_keep_line_coverage() {
+        let text = "[app.db]\nhost = \"db-empty-probe.corp.example\"\nusername = \"svc_empty_probe\"\npassword = \"Pe#Probe2026\"\ntags = []\nopts = {}\n[other]\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(
+            key_paths(text),
+            vec![
+                "app.db.host".to_owned(),
+                "app.db.username".to_owned(),
+                "app.db.password".to_owned(),
+                "app.db.tags".to_owned(),
+                "app.db.opts".to_owned(),
+                "other".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_assignment_positions_cover_edge_forms() {
+        let cases = [
+            (
+                "equals",
+                "app.db.host = \"db=probe.corp.example\"\napp.db.username = 'svc=probe'\napp.db.password = \"Peq#Probe2026\" # note=x=y\n",
+                vec!["app.db.host", "app.db.username", "app.db.password"],
+            ),
+            (
+                "multiline-array",
+                "app.db.host = \"db-array-lines.corp.example\"\napp.db.username = \"svc_array_lines\"\napp.db.password = \"Pma#Probe2026\"\napp.db.ports = [\n  5432,\n  5433,\n]\n",
+                vec![
+                    "app.db.host",
+                    "app.db.username",
+                    "app.db.password",
+                    "app.db.ports[0]",
+                    "app.db.ports[1]",
+                ],
+            ),
+            (
+                "windows",
+                "\"应用\" . \"数据库\" . \"主机\" = \"db-windows.corp.example\"\r\n\"应用\" . \"数据库\" . \"用户名\" = \"svc_windows\"\r\n\"应用\" . \"数据库\" . \"口令\" = \"Pw#Probe2026\"\r\n",
+                vec!["应用.数据库.主机", "应用.数据库.用户名", "应用.数据库.口令"],
+            ),
+        ];
+        for (name, text, expected) in cases {
+            let lines = LineIndex::new(text);
+            let mut out = Collected::default();
+            out.max_blocks = 128;
+            out.max_bytes = 1 << 20;
+            assert!(parse(text, &lines, &mut out), "{name}");
+            assert!(missing_ranges(text).is_empty(), "{name}");
+            assert_eq!(
+                key_paths(text),
+                expected.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_007_toml_array_table_second_element_and_repeated_table_name() {
+        let array_text = "[[app]]\ndb.host = \"db-a.corp.example\"\ndb.username = \"svc_a\"\ndb.password = \"Pa#Probe2026\"\n[[app]]\ndb.host = \"db-b.corp.example\"\ndb.username = \"svc_b\"\ndb.password = \"Pb#Probe2026\"\n";
+        assert!(missing_ranges(array_text).is_empty());
+        assert_eq!(
+            key_paths(array_text),
+            vec![
+                "app[0].db.host".to_owned(),
+                "app[0].db.username".to_owned(),
+                "app[0].db.password".to_owned(),
+                "app[1].db.host".to_owned(),
+                "app[1].db.username".to_owned(),
+                "app[1].db.password".to_owned(),
+            ]
+        );
+
+        let repeated =
+            "[app]\nhost = \"db-repeat.corp.example\"\n[app]\nusername = \"svc_repeat\"\n";
+        let lines = LineIndex::new(repeated);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        assert!(!parse(repeated, &lines, &mut out));
+    }
+
+    #[test]
+    fn prs_007_toml_inline_many_values_keep_coverage() {
+        let values = (0..2_000)
+            .map(|index| format!("k{index:04} = \"v{index}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let text = format!("app = {{ {values} }}\n");
+        assert!(missing_ranges(&text).is_empty());
     }
 }
