@@ -420,6 +420,15 @@ mod tests {
             .collect()
     }
 
+    fn parses(text: &str) -> bool {
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = 1 << 20;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        parse(text, &lines, &mut out)
+    }
+
     fn dotted_path(segments: usize) -> String {
         (0..segments)
             .map(|index| format!("a{index}"))
@@ -643,8 +652,14 @@ mod tests {
     #[test]
     fn prs_007_toml_depth_safe_values_and_inline_forms_stay_structured() {
         let path = dotted_path(64);
+        assert!(parses(&format!("{path} = 1\n")));
         assert_eq!(key_paths(&format!("{path} = []\n")), vec![path.clone()]);
         assert_eq!(key_paths(&format!("{path} = {{}}\n")), vec![path]);
+
+        let over = dotted_path(65);
+        for value in ["1", "[]", "{}"] {
+            assert!(!parses(&format!("{over} = {value}\n")), "{value}");
+        }
 
         let nested = "a = { b = { c.d = 1, c.e = [] } }\n";
         assert_eq!(
