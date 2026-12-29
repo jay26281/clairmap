@@ -360,7 +360,7 @@ fn trim_end(bytes: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use clairmap_contracts::ir::BlockKind;
+    use clairmap_contracts::ir::{BlockKind, QualityFlag};
 
     use super::super::ConfigFormat;
     use super::super::common::{Collected, LineIndex};
@@ -400,6 +400,13 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn dotted_path(segments: usize) -> String {
+        (0..segments)
+            .map(|index| format!("a{index}"))
+            .collect::<Vec<_>>()
+            .join(".")
     }
 
     #[test]
@@ -577,5 +584,135 @@ mod tests {
             .join(", ");
         let text = format!("app = {{ {values} }}\n");
         assert!(missing_ranges(&text).is_empty());
+    }
+
+    #[test]
+    fn prs_007_toml_empty_table_and_array_table_depth_limits_match_the_gate() {
+        let within = dotted_path(64);
+        assert_eq!(key_paths(&format!("[{within}]\n")), vec![within.clone()]);
+        let array_within = dotted_path(63);
+        assert_eq!(
+            key_paths(&format!("[[{array_within}]]\n")),
+            vec![format!("{array_within}[0]")]
+        );
+
+        let over = dotted_path(65);
+        assert!(key_paths(&format!("[{over}]\n")).is_empty());
+        let array_over = dotted_path(64);
+        assert!(key_paths(&format!("[[{array_over}]]\n")).is_empty());
+
+        let mut text = String::new();
+        for index in 0..6 {
+            text.push_str(&format!("ok{index} = {index}\n"));
+        }
+        text.push_str(&format!("[{over}]\n# only comment\n"));
+        assert_eq!(
+            key_paths(&text),
+            (0..6).map(|index| format!("ok{index}")).collect::<Vec<_>>()
+        );
+
+        let mut array_text = String::new();
+        for index in 0..6 {
+            array_text.push_str(&format!("ok{index} = {index}\n"));
+        }
+        array_text.push_str(&format!("[[{over}]]\n# only comment\n"));
+        assert_eq!(
+            key_paths(&array_text),
+            (0..6).map(|index| format!("ok{index}")).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_depth_safe_values_and_inline_forms_stay_structured() {
+        let path = dotted_path(64);
+        assert_eq!(key_paths(&format!("{path} = []\n")), vec![path.clone()]);
+        assert_eq!(key_paths(&format!("{path} = {{}}\n")), vec![path]);
+
+        let nested = "a = { b = { c.d = 1, c.e = [] } }\n";
+        assert_eq!(
+            key_paths(nested),
+            ["a.b.c.d".to_owned(), "a.b.c.e".to_owned()]
+        );
+        let inline_arrays = "a = [{ b.c = 1, b.d = 2 }, { b.c = 3 }]\n";
+        assert_eq!(
+            key_paths(inline_arrays),
+            [
+                "a[0].b.c".to_owned(),
+                "a[0].b.d".to_owned(),
+                "a[1].b.c".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_empty_nested_containers_and_table_order_keep_blocks() {
+        assert_eq!(
+            key_paths("a = [[], {}]\n"),
+            ["a[0]".to_owned(), "a[1]".to_owned()]
+        );
+        assert_eq!(key_paths("a = [[[]]]\n"), ["a[0][0]".to_owned()]);
+        assert_eq!(key_paths("[a]\n[a.b]\n"), ["a.b".to_owned()]);
+        assert_eq!(key_paths("[a.b]\n[a]\n"), ["a.b".to_owned()]);
+        let only_comment = "[a]\n# only comment";
+        assert_eq!(key_paths(only_comment), ["a".to_owned()]);
+        assert!(missing_ranges(only_comment).is_empty());
+        assert_eq!(
+            key_paths("password = []\npassword2 = {}\n[password3]\n"),
+            [
+                "password".to_owned(),
+                "password2".to_owned(),
+                "password3".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_empty_container_limits_and_comments_follow_existing_budgets() {
+        let long_key = "k".repeat(super::super::common::MAX_KEY_BYTES + 128);
+        let long_text = format!("{long_key} = []\n");
+        let lines = LineIndex::new(&long_text);
+        let mut long_out = Collected::default();
+        long_out.max_blocks = 128;
+        long_out.max_bytes = 1 << 20;
+        long_out.coverage = super::super::coverage::Coverage::new(long_text.len());
+        assert!(parse(&long_text, &lines, &mut long_out));
+        assert!(long_out.quality.contains(&QualityFlag::Truncated));
+
+        let budget_text = "a = []\nb = []\n";
+        let lines = LineIndex::new(budget_text);
+        let mut budget_out = Collected::default();
+        budget_out.max_blocks = 1;
+        budget_out.max_bytes = 1 << 20;
+        budget_out.coverage = super::super::coverage::Coverage::new(budget_text.len());
+        assert!(parse(budget_text, &lines, &mut budget_out));
+        assert!(budget_out.omitted > 0);
+        assert!(
+            budget_out
+                .coverage
+                .missing(budget_text, ConfigFormat::Toml)
+                .is_none()
+        );
+
+        let comment_array = "a = [\n# inside empty array\n]\n";
+        let lines = LineIndex::new(comment_array);
+        let mut comment_out = Collected::default();
+        comment_out.max_blocks = 128;
+        comment_out.max_bytes = 1 << 20;
+        comment_out.coverage = super::super::coverage::Coverage::new(comment_array.len());
+        assert!(parse(comment_array, &lines, &mut comment_out));
+        assert!(
+            comment_out
+                .blocks
+                .iter()
+                .any(|block| matches!(block.spec.kind, BlockKind::Paragraph))
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_comma_prefix_marks_only_its_last_key_segment() {
+        let text = "app = { \"db,x\".host = \"db.corp.example\" }\n";
+        let missing = missing_ranges(text);
+        assert!(missing.iter().all(|(_, range)| !range.contains("host")));
+        assert!(missing.iter().any(|(_, range)| range.contains("\"db,x\".")));
     }
 }
