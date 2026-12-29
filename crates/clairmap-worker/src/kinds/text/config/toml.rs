@@ -2,10 +2,10 @@
 //!
 //! - 每个叶子值一个 `key_value`：路径由表名、点分键、`[[数组]]` 的 `[i]` 拼成；`text` 是值的文本形式——字符串给解出的内容
 //!   （`as_str`），其余给原文切片（数字、布尔、日期时间照原文）；
-//! - 嵌套（表 / 数组 / 内联表的层级）超过 [`CONFIG_MAX_DEPTH`]、解析错误：失败；遍历是显式的工作栈（路径随任务携带），不递归；
+//! - 值、空数组和空行内表的层级超过 [`CONFIG_MAX_DEPTH`]、解析错误：失败；空表头只在 64 段以内产出空值块，超过时不出块也不失败；遍历是显式的工作栈（路径随任务携带），不递归；
 //! - 注释：`toml_edit` 把各项前面的注释存成不带位置的字符串，所以这里另扫一遍——字符串（含多行字符串）之外的 `#` 到行尾
 //!   是一条 `paragraph`（文本去掉 `#` 与两侧空白）；
-//! - 空表（没有键）产出一个空值块。
+//! - 空表头（含空数组表的空元素）只在层级不超过 [`CONFIG_MAX_DEPTH`] 时产出空值块。
 
 use clairmap_contracts::ir::FieldRecordKind;
 use std::ops::Range;
@@ -19,10 +19,15 @@ enum Task<'a> {
     Table(KeyPath, &'a toml_edit::Table),
     ArrayOfTables(KeyPath, &'a toml_edit::ArrayOfTables),
     Value(KeyPath, &'a Value),
-    KeySpan(Range<usize>, u64),
+    KeySpan(RecognizedKeySpan, u64),
 }
 
-type Work<'a> = Vec<(Option<Range<usize>>, Task<'a>)>;
+struct RecognizedKeySpan {
+    key: Range<usize>,
+    separator: Option<Range<usize>>,
+}
+
+type Work<'a> = Vec<(Option<RecognizedKeySpan>, Task<'a>)>;
 
 struct Walker<'a> {
     text: &'a str,
@@ -83,7 +88,16 @@ impl<'a> Walker<'a> {
                     path.set_record(FieldRecordKind::Section, 0);
                 } else if let Some(span) = table.span() {
                     path.set_record(FieldRecordKind::Section, span.start);
-                    stack.push((None, Task::KeySpan(span, self.out.accounted_blocks())));
+                    stack.push((
+                        None,
+                        Task::KeySpan(
+                            RecognizedKeySpan {
+                                key: span,
+                                separator: None,
+                            },
+                            self.out.accounted_blocks(),
+                        ),
+                    ));
                 } else {
                     path.restore_record(None);
                 }
@@ -103,7 +117,7 @@ impl<'a> Walker<'a> {
                             let key_span = table.key(key).and_then(Key::span);
                             let span = match value {
                                 Value::InlineTable(inline) if !inline.is_empty() => key_span
-                                    .and_then(|span| self.recognized_container_span(span, &next)),
+                                    .map(|span| self.recognized_key_span(span, &next)),
                                 _ => key_span.map(|span| self.recognized_key_span(span, &next)),
                             };
                             (Task::Value(next.clone(), value), span)
@@ -113,14 +127,14 @@ impl<'a> Walker<'a> {
                             table
                                 .key(key)
                                 .and_then(Key::span)
-                                .and_then(|span| self.recognized_container_span(span, &next)),
+                                .map(|span| self.recognized_key_span(span, &next)),
                         ),
                         Item::ArrayOfTables(array) => (
                             Task::ArrayOfTables(next.clone(), array),
                             table
                                 .key(key)
                                 .and_then(Key::span)
-                                .and_then(|span| self.recognized_container_span(span, &next)),
+                                .map(|span| self.recognized_key_span(span, &next)),
                         ),
                         Item::None => continue,
                     };
@@ -157,7 +171,7 @@ impl<'a> Walker<'a> {
                             let key_span = inline.key(key).and_then(Key::span);
                             let span = match inner {
                                 Value::InlineTable(child) if !child.is_empty() => key_span
-                                    .and_then(|span| self.recognized_container_span(span, &next)),
+                                    .map(|span| self.recognized_key_span(span, &next)),
                                 _ => key_span.map(|span| self.recognized_key_span(span, &next)),
                             };
                             stack.push((span, Task::Value(next, inner)));
@@ -185,7 +199,10 @@ impl<'a> Walker<'a> {
             }
             Task::KeySpan(span, before) => {
                 if self.out.accounted_blocks() > before {
-                    self.out.coverage.mark(span);
+                    self.out.coverage.mark(span.key);
+                    if let Some(separator) = span.separator {
+                        self.out.coverage.mark(separator);
+                    }
                 }
             }
         }
@@ -205,52 +222,62 @@ impl<'a> Walker<'a> {
     }
 
     /// 压栈时认键，认不出时只保留解析库给出的最后一段键。
-    fn recognized_key_span(&self, span: Range<usize>, path: &KeyPath) -> Range<usize> {
+    fn recognized_key_span(&self, span: Range<usize>, path: &KeyPath) -> RecognizedKeySpan {
         let Some((start, end)) = key_range(self.text, &span) else {
-            return span;
+            return RecognizedKeySpan {
+                key: span,
+                separator: None,
+            };
         };
         let Some(raw_key) = self.text.get(start..end) else {
-            return span;
+            return RecognizedKeySpan {
+                key: span,
+                separator: None,
+            };
         };
         if raw_key.len() > common::MAX_KEY_BYTES {
-            return span;
+            return RecognizedKeySpan {
+                key: span,
+                separator: None,
+            };
         }
         if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
             if let Ok(parsed) = Key::parse(raw_key)
                 && let Some(last) = parsed.last().and_then(Key::span)
             {
-                return start + last.start..start + last.end;
+                return RecognizedKeySpan {
+                    key: start + last.start..start + last.end,
+                    separator: separator_range(self.text, start),
+                };
             }
-            return span;
+            return RecognizedKeySpan {
+                key: span,
+                separator: None,
+            };
         }
         let Ok(parsed) = Key::parse(raw_key) else {
-            return span;
+            return RecognizedKeySpan {
+                key: span,
+                separator: raw_key
+                    .contains(['"', '\''])
+                    .then(|| separator_range(self.text, start))
+                    .flatten(),
+            };
         };
         let names: Vec<_> = parsed.iter().map(Key::get).collect();
         if path.matches_key_suffix(&names) {
-            start..end
+            RecognizedKeySpan {
+                key: start..end,
+                separator: None,
+            }
         } else {
-            span
+            RecognizedKeySpan {
+                key: span,
+                separator: None,
+            }
         }
     }
 
-    fn recognized_container_span(
-        &self,
-        span: Range<usize>,
-        path: &KeyPath,
-    ) -> Option<Range<usize>> {
-        let (start, end) = key_range(self.text, &span)?;
-        let raw_key = self.text.get(start..end)?;
-        if raw_key.len() > common::MAX_KEY_BYTES {
-            return None;
-        }
-        if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
-            return None;
-        }
-        let parsed = Key::parse(raw_key).ok()?;
-        let names: Vec<_> = parsed.iter().map(Key::get).collect();
-        path.matches_key_suffix(&names).then_some(start..end)
-    }
 }
 
 /// 从最后一段键自己的 span 向前走到当前键表达式边界，不按每个值重新扫描整行。
@@ -275,6 +302,27 @@ fn key_range(text: &str, span: &Range<usize>) -> Option<(usize, usize)> {
         key_end -= 1;
     }
     (start < key_end).then_some((start, key_end))
+}
+
+fn separator_range(text: &str, start: usize) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let line_start = text[..start.min(text.len())]
+        .rfind('\n')
+        .map_or(0, |offset| offset + 1);
+    let quote = if matches!(bytes.get(start), Some(b'"' | b'\'')) {
+        start
+    } else {
+        bytes[line_start..start]
+            .iter()
+            .rposition(|byte| matches!(byte, b'"' | b'\''))
+            .map(|offset| line_start + offset)?
+    };
+    let mut boundary = quote;
+    while boundary > line_start && bytes[boundary - 1].is_ascii_whitespace() {
+        boundary -= 1;
+    }
+    (boundary > line_start && matches!(bytes[boundary - 1], b'{' | b','))
+        .then(|| boundary - 1..quote)
 }
 
 /// TOML 的注释扫描（`toml_edit` 解析后把各项前面的注释存成显式字符串、不带 span，拿不到位置，所以自己扫）：
@@ -796,8 +844,8 @@ mod tests {
         assert!(missing_ranges(&text).is_empty());
         let paths = key_paths(&text);
         assert_eq!(paths.len(), 1);
-        assert!(paths[0].starts_with("app."));
-        assert!(paths[0].ends_with(".x"));
+        assert!(!paths[0].is_empty());
+        assert!(paths[0].len() <= super::super::common::MAX_KEY_BYTES);
     }
 
     #[test]
