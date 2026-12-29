@@ -1,6 +1,10 @@
 //! 汇总类发现按实际计入的值判断新增，列出的样例只用来看。
 
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use super::{command, reparse::*};
 use crate::infra::db::OpSpec;
@@ -1270,7 +1274,9 @@ fn grf_008_finding_run_receipts_report_document_reappearance_as_new() {
     parse(&world, &doc, 1, "正文", &severe);
     world.settle();
     parse(&world, &doc, 2, "资料已清空", &[]);
-    world.publish();
+    for _ in 0..3 {
+        world.publish();
+    }
     command(&world.engine, "finding.run", json!({}));
     parse(&world, &doc, 3, "资料恢复", &severe);
     world.publish();
@@ -1352,32 +1358,196 @@ fn grf_008_finding_run_receipts_sort_gone_and_limit_the_full_change_set() {
 
 #[test]
 fn grf_008_finding_run_receipts_accumulate_changes_across_segments() {
-    let severe = vec![
-        "username=admin".to_owned(),
-        "password=Synthetic-Receipt-Segments-u73!".to_owned(),
-    ];
+    let values = lines(500, 6);
     let world = World::new();
     let docs: Vec<_> = (0..4)
         .map(|index| world.add(&format!("回执分段资料 {index}")))
         .collect();
     for (index, doc) in docs.iter().enumerate() {
-        parse(&world, doc, 1, &format!("正文 {index}"), &severe);
+        parse(&world, doc, 1, &format!("正文 {index}"), &values);
     }
     world.settle();
     for doc in &docs {
-        let id = world.id(doc, "privileged_account_exposure");
+        let id = world.id(doc, "bulk_credential_exposure");
         tamper_finding_to_low(&world, &id);
-        parse(&world, doc, 2, "重算", &severe);
+        parse(&world, doc, 2, "重算", &values);
     }
     world.publish();
-    enqueue_all(&world, &docs);
-    let first = super::super::run::with_test_evidence_segment_limit(1, || {
-        super::super::run::with_test_segment_stop_after(2, || {
-            command(&world.engine, "finding.run", json!({"all":true}))
-        })
-    });
-    let second = super::super::run::with_test_evidence_segment_limit(1, || {
-        command(&world.engine, "finding.run", json!({"all":true}))
-    });
-    assert!(first.is_object() && second.is_object());
+    let snapshot = |world: &World| {
+        let list = command(
+            &world.engine,
+            "finding.list",
+            json!({"include_gone":true,"limit":1000}),
+        );
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let id = item["id"].as_str().unwrap().to_owned();
+                if item["state"] == "gone" {
+                    (id, None)
+                } else {
+                    let severity = match item["severity"].as_str().unwrap() {
+                        "critical" => "严重",
+                        "high" => "高",
+                        "medium" => "中",
+                        "low" => "低",
+                        "info" => "提示",
+                        other => panic!("未知严重度 {other}"),
+                    };
+                    (
+                        id,
+                        Some((
+                            item["title"].as_str().unwrap().to_owned(),
+                            format!("{severity} {:.2}", item["score"].as_f64().unwrap()),
+                        )),
+                    )
+                }
+            })
+            .collect::<std::collections::BTreeMap<String, Option<(String, String)>>>()
+    };
+    let changes =
+        |before: &std::collections::BTreeMap<String, Option<(String, String)>>,
+         after: &std::collections::BTreeMap<String, Option<(String, String)>>| {
+            let ids = before
+                .keys()
+                .chain(after.keys())
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>();
+            ids.into_iter()
+                .filter_map(|id| match (before.get(&id), after.get(&id)) {
+                    (None, Some(Some((title, label)))) => {
+                        Some((id, (title.clone(), "新增".to_owned(), label.clone())))
+                    }
+                    (Some(Some((title, label))), Some(None)) => {
+                        Some((id, (title.clone(), label.clone(), "已消失".to_owned())))
+                    }
+                    (Some(Some((old_title, old_label))), Some(Some((new_title, new_label))))
+                        if old_title != new_title || old_label != new_label =>
+                    {
+                        Some((
+                            id,
+                            (new_title.clone(), old_label.clone(), new_label.clone()),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<String, (String, String, String)>>()
+        };
+    let receipt = |run: &Value| {
+        let rows = run["risk_changes"].as_array().cloned().unwrap_or_default();
+        rows.iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_owned(),
+                    (
+                        item["title"].as_str().unwrap().to_owned(),
+                        item["from"].as_str().unwrap().to_owned(),
+                        item["to"].as_str().unwrap().to_owned(),
+                    ),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before_first = snapshot(&world);
+    let first_segments = Arc::new(AtomicUsize::new(0));
+    let first_segments_for_hook = Arc::clone(&first_segments);
+    let first = super::super::run::with_test_segment_written(
+        move |_| {
+            first_segments_for_hook.fetch_add(1, Ordering::Relaxed);
+        },
+        || {
+            super::super::run::with_test_evidence_segment_limit(0, || {
+                super::super::run::with_test_segment_stop_after(1, || {
+                    command(&world.engine, "finding.run", json!({"all":true}))
+                })
+            })
+        },
+    );
+    let after_first = snapshot(&world);
+    let expected_first = changes(&before_first, &after_first);
+    let actual_first = receipt(&first);
+    assert!(
+        first["interrupted"].as_bool().unwrap_or(false)
+            || first["yielded"].as_bool().unwrap_or(false)
+            || first["budget_reached"].as_bool().unwrap_or(false),
+        "中断轮次必须标记未完成：{first}"
+    );
+    assert!(
+        !expected_first.is_empty(),
+        "中断轮次必须提交并产生变化：{first}"
+    );
+    assert_eq!(
+        first["risk_changes_total"].as_u64(),
+        Some(expected_first.len() as u64),
+        "中断轮次总数不符：前={before_first:?} 后={after_first:?} 回执={first}"
+    );
+    assert_eq!(actual_first, expected_first, "中断轮次回执不符：{first}");
+    let before_second = after_first.clone();
+    let second_segments = Arc::new(AtomicUsize::new(0));
+    let second_segments_for_hook = Arc::clone(&second_segments);
+    let second = super::super::run::with_test_segment_written(
+        move |_| {
+            second_segments_for_hook.fetch_add(1, Ordering::Relaxed);
+        },
+        || {
+            super::super::run::with_test_evidence_segment_limit(0, || {
+                command(&world.engine, "finding.run", json!({"all":true}))
+            })
+        },
+    );
+    let after_second = snapshot(&world);
+    let expected_second = changes(&before_second, &after_second);
+    let actual_second = receipt(&second);
+    assert!(
+        !expected_second.is_empty(),
+        "续算轮次必须产生变化：{second}"
+    );
+    assert_eq!(
+        second["risk_changes_total"].as_u64(),
+        Some(expected_second.len() as u64),
+        "续算轮次总数不符：前={before_second:?} 后={after_second:?} 回执={second}"
+    );
+    assert_eq!(actual_second, expected_second, "续算轮次回执不符：{second}");
+    assert!(
+        first_segments.load(Ordering::Relaxed) >= 1,
+        "中断轮次必须至少提交一段：{first}"
+    );
+    assert!(
+        second_segments.load(Ordering::Relaxed) >= 1,
+        "续算轮次必须至少提交一段：{second}"
+    );
+
+    let baseline = World::new();
+    let baseline_docs: Vec<_> = (0..4)
+        .map(|index| baseline.add(&format!("回执分段资料 {index}")))
+        .collect();
+    for (index, doc) in baseline_docs.iter().enumerate() {
+        parse(&baseline, doc, 1, &format!("正文 {index}"), &values);
+    }
+    baseline.settle();
+    for doc in &baseline_docs {
+        let id = baseline.id(doc, "bulk_credential_exposure");
+        tamper_finding_to_low(&baseline, &id);
+        parse(&baseline, doc, 2, "重算", &values);
+    }
+    baseline.publish();
+    command(&baseline.engine, "finding.run", json!({"all":true}));
+    let mut final_interrupted = snapshot(&world)
+        .values()
+        .filter_map(|item| item.as_ref())
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut final_baseline = snapshot(&baseline)
+        .values()
+        .filter_map(|item| item.as_ref())
+        .cloned()
+        .collect::<Vec<_>>();
+    final_interrupted.sort();
+    final_baseline.sort();
+    assert_eq!(
+        final_interrupted, final_baseline,
+        "中断再续最终清单必须等于一次跑完"
+    );
 }
