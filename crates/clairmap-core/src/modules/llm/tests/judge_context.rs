@@ -1804,8 +1804,11 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
     enum Decision {
         None,
         RejectAccount,
+        RejectPassword,
         SelectPassword,
         SelectThenConfirm,
+        RejectSplitChild,
+        RejectSplitRemainder,
         MergeLeft,
         MergeRight,
     }
@@ -1814,7 +1817,12 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
         let (env, engine) = env_and_engine();
         add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
-        let doc = note_with_text(&engine, "账号 admin123，口令现在还是 admin123");
+        let text = if matches!(decision, Decision::RejectSplitRemainder) {
+            "账号 admin123，账号 admin123，口令现在还是 admin123"
+        } else {
+            "账号 admin123，口令现在还是 admin123"
+        };
+        let doc = note_with_text(&engine, text);
         let runtime = engine.runtime().expect("运行时");
         let session =
             project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
@@ -1940,6 +1948,36 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
             }
+            Decision::RejectPassword => {
+                let password_mention = mentions
+                    .items
+                    .iter()
+                    .find(|row| row.entity_type == EntityType::Credential)
+                    .expect("近口令提及")
+                    .id
+                    .clone();
+                let _: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({"mention": password_mention}),
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                session
+                    .db
+                    .tamper_for_tests(&format!(
+                        "UPDATE ext_mention SET confidence=0.99 WHERE document_id='{doc}' AND entity_type='credential';\
+                         UPDATE ext_mention SET confidence=0.10 WHERE document_id='{doc}' AND entity_type='account'"
+                    ))
+                    .expect("提高近口令分数");
+                let entity = entity_ids("credential")
+                    .into_iter()
+                    .next()
+                    .expect("近口令实体");
+                let _: Value = ok(&engine, "entity.reject", json!({"id": entity}));
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Account]);
+            }
             Decision::SelectPassword => {
                 let _: Value = ok(
                     &engine,
@@ -1978,6 +2016,53 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                 let _: Value = ok(&engine, "extract.run", json!({"all": true}));
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+            }
+            Decision::RejectSplitChild | Decision::RejectSplitRemainder => {
+                let account = entity_ids("account").into_iter().next().expect("账号实体");
+                let account_mentions = mentions
+                    .items
+                    .iter()
+                    .filter(|row| row.entity_type == EntityType::Account)
+                    .map(|row| row.id.clone())
+                    .collect::<Vec<_>>();
+                assert!(
+                    account_mentions.len()
+                        >= if matches!(decision, Decision::RejectSplitRemainder) {
+                            2
+                        } else {
+                            1
+                        },
+                    "账号提及不足：{:?}",
+                    account_mentions
+                );
+                let moved = if matches!(decision, Decision::RejectSplitRemainder) {
+                    account_mentions[0].clone()
+                } else {
+                    account_mentions[0].clone()
+                };
+                let split: Value = ok(
+                    &engine,
+                    "entity.split",
+                    json!({"id":account,"mention":[moved]}),
+                );
+                let child = split["basis_entity_ids"][1]
+                    .as_str()
+                    .expect("拆出实体")
+                    .to_owned();
+                let rejected = if matches!(decision, Decision::RejectSplitChild) {
+                    child
+                } else {
+                    account
+                };
+                let _: Value = ok(&engine, "entity.reject", json!({"id": rejected}));
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                let winners = winner_types(&doc, &mentions);
+                if matches!(decision, Decision::RejectSplitChild) {
+                    assert_eq!(winners, vec![EntityType::Credential]);
+                } else {
+                    assert_eq!(winners, vec![EntityType::Account]);
+                }
             }
             Decision::MergeLeft | Decision::MergeRight => {
                 let ids = HmacIds::new(session.keys.id_key());
@@ -2066,8 +2151,11 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
     for decision in [
         Decision::None,
         Decision::RejectAccount,
+        Decision::RejectPassword,
         Decision::SelectPassword,
         Decision::SelectThenConfirm,
+        Decision::RejectSplitChild,
+        Decision::RejectSplitRemainder,
         Decision::MergeLeft,
         Decision::MergeRight,
     ] {
