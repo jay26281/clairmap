@@ -141,6 +141,7 @@
       "type": "plaintext_credential",
       "files": [
         "plaintext_credential/positive-0.json",
+        "plaintext_credential/private-key.pem",
         "plaintext_credential/example-key-0.txt",
         "plaintext_credential/negative-0.txt",
         "plaintext_credential/positive-1.json",
@@ -1708,6 +1709,18 @@
           "present": false,
           "minimum_severity": "low",
           "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/private-key.pem",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "private_key"
         }
       ]
     },

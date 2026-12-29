@@ -4931,7 +4931,9 @@
           "note": "支付前置报文签名私钥，口令见运维手册"
         }
       ],
-      "risks": []
+      "risks": [
+        "plaintext_credential"
+      ]
     },
     {
       "path": "keys/id_ed25519_ops",

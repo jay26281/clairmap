@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{command, queue_risk_document, risk_row};
+use super::{command, queue_risk_document, reparse::World, risk_row};
 use crate::{
     infra::db::{OpSpec, SqlError},
     modules::{graph, project, rsk::store},
@@ -691,6 +691,117 @@ fn assert_disposition_between_segments(stop_after: usize) {
 }
 
 #[test]
+fn grf_008_split_private_key_alias_survives_resume_and_full_recheck() {
+    let w = World::new();
+    let bodies: Vec<_> = (1..=3).map(private_key_variant).collect();
+    let first_generation: Vec<_> = bodies.iter().map(String::as_str).collect();
+    let doc = w.add("分段续算的私钥资料");
+    w.parse(&doc, 1, &first_generation);
+    w.settle();
+    let items = command(&w.engine, "finding.list", json!({"doc":doc,"limit":10}))["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let private_keys: Vec<_> = items
+        .iter()
+        .filter_map(|item| {
+            let id = item["id"].as_str().unwrap().to_owned();
+            let subkind = w.show(&id)["finding"]["subkind"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            (subkind == "private_key").then_some(id)
+        })
+        .collect();
+    assert_eq!(private_keys.len(), 3, "应有三把不同的私钥发现");
+    for id in &private_keys {
+        w.fix(id);
+    }
+    let before: BTreeMap<_, _> = private_keys
+        .iter()
+        .map(|id| {
+            let finding = w.show(id)["finding"].clone();
+            (
+                id.clone(),
+                (
+                    finding["decisions"].clone(),
+                    finding["first_seen"].clone(),
+                    finding["evidence_count"].clone(),
+                ),
+            )
+        })
+        .collect();
+
+    let second_generation: Vec<_> = std::iter::once("前置段")
+        .chain(first_generation.iter().copied())
+        .collect();
+    w.parse(&doc, 2, &second_generation);
+    w.publish();
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        crate::modules::rsk::run::with_test_segment_stop_after(1, || {
+            command(&w.engine, "finding.run", json!({"all":true}));
+        })
+    });
+    assert!(
+        risk_row(&w.engine)["pending"].as_u64().unwrap_or(0) > 0,
+        "第一段完成后应留下续算待办"
+    );
+    crate::modules::rsk::run::with_test_evidence_segment_limit(0, || {
+        command(&w.engine, "finding.run", json!({"all":true}));
+    });
+
+    for id in &private_keys {
+        let after = w.show(id)["finding"].clone();
+        let (history, first_seen, evidence_count) = &before[id];
+        assert_eq!(after["state"], "fixed", "续算接回后处置状态应保留");
+        assert_eq!(after["decisions"], *history, "续算接回后处置历史应保留");
+        assert_eq!(after["first_seen"], *first_seen, "首次出现时间应保留");
+        assert_eq!(after["evidence_count"], *evidence_count, "证据数应保留");
+    }
+    let rerun = command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(
+        rerun["findings_changed"], 0,
+        "接回后再次全量重算不应改变发现"
+    );
+    for id in &private_keys {
+        let shown = w.show(id)["finding"].clone();
+        let (history, first_seen, _) = &before[id];
+        assert_eq!(shown["state"], "fixed");
+        assert_eq!(shown["decisions"], *history);
+        assert_eq!(shown["first_seen"], *first_seen);
+    }
+    let listed_ids: BTreeSet<_> = command(&w.engine, "finding.list", json!({"doc":doc,"limit":10}))
+        ["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| {
+            let id = item["id"].as_str()?.to_owned();
+            (w.show(&id)["finding"]["subkind"] == "private_key").then_some(id)
+        })
+        .collect();
+    assert_eq!(listed_ids.len(), 3, "续算后私钥发现应仍恰好三条");
+    let shown_ids: BTreeSet<_> = private_keys
+        .iter()
+        .map(|id| {
+            let shown = w.show(id)["finding"].clone();
+            assert_eq!(shown["state"], "fixed");
+            shown["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        shown_ids, listed_ids,
+        "三个旧编号应一一对应列表中的三条发现"
+    );
+}
+
+fn private_key_variant(n: usize) -> String {
+    format!(
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt{n:08x}\n-----END RSA PRIVATE KEY-----\npassphrase=Synthetic-{n}-u73!"
+    )
+}
+
+#[test]
 fn grf_008_split_disposition_after_first_segment_is_preserved() {
     assert_disposition_between_segments(1);
 }
@@ -1036,10 +1147,12 @@ fn grf_008_split_releases_lock_for_waiter_between_segments() {
             .db
             .write(
                 OpSpec::new(AuditAction::RiskAnalyze, other_session.via).target(&other_session.id),
-                |_tx| Ok::<_, SqlError>(()),
+                |_tx| {
+                    acquired_by_waiter.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok::<_, SqlError>(())
+                },
             )
             .unwrap();
-        acquired_by_waiter.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let segment_number = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let segment_number_for_hook = std::sync::Arc::clone(&segment_number);

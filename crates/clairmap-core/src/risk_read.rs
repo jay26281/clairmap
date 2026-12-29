@@ -503,6 +503,179 @@ mod tests {
         command("entity.split", json!({"id":merged,"mention":[mention]}));
         account_value_is(&snapshot(), &account(&example), Some(example_value));
     }
+
+    #[test]
+    fn grf_002_worker_pending_private_key_mention_enters_plaintext_findings() {
+        use crate::modules::{graph, ingest::test_support::TestProject};
+        use serde_json::json;
+
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let note = engine
+            .run_command("note.add", json!({"text":"私钥样本", "no_parse":true}))
+            .unwrap()
+            .data;
+        let document = note["document_id"].as_str().unwrap().to_owned();
+        let body = [
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\n",
+            "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n",
+            "-----END RSA ",
+            "PRIVATE KEY-----",
+        ]
+        .concat();
+        graph::stage_paragraphs(&project.session, &document, 1, false, &[&body]);
+        graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            engine
+                .run_command("pipeline.run", json!({"segment":["extract","graph"]}))
+                .unwrap();
+        });
+        engine
+            .run_command("finding.run", json!({"all":true}))
+            .unwrap();
+        let listing = engine
+            .run_command("finding.list", json!({"doc":document}))
+            .unwrap()
+            .data;
+        let findings = listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "plaintext_credential")
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), 1, "当前私钥提及应出一条明文凭据发现");
+        assert_eq!(findings[0]["subject"]["kind"], "mention");
+        assert!(
+            !findings[0]["subject"]["label"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("BEGIN RSA")
+        );
+
+        let export = project.env.root().join("private-key-findings.json");
+        engine
+            .run_command(
+                "finding.export",
+                json!({
+                    "out": export,
+                    "format": "json",
+                    "rows": "evidence",
+                    "without_values": true,
+                }),
+            )
+            .unwrap();
+        let exported = std::fs::read_to_string(export).unwrap();
+        assert!(!exported.contains("BEGIN RSA"));
+    }
+
+    #[test]
+    fn grf_002_private_key_pending_gate_keeps_competing_and_non_private_rows_out() {
+        let pending = || {
+            let mut key = support("pending", "doc", "pending", "").row;
+            key.entity_type = EntityType::PrivateKey;
+            key.normalized = None;
+            key.canon_v = None;
+            key.attributes = vec![AttributePair {
+                name: "canon_pending".into(),
+                value: "worker".into(),
+            }];
+            key
+        };
+        let key = pending();
+        let winners = BTreeSet::new();
+        assert!(eligible_mention(&key, false, &winners, &[], false));
+        assert!(!eligible_mention(&key, false, &winners, &[], true));
+
+        let winner_locations = vec![(
+            key.block_id.clone(),
+            Span {
+                start: key.span.start,
+                end: key.span.end + 1,
+            },
+        )];
+        assert!(!eligible_mention(
+            &key,
+            false,
+            &BTreeSet::from(["winner".into()]),
+            &winner_locations,
+            false,
+        ));
+
+        let mut public_key = pending();
+        public_key.entity_type = EntityType::PublicKey;
+        assert!(!eligible_mention(&public_key, false, &winners, &[], false));
+        let mut canonical = pending();
+        canonical.canon_v = Some(1);
+        assert!(!eligible_mention(&canonical, false, &winners, &[], false));
+
+        for (retired, partial, unbound) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut blocked = pending();
+            blocked.retired = retired;
+            blocked.partial = partial;
+            blocked.unbound = unbound;
+            assert!(!eligible_mention(&blocked, false, &winners, &[], false));
+        }
+        for pending_marker in [None, Some("model"), Some("worker")] {
+            let mut blocked = pending();
+            blocked.attributes.clear();
+            if let Some(value) = pending_marker {
+                blocked.attributes.push(AttributePair {
+                    name: "canon_pending".into(),
+                    value: value.into(),
+                });
+            }
+            assert_eq!(
+                eligible_mention(&blocked, false, &winners, &[], false),
+                pending_marker == Some("worker")
+            );
+        }
+        for kind in [EntityType::Certificate, EntityType::FilePath] {
+            let mut unrelated = pending();
+            unrelated.entity_type = kind;
+            assert!(!eligible_mention(&unrelated, false, &winners, &[], false));
+        }
+    }
+
+    #[test]
+    fn grf_002_rejected_private_key_mention_uses_database_gate() {
+        let project = crate::modules::ingest::test_support::TestProject::new();
+        let document = "doc-rejected";
+        let mention = "mention-rejected";
+        let entity = "ent-rejected";
+        project
+            .session
+            .db
+            .tamper_for_tests(&format!(
+                // xtask-allow(R1): 测试夹具直接写 resolve 模块的表，验证数据库驳回门控。
+                "INSERT INTO ers_entity(id,entity_type,identity_kind,canon_v,normalized,canonical_id,label,state,confidence,created_by,created_hlc) VALUES ('{entity}','private_key','private_key',1,'fingerprint','{entity}',NULL,'rejected',1.0,'test',1);\
+                 INSERT INTO ers_entity_mention(basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,source,created_by,created_hlc,effective_entity_id) VALUES ('{entity}','{mention}','subject','{document}',1,1,'rule','test',1,'{entity}');"
+            ))
+            .unwrap();
+        let rejected = project
+            .session
+            .db
+            .read(|view| resolve::rejected_mentions(view, document))
+            .unwrap();
+        assert!(rejected.contains(mention));
+        let mut key = support(mention, document, mention, "").row;
+        key.entity_type = EntityType::PrivateKey;
+        key.canon_v = None;
+        key.attributes = vec![AttributePair {
+            name: "canon_pending".into(),
+            value: "worker".into(),
+        }];
+        assert!(!eligible_mention(
+            &key,
+            false,
+            &BTreeSet::new(),
+            &[],
+            rejected.contains(mention),
+        ));
+    }
 }
 
 use std::{
@@ -512,7 +685,7 @@ use std::{
 };
 
 use clairmap_contracts::{
-    common::Hlc,
+    common::{Hlc, Span},
     finding::EvidenceBlock,
     ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin},
     location::EvidenceRevision,
@@ -794,6 +967,55 @@ fn block_kind(kind: &BlockKind) -> EvidenceBlock {
     }
 }
 
+fn pending_private_key(row: &GraphMention) -> bool {
+    row.entity_type == EntityType::PrivateKey
+        && row.canon_v.is_none()
+        && row
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "canon_pending" && attribute.value == "worker")
+        && !row.retired
+        && !row.partial
+        && !row.unbound
+}
+
+fn mark_encrypted_private_key(row: &mut GraphMention) {
+    if row.entity_type != EntityType::PrivateKey
+        || !(row.raw.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+            || row.raw.contains("Proc-Type: 4,ENCRYPTED")
+            || row.attributes.iter().any(|attribute| {
+                (attribute.name == "encrypted" && attribute.value == "true")
+                    || (attribute.name == "key_format" && attribute.value == "encrypted_pem")
+            }))
+        || row
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "encrypted" && attribute.value == "true")
+    {
+        return;
+    }
+    row.attributes.push(AttributePair {
+        name: "encrypted".into(),
+        value: "true".into(),
+    });
+}
+
+fn eligible_mention(
+    row: &GraphMention,
+    assigned: bool,
+    winners: &BTreeSet<String>,
+    winner_locations: &[(String, Span)],
+    rejected: bool,
+) -> bool {
+    !rejected
+        && (assigned
+            || winners.contains(&row.id)
+            || pending_private_key(row)
+                && !winner_locations.iter().any(|(block, span)| {
+                    block == &row.block_id && span.start < row.span.end && row.span.start < span.end
+                }))
+}
+
 impl RiskSnapshot {
     pub fn load(
         view: &Query<'_>,
@@ -876,6 +1098,7 @@ impl RiskSnapshot {
                 .into_iter()
                 .map(|(mention, kind, canonical)| ((mention, kind), canonical))
                 .collect();
+            let rejected_mentions = resolve::rejected_mentions(view, document)?;
             canonicals.extend(assignments.values().cloned());
             // 已分配的支持已经过图谱仲裁。仅无实体的候选需要按旧口径复核胜者。
             let winners: BTreeSet<_> = if rows.iter().any(|row| {
@@ -931,6 +1154,11 @@ impl RiskSnapshot {
                         .map(|id| (*id).clone()),
                 });
             }
+            let winner_locations: Vec<_> = rows
+                .iter()
+                .filter(|row| winners.contains(&row.id))
+                .map(|row| (row.block_id.clone(), row.span))
+                .collect();
             for mut row in rows {
                 if row.example && !row.attributes.iter().any(|a| a.name == "example") {
                     row.attributes.push(AttributePair {
@@ -938,6 +1166,7 @@ impl RiskSnapshot {
                         value: "true".into(),
                     });
                 }
+                mark_encrypted_private_key(&mut row);
                 let Some((_, hidden, block, origin)) = blocks.get(&row.block_id).copied() else {
                     continue;
                 };
@@ -953,7 +1182,13 @@ impl RiskSnapshot {
                 if assignment.is_none() {
                     unmatched.extend(natural.iter().cloned());
                 }
-                let eligible = assignment.is_some() || winners.contains(&row.id);
+                let eligible = eligible_mention(
+                    &row,
+                    assignment.is_some(),
+                    &winners,
+                    &winner_locations,
+                    rejected_mentions.contains(&row.id),
+                );
                 pending.push(PendingMention {
                     assignment: assignment.cloned(),
                     natural,
