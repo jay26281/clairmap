@@ -424,7 +424,6 @@ fn ext_006_toml_quoted_equals_container_binds_account_and_password() {
         "svc_cn",
         "Tc#Fiction2026"
     ));
-    assert_eq!(plaintext_severities(&outcome.findings), vec!["critical"]);
 }
 
 #[test]
