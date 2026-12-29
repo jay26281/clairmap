@@ -337,12 +337,17 @@ fn proven_distinct_accounts<'a>(values: impl Iterator<Item = &'a str>) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct TargetProof {
+struct TargetWriting {
     host: String,
     known: bool,
     ip: bool,
     short_name: bool,
     port: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TargetProof {
+    writings: Vec<TargetWriting>,
 }
 
 fn split_target_authority(value: &str) -> (&str, Option<u16>) {
@@ -365,41 +370,29 @@ fn split_target_authority(value: &str) -> (&str, Option<u16>) {
 }
 
 fn target_proof(index: &Index<'_>, entity: super::facts::Entity<'_>) -> TargetProof {
-    // 支持值只有在所有非空值一致时才足以证明主机。空值忽略，冲突值和全空都保持未知，
-    // 不能把内部实体编号当作“不同主机”的证据。
-    let entity_value = entity
+    // 合并后的实体保留全部非空写法。每个不同写法只解析一次，空值和纯空白忽略。
+    let mut values = BTreeSet::new();
+    if let Some(value) = entity
         .value
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let support_values: Vec<_> = index
-        .supported(entity.kind, entity.canonical_id)
-        .into_iter()
-        .filter_map(|mention| {
-            mention
-                .value
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        })
-        .collect();
-    let mut values = Vec::new();
-    if let Some(value) = entity_value {
-        values.push(value);
+        .filter(|value| !value.is_empty())
+    {
+        values.insert(value);
     }
-    values.extend(support_values.iter().copied());
-    let known_value = values
-        .first()
-        .copied()
-        .filter(|first| values.iter().all(|value| value == first));
-    let Some(raw) = known_value else {
-        return TargetProof {
-            host: String::new(),
-            known: false,
-            ip: false,
-            short_name: false,
-            port: None,
-        };
-    };
-    let raw = raw.trim();
+    for mention in index.supported(entity.kind, entity.canonical_id) {
+        if let Some(value) = mention
+            .value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            values.insert(value);
+        }
+    }
+    let writings = values.into_iter().map(parse_target_writing).collect();
+    TargetProof { writings }
+}
+
+fn parse_target_writing(raw: &str) -> TargetWriting {
     let authority = raw
         .split_once("://")
         .map_or(raw, |(_, rest)| rest)
@@ -420,16 +413,17 @@ fn target_proof(index: &Index<'_>, entity: super::facts::Entity<'_>) -> TargetPr
         Ok(address) => (address.to_string(), true),
         Err(_) => (host, false),
     };
-    TargetProof {
-        short_name: !ip && !host.contains('.'),
-        known: true,
+    let short_name = !ip && !host.contains('.');
+    TargetWriting {
         host,
+        known: true,
+        short_name,
         ip,
         port,
     }
 }
 
-fn target_same(left: &TargetProof, right: &TargetProof) -> bool {
+fn target_same(left: &TargetWriting, right: &TargetWriting) -> bool {
     if !left.known || !right.known {
         return false;
     }
@@ -447,6 +441,24 @@ fn target_same(left: &TargetProof, right: &TargetProof) -> bool {
             })
 }
 
+fn targets_same(left: &TargetProof, right: &TargetProof) -> bool {
+    !left.writings.is_empty()
+        && !right.writings.is_empty()
+        && left
+            .writings
+            .iter()
+            .any(|left| right.writings.iter().any(|right| target_same(left, right)))
+}
+
+fn targets_distinct(left: &TargetProof, right: &TargetProof) -> bool {
+    !left.writings.is_empty()
+        && !right.writings.is_empty()
+        && left
+            .writings
+            .iter()
+            .all(|left| right.writings.iter().all(|right| !target_same(left, right)))
+}
+
 fn proven_distinct_targets<'a>(
     index: &Index<'_>,
     targets: impl Iterator<Item = super::facts::Entity<'a>>,
@@ -456,13 +468,20 @@ fn proven_distinct_targets<'a>(
         proofs
             .iter()
             .skip(left + 1)
-            .any(|other| proof.known && other.known && !target_same(proof, other))
+            .any(|other| targets_distinct(proof, other))
     })
 }
 
 fn target_more_specific(left: &TargetProof, right: &TargetProof) -> bool {
-    (left.port.is_some() as u8, (!left.short_name) as u8)
-        > (right.port.is_some() as u8, (!right.short_name) as u8)
+    let specificity = |proof: &TargetProof| {
+        proof
+            .writings
+            .iter()
+            .map(|writing| (writing.port.is_some() as u8, (!writing.short_name) as u8))
+            .max()
+            .unwrap_or_default()
+    };
+    specificity(left) > specificity(right)
 }
 
 fn password_reuse_impact<'a>(
@@ -489,7 +508,7 @@ fn password_reuse_impact<'a>(
             .iter()
             .enumerate()
             .all(|(other_position, (_, other))| {
-                if other_position == position || !target_same(proof, other) {
+                if other_position == position || !targets_same(proof, other) {
                     true
                 } else if target_more_specific(other, proof) {
                     false
