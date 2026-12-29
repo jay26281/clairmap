@@ -116,8 +116,9 @@ impl<'a> Walker<'a> {
                         Item::Value(value) => {
                             let key_span = table.key(key).and_then(Key::span);
                             let span = match value {
-                                Value::InlineTable(inline) if !inline.is_empty() => key_span
-                                    .map(|span| self.recognized_key_span(span, &next)),
+                                Value::InlineTable(inline) if !inline.is_empty() => {
+                                    key_span.map(|span| self.recognized_key_span(span, &next))
+                                }
                                 _ => key_span.map(|span| self.recognized_key_span(span, &next)),
                             };
                             (Task::Value(next.clone(), value), span)
@@ -170,8 +171,9 @@ impl<'a> Walker<'a> {
                             let next = push_key(&path, key);
                             let key_span = inline.key(key).and_then(Key::span);
                             let span = match inner {
-                                Value::InlineTable(child) if !child.is_empty() => key_span
-                                    .map(|span| self.recognized_key_span(span, &next)),
+                                Value::InlineTable(child) if !child.is_empty() => {
+                                    key_span.map(|span| self.recognized_key_span(span, &next))
+                                }
                                 _ => key_span.map(|span| self.recognized_key_span(span, &next)),
                             };
                             stack.push((span, Task::Value(next, inner)));
@@ -277,7 +279,6 @@ impl<'a> Walker<'a> {
             }
         }
     }
-
 }
 
 /// 从最后一段键自己的 span 向前走到当前键表达式边界，不按每个值重新扫描整行。
