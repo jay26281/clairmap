@@ -1821,17 +1821,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
         let (env, engine) = env_and_engine();
         add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
-        let text = if matches!(
-            decision,
-            Decision::RejectMovedSamePlace
-                | Decision::RejectOtherAfterMovingSamePlace
-                | Decision::RejectSamePlaceAfterMovingOther
-                | Decision::RejectMovedOther
-        ) {
-            "账号 admin123，口令现在还是 admin123\n账号 admin124"
-        } else {
-            "账号 admin123，口令现在还是 admin123"
-        };
+        let text = "账号 admin123，口令现在还是 admin123";
         let doc = note_with_text(&engine, text);
         let runtime = engine.runtime().expect("运行时");
         let session =
@@ -2102,6 +2092,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     .expect("合并后账号实体")
                     .to_owned();
                 let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                let _: Value = ok(&engine, "pipeline.run", json!({}));
                 let move_same_place = matches!(
                     decision,
                     Decision::RejectMovedSamePlace | Decision::RejectOtherAfterMovingSamePlace
@@ -2110,6 +2101,11 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     decision,
                     Decision::RejectMovedSamePlace | Decision::RejectSamePlaceAfterMovingOther
                 );
+                let same_place_mention = mentions
+                    .items
+                    .iter()
+                    .find(|row| row.id == account_mentions[0])
+                    .expect("同处账号提及");
                 let moved = if move_same_place {
                     account_mentions[0].clone()
                 } else {
@@ -2127,12 +2123,28 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     .map(|id| id.as_str().expect("实体编号").to_owned())
                     .collect::<Vec<_>>();
                 assert_eq!(sides.len(), 2, "拆分应有两边：{split}");
-                let rejected_label = if reject_same_place {
-                    "admin123"
+                let target_normalized = if reject_same_place {
+                    same_place_mention
+                        .normalized
+                        .as_deref()
+                        .expect("同处账号规范值")
+                        .to_owned()
                 } else {
-                    "admin124"
+                    other_mentions
+                        .items
+                        .iter()
+                        .find(|row| row.id == other_mention)
+                        .and_then(|row| row.normalized.as_deref())
+                        .expect("另一处账号规范值")
+                        .to_owned()
                 };
-                let listed: Value = ok(&engine, "entity.list", json!({"type":["account"]}));
+                let target_doc = if reject_same_place { &doc } else { &other };
+                let moved_target = move_same_place == reject_same_place;
+                let listed: Value = ok(
+                    &engine,
+                    "entity.list",
+                    json!({"type":["account"], "doc": target_doc}),
+                );
                 let rejected_item = listed["items"]
                     .as_array()
                     .unwrap()
@@ -2142,20 +2154,22 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                             .as_str()
                             .is_some_and(|id| sides.iter().any(|side| side == id))
                     })
-                    .find(|item| item["label"] == rejected_label)
+                    .find(|item| {
+                        if moved_target {
+                            item["identity_kind"] == "manual_partition"
+                        } else {
+                            item["normalized"] == target_normalized
+                        }
+                    })
                     .expect("拆分后清单里的对应实体");
                 let rejected = rejected_item["id"]
                     .as_str()
                     .expect("拆分后实体编号")
                     .to_owned();
-                let current = rejected_item["identity_kind"] != "manual_partition";
                 let _: Value = ok(
                     &engine,
                     "entity.reject",
-                    json!({
-                        "id": rejected,
-                        "current": current,
-                    }),
+                    json!({"id": rejected, "current": true}),
                 );
                 let expected = if reject_same_place {
                     vec![EntityType::Credential]
