@@ -789,7 +789,6 @@ fn grf_008_split_private_key_alias_survives_resume_and_full_recheck() {
             shown["id"].as_str().unwrap().to_owned()
         })
         .collect();
-    println!("show_old_ids={shown_ids:?} list_ids={listed_ids:?}");
     assert_eq!(
         shown_ids, listed_ids,
         "三个旧编号应一一对应列表中的三条发现"
