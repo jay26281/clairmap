@@ -2133,15 +2133,30 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     "admin124"
                 };
                 let listed: Value = ok(&engine, "entity.list", json!({"type":["account"]}));
-                let rejected = listed["items"]
+                let rejected_item = listed["items"]
                     .as_array()
                     .unwrap()
                     .iter()
+                    .filter(|item| {
+                        item["id"]
+                            .as_str()
+                            .is_some_and(|id| sides.iter().any(|side| side == id))
+                    })
                     .find(|item| item["label"] == rejected_label)
-                    .and_then(|item| item["id"].as_str())
-                    .expect("拆分后清单里的对应实体")
+                    .expect("拆分后清单里的对应实体");
+                let rejected = rejected_item["id"]
+                    .as_str()
+                    .expect("拆分后实体编号")
                     .to_owned();
-                let _: Value = ok(&engine, "entity.reject", json!({"id": rejected}));
+                let current = rejected_item["identity_kind"] != "manual_partition";
+                let _: Value = ok(
+                    &engine,
+                    "entity.reject",
+                    json!({
+                        "id": rejected,
+                        "current": current,
+                    }),
+                );
                 let expected = if reject_same_place {
                     vec![EntityType::Credential]
                 } else {
