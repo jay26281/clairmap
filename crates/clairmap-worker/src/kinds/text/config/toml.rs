@@ -19,15 +19,10 @@ enum Task<'a> {
     Table(KeyPath, &'a toml_edit::Table),
     ArrayOfTables(KeyPath, &'a toml_edit::ArrayOfTables),
     Value(KeyPath, &'a Value),
-    KeySpan(RecognizedKeySpan, u64),
+    KeySpan(Range<usize>, u64),
 }
 
-struct RecognizedKeySpan {
-    key: Range<usize>,
-    separator: Option<Range<usize>>,
-}
-
-type Work<'a> = Vec<(Option<RecognizedKeySpan>, Task<'a>)>;
+type Work<'a> = Vec<(Option<Range<usize>>, Task<'a>)>;
 
 struct Walker<'a> {
     text: &'a str,
@@ -88,16 +83,7 @@ impl<'a> Walker<'a> {
                     path.set_record(FieldRecordKind::Section, 0);
                 } else if let Some(span) = table.span() {
                     path.set_record(FieldRecordKind::Section, span.start);
-                    stack.push((
-                        None,
-                        Task::KeySpan(
-                            RecognizedKeySpan {
-                                key: span,
-                                separator: None,
-                            },
-                            self.out.accounted_blocks(),
-                        ),
-                    ));
+                    stack.push((None, Task::KeySpan(span, self.out.accounted_blocks())));
                 } else {
                     path.restore_record(None);
                 }
@@ -201,10 +187,7 @@ impl<'a> Walker<'a> {
             }
             Task::KeySpan(span, before) => {
                 if self.out.accounted_blocks() > before {
-                    self.out.coverage.mark(span.key);
-                    if let Some(separator) = span.separator {
-                        self.out.coverage.mark(separator);
-                    }
+                    self.out.coverage.mark(span);
                 }
             }
         }
@@ -224,59 +207,32 @@ impl<'a> Walker<'a> {
     }
 
     /// 压栈时认键，认不出时只保留解析库给出的最后一段键。
-    fn recognized_key_span(&self, span: Range<usize>, path: &KeyPath) -> RecognizedKeySpan {
+    fn recognized_key_span(&self, span: Range<usize>, path: &KeyPath) -> Range<usize> {
         let Some((start, end)) = key_range(self.text, &span) else {
-            return RecognizedKeySpan {
-                key: span,
-                separator: None,
-            };
+            return span;
         };
         let Some(raw_key) = self.text.get(start..end) else {
-            return RecognizedKeySpan {
-                key: span,
-                separator: None,
-            };
+            return span;
         };
         if raw_key.len() > common::MAX_KEY_BYTES {
-            return RecognizedKeySpan {
-                key: span,
-                separator: None,
-            };
+            return span;
         }
         if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
             if let Ok(parsed) = Key::parse(raw_key)
                 && let Some(last) = parsed.last().and_then(Key::span)
             {
-                return RecognizedKeySpan {
-                    key: start + last.start..start + last.end,
-                    separator: separator_range(self.text, start),
-                };
+                return start + last.start..start + last.end;
             }
-            return RecognizedKeySpan {
-                key: span,
-                separator: None,
-            };
+            return span;
         }
         let Ok(parsed) = Key::parse(raw_key) else {
-            return RecognizedKeySpan {
-                key: span,
-                separator: raw_key
-                    .contains(['"', '\''])
-                    .then(|| separator_range(self.text, start))
-                    .flatten(),
-            };
+            return span;
         };
         let names: Vec<_> = parsed.iter().map(Key::get).collect();
         if path.matches_key_suffix(&names) {
-            RecognizedKeySpan {
-                key: start..end,
-                separator: None,
-            }
+            start..end
         } else {
-            RecognizedKeySpan {
-                key: span,
-                separator: None,
-            }
+            span
         }
     }
 }
@@ -303,27 +259,6 @@ fn key_range(text: &str, span: &Range<usize>) -> Option<(usize, usize)> {
         key_end -= 1;
     }
     (start < key_end).then_some((start, key_end))
-}
-
-fn separator_range(text: &str, start: usize) -> Option<Range<usize>> {
-    let bytes = text.as_bytes();
-    let line_start = text[..start.min(text.len())]
-        .rfind('\n')
-        .map_or(0, |offset| offset + 1);
-    let quote = if matches!(bytes.get(start), Some(b'"' | b'\'')) {
-        start
-    } else {
-        bytes[line_start..start]
-            .iter()
-            .rposition(|byte| matches!(byte, b'"' | b'\''))
-            .map(|offset| line_start + offset)?
-    };
-    let mut boundary = quote;
-    while boundary > line_start && bytes[boundary - 1].is_ascii_whitespace() {
-        boundary -= 1;
-    }
-    (boundary > line_start && matches!(bytes[boundary - 1], b'{' | b','))
-        .then(|| boundary - 1..quote)
 }
 
 /// TOML 的注释扫描（`toml_edit` 解析后把各项前面的注释存成显式字符串、不带 span，拿不到位置，所以自己扫）：
@@ -803,12 +738,11 @@ mod tests {
         assert!(missing_ranges(once).is_empty());
 
         let twice = "app = { \"db,x\".host = \"v\", \"db,x\".port = 1 }\n";
-        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
-        assert!(
-            !missing_texts(twice)
-                .iter()
-                .any(|range| range.contains("port"))
-        );
+        let missing = missing_texts(twice);
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].contains("\"db,x\"."));
+        assert!(!missing[0].contains("port"));
+        assert!(!missing[0].contains("host"));
     }
 
     #[test]
