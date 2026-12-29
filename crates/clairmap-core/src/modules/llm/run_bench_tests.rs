@@ -21,21 +21,24 @@ use clairmap_contracts::extract_cmd::ExtractTrigger;
 
 const MENTIONS: usize = 20_000;
 const SMALL_BLOCKS: usize = 10_000;
-const SMALL_PER_BLOCK: usize = 1;
+const SMALL_PER_BLOCK: usize = 2;
 const LARGE_BLOCKS: usize = 40;
 const LARGE_PER_BLOCK: usize = 500;
 
 fn stage_text(layout: (usize, usize)) -> Vec<String> {
     let (blocks, per_block) = layout;
+    assert_eq!(per_block % 2, 0);
     let mut next = 0usize;
     (0..blocks)
         .map(|_| {
             let mut text = String::new();
-            for _ in 0..per_block {
+            for _ in 0..per_block / 2 {
                 if !text.is_empty() {
                     text.push(' ');
                 }
-                text.push_str(&format!("账号 bench{next}，口令见密码库"));
+                text.push_str(&format!(
+                    "账号 Fict#{next}102，旧口令仍须轮换，例如 Fict#{next}102"
+                ));
                 next += 1;
             }
             text
@@ -44,7 +47,7 @@ fn stage_text(layout: (usize, usize)) -> Vec<String> {
 }
 
 fn prepare(layout: (usize, usize)) -> (Env, Engine, String) {
-    assert_eq!(layout.0 * layout.1 * 2, MENTIONS);
+    assert_eq!(layout.0 * layout.1, MENTIONS);
     let env = Env::new();
     let engine = env.engine();
     engine
@@ -80,9 +83,17 @@ fn prepare(layout: (usize, usize)) -> (Env, Engine, String) {
         &request,
         None,
         Some(&graph::invalidate_document),
-        RulesetOptions::default(),
+        RulesetOptions {
+            relax_level: clairmap_contracts::rulepack::RelaxLevel::L1,
+            ..Default::default()
+        },
     )
     .expect("抽取基准资料");
+    session.db.tamper_for_tests(&format!(
+        "INSERT INTO ext_mention (mention_id,document_id,block_id,span_start,span_end,parts,entity_type,raw,normalized,canon_v,extractor_id,extractor_version,rule,pack_version,confidence,attributes,example,partial,unbound,parent_id,created_by,created_hlc)
+         SELECT 'benchmark-near--' || substr(mention_id,-20),document_id,block_id,span_start,span_end,parts,'credential',raw,normalized,canon_v,'clairmap.rules',extractor_version,'cred.password-near-cn',pack_version,0.45,'[]',0,0,0,parent_id,created_by,created_hlc
+         FROM ext_mention WHERE document_id='{doc}' AND entity_type='account' AND deleted=0"
+    )).expect("插入近口令基准命中");
     let count = session
         .db
         .read(|view| extract::mention_count(view, &doc))
