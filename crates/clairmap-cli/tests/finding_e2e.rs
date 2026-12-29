@@ -240,12 +240,14 @@ fn active_findings(sandbox: &Sandbox, kind: &str) -> Value {
     sandbox.json_data(&["finding", "list", "--type", kind])["items"].clone()
 }
 
-fn recompute_findings(sandbox: &Sandbox, all: bool) {
+fn recompute_findings(sandbox: &Sandbox, all: bool) -> Value {
     let mut args = vec!["finding", "run"];
     if all {
         args.push("--all");
     }
-    assert_eq!(sandbox.json_data(&args)["caught_up"], true);
+    let run = sandbox.json_data(&args);
+    assert_eq!(run["caught_up"], true, "{run}");
+    run
 }
 
 fn import_account(sandbox: &Sandbox, name: &str, user: &str, password: &str) -> String {
@@ -589,7 +591,8 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
             (left.id < right.id).then_some((sandbox, a, left, right, note))
         })
         .expect("取得预期顺序的账号代表成员");
-    import_nested_password(&sandbox, "C", "fictoperator", "\n", "192.0.2.51");
+    // 与 B 使用同一台主机，合并账号后该口令复用应不再满足跨主机条件。
+    import_nested_password(&sandbox, "C", "fictoperator", "\n", "192.0.2.50");
     recompute_findings(&sandbox, true);
     let reuse = active_findings(&sandbox, "password_reuse");
     assert_eq!(reuse[0]["subkind"], "cross_account");
@@ -621,10 +624,20 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
                 "测试样本·虚拟数据 A 改版：本条不再记录任何账号。\n".as_bytes(),
             )
             .success();
+        // 改完只解析了新版本，抽取与图谱还排着。推到图谱为止，风险留给下面那次增量来算。
+        for segment in ["extract", "graph"] {
+            sandbox.json_data(&["pipeline", "run", "--segment", segment]);
+        }
     } else {
         sandbox.json_data(&["doc", "delete", &a, "--yes"]);
     }
-    recompute_findings(&sandbox, false);
+    let run = recompute_findings(&sandbox, false);
+    if edit {
+        assert!(
+            run["documents"].as_u64().unwrap() > 0,
+            "增量要真的算：{run}"
+        );
+    }
     let incremental = finding_state(&sandbox);
     recompute_findings(&sandbox, true);
     let full = finding_state(&sandbox);
@@ -639,6 +652,42 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
         }
     );
     assert_eq!(incremental, full, "账号支持变化后，增量与全量须一致");
+}
+
+#[test]
+fn grf_002_grf_008_nested_password_reuse_keeps_distinct_hosts_after_account_merge() {
+    let Some(sandbox) = production("nested-password-distinct-hosts") else {
+        return;
+    };
+    let a = import_nested_password(&sandbox, "A", "fictoperator", " ", "192.0.2.50");
+    let b = import_nested_password(&sandbox, "B", "fictreviewer", " ", "192.0.2.51");
+    let a_account = account_in_document(&sandbox, &a);
+    let b_account = account_in_document(&sandbox, &b);
+
+    recompute_findings(&sandbox, true);
+    let reuse = active_findings(&sandbox, "password_reuse");
+    assert_eq!(reuse.as_array().unwrap().len(), 1);
+    assert_eq!(reuse[0]["subkind"], "cross_account");
+    assert_eq!(reuse[0]["severity"], "high");
+
+    let (left, right) = if a_account.id < b_account.id {
+        (a_account, b_account)
+    } else {
+        (b_account, a_account)
+    };
+    let merged = sandbox.json_data(&["entity", "merge", &left.id, &right.id]);
+    assert_eq!(merged["canonical_entity_ids"][0], left.id);
+    recompute_findings(&sandbox, true);
+    let reuse = active_findings(&sandbox, "password_reuse");
+    assert_eq!(reuse.as_array().unwrap().len(), 1);
+    assert_eq!(reuse[0]["subkind"], "cross_account");
+    assert_eq!(reuse[0]["severity"], "high");
+
+    sandbox.json_data(&["doc", "delete", &a, "--yes"]);
+    recompute_findings(&sandbox, false);
+    let incremental = finding_state(&sandbox);
+    recompute_findings(&sandbox, true);
+    assert_eq!(incremental, finding_state(&sandbox));
 }
 
 fn import_nested_password(
@@ -1145,6 +1194,49 @@ fn grf_002_rpt_001_example_findings_can_be_listed_filtered_and_exported() {
             assert!(output.lines().nth(1).unwrap().contains(",\"false\","));
         }
     }
+}
+
+#[test]
+fn grf_008_finding_run_is_not_caught_up_while_an_edited_note_is_queued() {
+    let Some(sandbox) = production("finding-note-queued") else {
+        return;
+    };
+    let text = "测试样本·虚拟数据 甲\n账号 fictoperator 主机 192.0.2.81\n";
+    let note = sandbox
+        .run_stdin(&["note", "add", "--text", "-", "--json"], text.as_bytes())
+        .success()
+        .data();
+    let note = note["note_id"].as_str().unwrap();
+    sandbox.json_data(&["pipeline", "run"]);
+    let run = recompute_findings(&sandbox, false);
+    assert!(run.get("unfinished").is_none(), "{run}");
+
+    let history = sandbox.json_data(&["note", "history", note]);
+    let version = history["versions"][0]["version_id"].as_str().unwrap();
+    // 不解析：新版本一直排着，不看机器快慢。
+    sandbox
+        .run_stdin(
+            &[
+                "note",
+                "edit",
+                note,
+                "--base-version",
+                version,
+                "--text",
+                "-",
+                "--no-parse",
+                "--json",
+            ],
+            "测试样本·虚拟数据 甲 改版。\n".as_bytes(),
+        )
+        .success();
+    let run = sandbox.json_data(&["finding", "run"]);
+    assert_eq!(run["caught_up"], false, "{run}");
+    assert_eq!(run["unfinished"], 1, "{run}");
+
+    sandbox.json_data(&["pipeline", "run"]);
+    let run = recompute_findings(&sandbox, false);
+    assert!(run.get("unfinished").is_none(), "{run}");
 }
 
 #[test]

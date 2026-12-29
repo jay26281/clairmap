@@ -20,6 +20,23 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
+/// 前缀接上 `ids` 里各个编号的键，有的列出编号与值，一条语句读完。
+pub(crate) fn meta_get_each(
+    view: &Query<'_>,
+    prefix: &str,
+    ids: &[String],
+) -> Result<Vec<(String, String)>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT j.value, m.value FROM json_each(?2) j CROSS JOIN sys_meta m ON m.key = ?1||j.value",
+        &[Param::from(prefix), Param::from(ids.as_str())],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )
+}
+
 /// 按键的顺序看前缀下的每个键，列出 `pick` 对值给出结果的那些。值逐个看过就放掉，不一起留在内存里。
 /// 前缀以 `:` 结尾。
 pub(crate) fn meta_scan<T>(

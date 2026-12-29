@@ -1,6 +1,9 @@
 //! 只读汇总使用同一数据库快照。
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
@@ -42,8 +45,12 @@ fn wait(row: &mut SegmentStatus, condition: WaitCondition, count: u64) {
 pub(super) struct Snapshot {
     pub(super) status: PipelineStatus,
     pub(super) index_scanning: bool,
+    /// 从头取状态用了多久，不含打开、升级项目库。在已打开的会话里算的为零。
+    pub(super) took: Duration,
 }
 
+/// `stop` 为真就不再往下查，返回空。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn describe(
     view: &Query<'_>,
     global: &Query<'_>,
@@ -52,13 +59,20 @@ pub(super) fn describe(
     worker: bool,
     model: Result<&str, WaitCondition>,
     ocr: OcrReady,
-) -> Result<Snapshot, SqlError> {
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Snapshot>, SqlError> {
+    if stop() {
+        return Ok(None);
+    }
     // 份数只数一次，抽取段与重抽提示共用。
     let completed = if !archived && table(view, "ext_doc_state")? {
         ext::completed_extractions(view)?
     } else {
         Vec::new()
     };
+    if stop() {
+        return Ok(None);
+    }
     let stale = if completed.is_empty() {
         0
     } else {
@@ -66,6 +80,9 @@ pub(super) fn describe(
         let valid = graph::valid_fingerprints(view, global)?;
         ext::count_pipeline_rules_changed(view, global, &completed, valid.as_deref())?
     };
+    if stop() {
+        return Ok(None);
+    }
     let unread = rsk::Unread::read(view, project, archived)?;
     // 用户指定的读法让图谱放不下：没改回来以前不算追平。
     let oversized = !archived
@@ -75,7 +92,11 @@ pub(super) fn describe(
             .is_some_and(UnpublishedHint::unsettled);
     let mut index_scanning = false;
     let mut segments = Vec::new();
+    let mut ready = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
+        if stop() {
+            return Ok(None);
+        }
         let mut risk_runnable = false;
         let mut row = SegmentStatus {
             segment,
@@ -187,6 +208,9 @@ pub(super) fn describe(
                     if xref.rules_changed {
                         wait(&mut row, WaitCondition::RulesChanged, 0);
                     }
+                    if stop() {
+                        return Ok(None);
+                    }
                     let waiting = graph::waiting_publications(view, global)?;
                     if waiting.rules_changed != 0 {
                         wait(&mut row, WaitCondition::RulesChanged, waiting.rules_changed);
@@ -211,6 +235,7 @@ pub(super) fn describe(
                     risk_runnable = risk.runnable;
                     row.done = risk.done;
                     row.pending = risk.pending;
+                    ready = risk.ready;
                     if risk.upstream != 0 {
                         wait(&mut row, WaitCondition::UpstreamPublication, risk.upstream);
                     }
@@ -300,6 +325,9 @@ pub(super) fn describe(
         };
         segments.push(row);
     }
+    if stop() {
+        return Ok(None);
+    }
     let reextract = if archived {
         None
     } else {
@@ -319,8 +347,26 @@ pub(super) fn describe(
             count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
         )?
     };
-    Ok(Snapshot {
+    if stop() {
+        return Ok(None);
+    }
+    // 不拿各段的待办相加：抽取段把分类也算在内，同一份资料会数两遍。
+    if archived && table(view, "rsk_state")? {
+        // 归档的各段不再报待办，还差不差照样要知道。
+        ready = rsk::pipeline::status(view, global)?.ready;
+    }
+    let unfinished = if table(view, "grf_projection_state")? {
+        rsk::pipeline::unfinished(view, &ready)?
+    } else {
+        rsk::pipeline::Unfinished::default()
+    };
+    #[cfg(test)]
+    super::TEST_SETTLED.set(super::TEST_SETTLED.get() + 1);
+    Ok(Some(Snapshot {
         status: PipelineStatus {
+            unfinished: unfinished.count().filter(|_| !archived),
+            cleaning: unfinished.cleaning && !archived,
+            archived_unfinished: archived && unfinished.any(),
             caught_up: !index_scanning
                 && !oversized
                 && segments.iter().all(|s| {
@@ -341,7 +387,8 @@ pub(super) fn describe(
             not_read: unread.not_read,
         },
         index_scanning,
-    })
+        took: Duration::ZERO,
+    }))
 }
 
 pub(super) fn worker_available() -> bool {
@@ -353,7 +400,14 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    let (project, snapshot) = snapshot(engine, params.project.as_deref())?;
+    let (project, snapshot) = snapshot(
+        engine,
+        params.project.as_deref(),
+        search::upgrades_on_read(engine),
+        &|| false,
+        None,
+    )?;
+    let snapshot = snapshot.ok_or_else(|| CommandError::usage("没有算完状态"))?;
     if let Some(hint) = &snapshot.status.reextract {
         advise_reextract(engine, &project, hint);
     }
@@ -363,9 +417,22 @@ pub(super) fn status(
 pub(super) fn snapshot(
     engine: &Engine,
     project: Option<&str>,
-) -> Result<(String, Snapshot), CommandError> {
+    upgrade: bool,
+    stop: &dyn Fn() -> bool,
+    wanted: Option<&Arc<AtomicBool>>,
+) -> Result<(String, Option<Snapshot>), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
-    let db = target.open()?;
+    // 各段的查询都按这一版的表结构写，先核版本：旧库照直查会缺表缺列，和真的坏了分不清。
+    let mut db = target.open_current(engine, upgrade)?;
+    target.check_migrations(&db)?;
+    // 升级与核版本要做完，核过以后才能中途停；升级花的时间也不算查状态的。
+    let began = Instant::now();
+    // 一条查询在大项目上可能就要半秒多，所以连单条查询也能中途停。
+    let cut = Arc::new(AtomicBool::new(false));
+    if let Some(wanted) = wanted {
+        db.give_way_when(wanted.clone(), cut.clone())
+            .map_err(db_error)?;
+    }
     let archived = target.state == Some(ProjectState::Archived);
     let local = crate::config::resolve(
         &target.locations.data_dir.path,
@@ -374,7 +441,7 @@ pub(super) fn snapshot(
     )
     .map_err(|_| CommandError::usage("无法读取流水线配置"))?;
     let ocr = crate::commands::parse::ocr_ready(local.config.ocr.enabled, &target.locations, false);
-    let mut result = target
+    let result = target
         .registry
         .read(|global| {
             let model = super::llm::run::pipeline_model(global, local.config.pipeline.llm_auto)?;
@@ -387,11 +454,19 @@ pub(super) fn snapshot(
                     worker_available(),
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
                     ocr,
+                    stop,
                 )
             }))
         })
-        .map_err(db_error)?
         .map_err(db_error)?;
+    db.clear_deadline().map_err(db_error)?;
+    if cut.load(Ordering::Relaxed) {
+        return Ok((target.project, None));
+    }
+    let result = result.map_err(db_error)?;
+    let Some(mut result) = result else {
+        return Ok((target.project, None));
+    };
     let actions = db.live_actions().map_err(db_error)?;
     let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
     for row in &mut result.status.segments {
@@ -422,7 +497,20 @@ pub(super) fn snapshot(
             row.eta_secs = Some((60.0 * row.pending as f64 / rate).ceil() as u64);
         }
     }
-    Ok((target.project, result))
+    result.took = began.elapsed();
+    Ok((target.project, Some(result)))
+}
+
+/// 沙箱用不了时，排着等解析的资料数；能解析时为 0。与解析段的 `sandbox_unavailable` 是同一个数。
+pub(in crate::commands) fn sandbox_blocked(view: &Query<'_>) -> Result<u64, SqlError> {
+    if worker_available() {
+        return Ok(0);
+    }
+    Ok(jobs::pipeline_counts(view, &[JobKind::Parse])?
+        .iter()
+        .filter(|(state, _, _)| state == "queued")
+        .map(|(_, _, count)| count)
+        .sum())
 }
 
 /// 重抽可以改善什么。换版后规则证明还没补齐，有资料的规则变过就现算；只是没用上词表的等流水线补上再说。

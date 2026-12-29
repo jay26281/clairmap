@@ -106,8 +106,12 @@ pub(crate) enum Error {
     ListCursorStalled,
     NotFound,
     Integrity,
+    /// 项目库本身坏了：读到坏页，或该有的表、索引不在。
+    Damaged,
     Busy,
     RelationLimit,
+    /// 打不开、读写不了，带写死的原因。
+    Unreadable(&'static str),
     Internal,
 }
 
@@ -119,10 +123,10 @@ impl OpError for Error {
         match self {
             Self::Usage | Self::InvalidListCursor => "usage",
             Self::NotFound => "not_found",
-            Self::Integrity => "integrity",
+            Self::Integrity | Self::Damaged => "integrity",
             Self::Busy => "busy",
             Self::RelationLimit => "relation_limit",
-            Self::Internal | Self::ListCursorStalled => "internal",
+            Self::Internal | Self::ListCursorStalled | Self::Unreadable(_) => "internal",
         }
     }
 }
@@ -131,7 +135,8 @@ impl From<SqlError> for Error {
     fn from(error: SqlError) -> Self {
         match error.kind() {
             SqlErrorKind::Busy => Self::Busy,
-            _ => Self::Internal,
+            _ if error.is_structural_damage() => Self::Damaged,
+            _ => error.environment().map_or(Self::Internal, Self::Unreadable),
         }
     }
 }
@@ -141,7 +146,8 @@ impl From<DbError> for Error {
         match error {
             DbError::Busy { .. } | DbError::OpConflict => Self::Busy,
             DbError::Sql(error) => error.into(),
-            _ => Self::Internal,
+            DbError::Integrity { .. } => Self::Damaged,
+            _ => error.environment().map_or(Self::Internal, Self::Unreadable),
         }
     }
 }
@@ -255,6 +261,30 @@ pub(crate) fn enqueue_document(
     reason: &'static str,
 ) -> Result<(), SqlError> {
     store::enqueue(tx, "document", document, reason)
+}
+
+/// 旧版里注销、当时没给风险登记待办的资料。在写锁外面找，找到了再交给 [`enqueue_left_behind`]。
+pub(crate) fn left_behind(
+    view: &crate::infra::db::Query<'_>,
+    fingerprint: &str,
+) -> Result<Vec<String>, SqlError> {
+    store::left_behind(view, fingerprint)
+}
+
+/// 用户点了重抽时，把 [`left_behind`] 找到的那几份补登记上，返回份数。登记以前在同一事务里只对这几份再核一遍。
+///
+/// 重抽、图谱与按资料更新风险都只管在用的资料。不补登记，这些资料留下的旧记录与旧发现没有人算，
+/// 项目级的复核也一直等着它们，用户还得再点一次全部重算。
+pub(crate) fn enqueue_left_behind(
+    tx: &mut crate::infra::db::Tx<'_>,
+    fingerprint: &str,
+    found: &[String],
+) -> Result<u64, SqlError> {
+    let documents = store::still_left_behind(&tx.query_view(), fingerprint, found)?;
+    for document in &documents {
+        store::enqueue(tx, "document", document, "visibility")?;
+    }
+    Ok(documents.len() as u64)
 }
 
 /// 资料注销或随手记改掉时，同一事务里记下它离开过，再回来按新增算。

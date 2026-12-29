@@ -3,7 +3,8 @@
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::entity::{EntityList, EntityShow, ProjectionState};
 use clairmap_contracts::ir::{
-    BlockKind, Locator, ParserInfo, QualityFlag, TextEncoding, TextOrigin,
+    BlockKind, FieldPathSegment, FieldRecord, FieldRecordKind, FieldStructure, Locator, ParserInfo,
+    QualityFlag, TextEncoding, TextOrigin,
 };
 use clairmap_contracts::ontology::{EntityType, RelationType, Source};
 use clairmap_contracts::relation::RelationList;
@@ -72,10 +73,11 @@ pub(crate) fn stage_partial_publication(
             Ok::<_, SqlError>(())
         })
         .unwrap();
+    // 这里只备料，要一次做完。几十份资料在很忙的机器上要好几分钟。
     maintain_batch(
         session,
         runtime,
-        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        std::time::Instant::now() + std::time::Duration::from_secs(600),
         || false,
     )
     .unwrap();
@@ -196,11 +198,25 @@ pub(crate) fn stage_sourced_blocks(
                 .iter()
                 .enumerate()
                 .map(|(index, (parent, kind, text, origin))| {
-                    let locator = Locator {
+                    let mut locator = Locator {
                         line_start: Some(index as u32 + 1),
                         line_end: Some(index as u32 + 1),
                         ..Locator::default()
                     };
+                    if let BlockKind::KeyValue { key } = kind {
+                        locator.structure = Some(FieldStructure {
+                            version: 1,
+                            label: None,
+                            record: FieldRecord {
+                                kind: FieldRecordKind::Object,
+                                start: 1,
+                            },
+                            path: key
+                                .split('.')
+                                .map(|name| FieldPathSegment::Key { name: name.into() })
+                                .collect(),
+                        });
+                    }
                     AcceptedBlock {
                         index: index as u32,
                         id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
@@ -1716,4 +1732,58 @@ fn ext_012_grf_001_connection_accounts_and_query_passwords_keep_the_parent() {
             );
         }
     }
+}
+
+#[test]
+fn ext_012_grf_001_datasource_password_reaches_findings() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let added = ok(
+        &engine,
+        "note.add",
+        json!({"text":"datasource fixture","no_parse":true}),
+    );
+    let doc = added["document_id"].as_str().unwrap().to_owned();
+    let password = ["Synthetic", "Db", "53x"].concat();
+    let blocks = [
+        (
+            None,
+            BlockKind::KeyValue {
+                key: "spring.datasource.username".into(),
+            },
+            "demo_app",
+            TextOrigin::Native,
+        ),
+        (
+            None,
+            BlockKind::KeyValue {
+                key: "spring.datasource.password".into(),
+            },
+            password.as_str(),
+            TextOrigin::Native,
+        ),
+    ];
+    super::stage_sourced_blocks(
+        &p.session,
+        &doc,
+        1,
+        "datasource",
+        Vec::new(),
+        false,
+        &blocks,
+    );
+    ok(&engine, "extract.run", json!({"doc":doc}));
+    let credentials = ok(
+        &engine,
+        "entity.list",
+        json!({"doc":doc,"type":["credential"]}),
+    );
+    assert_eq!(credentials["items"].as_array().unwrap().len(), 1);
+    ok(&engine, "finding.run", json!({}));
+    let findings = ok(
+        &engine,
+        "finding.list",
+        json!({"doc":doc,"type":["plaintext_credential"]}),
+    );
+    assert_eq!(findings["items"].as_array().unwrap().len(), 1);
 }

@@ -142,15 +142,6 @@ fn checked_dir(env: &ProjectEnv<'_>, project_id: &str) -> Result<PathBuf, Projec
     Ok(project_dir(env.data_dir, project_id))
 }
 
-fn open_db_with_keys(
-    env: &ProjectEnv<'_>,
-    dir: &Path,
-    keys: &ProjectKeys,
-    project_id: &str,
-) -> Result<Db, ProjectError> {
-    open_db_with_timeout(env, dir, keys, project_id, None)
-}
-
 thread_local! {
     static UPGRADE_ADVICE: RefCell<Option<Vec<CommandAdvice>>> = const { RefCell::new(None) };
 }
@@ -168,11 +159,13 @@ pub(crate) fn capture_upgrade_advice<T>(operation: impl FnOnce() -> T) -> (T, Ve
     (result, UPGRADE_ADVICE.take().unwrap_or_default())
 }
 
-fn open_db_with_timeout(
+/// `existing` 为假只用在新建项目时；登记过的项目，库文件没了、空了都是坏了。
+fn open_db_with_keys(
     env: &ProjectEnv<'_>,
     dir: &Path,
     keys: &ProjectKeys,
     project_id: &str,
+    existing: bool,
     busy_timeout: Option<std::time::Duration>,
 ) -> Result<Db, ProjectError> {
     let kind = DbKind::Project {
@@ -180,7 +173,9 @@ fn open_db_with_timeout(
     };
     let modules = project_db_modules(&kind);
     let key = keys.db_key();
-    let mut options = OpenOptions::new(kind, env.client_id).via(env.via);
+    let mut options = OpenOptions::new(kind, env.client_id)
+        .via(env.via)
+        .existing(existing);
     if let Some(timeout) = busy_timeout {
         options = options.busy_timeout(timeout);
     }
@@ -192,6 +187,14 @@ fn open_db_with_timeout(
         &modules,
     )?;
     if let Some(advice) = env.advice
+        && db.upgraded()
+    {
+        deliver(
+            advice,
+            upgrade_receipt(env.via, dir, project_id, db.rollback_backup(&modules)),
+        );
+    }
+    if let Some(advice) = env.advice
         && db.applied_migration(
             "ext",
             crate::modules::extract::MODEL_DICTIONARY_SOURCE_VERSION,
@@ -200,18 +203,43 @@ fn open_db_with_timeout(
             crate::modules::extract::model_dictionary_upgrade_receipt(view, project_id)
         })
     {
-        UPGRADE_ADVICE.with_borrow_mut(|current| {
-            if let Some(current) = current {
-                current.push(receipt);
-            } else {
-                advice
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(receipt);
-            }
-        });
+        deliver(advice, receipt);
     }
     Ok(db)
+}
+
+fn deliver(advice: &std::sync::Mutex<Vec<CommandAdvice>>, receipt: CommandAdvice) {
+    UPGRADE_ADVICE.with_borrow_mut(|current| {
+        if let Some(current) = current {
+            current.push(receipt);
+        } else {
+            advice
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(receipt);
+        }
+    });
+}
+
+/// 项目库刚升级：旧版程序从此打不开它，写明退回去要用哪份备份。MCP 客户端不给本机路径。
+fn upgrade_receipt(
+    via: Via,
+    dir: &Path,
+    project_id: &str,
+    backup: Option<PathBuf>,
+) -> CommandAdvice {
+    let place = match backup {
+        _ if via == Via::Mcp => "它在项目目录的 backups 文件夹里".to_owned(),
+        Some(backup) => backup.display().to_string(),
+        None => format!("在 {} 里", dir.join("backups").display()),
+    };
+    CommandAdvice::new(
+        "project.upgraded",
+        format!(
+            "项目库已升级，旧版程序以后打不开这个项目。旧版窗口还开着的话，请关掉，换新版再打开。要退回旧版，就用升级前的这份备份：{place}"
+        ),
+    )
+    .with_param("project", project_id)
 }
 
 /// 打开一个项目的库：读 `project.key`、解出 DEK、派生项目库密钥，打开并（按需）迁移。
@@ -231,7 +259,7 @@ pub(super) fn open_project_parts_with_busy_timeout(
 ) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
     let dir = checked_dir(env, project_id)?;
     let keys = open_project_keys(env.master, &dir, project_id)?;
-    let db = open_db_with_timeout(env, &dir, &keys, project_id, Some(busy_timeout))?;
+    let db = open_db_with_keys(env, &dir, &keys, project_id, true, Some(busy_timeout))?;
     Ok((dir, keys, db))
 }
 
@@ -292,6 +320,7 @@ pub(super) fn open_search_parts(
         &keys.db_key(),
         OpenOptions::new(kind, env.client_id)
             .via(env.via)
+            .existing(true)
             .for_search_maintenance(),
         Arc::new(SqlAuditor::new()),
         &modules,
@@ -306,7 +335,7 @@ pub(super) fn open_project_parts(
 ) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
     let dir = checked_dir(env, project_id)?;
     let keys = open_project_keys(env.master, &dir, project_id)?;
-    let db = open_db_with_keys(env, &dir, &keys, project_id)?;
+    let db = open_db_with_keys(env, &dir, &keys, project_id, true, None)?;
     Ok((dir, keys, db))
 }
 
@@ -460,7 +489,7 @@ fn build_project_files(
     is_default: bool,
 ) -> Result<(), ProjectError> {
     let keys = create_project_keys(env.master, dir, project_id)?;
-    let db = open_db_with_keys(env, dir, &keys, project_id)?;
+    let db = open_db_with_keys(env, dir, &keys, project_id, false, None)?;
     db.write(
         OpSpec::new(AuditAction::ProjectCreate, env.via)
             .target(project_id)

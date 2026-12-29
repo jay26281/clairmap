@@ -475,6 +475,24 @@ fn carry_bind_attributes(target: &mut CandidateMention, source: &CandidateMentio
     carry_bind(target, group.as_deref(), role.as_deref());
 }
 
+fn carry_parent(target: &mut CandidateMention, parent: Option<&str>, nested_rel: Option<&str>) {
+    if target.parent.is_none()
+        && let Some(parent) = parent
+    {
+        target.parent = Some(parent.to_owned());
+    }
+    if let Some(nested_rel) = nested_rel {
+        push_attribute(&mut target.attributes, "nested_rel", nested_rel);
+    }
+}
+
+fn carry_structure(target: &mut CandidateMention, parent: Option<&str>, nested_rel: Option<&str>) {
+    carry_parent(target, parent, nested_rel);
+    let mut hint = support::read(&target.attributes).unwrap_or_default();
+    hint.structure = true;
+    support::write(&mut target.attributes, hint);
+}
+
 /// 绑定信息不丢：留下的提及没有 `bind_group` / `bind_role` 时从被丢掉的那条带过来。
 fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role: Option<&str>) {
     for (name, value) in [("bind_group", bind_group), ("bind_role", bind_role)] {
@@ -482,6 +500,31 @@ fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role
             push_attribute(&mut target.attributes, name, value);
         }
     }
+}
+
+fn structure_bound(
+    parent: Option<&str>,
+    nested_rel: Option<&str>,
+    binding: (Option<&str>, Option<&str>),
+) -> bool {
+    parent.is_some() || nested_rel.is_some() || binding.0.is_some() || binding.1.is_some()
+}
+
+fn structure_ambiguous(
+    old_parent: Option<&str>,
+    old_nested_rel: Option<&str>,
+    old_binding: (Option<&str>, Option<&str>),
+    new_parent: Option<&str>,
+    new_nested_rel: Option<&str>,
+    new_binding: (Option<&str>, Option<&str>),
+    prefer_nested: bool,
+) -> bool {
+    let different =
+        old_parent != new_parent || old_nested_rel != new_nested_rel || old_binding != new_binding;
+    different
+        && !prefer_nested
+        && structure_bound(old_parent, old_nested_rel, old_binding)
+            == structure_bound(new_parent, new_nested_rel, new_binding)
 }
 
 /// 独立的严格子规则只有在唯一完整连接串的同一证据区间内才取得父链。
@@ -1215,6 +1258,10 @@ impl ExtractSession<'_> {
             .iter()
             .find(|attribute| attribute.name == "bind_role")
             .map(|attribute| attribute.value.clone());
+        let nested_rel = attributes
+            .iter()
+            .find(|attribute| attribute.name == "nested_rel")
+            .map(|attribute| attribute.value.clone());
         let confidence = confidence.clamp(0.0, 1.0);
         let mut hint = support::from_match(
             draft.entity_type,
@@ -1246,6 +1293,7 @@ impl ExtractSession<'_> {
             (
                 hint,
                 draft.parent_id.clone(),
+                nested_rel,
                 proxy_url_service.is_some(),
                 description,
             ),
@@ -1300,12 +1348,13 @@ impl ExtractSession<'_> {
         evidence: (
             support::Hint,
             Option<String>,
+            Option<String>,
             bool,
             Option<Box<super::xref::AccountDescription>>,
         ),
         build: impl FnOnce(String, String) -> CandidateMention,
     ) -> Option<usize> {
-        let (hint, parent, proxy_url_service, description) = evidence;
+        let (hint, parent, nested_rel, proxy_url_service, description) = evidence;
         match self.index.get(&key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
@@ -1317,6 +1366,15 @@ impl ExtractSession<'_> {
                         .map(|a| a.value.as_str())
                 };
                 let old_binding = (binding_of("bind_group"), binding_of("bind_role"));
+                let old_parent = old.parent.clone();
+                let old_nested_rel = binding_of("nested_rel").map(str::to_owned);
+                let new_nested_rel = nested_rel.as_deref();
+                let old_bound = structure_bound(
+                    old_parent.as_deref(),
+                    old_nested_rel.as_deref(),
+                    old_binding,
+                );
+                let new_bound = structure_bound(parent.as_deref(), new_nested_rel, binding);
                 let old_proxy_url =
                     binding_of(super::structure::RECORD_ROLE) == Some("proxy_url_service");
                 const URL: &str = "clairmap.network/net.url";
@@ -1364,8 +1422,15 @@ impl ExtractSession<'_> {
                 });
                 let ambiguous = support::read(&old.attributes)
                     .is_some_and(|old_hint| old_hint.ambiguous)
-                    || (prefer_nested.is_none()
-                        && (old.parent != parent || old_binding != binding));
+                    || structure_ambiguous(
+                        old_parent.as_deref(),
+                        old_nested_rel.as_deref(),
+                        old_binding,
+                        parent.as_deref(),
+                        new_nested_rel,
+                        binding,
+                        prefer_nested.is_some(),
+                    );
                 if keep_new {
                     let id = self.mentions[at].id.clone();
                     let mut mention = build(id, rule);
@@ -1373,8 +1438,18 @@ impl ExtractSession<'_> {
                         description.or_else(|| self.mentions[at].description.take());
                     let old = std::mem::replace(&mut self.mentions[at], mention);
                     carry_bind_attributes(&mut self.mentions[at], &old);
+                    if old_bound && !new_bound && prefer_nested.is_none() {
+                        carry_structure(
+                            &mut self.mentions[at],
+                            old_parent.as_deref(),
+                            old_nested_rel.as_deref(),
+                        );
+                    }
                 } else {
                     carry_bind(&mut self.mentions[at], binding.0, binding.1);
+                    if new_bound && !old_bound && prefer_nested.is_none() {
+                        carry_structure(&mut self.mentions[at], parent.as_deref(), new_nested_rel);
+                    }
                     if self.mentions[at].description.is_none() {
                         self.mentions[at].description = description;
                     }
@@ -1725,5 +1800,388 @@ mod tests {
             namespace_prefixed(EntityType::AppId, &[], "com.example.app"),
             None
         );
+    }
+
+    #[test]
+    fn ext_012_three_supports_keep_same_structure_independent_of_order() {
+        #[derive(Clone, Copy)]
+        struct Shape {
+            parent: Option<&'static str>,
+            nested_rel: Option<&'static str>,
+            binding: (Option<&'static str>, Option<&'static str>),
+        }
+
+        let unbound = Shape {
+            parent: None,
+            nested_rel: None,
+            binding: (None, None),
+        };
+        let bound = Shape {
+            parent: Some("parent"),
+            nested_rel: Some("part_of"),
+            binding: (Some("group"), Some("password")),
+        };
+        let other_parent = Shape {
+            parent: Some("other-parent"),
+            ..bound
+        };
+        let other_binding = Shape {
+            binding: (Some("other-group"), Some("password")),
+            ..bound
+        };
+        let fold = |order: [Shape; 3]| {
+            let mut current = order[0];
+            let mut ambiguous = false;
+            for next in order.into_iter().skip(1) {
+                ambiguous |= structure_ambiguous(
+                    current.parent,
+                    current.nested_rel,
+                    current.binding,
+                    next.parent,
+                    next.nested_rel,
+                    next.binding,
+                    false,
+                );
+                if !structure_bound(current.parent, current.nested_rel, current.binding)
+                    && structure_bound(next.parent, next.nested_rel, next.binding)
+                {
+                    current = next;
+                }
+            }
+            ambiguous
+        };
+
+        for order in [
+            [unbound, bound, bound],
+            [bound, unbound, bound],
+            [bound, bound, unbound],
+        ] {
+            assert!(!fold(order));
+        }
+        for order in [
+            [unbound, bound, other_parent],
+            [other_parent, unbound, bound],
+            [bound, other_parent, unbound],
+            [unbound, bound, other_binding],
+            [other_binding, unbound, bound],
+            [bound, other_binding, unbound],
+        ] {
+            assert!(fold(order));
+        }
+    }
+
+    #[test]
+    fn ext_012_insert_mention_carries_structure_hint_and_keeps_real_ambiguity() {
+        #[derive(Clone, Copy)]
+        struct Shape {
+            confidence: f32,
+            rule: &'static str,
+            parent: Option<&'static str>,
+            nested_rel: Option<&'static str>,
+            binding: (Option<&'static str>, Option<&'static str>),
+            hint: support::Hint,
+        }
+
+        static RULES: std::sync::LazyLock<crate::engine::Ruleset> =
+            std::sync::LazyLock::new(|| {
+                let packs = crate::builtin::packs()
+                    .iter()
+                    .map(|(_, source)| {
+                        (
+                            crate::pack::parse_pack(source, &crate::pack::LoadLimits::BUILTIN)
+                                .expect("内置规则包"),
+                            crate::pack::PackOrigin::Builtin,
+                        )
+                    })
+                    .collect();
+                let (rules, report) = crate::engine::compile(crate::engine::RulesetInput {
+                    packs,
+                    disabled: &Default::default(),
+                    dictionaries: Vec::new(),
+                    registry: None,
+                    vocabulary: &toml::from_str(crate::builtin::vocabulary()).expect("内置词表"),
+                    limits_user: crate::pack::LoadLimits::USER,
+                });
+                assert!(report.errors.is_empty());
+                rules
+            });
+
+        let run = |first: Shape, second: Shape| {
+            let mut session = RULES.begin(
+                crate::engine::DocInput {
+                    document_id: "doc_fixture".into(),
+                },
+                crate::engine::Budget {
+                    deadline: None,
+                    max_mentions: 16,
+                },
+            );
+            let key = MentionKey::new(
+                "block_fixture",
+                Span { start: 0, end: 6 },
+                &[],
+                EntityType::Credential,
+            );
+            for shape in [first, second] {
+                let mut attributes = Vec::new();
+                if let Some(group) = shape.binding.0 {
+                    push_attribute(&mut attributes, "bind_group", group);
+                }
+                if let Some(role) = shape.binding.1 {
+                    push_attribute(&mut attributes, "bind_role", role);
+                }
+                if let Some(relation) = shape.nested_rel {
+                    push_attribute(&mut attributes, "nested_rel", relation);
+                }
+                support::write(&mut attributes, shape.hint);
+                let parent = shape.parent.map(str::to_owned);
+                let nested_rel = shape.nested_rel.map(str::to_owned);
+                let binding = shape.binding;
+                let confidence = shape.confidence;
+                let rule = shape.rule.to_owned();
+                session.insert_mention(
+                    key.clone(),
+                    confidence,
+                    rule.clone(),
+                    binding,
+                    (shape.hint, parent.clone(), nested_rel, false, None),
+                    move |id, selected_rule| CandidateMention {
+                        id,
+                        block_id: "block_fixture".into(),
+                        span: Span { start: 0, end: 6 },
+                        parts: Vec::new(),
+                        entity_type: EntityType::Credential,
+                        raw: "secret".into(),
+                        normalized: Some("secret".into()),
+                        canon_v: Some(1),
+                        rule: selected_rule,
+                        pack_version: "1".into(),
+                        confidence,
+                        attributes,
+                        description: None,
+                        example: false,
+                        partial: false,
+                        unbound: false,
+                        parent,
+                    },
+                );
+            }
+            session.mentions.into_iter().next().expect("合并后的提及")
+        };
+
+        let run_three = |order: [Shape; 3]| {
+            let mut session = RULES.begin(
+                crate::engine::DocInput {
+                    document_id: "doc_fixture_three".into(),
+                },
+                crate::engine::Budget {
+                    deadline: None,
+                    max_mentions: 16,
+                },
+            );
+            let key = MentionKey::new(
+                "block_fixture_three",
+                Span { start: 0, end: 6 },
+                &[],
+                EntityType::Credential,
+            );
+            for shape in order {
+                let mut attributes = Vec::new();
+                if let Some(group) = shape.binding.0 {
+                    push_attribute(&mut attributes, "bind_group", group);
+                }
+                if let Some(role) = shape.binding.1 {
+                    push_attribute(&mut attributes, "bind_role", role);
+                }
+                if let Some(relation) = shape.nested_rel {
+                    push_attribute(&mut attributes, "nested_rel", relation);
+                }
+                support::write(&mut attributes, shape.hint);
+                let parent = shape.parent.map(str::to_owned);
+                let nested_rel = shape.nested_rel.map(str::to_owned);
+                let binding = shape.binding;
+                let confidence = shape.confidence;
+                let rule = shape.rule.to_owned();
+                session.insert_mention(
+                    key.clone(),
+                    confidence,
+                    rule.clone(),
+                    binding,
+                    (shape.hint, parent.clone(), nested_rel, false, None),
+                    move |id, selected_rule| CandidateMention {
+                        id,
+                        block_id: "block_fixture_three".into(),
+                        span: Span { start: 0, end: 6 },
+                        parts: Vec::new(),
+                        entity_type: EntityType::Credential,
+                        raw: "secret".into(),
+                        normalized: Some("secret".into()),
+                        canon_v: Some(1),
+                        rule: selected_rule,
+                        pack_version: "1".into(),
+                        confidence,
+                        attributes,
+                        description: None,
+                        example: false,
+                        partial: false,
+                        unbound: false,
+                        parent,
+                    },
+                );
+            }
+            session
+                .mentions
+                .into_iter()
+                .next()
+                .expect("三条合并后的提及")
+        };
+
+        let structural = Shape {
+            confidence: 0.60,
+            rule: "structure",
+            parent: Some("parent-a"),
+            nested_rel: Some("part_of"),
+            binding: (Some("group-a"), Some("password")),
+            hint: support::Hint {
+                structure: true,
+                ..support::Hint::default()
+            },
+        };
+        let generic = Shape {
+            confidence: 0.90,
+            rule: "generic",
+            parent: None,
+            nested_rel: None,
+            binding: (None, None),
+            hint: support::Hint::default(),
+        };
+        for (first, second) in [(structural, generic), (generic, structural)] {
+            let mention = run(first, second);
+            let hint = support::read(&mention.attributes).expect("合并后保留仲裁提示");
+            assert!(hint.structure);
+            assert!(!hint.ambiguous);
+            assert_eq!(mention.parent.as_deref(), Some("parent-a"));
+            assert_eq!(
+                mention
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == "bind_group")
+                    .map(|attribute| attribute.value.as_str()),
+                Some("group-a")
+            );
+        }
+
+        let structural_high = Shape {
+            confidence: 0.95,
+            ..structural
+        };
+        for (first, second) in [(structural_high, generic), (generic, structural_high)] {
+            let mention = run(first, second);
+            assert_eq!(mention.rule, "structure");
+            assert!(support::read(&mention.attributes).is_some_and(|hint| hint.structure));
+            assert!(!support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+        }
+
+        for (structural_rule, generic_rule, expected_rule) in [
+            ("aaa-structure", "zzz-generic", "aaa-structure"),
+            ("zzz-structure", "aaa-generic", "aaa-generic"),
+        ] {
+            let structural_same = Shape {
+                confidence: 0.90,
+                rule: structural_rule,
+                ..structural
+            };
+            let generic_same = Shape {
+                confidence: 0.90,
+                rule: generic_rule,
+                ..generic
+            };
+            for (first, second) in [
+                (structural_same, generic_same),
+                (generic_same, structural_same),
+            ] {
+                let mention = run(first, second);
+                assert_eq!(mention.rule, expected_rule);
+                assert!(support::read(&mention.attributes).is_some_and(|hint| hint.structure));
+                assert!(!support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+            }
+        }
+
+        for (first, second) in [
+            (
+                structural,
+                Shape {
+                    nested_rel: Some("contains"),
+                    ..structural
+                },
+            ),
+            (
+                structural,
+                Shape {
+                    parent: Some("parent-b"),
+                    ..structural
+                },
+            ),
+            (
+                structural,
+                Shape {
+                    binding: (Some("group-b"), Some("password")),
+                    ..structural
+                },
+            ),
+        ] {
+            for order in [(first, second), (second, first)] {
+                let mention = run(order.0, order.1);
+                assert!(
+                    support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous),
+                    "两个不同结构无论到达顺序都应歧义"
+                );
+            }
+        }
+
+        let same_binding = Shape {
+            confidence: 0.80,
+            rule: "same-binding",
+            parent: Some("parent-a"),
+            nested_rel: Some("part_of"),
+            binding: (Some("group-a"), Some("password")),
+            hint: support::Hint {
+                structure: true,
+                ..support::Hint::default()
+            },
+        };
+        let other_binding = Shape {
+            parent: Some("parent-b"),
+            binding: (Some("group-b"), Some("password")),
+            rule: "other-binding",
+            ..same_binding
+        };
+        let same_binding_c = Shape {
+            rule: "same-binding-c",
+            ..same_binding
+        };
+        let unbound = generic;
+        for order in [
+            [same_binding, unbound, same_binding_c],
+            [same_binding, same_binding_c, unbound],
+            [unbound, same_binding, same_binding_c],
+            [same_binding_c, unbound, same_binding],
+            [same_binding_c, same_binding, unbound],
+            [unbound, same_binding_c, same_binding],
+        ] {
+            let mention = run_three(order);
+            assert!(!support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+        }
+        for order in [
+            [same_binding, unbound, other_binding],
+            [same_binding, other_binding, unbound],
+            [unbound, same_binding, other_binding],
+            [unbound, other_binding, same_binding],
+            [other_binding, same_binding, unbound],
+            [other_binding, unbound, same_binding],
+        ] {
+            let mention = run_three(order);
+            assert!(support::read(&mention.attributes).is_some_and(|hint| hint.ambiguous));
+        }
     }
 }

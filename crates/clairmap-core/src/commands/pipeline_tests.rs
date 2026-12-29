@@ -403,7 +403,8 @@ fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
                     OpSpec::new(AuditAction::SearchIndex, session.via),
                     move |_| {
                         locked.send(()).unwrap();
-                        let _ = released.recv_timeout(Duration::from_secs(10));
+                        // 拿住的时间远超下面的上限：陪着等锁的话一定超。
+                        let _ = released.recv_timeout(Duration::from_secs(60));
                         Ok::<_, SqlError>(())
                     },
                 )
@@ -420,5 +421,328 @@ fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
     let result = result.unwrap().data;
     assert_eq!(result["segments"][4]["state"], "waiting_lock");
     assert_eq!(result["segments"][4]["processed"], 0);
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+/// 图谱里排着 `count` 份资料，抽取都做完了。
+fn queue_graph_documents(engine: &Engine, count: u32) {
+    let (_, session) = crate::commands::ingest::read_session(engine, None).unwrap();
+    for n in 0..count {
+        let body = format!("测试样本·虚拟数据 {n}。巡检地址 192.0.2.{n}:8443/tcp");
+        let note = command(engine, "note.add", json!({"text":body, "no_parse":true}));
+        let id = note["document_id"].as_str().unwrap();
+        graph::stage_paragraphs(&session, id, 1, false, &[&body]);
+    }
+    command(engine, "pipeline.run", json!({"segment":["extract"]}));
+}
+
+fn processed(report: &serde_json::Value, name: &str) -> u64 {
+    let segments = report["segments"].as_array().unwrap();
+    let row = segments.iter().find(|row| row["segment"] == name).unwrap();
+    row["processed"].as_u64().unwrap()
+}
+
+// 桌面后台每轮 30 秒，旧项目上光算一遍状态就能超过 30 秒。
+#[test]
+fn plt_019_slow_opening_does_not_eat_the_budget() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    let report = with_slow_opening(Duration::from_millis(1200), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["graph","risk"],"budget_secs":1}),
+        )
+    });
+    assert!(processed(&report, "graph") > 0, "{report}");
+}
+
+// 机器忙到什么都来不及做，每轮也要往前走一批，多跑几轮就能做完。
+#[test]
+fn plt_019_grf_008_every_budgeted_run_finishes_at_least_one_batch() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    let run = || {
+        with_test_budget(|| {
+            end_test_budget();
+            with_expired_slices(|| command(&engine, "pipeline.run", json!({"budget_secs":3600})))
+        })
+    };
+    let first = run();
+    assert_eq!(
+        processed(&first, "graph"),
+        4,
+        "一批 4 份，做完就停：{first}"
+    );
+    assert_eq!(first["budget_reached"], true);
+    let mut runs = 1;
+    loop {
+        let before = command(&engine, "pipeline.status", json!({}));
+        if before["caught_up"] == true {
+            break;
+        }
+        let next = run();
+        // 索引的一批可能只结清一条过时的登记，或只写进半份：有进展，份数是 0。它看的是最后推得完。
+        let due = [2, 3]
+            .iter()
+            .any(|at| before["segments"][*at]["pending"] != 0);
+        let moved = processed(&next, "graph") + processed(&next, "risk");
+        runs += 1;
+        assert!(moved > 0 || !due, "空跑一轮：{before} {next}");
+        assert!(runs < 40, "{next}");
+    }
+}
+
+#[test]
+fn plt_019_stop_and_yield_do_not_wait_for_the_guaranteed_batch() {
+    // 开头还没算完就叫停或要让行：一批也不做。
+    for stop in [true, false] {
+        let env = Env::new();
+        queue_graph_documents(&env.engine(), 6);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let engine = if stop {
+            env.engine().with_interrupt(flag)
+        } else {
+            env.engine().with_pipeline_yield(flag)
+        };
+        let report = with_slow_opening(Duration::from_millis(1200), || {
+            command(&engine, "pipeline.run", json!({"budget_secs":1}))
+        });
+        for name in ["graph", "risk", "index"] {
+            assert_eq!(processed(&report, name), 0, "{report}");
+        }
+        assert_eq!(report[if stop { "interrupted" } else { "yielded" }], true);
+    }
+    // 预算已经到点，保底的一批做到一半要让行：做完手上这一批就停，不接着做后面的段。
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raise = signal.clone();
+    let engine = env
+        .engine()
+        .with_pipeline_yield(signal.clone())
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Projecting { .. }) && event.completed > 0 {
+                raise.store(true, Ordering::Relaxed);
+            }
+        });
+    queue_graph_documents(&engine, 6);
+    signal.store(false, Ordering::Relaxed);
+    let report = with_test_budget(|| {
+        end_test_budget();
+        with_expired_slices(|| {
+            command(
+                &engine,
+                "pipeline.run",
+                json!({"segment":["graph","risk"],"budget_secs":3600}),
+            )
+        })
+    });
+    assert_eq!(processed(&report, "graph"), 4, "{report}");
+    assert_eq!(processed(&report, "risk"), 0, "{report}");
+    assert_eq!(report["yielded"], true);
+}
+
+// 前台等着写的时候，后台算状态算到哪一步都能停下，一份也不做；接着再跑，照样做完。
+#[test]
+fn plt_019_status_gives_way_at_every_step_and_writes_nothing() {
+    use std::cell::Cell;
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let events = list_events(&session.db).unwrap().len();
+    // 第 `at` 次问要不要让行时说要。返回一共问了几次，与有没有算完。
+    let stop_at = |at: u32| {
+        let asked = Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() == at
+        };
+        let (_, status) = snapshot(&engine, None, true, &stop, None).unwrap();
+        (asked.get(), status.is_some())
+    };
+    let (steps, finished) = stop_at(0);
+    assert!(finished);
+    // 各段之前各问一次，几处大的查询之间再问。
+    assert!(steps as usize > IMPLEMENTED_SEGMENTS.len() + 3, "{steps}");
+    for at in 1..=steps {
+        assert_eq!(stop_at(at), (at, false));
+    }
+    assert_eq!(list_events(&session.db).unwrap().len(), events);
+}
+
+#[test]
+fn plt_019_yielding_run_skips_the_closing_status_and_resumes_to_the_same_result() {
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raise = signal.clone();
+    let engine = env
+        .engine()
+        .with_pipeline_yield(signal.clone())
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Projecting { .. }) && event.completed > 0 {
+                raise.store(true, Ordering::Relaxed);
+            }
+        });
+    queue_graph_documents(&engine, 6);
+    let opening = command(&env.engine(), "pipeline.status", json!({}));
+    let run = || {
+        signal.store(false, Ordering::Relaxed);
+        command(&engine, "pipeline.run", json!({"segment":["graph","risk"]}))
+    };
+    let row = |report: &serde_json::Value, name: &str| {
+        let segments = report["segments"].as_array().unwrap();
+        segments
+            .iter()
+            .find(|row| row["segment"] == name)
+            .unwrap()
+            .clone()
+    };
+    let settled = TEST_SETTLED.get();
+    let first = with_expired_slices(run);
+    assert_eq!(first["yielded"], true);
+    assert_eq!(first["caught_up"], false);
+    assert_eq!(TEST_SETTLED.get() - settled, 1, "只有开头那一遍：{first}");
+    // 做过的段报做完手上那一批时的数，没动过的段照开头的报。
+    let graph = row(&first, "graph");
+    assert_eq!(graph["processed"], 4, "{first}");
+    assert_eq!(graph["remaining"], 2, "{first}");
+    assert_eq!(graph["state"], "queued", "{first}");
+    for name in ["parse", "extract", "graph", "risk", "index"] {
+        let waiting = |report: &serde_json::Value| row(report, name).get("waiting").cloned();
+        assert_eq!(waiting(&first), waiting(&opening), "{name} {first}");
+    }
+    assert_eq!(
+        first["segments"].as_array().unwrap().len(),
+        IMPLEMENTED_SEGMENTS.len()
+    );
+    // 前台连着点，后台一次也没做成；停手以后照样推完。
+    signal.store(true, Ordering::Relaxed);
+    let settled = TEST_SETTLED.get();
+    for _ in 0..20 {
+        let report = command(&engine, "pipeline.run", json!({"budget_secs":30}));
+        assert_eq!(
+            (&report["yielded"], processed(&report, "graph")),
+            (&json!(true), 0)
+        );
+    }
+    assert_eq!(TEST_SETTLED.get(), settled, "开头一问就让");
+    for _ in 0..20 {
+        let report = run();
+        if report["yielded"] == false {
+            break;
+        }
+        // 图谱刚做成几份，风险又有了活：没来得及数，也不报空闲。
+        if processed(&report, "graph") > 0 && processed(&report, "risk") == 0 {
+            assert_ne!(row(&report, "risk")["state"], "idle", "{report}");
+        }
+    }
+    let settled = command(&env.engine(), "pipeline.status", json!({}));
+    for name in ["graph", "risk"] {
+        let done = row(&settled, name);
+        assert_eq!(
+            (&done["pending"], &done["done"]),
+            (&json!(0), &json!(6)),
+            "{settled}"
+        );
+    }
+}
+
+// 步与步之间不问，只靠打断正在跑的那条查询，也停得下来；没人要就照常算完。
+#[test]
+fn plt_019_status_gives_way_inside_a_query() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 6);
+    for wanted in [true, false] {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(wanted));
+        let (_, status) = snapshot(&engine, None, true, &|| false, Some(&flag)).unwrap();
+        assert_eq!(status.is_none(), wanted);
+    }
+}
+
+// 开工前读人工决定时要让行：什么也不做，各段照开头的状态报。
+#[test]
+fn plt_019_run_gives_way_while_reading_registered_decisions() {
+    use std::cell::Cell;
+    let env = Env::new();
+    let engine = env.engine();
+    let params = graph::sample_graph_command(&engine, "create");
+    command(&engine, "entity.create", params);
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let read = |at: u32| {
+        let asked = Cell::new(0);
+        let before = crate::commands::registered::Before::read_unless(&session, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() == at
+        })
+        .unwrap();
+        (asked.get(), before.is_some())
+    };
+    let (steps, finished) = read(0);
+    assert!(finished && steps >= 4, "{steps}");
+    for at in 1..=steps {
+        assert_eq!(read(at), (at, false));
+    }
+}
+
+// 动过的段做完了手上的，还有在等的：照实写在等，不写成空闲。
+#[test]
+fn plt_019_yielded_rows_keep_what_they_are_waiting_for() {
+    let env = Env::new();
+    let engine = env.engine();
+    queue_graph_documents(&engine, 1);
+    let opening = || {
+        let (_, status) = snapshot(&engine, None, true, &|| false, None).unwrap();
+        let mut rows = status.unwrap().status.segments;
+        for row in &mut rows {
+            row.waiting = vec![WaitCount {
+                condition: WaitCondition::RulesChanged,
+                count: 3,
+            }];
+        }
+        rows
+    };
+    let settle = |processed, remaining, state| {
+        let mut rows = IMPLEMENTED_SEGMENTS.map(|segment| SegmentRun {
+            processed,
+            remaining,
+            state,
+            ..untouched(segment)
+        });
+        carry(&mut rows, opening());
+        let row = rows
+            .into_iter()
+            .find(|row| row.segment == PipelineSegment::Graph)
+            .unwrap();
+        assert_eq!(row.waiting.len(), 1);
+        (row.remaining, row.state)
+    };
+    use SegmentState::{Idle, Queued, Waiting, WaitingLock};
+    assert_eq!(settle(4, 0, Idle), (0, Waiting));
+    assert_eq!(settle(4, 2, Idle), (2, Queued));
+    assert_eq!(settle(0, 0, Idle), (1, Queued));
+    assert_eq!(settle(0, 0, WaitingLock), (1, WaitingLock));
+
+    // 图谱做成了 4 份，没动过的风险不照开头的报空闲；图谱没动过，就照开头的报。
+    for (processed, expected) in [(4, Queued), (0, Idle)] {
+        let mut before = opening();
+        let mut rows = IMPLEMENTED_SEGMENTS.map(|segment| SegmentRun {
+            state: Idle,
+            ..untouched(segment)
+        });
+        for (row, before) in rows.iter_mut().zip(&mut before) {
+            before.waiting.clear();
+            before.pending = 0;
+            before.state = Idle;
+            if row.segment == PipelineSegment::Graph {
+                row.processed = processed;
+            }
+        }
+        carry(&mut rows, before);
+        assert_eq!(rows[3].segment, PipelineSegment::Risk);
+        assert_eq!(rows[3].state, expected);
+    }
 }

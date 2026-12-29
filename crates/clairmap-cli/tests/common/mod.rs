@@ -292,12 +292,25 @@ impl Sandbox {
     }
 
     fn piped(&self, args: &[&str], stdin: Stdio) -> Child {
-        self.command(args)
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut command = self.command(args);
+        command
             .stdin(stdin)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("启动 clairmap")
+            .stderr(Stdio::piped());
+        loop {
+            let result = command.spawn();
+            match result {
+                Ok(child) => return child,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!("启动 clairmap：{error}"),
+            }
+        }
     }
 
     /// 运行命令，标准输入为空（读到文件结尾）。

@@ -2036,6 +2036,15 @@
           },
           "type": "array"
         },
+        "status_secs": {
+          "description": "开头和结尾算状态用的秒数，不算在预算里。给了预算、又用了 2 秒以上时才给出。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "unpublished": {
           "anyOf": [
             {

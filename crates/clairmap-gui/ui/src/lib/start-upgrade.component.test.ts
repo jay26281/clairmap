@@ -28,7 +28,7 @@ const { sent, pending, run, commands } = vi.hoisted(() => {
       old = false;
     }
     if (name === "finding.marks" && old) {
-      return { ok: false, error: { code: "CONFLICT", message: "项目库版本不匹配", hint: "升级项目库再重试" }, notices: [], suggestions: [] };
+      return { ok: false, error: { code: "CONFLICT", message: "项目库版本不匹配", hint: "升级项目库再重试", advice: { code: "database.behind", message: "升级项目库再重试", params: {} } }, notices: [], suggestions: [] };
     }
     return { ok: true, data: answers[name]?.() ?? {}, notices: [], suggestions: [] };
   };

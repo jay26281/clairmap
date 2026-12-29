@@ -9,7 +9,7 @@ use super::{command, risk_row, stage_risk_document};
 use crate::{
     infra::db::{OpSpec, SqlError},
     modules::{
-        ingest, project,
+        extract, ingest, project,
         rsk::{RunOptions, store},
     },
     runtime::test_support::Env,
@@ -782,6 +782,689 @@ fn grf_008_documents_untouched_by_extraction_keep_the_prompt() {
     assert_quiet(&engine);
 }
 
+/// 旧版里注销过几份资料、没给风险登记待办，然后升级：旧记录都还在，等着复核。
+fn deleted_by_an_old_version(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+    notes: &[String],
+) {
+    for note in notes {
+        command(engine, "note.delete", json!({"note":note,"yes":true}));
+    }
+    computed_by_old_rules(session);
+    sql(
+        session,
+        &[
+            "DELETE FROM rsk_pending",
+            "UPDATE rsk_doc_profile SET indexed=0,rules_fingerprint=NULL",
+            "UPDATE rsk_value_ref SET indexed=0",
+            "UPDATE rsk_state SET project_pii_recheck=1,project_rules_fingerprint=NULL",
+        ],
+    );
+}
+
+fn pending(session: &project::ProjectSession) -> Vec<String> {
+    session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT scope_id FROM rsk_pending WHERE kind='document' ORDER BY scope_id",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap()
+}
+
+/// 四份资料，前三份随后注销：一份单独有发现，两份合起来才够大量个人信息。返回注销用的笔记编号。
+fn stage_upgraded(engine: &crate::Engine, session: &project::ProjectSession) -> Vec<String> {
+    stage_risk_document(engine, session, 10);
+    let gone = std::iter::once(stage_risk_document(engine, session, 13))
+        .chain(
+            stage_split_pii(engine, session)
+                .into_iter()
+                .map(|(doc, _)| doc),
+        )
+        .collect::<Vec<_>>();
+    pipeline(engine, json!({"segment":["extract","graph"]}));
+    command(engine, "finding.run", json!({"all":true}));
+    session
+        .db
+        .read(|view| {
+            gone.iter()
+                .map(|doc| {
+                    let version = crate::modules::note::search_version(view, doc, None)?;
+                    Ok(version.expect("资料来自随手记").note_id)
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[test]
+fn grf_008_one_reextraction_also_settles_documents_deleted_before_the_upgrade() {
+    for args in [json!({"stale":true}), json!({"all":true})] {
+        let env = Env::new();
+        let engine = env.engine();
+        let session = session(&engine);
+        let notes = stage_upgraded(&engine, &session);
+        deleted_by_an_old_version(&engine, &session, &notes);
+        super::change_risk_dictionary(&session);
+        assert_ne!(coverage(&engine)["risk"], "current");
+        assert!(pending(&session).is_empty(), "升级和查看都不替用户开始");
+
+        // 用户点一次，后台接着跑流水线，不再要第二次。
+        crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+            command(&engine, "extract.run", args.clone())
+        });
+        pipeline(&engine, json!({}));
+        assert_quiet(&engine);
+        assert_eq!(coverage(&engine)["stale_findings"], 0, "{args}");
+        let once = stored(&session);
+        command(&engine, "finding.run", json!({"all":true}));
+        assert_eq!(stored(&session), once, "和全部重算逐条相同：{args}");
+    }
+}
+
+/// 导入一个文件，返回资料编号。
+fn import(env: &Env, engine: &crate::Engine, name: &str, content: &str) -> String {
+    let path = env.root().join(name);
+    std::fs::write(&path, content).unwrap();
+    let args = json!({"paths":[path],"no_parse":true});
+    let batch = command(engine, "import", args)["batch"]["batch_id"].clone();
+    command(engine, "batch.show", json!({"batch":batch}))["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// 把一个环境的内容原样搬到另一个。先初始化一次，目录与密钥文件的访问权限照新环境的。
+fn copied(from: &Env) -> Env {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let to = Env::new();
+    drop(to.engine().runtime().unwrap());
+    copy(&from.key_dir(), &to.key_dir());
+    copy(&from.data_dir(), &to.data_dir());
+    to
+}
+
+/// 每条发现的状态、全部证据（撤下的也算）与处置历史。`since` 以前就有的证据另比首次出现时间。
+fn everything(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+    since: i64,
+) -> Vec<(String, Value)> {
+    stored(session)
+        .into_iter()
+        .map(|(id, active, severity, state, _)| {
+            let evidence: Vec<_> = session
+                .db
+                .read(|view| store::evidence(view, &id, "", 1000, false))
+                .unwrap()
+                .into_iter()
+                .map(|(key, item, first)| {
+                    let first = (first <= since).then_some(first);
+                    (key, serde_json::to_value(item).unwrap(), first)
+                })
+                .collect();
+            let shown = command(engine, "finding.show", json!({"id":id}));
+            let all = json!({
+                "active":active,"severity":severity,"state":state,"evidence":evidence,
+                "decisions":shown["decisions"],"disposition":shown["finding"]["disposition"],
+            });
+            (id, all)
+        })
+        .collect()
+}
+
+/// 旧版里删随手记、注销单个文件、注销整个压缩包、几份里只注销一部分，四种处置各有，然后升级。
+/// 返回升级前最晚的证据时刻，与注销的那份文件。
+fn upgraded_with_every_way_of_deleting() -> (Env, i64, String) {
+    let env = Env::new();
+    let (note, file, archive);
+    let since;
+    {
+        let engine = env.engine();
+        let session = session(&engine);
+        let text = |n: u32| {
+            format!("测试样本·虚拟数据 {n}\nusername=left-{n}\npassword=Synthetic-Left-{n}-u73!")
+        };
+        let stage = |doc: &str, n: u32| {
+            crate::modules::graph::stage_paragraphs(&session, doc, 1, false, &[&text(n)]);
+        };
+        note = stage_risk_document(&engine, &session, 10);
+        file = import(&env, &engine, "单个文件.txt", &text(1));
+        stage(&file, 1);
+        archive = import(&env, &engine, "资料.zip", "synthetic archive");
+        for n in [2, 3] {
+            let body = text(n);
+            let member = ingest::test_support::expand_member(
+                &session,
+                &archive,
+                &format!("目录/{n}.txt"),
+                body.as_bytes(),
+            );
+            stage(&member, n);
+        }
+        let kept = import(&env, &engine, "留着的.txt", &text(4));
+        stage(&kept, 4);
+        pipeline(&engine, json!({"segment":["extract","graph"]}));
+        command(&engine, "finding.run", json!({"all":true}));
+        let list = command(
+            &engine,
+            "finding.list",
+            json!({"type":["plaintext_credential"]}),
+        );
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5, "每份资料各一条：{list}");
+        for (item, decision) in items.iter().zip([
+            json!({"as":"fixed","reason":"access_restricted"}),
+            json!({"as":"false_positive","reason":"not_secret"}),
+            json!({"as":"accepted","reason":"business_need"}),
+            json!({"as":"confirmed"}),
+        ]) {
+            let mut args = decision;
+            args["id"] = json!([item["id"]]);
+            command(&engine, "finding.decide", args);
+        }
+        for doc in [&file, &archive] {
+            command(&engine, "doc.delete", json!({"document":doc,"yes":true}));
+        }
+        let version = session
+            .db
+            .read(|view| crate::modules::note::search_version(view, &note, None))
+            .unwrap()
+            .unwrap();
+        deleted_by_an_old_version(&engine, &session, &[version.note_id]);
+        super::change_risk_dictionary(&session);
+        since = session
+            .db
+            .read(|view| view.query_i64("SELECT max(created_hlc) FROM rsk_finding_evidence", &[]))
+            .unwrap();
+    }
+    (env, since, file)
+}
+
+/// 用户点一次重抽。
+fn click(engine: &crate::Engine) {
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+        command(engine, "extract.run", json!({"stale":true}))
+    });
+}
+
+#[test]
+fn grf_008_one_reextraction_equals_a_full_recalculation_for_every_way_of_deleting() {
+    // 同一份旧项目搬成两份：一份点一次重抽，一份重抽后全部重算，逐条比。
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let twin = copied(&env);
+    let [once, full] = [(&env, false), (&twin, true)].map(|(env, full)| {
+        let engine = env.engine();
+        let session = session(&engine);
+        click(&engine);
+        if full {
+            command(&engine, "finding.run", json!({"all":true}));
+        } else {
+            pipeline(&engine, json!({}));
+        }
+        assert_quiet(&engine);
+        everything(&engine, &session, since)
+    });
+    assert_eq!(once.len(), full.len());
+    for (once, full) in once.iter().zip(&full) {
+        assert_eq!(once, full);
+    }
+    let gone = once.iter().filter(|(_, item)| item["active"] == 0).count();
+    assert_eq!(gone, 4, "注销的四份各撤下一条");
+    let decided = once
+        .iter()
+        .filter(|(_, item)| item["decisions"] != json!([]));
+    assert_eq!(decided.count(), 4, "四种处置都还在");
+}
+
+/// 已注销、还排着没算的资料数。
+fn gone_and_queued(session: &project::ProjectSession) -> usize {
+    let queued = pending(session);
+    session
+        .db
+        .read(|view| {
+            let mut gone = 0;
+            for doc in &queued {
+                gone += usize::from(!ingest::search_document(view, doc)?);
+            }
+            Ok(gone)
+        })
+        .unwrap()
+}
+
+/// 抽取任务里最后没做成的有几个。
+fn failed_extractions(session: &project::ProjectSession) -> usize {
+    let tasks = session
+        .db
+        .read(|view| {
+            crate::infra::jobs::tasks_for_tests(view, crate::infra::jobs::JobKind::Extract)
+        })
+        .unwrap();
+    tasks.iter().filter(|task| task.1 == "failed").count()
+}
+
+const KILLED_ROOT: &str = "CLAIRMAP_TEST_REEXTRACTION_ROOT";
+
+/// 子进程入口，没有环境变量时什么也不做：点一次重抽，抽取做到一半就停住，等父进程来杀。
+#[test]
+fn grf_008_child_reextraction_waits_to_be_killed() {
+    let Some(root) = std::env::var_os(KILLED_ROOT).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let reached = root.join("reached");
+    let engine = crate::Engine::with_overrides(crate::paths::PathOverrides {
+        key_dir: Some(root.join("keys")),
+        data_dir: Some(root.join("data")),
+    })
+    .with_env(crate::config::EnvSource::fixed(std::iter::empty::<(
+        &str,
+        &str,
+    )>()))
+    .with_progress(move |event| {
+        if matches!(event.phase, crate::ProgressPhase::Extracting { .. }) {
+            std::fs::write(&reached, "").unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+    });
+    click(&engine);
+    panic!("抽取做完了也没有被杀");
+}
+
+/// 另起一个进程点重抽，抽取做到一半把它杀掉。
+fn kill_halfway(env: &Env) {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "modules::rsk::tests::rules_changed::grf_008_child_reextraction_waits_to_be_killed",
+            "--test-threads=1",
+        ])
+        .env(KILLED_ROOT, env.root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let mut ended = None;
+    while !env.root().join("reached").exists() && ended.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        ended = child.try_wait().unwrap();
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(ended.is_none(), "还没杀就自己结束了：{ended:?}");
+    assert!(env.root().join("reached").exists(), "一直没做到抽取");
+}
+
+/// 升级后的旧项目搬一份，按 `stop` 走完，返回全部结果。
+fn after_stop(env: &Env, since: i64, stop: impl FnOnce(&Env)) -> Vec<(String, Value)> {
+    let env = copied(env);
+    stop(&env);
+    // 换一个进程接着看。
+    let engine = env.engine();
+    let session = session(&engine);
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+    everything(&engine, &session, since)
+}
+
+fn assert_same(actual: &[(String, Value)], expected: &[(String, Value)]) {
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn grf_008_reextraction_killed_halfway_ends_the_same() {
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let expected = after_stop(&env, since, |env| click(&env.engine()));
+    // 杀掉以后不再点，后台接着做完。
+    let killed = after_stop(&env, since, |env| {
+        kill_halfway(env);
+        assert_eq!(
+            gone_and_queued(&session(&env.engine())),
+            4,
+            "已登记，还没算"
+        );
+    });
+    assert_same(&killed, &expected);
+    // 刚登记完、一份都没排进抽取就取消：再点一次。
+    let cancelled = after_stop(&env, since, |env| {
+        command(&interrupted(env), "extract.run", json!({"stale":true}));
+        assert_eq!(
+            gone_and_queued(&session(&env.engine())),
+            4,
+            "已登记，还没算"
+        );
+        click(&env.engine());
+    });
+    assert_same(&cancelled, &expected);
+}
+
+#[test]
+fn grf_008_reextraction_that_failed_to_extract_ends_the_same() {
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let expected = after_stop(&env, since, |env| click(&env.engine()));
+    let failed = after_stop(&env, since, |env| {
+        let engine = env.engine();
+        let session = session(&engine);
+        assert_eq!(failed_extractions(&session), 0);
+        // 抽取照常开始、匹配，结果写不进库；重试一次还是不行，记成失败。
+        extract::fail_commits_for_tests(&session.db, true);
+        click(&engine);
+        extract::fail_commits_for_tests(&session.db, false);
+        assert_eq!(failed_extractions(&session), 1, "在用的那份抽取失败");
+        assert_eq!(gone_and_queued(&session), 4, "已登记，还没算");
+        // 再点一次。
+        click(&engine);
+    });
+    assert_same(&failed, &expected);
+}
+
+#[test]
+fn grf_008_reextraction_with_risk_paused_ends_the_same() {
+    let (env, since, _) = upgraded_with_every_way_of_deleting();
+    let expected = after_stop(&env, since, |env| click(&env.engine()));
+    let paused = after_stop(&env, since, |env| {
+        let engine = env.engine();
+        let session = session(&engine);
+        click(&engine);
+        // 桌面暂停了风险段：后台只推进没暂停的几段，跑几轮都不碰风险。
+        for _ in 0..2 {
+            pipeline(&engine, json!({"segment":["extract","graph","index"]}));
+            assert_eq!(gone_and_queued(&session), 4, "暂停着，一份都不算");
+            assert_eq!(coverage(&engine)["risk"], "pending");
+        }
+        // 恢复以后不用再点，后台接着做完。
+    });
+    assert_same(&paused, &expected);
+}
+
+#[test]
+fn grf_008_documents_that_failed_before_are_tried_again_by_reextraction() {
+    let (env, _, file) = upgraded_with_every_way_of_deleting();
+    // 登记以后，其中一份没算成。
+    let fail = |env: &Env, engine: &crate::Engine| {
+        command(&interrupted(env), "extract.run", json!({"stale":true}));
+        let session = session(engine);
+        let failed = session
+            .db
+            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                let mut queued = store::pending(&tx.query_view(), true, 10, None, None)?;
+                queued.retain(|item| item.id == file);
+                store::fail(tx, &queued, "relation_limit")
+            })
+            .unwrap();
+        assert_eq!(failed, 1);
+    };
+    let retry = copied(&env);
+    let engine = retry.engine();
+    // 上次没算成的，点一次就重来、算成。
+    fail(&retry, &engine);
+    click(&engine);
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+
+    let engine = env.engine();
+    fail(&env, &engine);
+    click(&engine);
+    fail(&env, &engine);
+    // 又失败了：写有几份没算成、可以重试，不再叫人重抽或全部重算。
+    pipeline(&engine, json!({}));
+    let shown = coverage(&engine);
+    assert_eq!(shown["risk"], "pending", "{shown}");
+    assert_eq!(shown["failed"], 1, "{shown}");
+    for other in ["rules_changed", "reextract_first", "reextracting"] {
+        assert!(shown.get(other).is_none(), "{other}：{shown}");
+    }
+    command(&engine, "finding.run", json!({"retry_failed":true}));
+    assert_quiet(&engine);
+}
+
+fn risk_fingerprint(engine: &crate::Engine, session: &project::ProjectSession) -> String {
+    let runtime = engine.runtime().unwrap();
+    runtime
+        .global
+        .read(|global| {
+            Ok(session
+                .db
+                .read(|view| crate::risk_read::RiskRules::fingerprint(global, view)))
+        })
+        .unwrap()
+        .unwrap()
+}
+
+/// 漏登记的名单：现在的查法，与从旧发现找起、逐份看还在不在用的老查法。老查法慢，结果是对的，留着对照。
+fn left_behind_both_ways(engine: &crate::Engine, session: &project::ProjectSession) -> Vec<String> {
+    let fingerprint = risk_fingerprint(engine, session);
+    let (new, old) = session
+        .db
+        .read(|view| {
+            let mut documents = store::documents_by_other_rules(view, &fingerprint, 0)?;
+            documents.extend(view.query_all(
+                "SELECT document_id FROM rsk_doc_profile WHERE indexed=0
+                 UNION SELECT document_id FROM rsk_value_ref WHERE indexed=0",
+                &[],
+                |row| row.get_text(0),
+            )?);
+            documents.extend(store::stale_documents(view, &fingerprint)?);
+            let mut old = Vec::new();
+            for document in documents {
+                let queued = view.query_i64(
+                    "SELECT EXISTS(SELECT 1 FROM rsk_pending
+                       WHERE kind='document' AND scope_id=?1 AND error_class IS NULL)",
+                    &[document.as_str().into()],
+                )? != 0;
+                if !queued && !ingest::search_document(view, &document)? {
+                    old.push(document);
+                }
+            }
+            let mut new = crate::modules::rsk::left_behind(view, &fingerprint)?;
+            new.sort();
+            Ok((new, old))
+        })
+        .unwrap();
+    assert_eq!(new, old, "两种查法名单相同");
+    new
+}
+
+fn register(engine: &crate::Engine, session: &project::ProjectSession, found: &[String]) -> u64 {
+    let fingerprint = risk_fingerprint(engine, session);
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            crate::modules::rsk::enqueue_left_behind(tx, &fingerprint, found)
+        })
+        .unwrap()
+}
+
+#[test]
+fn grf_008_reextraction_registers_only_what_was_left_behind() {
+    // 没注销过的旧项目，点重抽不许因此多登记、多算。
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_upgraded(&engine, &session);
+    deleted_by_an_old_version(&engine, &session, &[]);
+    assert!(left_behind_both_ways(&engine, &session).is_empty());
+    assert!(pending(&session).is_empty());
+}
+
+#[test]
+fn grf_008_the_list_of_left_behind_documents_is_complete_for_every_way_of_deleting() {
+    let (env, _, file) = upgraded_with_every_way_of_deleting();
+    let engine = env.engine();
+    let session = session(&engine);
+    let found = left_behind_both_ways(&engine, &session);
+    assert_eq!(found.len(), 4, "四种删法各一份");
+
+    // 登记以前又原样导回来的，不登记。
+    let back = copied(&env);
+    {
+        let engine = back.engine();
+        let session = self::session(&engine);
+        std::fs::remove_file(back.root().join("单个文件.txt")).ok();
+        let again = import(
+            &back,
+            &engine,
+            "单个文件.txt",
+            "测试样本·虚拟数据 1\nusername=left-1\npassword=Synthetic-Left-1-u73!",
+        );
+        assert_eq!(again, file, "同一份资料");
+        assert_eq!(register(&engine, &session, &found), 3);
+        assert_eq!(gone_and_queued(&session), 3);
+        assert!(left_behind_both_ways(&engine, &session).is_empty());
+    }
+
+    // 登记过的不再登记；没算成的再点一次还要登记。
+    assert_eq!(register(&engine, &session, &found), 4);
+    assert!(left_behind_both_ways(&engine, &session).is_empty());
+    assert_eq!(register(&engine, &session, &found), 0, "已经登记过");
+    let failed = session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let mut queued = store::pending(&tx.query_view(), true, 10, None, None)?;
+            queued.retain(|item| item.id == file);
+            store::fail(tx, &queued, "relation_limit")
+        })
+        .unwrap();
+    assert_eq!(failed, 1);
+    assert_eq!(left_behind_both_ways(&engine, &session), [file]);
+    assert_eq!(register(&engine, &session, &found), 1, "上次没算成的");
+}
+
+/// 六种来源各只留一样，拿掉查询里的哪一种都会少一份。
+#[test]
+fn grf_008_each_source_of_a_left_behind_document_is_found_alone() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_risk_document(&engine, &session, 10);
+    let docs: Vec<String> = (0..9)
+        .map(|n| {
+            let args = json!({"text":format!("虚拟 {n}"),"no_parse":true});
+            let note = command(&engine, "note.add", args);
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            command(
+                &engine,
+                "note.delete",
+                json!({"note":note["note_id"],"yes":true}),
+            );
+            doc
+        })
+        .collect();
+    pipeline(&engine, json!({}));
+    command(&engine, "finding.run", json!({"all":true}));
+    assert!(
+        left_behind_both_ways(&engine, &session).is_empty(),
+        "都算好了"
+    );
+
+    let now = risk_fingerprint(&engine, &session);
+    let profile = |doc: &str, indexed: u8, rules: &str| {
+        format!(
+            "INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed,rules_fingerprint)
+             VALUES('{doc}','r','{{}}','{{}}',{indexed},{rules})"
+        )
+    };
+    let finding = |id: &str, kind: &str, key: &str| {
+        format!(
+            "INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
+               display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
+             VALUES('{id}','{id}','{kind}','{key}','plaintext_credential','r',1,1.0,'high','new',1,0,'old','{{}}',1,'t',1)"
+        )
+    };
+    let evidence = |id: &str, doc: &str| {
+        format!(
+            "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
+             VALUES('{id}','k','{doc}','{{}}',1,'t',1)"
+        )
+    };
+    let rows = [
+        // 只剩旧记录：没补完索引的、按别的规则算的、没记规则的、只剩值引用的
+        profile(&docs[0], 0, "NULL"),
+        profile(&docs[1], 1, "'old'"),
+        profile(&docs[2], 1, "NULL"),
+        format!(
+            "INSERT INTO rsk_value_ref(entity_id,document_id,category,indexed) VALUES('e','{}','c',0)",
+            docs[3]
+        ),
+        // 只剩旧发现：证据指着它的、以它为主体的；记录是按现在的规则算的
+        profile(&docs[4], 1, &format!("'{now}'")),
+        finding("fnd_evidence", "entity", "e"),
+        evidence("fnd_evidence", &docs[4]),
+        finding("fnd_anchor", "document", &docs[5]),
+        // 两样都有
+        profile(&docs[6], 1, "'old'"),
+        finding("fnd_both", "document", &docs[6]),
+        evidence("fnd_both", &docs[6]),
+        // 贡献过大量个人信息，项目级的没按现在的规则算过
+        profile(&docs[7], 1, &format!("'{now}'")),
+        format!(
+            "INSERT INTO rsk_input_scope(document_id,scope_key) VALUES('{}','project_pii')",
+            docs[7]
+        ),
+        "UPDATE rsk_state SET project_rules_fingerprint='old',project_pii_recheck=0".into(),
+        // 什么旧的都没留下
+        profile(&docs[8], 1, &format!("'{now}'")),
+    ];
+    let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+    sql(&session, &rows);
+    let mut expected = docs[..8].to_vec();
+    expected.sort();
+    assert_eq!(left_behind_both_ways(&engine, &session), expected);
+}
+
+#[test]
+fn grf_008_nfr_002_left_behind_documents_are_found_from_indexes_alone() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let plans = session.db.read(store::left_behind_plan).unwrap();
+    let long = plans.iter().filter(|plan| {
+        plan.starts_with("SEARCH") && !plan.contains(" q ") && !plan.contains(" s ")
+    });
+    // 发现、证据、分析记录与值引用的行里有长字段，只走索引，不回到整行。
+    assert!(long.clone().count() >= 8, "{plans:?}");
+    for plan in long {
+        assert!(plan.contains("USING COVERING INDEX"), "{plan}");
+    }
+    let scans: Vec<_> = plans
+        .iter()
+        .filter(|plan| plan.starts_with("SCAN"))
+        .collect();
+    for plan in scans {
+        assert!(
+            plan.contains("CONSTANT ROW")
+                || plan.starts_with("SCAN gone")
+                || ["SCAN old", "SCAN step"].contains(&plan.as_str()),
+            "{plan}"
+        );
+    }
+}
+
 #[test]
 fn grf_008_project_pii_is_recalculated_before_the_prompt_clears() {
     let env = Env::new();
@@ -1205,8 +1888,10 @@ fn grf_008_nfr_002_rule_records_are_read_from_the_index_alone() {
         .iter()
         .filter(|plan| plan.starts_with("SEARCH") || plan.starts_with("SCAN"))
         .filter(|plan| {
-            // 常量行，与只有几种版本的中间结果
-            !plan.contains("CONSTANT ROW") && !["SCAN old", "SCAN step"].contains(&plan.as_str())
+            // 常量行、传进来的编号，与只有几种版本的中间结果
+            !plan.contains("CONSTANT ROW")
+                && !plan.contains("SCAN j VIRTUAL TABLE")
+                && !["SCAN old", "SCAN step"].contains(&plan.as_str())
         })
         .collect();
     assert!(reads.len() >= 12, "{plans:?}");

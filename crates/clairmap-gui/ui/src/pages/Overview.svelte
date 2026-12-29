@@ -3,20 +3,22 @@
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
   import { batchCountsText } from "../lib/batch-counts";
   import { byValue } from "../lib/value-order";
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
 
   import type { BatchList, ExtractStatus, LlmConfigList, LlmQueueReport, ProjectDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
-  import { countText, type EntityTotals } from "../lib/graph";
+  import { countText, partialHint, type EntityTotals } from "../lib/graph";
   import { SEVERITIES, type FindingStats } from "../lib/findings";
   import { label, t } from "../lib/i18n";
   import { overviewFindingsText } from "../lib/overview-findings";
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
-  import { followRisk } from "../lib/follow-risk.svelte";
+  import { entitiesMoving, followRisk } from "../lib/follow-risk.svelte";
+  import { unfinishedLeft } from "../lib/pipeline";
+  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
   import {
     app,
@@ -48,6 +50,47 @@
   // 高价值的类型（口令、密钥、账号、主机）排在前面，同档再按数量（试用评测第 4 节第 11 条）。
   const mentionCounts = $derived(byValue([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0), (type) => entityType(type).secret));
   const extractFailed = $derived(extract?.tasks.find((task) => task.state === "failed")?.count ?? 0);
+
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+
+  /**
+   * 同时只能读一条，所以排个次序：别的几块（`blocks`）→ 实体总数的头一批 → 抽取状态（要好几秒）→ 剩下的总数。
+   * 抽取状态与总数只记下要读，前面的都回来了才发；要了几次也只读一次。
+   */
+  const blocks = new Set<Promise<unknown>>();
+  let totalsDue = false;
+  let extractDue = false;
+  /** 正在数头一批。 */
+  let heading = false;
+  function readNext(): void {
+    if (!alive || blocks.size > 0) {
+      return;
+    }
+    if (totalsDue) {
+      totalsDue = false;
+      void countEntities();
+    }
+    if (extractDue && !heading) {
+      extractDue = false;
+      void loadExtract();
+    }
+  }
+  function tracked<T>(read: Promise<T>): Promise<T> {
+    blocks.add(read);
+    const back = (): void => {
+      blocks.delete(read);
+      readNext();
+    };
+    read.then(back, back);
+    return read;
+  }
+  function extractLast(): void {
+    extractDue = true;
+    readNext();
+  }
 
   async function loadExtract(): Promise<void> {
     if (available("extract.status")) {
@@ -94,39 +137,53 @@
   let findingsLoading = $state(untrack(() => findingsShown));
   /** 最近一次没读到。 */
   let findingsFailed = $state(false);
+  /** 手里的计数是第几趟读到的。 */
+  let findingsMark = $state<number | null>(null);
+  let findingsSent = 0;
+  let findingsLanded = 0;
   async function loadFindings(): Promise<void> {
     if (!findingsShown) {
       return;
     }
     findingsLoading = true;
+    const reading = follow.begin();
+    const mine = (findingsSent += 1);
     try {
       // 重读没读到时留着上一次的，不退回“统计中”
       const outcome = await call<FindingStats>("finding.stats", withProject({}));
-      findings = outcome.data ?? findings;
+      if (mine < findingsLanded) {
+        // 晚发的已经读到了：早发的这时才回来，读没读到都不算
+        return;
+      }
+      if (outcome.data) {
+        findingsLanded = mine;
+        findings = outcome.data;
+        findingsMark = reading.mark;
+      }
       findingsFailed = !outcome.ok;
     } finally {
+      reading.end();
       findingsLoading = false;
     }
   }
   // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
-    await Promise.all([loadFindings(), loadEntities(), loadExtract()]);
-  }, () => findingsFailed);
-  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, left: follow.left, halted: follow.halt?.why ?? null, archived }));
+    // 抽取状态与实体总数排在后面，不等它们：等着的话，这一趟重读一直不算完，风险那块会一直写还在做
+    const read = tracked(loadFindings());
+    loadEntities();
+    extractLast();
+    await read;
+  }, () => findingsMark, () => findingsFailed);
+  const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
-    // 实体计数与下面几项同时取：不等抽取统计取完再开始，卡片也先占位（走查时指标卡从 3 张跳成 4 张）
-    const totals = loadEntities();
-    void loadFindings();
     const shown = await call<ProjectDetail>("project.show", withProject({}));
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
     await loadStats();
     await loadBatches();
-    await loadExtract();
-    await totals;
   }
 
   async function loadStats(): Promise<void> {
@@ -146,14 +203,49 @@
   const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
-  async function loadEntities(): Promise<void> {
+  function loadEntities(): void {
+    // 卡片先占位（走查时指标卡从 3 张跳成 4 张），别的几块都回来了才开始数
     entitiesLoading = true;
+    totalsDue = true;
+    readNext();
+  }
+
+  async function countEntities(): Promise<void> {
+    heading = true;
+    const headed = (): void => {
+      heading = false;
+      readNext();
+    };
     try {
-      entities = await entityTotals();
+      const totals = await entityTotals({
+        moving: entitiesMoving,
+        alive: () => alive,
+        partial: (soFar) => {
+          // 手里已经有数完的，数新的途中不换成半截的
+          if (!entities || entities.counting) {
+            entities = soFar;
+          }
+          headed();
+        },
+      });
+      if (alive) {
+        entities = totals;
+      }
     } finally {
       entitiesLoading = false;
+      headed();
     }
   }
+
+  // 后台做完了：刚才只数了第一页的，再数全
+  $effect(() => {
+    const moving = entitiesMoving();
+    untrack(() => {
+      if (!moving && entities?.complete === false) {
+        loadEntities();
+      }
+    });
+  });
 
   /** 模型状态（G6）：有没有配置、缺省是哪一档、本项目的语义分析队列。 */
   let models = $state<LlmConfigList | null>(null);
@@ -177,8 +269,11 @@
     stage(await pickPaths(kind));
   }
 
-  void load();
-  void loadModels();
+  void tracked(loadFindings());
+  void tracked(load());
+  void tracked(loadModels());
+  loadEntities();
+  extractLast();
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
@@ -275,14 +370,14 @@
       {#if entitiesCounted && !entities && !entitiesLoading}
         <div class="card metric">
           <span class="metric-k">{t("overview.entities")}</span>
-          <span class="metric-sub"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadEntities()}>{t("notice.retry")}</button></span>
+          <span class="metric-sub"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => loadEntities()}>{t("notice.retry")}</button></span>
         </div>
       {:else if entitiesCounted}
         <button type="button" class="card metric" onclick={() => navigate({ page: "entities" })}>
           <span class="metric-k">{t("overview.entities")}</span>
           {#if entities}
             <span class="metric-v">{countText(entities.total, entities.complete)}</span>
-            {#if !entities.complete}<span class="metric-sub">{t("graph.count.partial")}</span>{/if}
+            {#if partialHint(entities)}<span class="metric-sub">{t(partialHint(entities)!)}</span>{/if}
           {:else}
             <span class="metric-v muted">—</span><span class="metric-sub">{t("overview.extract.loading")}</span>
           {/if}
@@ -311,10 +406,13 @@
             {/if}
           </div>
         {/if}
-        {#if !findings && !findingsLoading}
-          {@render unread(loadFindings)}
-        {:else if findingsText.key}
-          <div class="muted">{t(findingsText.key, findingsText.vars)}</div>
+        {#if !findings && !findingsLoading && !follow.extracting}
+          <div class="row"><span class="muted">{t("findings.halt.unread.none")}</span> <button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button></div>
+        {:else if findingsText.lead || findingsText.key}
+          <div class="row">
+            <span class="muted">{findingsText.lead ?? ""}{findingsText.key ? t(findingsText.key, findingsText.vars) : ""}{findingsText.tail ?? ""}</span>
+            {#if findingsText.reread}<button type="button" class="sm" onclick={() => follow.retry()}>{t("findings.halt.reread")}</button>{/if}
+          </div>
         {/if}
       </section>
     {/if}

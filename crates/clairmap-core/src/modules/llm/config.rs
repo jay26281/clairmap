@@ -47,9 +47,9 @@ pub(crate) enum LlmError {
     },
     /// 连不上或服务出错（`llm test`）：`UNAVAILABLE`。
     Unavailable(String),
-    /// 库操作失败：`INTERNAL`。
-    Sql(SqlError),
-    /// 库层失败：`INTERNAL`。
+    /// 库操作失败。带着原来的错误：坏页、读写不了、被占用的说法不同。
+    Store(DbError),
+    /// 审计写不成、取不到随机数等：`INTERNAL`。
     Db(String),
 }
 
@@ -62,7 +62,7 @@ impl fmt::Display for LlmError {
             | Self::Denied { message: text, .. }
             | Self::Unavailable(text)
             | Self::Db(text) => f.write_str(text),
-            Self::Sql(error) => write!(f, "库操作失败：{error}"),
+            Self::Store(error) => write!(f, "库操作失败：{error}"),
         }
     }
 }
@@ -71,13 +71,13 @@ impl std::error::Error for LlmError {}
 
 impl From<SqlError> for LlmError {
     fn from(error: SqlError) -> Self {
-        Self::Sql(error)
+        Self::Store(DbError::Sql(error))
     }
 }
 
 impl From<DbError> for LlmError {
     fn from(error: DbError) -> Self {
-        Self::Db(error.to_string())
+        Self::Store(error)
     }
 }
 
@@ -86,7 +86,7 @@ impl From<WriteError<LlmError>> for LlmError {
         match error {
             WriteError::Op(error) | WriteError::OpAndAudit { op: error, .. } => error,
             WriteError::Audit(error) => Self::Db(format!("{error}；操作未生效")),
-            WriteError::Db(error) => Self::Db(error.to_string()),
+            WriteError::Db(error) => Self::Store(error),
         }
     }
 }
@@ -106,8 +106,8 @@ impl OpError for LlmError {
             Self::Conflict(_) => "conflict",
             Self::Denied { class, .. } => class,
             Self::Unavailable(_) => "unavailable",
-            Self::Sql(error) => error.error_class(),
-            Self::Db(_) => "db_error",
+            Self::Store(DbError::Sql(error)) => error.error_class(),
+            Self::Store(_) | Self::Db(_) => "db_error",
         }
     }
 }

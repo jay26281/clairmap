@@ -313,7 +313,7 @@ const ROW: &str = "SELECT e.finding_id,e.reference_key,e.document_id,e.payload,e
 /// 写一批发现之前先查一次：哪些带着旧版写的行，哪些有撤下的行。其余的不必逐条再查。
 ///
 /// 写的过程中不会再多出旧版的行；刚撤下的发现没有在用的证据，本来就走完整的配对。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::modules::rsk) struct History {
     legacy: BTreeSet<String>,
     retired: BTreeSet<String>,
@@ -461,6 +461,80 @@ fn left(view: &Query<'_>, item: &extract::EvidenceMention) -> Result<bool, SqlEr
     item.retired_at.map_or(Ok(false), |at| {
         ingest::origin_retired_at(view, &item.document_id, at)
     })
+}
+
+fn support_documents(
+    evidence: &FindingEvidence,
+    relations: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    match &evidence.reference {
+        EvidenceRef::Mention { document_id, .. }
+        | EvidenceRef::ExternalReference { document_id, .. }
+        | EvidenceRef::Document { document_id } => BTreeSet::from([document_id.clone()]),
+        EvidenceRef::Relation { relation_id } => {
+            relations.get(relation_id).cloned().unwrap_or_default()
+        }
+    }
+}
+
+/// 给新出现的 support 证据安排首次时间。subject 只从写入前的旧行取基准。
+fn carry_support_first(
+    view: &Query<'_>,
+    draft: &FindingDraft,
+    rows: &[Row],
+    plan: &mut Plan,
+    now: i64,
+) -> Result<(), SqlError> {
+    let subject_first = rows
+        .iter()
+        .filter(|row| row.last != SUCCEEDED)
+        .filter_map(|row| {
+            decode::<FindingEvidence>(&row.payload)
+                .ok()
+                .filter(|evidence| evidence.role == EvidenceRole::Subject)
+                .map(|_| row.first)
+        })
+        .min();
+    let relation_ids: BTreeSet<_> = draft
+        .evidence
+        .iter()
+        .filter_map(|evidence| match &evidence.reference {
+            EvidenceRef::Relation { relation_id } => Some(relation_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let relations = graph::relation_documents(view, &relation_ids)?;
+    let mut pending = Vec::new();
+    let mut documents = BTreeSet::new();
+    for evidence in &draft.evidence {
+        if evidence.role != EvidenceRole::Support {
+            continue;
+        }
+        let key = evidence_key(evidence)?;
+        if plan.first.contains_key(&key) {
+            continue;
+        }
+        let support_documents = support_documents(evidence, &relations);
+        documents.extend(support_documents.iter().cloned());
+        pending.push((key, support_documents));
+    }
+    let arrivals = ingest::document_arrival_hlcs(view, &documents)?;
+    for (key, support_documents) in pending {
+        let Some(subject_first) = subject_first else {
+            plan.first.insert(key, now);
+            continue;
+        };
+        let arrival = support_documents
+            .iter()
+            .filter_map(|document| arrivals.get(document).copied())
+            .min();
+        let Some(arrival) = arrival else {
+            plan.first.insert(key, now);
+            continue;
+        };
+        plan.first.insert(key, subject_first.max(arrival));
+    }
+    Ok(())
 }
 
 /// 旧版的结果里有没有随资料离开而退役的。
@@ -688,26 +762,6 @@ pub(super) fn plan(
     ids: &BTreeSet<&str>,
     now: i64,
 ) -> Result<Plan, SqlError> {
-    plan_with_left(view, draft, ids, now, false)
-}
-
-/// 资料注销后又回到同一份资料时，允许只认回这份资料留下的证据。
-pub(super) fn plan_returning(
-    view: &Query<'_>,
-    draft: &FindingDraft,
-    ids: &BTreeSet<&str>,
-    now: i64,
-) -> Result<Plan, SqlError> {
-    plan_with_left(view, draft, ids, now, true)
-}
-
-fn plan_with_left(
-    view: &Query<'_>,
-    draft: &FindingDraft,
-    ids: &BTreeSet<&str>,
-    now: i64,
-    allow_left: bool,
-) -> Result<Plan, SqlError> {
     let mut rows = rows(view, ids)?;
     let mut plan = Plan::default();
     if rows.is_empty() {
@@ -733,7 +787,7 @@ fn plan_with_left(
     let mut pool: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if row.last == SUCCEEDED
-            || row.last == LEFT && !allow_left
+            || row.last == LEFT
             || !sources.contains(&row.finding)
             || latest[&(row.finding.as_str(), row.document.as_deref())] != row.last
         {
@@ -758,6 +812,7 @@ fn plan_with_left(
             fresh.push((key, evidence));
         }
     }
+    carry_support_first(view, draft, &rows, &mut plan, now)?;
     if pool.is_empty() {
         return Ok(plan);
     }
@@ -776,16 +831,8 @@ fn plan_with_left(
     let mut old = Vec::new();
     for (index, evidence) in &gone {
         let row = &rows[*index];
-        let returning = allow_left
-            && row.last == LEFT
-            && matches!(
-                &evidence.reference,
-                EvidenceRef::Mention { document_id, .. }
-                    if row.document.as_deref() == Some(document_id.as_str())
-            );
         let eligible = !is_withdrawn(&withdrawn, evidence)
-            && (returning
-                || renumbered(&facts, evidence, row.gone.unwrap_or(now))
+            && (renumbered(&facts, evidence, row.gone.unwrap_or(now))
                 || row.absent == Some(true)
                     && facts
                         .mention(evidence)
@@ -857,8 +904,10 @@ fn plan_with_left(
 
 /// 给没有规范值的私钥提及寻找换版前的发现编号。
 ///
-/// 这类发现的锚点本来就是提及编号，抽取器换版后编号会改变。只在同一份资料的全部证据都能
-/// 由旧发现按原值和位置配上，并且候选唯一时接回，避免同一资料多处同值时把处置接错。
+/// 私钥本身按原值和位置对得上且候选唯一时接回，佐证的账号、主机不参与判断，因为每条佐证都会安排时间。
+/// 眼下私钥没有佐证，图谱不建 `uses_credential` 关系，结构化记录也不给它角色。
+/// 以后私钥连上账号或主机时，要补同一把写在两处、各连各账号的测试。
+/// 同值私钥有两处时按原值和位置配对，候选不唯一，两处都不接。
 pub(crate) fn augment_mention_aliases(
     view: &Query<'_>,
     drafts: &mut [FindingDraft],
@@ -903,7 +952,7 @@ pub(crate) fn augment_mention_aliases(
         let mut matches = Vec::new();
         for (id, anchor) in candidates {
             let ids = BTreeSet::from([id.as_str()]);
-            let candidate_plan = plan_returning(view, draft, &ids, now)?;
+            let candidate_plan = plan(view, draft, &ids, now)?;
             let covered = current.iter().all(|key| {
                 candidate_plan.first.contains_key(key) || candidate_plan.unplaced.contains(key)
             });

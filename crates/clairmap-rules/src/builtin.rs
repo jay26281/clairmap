@@ -124,7 +124,7 @@ mod tests {
     use clairmap_contracts::rulepack::{RULE_PACK_VERSION, RulePack};
 
     use super::*;
-    use crate::pack::{LoadLimits, parse_pack};
+    use crate::pack::{LoadLimits, parse_pack, sibling_relation};
 
     /// 内置的每个文件都能按契约解析；包 ID 与文件名一致；ID 都以 `clairmap.` 开头且互不重复。
     #[test]
@@ -205,5 +205,21 @@ mod tests {
             vocabulary.format_version,
             clairmap_contracts::dictionary::VOCABULARY_VERSION
         );
+    }
+
+    #[test]
+    fn ext_012_builtin_sibling_bindings_have_ontology_endpoints() {
+        for (file, text) in packs() {
+            let pack: RulePack = toml::from_str(text).expect("内置包可以解析");
+            for (rule_index, rule) in pack.rules.iter().enumerate() {
+                for (binding_index, binding) in rule.bind_siblings.iter().enumerate() {
+                    let parent = rule.produces.expect("同级绑定规则必须声明父类型");
+                    assert!(
+                        sibling_relation(parent, binding.entity_type, binding.relation).is_some(),
+                        "{file} rules[{rule_index}].bind_siblings[{binding_index}] 的端点不在本体表"
+                    );
+                }
+            }
+        }
     }
 }

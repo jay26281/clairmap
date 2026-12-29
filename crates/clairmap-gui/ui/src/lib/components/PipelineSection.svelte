@@ -6,7 +6,6 @@
   import {
     attemptTime,
     etaParts,
-    overall,
     overallMessage,
     remainingOf,
     shownState,
@@ -18,7 +17,8 @@
     type SegmentStatus,
     type WaitAction,
     type WaitCount, notReadText, unsupportedText } from "../pipeline";
-  import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
+  import { allPaused, currentOverall, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
+  import { openingKey } from "../project-opening";
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract, startParse } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
@@ -33,7 +33,7 @@
   let { source }: { source: PipelineSource } = $props();
 
   const status = $derived(currentStatus());
-  const total = $derived(status ? overall(status) : null);
+  const total = $derived(currentOverall());
 
   // —— 失败项 ——
   let open = $state<PipelineSegment | null>(null);
@@ -167,9 +167,12 @@
 
 <div class="pipe-head">
   {#if total}
-    {@const message = overallMessage(total, false)}
+    {@const message = overallMessage(total, allPaused())}
     <span>{t(message.key, message.vars)}</span>
     {#if total.failed > 0}<span class="tag warn">{t("pipeline.failed", { count: total.failed })}</span>{/if}
+  {:else if app.opening}
+    <!-- 项目库还没打开好时不取状态，写明卡在哪，不一直说在读。 -->
+    <span class="muted" role="status">{t(openingKey(app.opening))}</span>
   {:else}
     <span class="muted">{t("pipeline.loading")}</span>
   {/if}

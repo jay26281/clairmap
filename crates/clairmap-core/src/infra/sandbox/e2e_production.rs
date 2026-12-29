@@ -254,28 +254,18 @@ fn pem_with_preamble(preamble: &str) -> Vec<u8> {
 }
 
 #[test]
-fn prs_003_grf_002_private_key_example_phrases_reach_risk_results() {
+fn prs_003_grf_002_private_key_preambles_do_not_lower_risk_results() {
     if !cfg!(any(windows, target_os = "linux")) {
         return;
     }
     let exe = need_prod_worker!();
     let bench = Bench::new(&exe, true, 2, 120);
     let files = [
-        ("example-key-1.pem", pem_with_preamble("example key")),
-        ("example-key-2.pem", pem_with_preamble("sample private key")),
-        ("example-key-3.pem", pem_with_preamble("示例私钥")),
-        (
-            "real-key-1.pem",
-            pem_with_preamble("generated from example command"),
-        ),
-        (
-            "real-key-2.pem",
-            pem_with_preamble("https://example.com/example key"),
-        ),
-        ("real-key-3.pem", pem_with_preamble("# test key")),
+        ("hash-example-key.pem", pem_with_preamble("# example key")),
+        ("chinese-example-key.pem", pem_with_preamble("示例私钥")),
     ];
     let docs = import_files(&bench.project.session, &files);
-    assert_eq!(run_production(&bench).counts.done, 6);
+    assert_eq!(run_production(&bench).counts.done, 2);
     let engine = bench.project.env.engine();
     let command = |name, params| {
         let reply = engine.run_command(name, params).expect("命令已登记");
@@ -287,7 +277,7 @@ fn prs_003_grf_002_private_key_example_phrases_reach_risk_results() {
         serde_json::json!({"segment": ["extract", "graph"]}),
     );
     command("finding.run", serde_json::json!({"all": true}));
-    for (doc, expected) in docs.iter().zip([true, true, true, false, false, false]) {
+    for doc in docs {
         let listing = command("finding.list", serde_json::json!({"doc": doc}));
         let items = listing["items"]
             .as_array()
@@ -296,7 +286,8 @@ fn prs_003_grf_002_private_key_example_phrases_reach_risk_results() {
             .filter(|item| item["subkind"] == "private_key")
             .collect::<Vec<_>>();
         assert_eq!(items.len(), 1, "{doc} 应有一条私钥发现");
-        assert_eq!(items[0]["example_only"], expected, "{doc}");
+        assert_eq!(items[0]["severity"], "high", "{doc}");
+        assert_eq!(items[0]["example_only"], false, "{doc}");
     }
 }
 

@@ -21,13 +21,13 @@ import {
   type ProjectSummary,
 } from "./commands";
 import { newToken } from "./format";
-import { sumEntityStats, type EntityTotals } from "./graph";
+import { STATS_ENOUGH, STATS_PAGE, sumEntityStats, type EntityTotals } from "./graph";
 import { runCounts } from "./llm";
 import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
-import type { FindingRunResult } from "./findings";
+import { type FindingRunResult, unfinishedText } from "./findings";
 import { unreadText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
@@ -206,8 +206,8 @@ export interface ProjectOpening {
   projectId: string;
   /** `waiting`：别的程序正占着项目库，过一会儿自动再试。 */
   phase: "checking" | "upgrading" | "waiting" | "failed";
-  /** 没打开的原因：项目库比程序新、项目已被删除、其余。 */
-  reason?: "newer" | "gone" | "error";
+  /** 没打开的原因：项目库比程序新、升级前的备份没留成、项目库坏了、项目已被删除、其余。 */
+  reason?: "newer" | "backup" | "damaged" | "gone" | "error";
   error: { code: string; message: string; hint?: string } | null;
 }
 
@@ -777,10 +777,33 @@ function rotatePageQueue(): void {
   void cancelCommand(left).catch(() => false);
 }
 
-async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
+/** 本窗口还没回来的读取（定时的、`giveWay` 的不算），和最近一条什么时候回来的。 */
+let readsOpen = 0;
+let readEndedAt = 0;
+/** 别的读取歇下来这么久，才接着翻页：页面的几条读取常常一条接一条，中间的空当不算歇下来。 */
+const QUIET_MS = 200;
+
+/** 等本窗口别的读取都回来、并且歇下来；`stop` 为真就不等了。 */
+async function readsQuiet(stop: () => boolean): Promise<void> {
+  while (!stop() && (readsOpen > 0 || Date.now() - readEndedAt < QUIET_MS)) {
+    await new Promise((resolve) => setTimeout(resolve, QUIET_MS / 4));
+  }
+}
+
+/** `giveWay`：这条是给别的读取让路的翻页，不算在“还没回来的读取”里。 */
+async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string, giveWay = false): Promise<Outcome<T>> {
   const epoch = projectEpoch;
   const projectId = app.currentId;
-  const done = beforeCommand(name);
+  const written = beforeCommand(name);
+  const counted = !background && !giveWay && manifest.get(name)?.effect === "read_only";
+  readsOpen += counted ? 1 : 0;
+  const done = (): void => {
+    if (counted) {
+      readsOpen -= 1;
+      readEndedAt = Date.now();
+    }
+    written();
+  };
   let outcome: Outcome<T>;
   try {
     outcome = await run<T>(name, params, token, urgent, background, queue);
@@ -836,16 +859,99 @@ export function withProject<T extends object>(params: T): T & { project?: string
   return app.currentId ? { ...params, project: app.currentId } : params;
 }
 
-/** 当前项目的实体计数（概览与实体子导航用）：沿 `entity stats` 的游标链逐页求和；没有这条命令或取不到时为 null。 */
-export async function entityTotals(): Promise<EntityTotals | null> {
+/** 要实体总数的一处页面。 */
+export interface TotalsReader {
+  /** 后台还在往下做，数还会变：头 `STATS_ENOUGH` 个就够了，做完了由页面再要一次。 */
+  moving?: () => boolean;
+  /** 页面还在不在：要这个数的页面都走了，就不再往下翻。 */
+  alive?: () => boolean;
+  /** 翻过头 `STATS_ENOUGH` 个以后，每翻完一页、后面还有时，交出目前数到的。 */
+  partial?: (soFar: EntityTotals) => void;
+}
+
+/** 正在翻的那一条：同一个项目同时只翻一条，后来的加进来一起等。`stopped`：没翻完就停了。 */
+let totalsRun: { project: string | null; readers: TotalsReader[]; soFar: EntityTotals | null; stopped: boolean; result: Promise<EntityTotals | null> } | null = null;
+
+/**
+ * 当前项目的实体计数（概览与实体子导航用）：沿 `entity stats` 的游标链逐页求和；没有这条命令或取不到时为 null。
+ * 实体上万的项目要翻几十页，每页都占着读取的位子，所以：只有第一页算急用；后面的页等本窗口别的读取歇下来才翻，
+ * 别的读取至多被它挡一页。还要不要往下翻，每一页都问一遍在等的页面。
+ */
+export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTotals | null> {
+  const project = app.currentId;
   if (!available("entity.stats")) {
     return null;
   }
-  return sumEntityStats(async (cursor) => {
-    // 实体页与概览一打开就要的数（BUG-14）：排到只读队列的队首。
-    const outcome = await callUrgent<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
+  const here = (each: TotalsReader): boolean => app.currentId === project && each.alive?.() !== false;
+  const wanted = (each: TotalsReader): boolean => here(each) && each.moving?.() !== true;
+  if (totalsRun?.project === project) {
+    const run = totalsRun;
+    run.readers.push(reader);
+    if (run.soFar) {
+      reader.partial?.(run.soFar);
+    }
+    const joined = await run.result;
+    // 刚决定停下时才加进来的：自己再翻
+    return run.stopped && wanted(reader) ? entityTotals(reader) : joined;
+  }
+  const readers = [reader];
+  const gone = (): boolean => !readers.some(here);
+  const run: NonNullable<typeof totalsRun> = { project, readers, soFar: null, stopped: false, result: Promise.resolve(null) };
+  const stop = (stopping: boolean): boolean => {
+    run.stopped ||= stopping;
+    return stopping;
+  };
+  /** 读成的几页一共问了多少个；数到的会少几个，有的页带着不算的。 */
+  let asked = 0;
+  let failed = false;
+  const read = async (limit: number, cursor?: string): Promise<EntityStats | null> => {
+    const params = withProject({ limit, ...(cursor ? { cursor } : {}) });
+    const outcome = await (cursor ? callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, true) : callUrgent<EntityStats>("entity.stats", params));
+    failed = !outcome.ok;
+    asked += outcome.ok ? limit : 0;
     return outcome.ok ? (outcome.data ?? null) : null;
+  };
+  const count = async (): Promise<EntityTotals | null> => {
+    const totals = await sumEntityStats(
+      async (cursor) => {
+        if (cursor) {
+          await readsQuiet(gone);
+        }
+        if (stop(gone())) {
+          return null;
+        }
+        // 后台还在做：图谱一变，下一页就读不成，第一页就取够
+        return read(!cursor && !readers.some(wanted) ? STATS_ENOUGH : STATS_PAGE, cursor);
+      },
+      undefined,
+      (soFar) => {
+        const plenty = asked >= STATS_ENOUGH;
+        if (stop(plenty ? !readers.some(wanted) : gone())) {
+          return true;
+        }
+        if (!plenty) {
+          return false;
+        }
+        run.soFar = { ...soFar, byType: new Map(soFar.byType), complete: false, counting: true };
+        for (const each of readers.filter(here)) {
+          each.partial?.(run.soFar);
+        }
+        return false;
+      },
+    );
+    if (totals && failed && asked < STATS_ENOUGH && !gone()) {
+      // 头几页翻到一半图谱变了：不写“250+”这种半截数，一次取够头一批
+      return sumEntityStats(() => read(STATS_ENOUGH), 1);
+    }
+    return totals;
+  };
+  run.result = count().finally(() => {
+    if (totalsRun === run) {
+      totalsRun = null;
+    }
   });
+  totalsRun = run;
+  return run.result;
 }
 
 export function currentProject(): ProjectSummary | null {
@@ -953,6 +1059,15 @@ function enterProject(id: string | null): void {
 /** 最近一次打开项目；又换了项目时，前一次的结果作废。 */
 let opening: Promise<void> = Promise.resolve();
 let openSeq = 0;
+/** 核心用提示代码区分打不开项目库的几种情形，不按错误码或说明文字猜。 */
+const OPEN_FAILURES: Record<string, NonNullable<ProjectOpening["reason"]>> = {
+  "database.newer": "newer",
+  "database.backup_failed": "backup",
+  "database.damaged": "damaged",
+};
+function openFailure(error: NonNullable<Outcome<unknown>["error"]> | undefined): NonNullable<ProjectOpening["reason"]> | undefined {
+  return error?.advice && OPEN_FAILURES[error.advice.code];
+}
 /** 核版本用的资料编号：不对应任何资料。 */
 const NO_DOCUMENT = `doc_${"0".repeat(32)}`;
 /** 项目库被别的程序占着时：先隔 2 秒试几次，之后每半分钟一次，直到打开或换走。 */
@@ -999,12 +1114,20 @@ async function openProject(id: string | null): Promise<void> {
     if (mine !== openSeq) {
       return;
     }
+    const reason = openFailure(checked.error);
+    if (checked.error && reason) {
+      // 升级帮不上：照实说，不去试。
+      app.opening = { projectId: id, phase: "failed", reason, error: checked.error };
+      closeBlockedOverlay();
+      app.ready = true;
+      return;
+    }
     if (checked.ok || checked.error?.code !== "CONFLICT") {
       app.opening = null;
       return;
     }
-    // 能升级的才带“怎么升级”的建议；没有建议的是库比程序新或正忙，不先写“正在升级”。
-    phase = checked.error.hint === undefined ? "checking" : "upgrading";
+    // 版本旧才是要升级；其余冲突是正忙，不先写“正在升级”。
+    phase = checked.error.advice?.code === "database.behind" ? "upgrading" : "checking";
   }
   app.opening = { projectId: id, phase, error: null };
   closeBlockedOverlay();
@@ -1029,7 +1152,8 @@ async function openProject(id: string | null): Promise<void> {
     }
     const error = upgraded.error ?? { code: "INTERNAL", message: t("error.ipc") };
     // 冲突有两种：被别的程序占着，或项目正在别处删除。看项目清单分清，不按说明文字猜。
-    const gone = error.code === "NOT_FOUND" || (error.code === "CONFLICT" && !(await stillListed(id)));
+    const reason = openFailure(error);
+    const gone = error.code === "NOT_FOUND" || (error.code === "CONFLICT" && !reason && !(await stillListed(id)));
     if (mine !== openSeq) {
       return;
     }
@@ -1037,10 +1161,8 @@ async function openProject(id: string | null): Promise<void> {
       app.opening = { projectId: id, phase: "failed", reason: "gone", error: null };
       return;
     }
-    if (error.code !== "CONFLICT") {
-      // 核版本时校验和对得上，打开却报完整性：库里有这个程序不认识的版本，不是损坏，不附“运行 doctor”的建议。
-      const newer = error.code === "INTEGRITY";
-      app.opening = { projectId: id, phase: "failed", reason: newer ? "newer" : "error", error: newer ? { code: error.code, message: error.message } : error };
+    if (reason || error.code !== "CONFLICT") {
+      app.opening = { projectId: id, phase: "failed", reason: reason ?? "error", error };
       return;
     }
     app.opening = { projectId: id, phase: "waiting", error: null };
@@ -1150,7 +1272,8 @@ export async function start(): Promise<void> {
   await refreshMask();
   const projects = await refreshProjects();
   if (!projects.ok) {
-    app.fatal = projects.error?.message ?? t("error.start");
+    const { message, hint } = projects.error ?? { message: t("error.start") };
+    app.fatal = hint ? `${message}。${hint}` : message;
     return;
   }
   // 统计先等项目打开完。
@@ -1287,6 +1410,10 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
   if (app.job) {
     return null;
   }
+  if (app.findingRun?.projectId === app.currentId) {
+    // 上一次风险分析的回执说的是重抽之前的事
+    app.findingRun = null;
+  }
   const { outcome, projectId } = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
   const summary = outcome.data;
   if (summary) {
@@ -1319,7 +1446,9 @@ export function findingRunning(): boolean {
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
   const ids = data.count_only ?? [];
-  const text = findingRunProgress(data, backgroundRisk);
+  // 没处理完的份数、还在清理，不管这次是怎么停的都写，而且写在最前面
+  const queued = `${data.unfinished ? unfinishedText(data.unfinished, data.unfinished_sandbox) : ""}${data.cleaning ? t("findings.cleaning") : ""}`;
+  const text = `${queued}${findingRunProgress(data, backgroundRisk)}${data.caveats?.includes("partly_read") ? t("findings.partly_read") : ""}`;
   return ids.length === 0 ? text : `${text}${t("findings.run.count_only", { count: ids.length, ids: ids.join("、") })}`;
 }
 
@@ -1332,24 +1461,26 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
   if (data.reextract_first) {
     return `${lead}${t("findings.run.reextract", { count: data.reextract_first.toLocaleString() })}`;
   }
+  // 另有一句写还有几份没处理完时，这里不再报别的剩余数
+  const counted = Boolean(data.unfinished || data.cleaning);
   if (data.interrupted) {
-    return t(data.pending === 0 ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 || counted ? "findings.run.stopped.saved" : "findings.run.stopped", { documents: data.documents, pending: data.pending });
   }
   if (data.yielded && !data.caught_up && !backgroundRisk) {
-    return t(data.pending === 0 ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
+    return t(data.pending === 0 || counted ? "findings.run.yielded.saved" : "findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
   const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
     new: data.findings_new,
     changed: data.findings_changed,
     gone: data.findings_gone,
-    pending: data.pending,
+    pending: data.unfinished ?? data.pending,
   });
   if (data.caught_up) {
     return `${done}${unreadText(data)}`;
   }
   // 这次该做的做完了，没追平另有原因：失败的、图谱放不下的、旧结果还没按新规则重算的，有几样写几样。
-  if (data.pending === 0) {
+  if (data.pending === 0 || counted) {
     const rules = data.rules_changed && !data.rules_changed.recalculating ? data.rules_changed : null;
     const reasons = [
       data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
@@ -1358,7 +1489,7 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
       data.waiting_upstream && data.upstream_failed ? t("findings.run.blocked") : data.waiting_upstream && !data.unpublished ? t("findings.run.waiting", { count: data.waiting_upstream.toLocaleString() }) : "",
       data.shared_pending ? t(backgroundRisk ? "findings.run.more" : "findings.run.shared") : "",
     ].join("");
-    if (reasons !== "") {
+    if (reasons !== "" || counted) {
       return `${done}${reasons}`;
     }
   }

@@ -618,6 +618,111 @@ mod tests {
     use super::*;
     use crate::ENGINE_ID;
 
+    #[test]
+    fn ext_012_user_sibling_endpoint_warning_keeps_rule_running() {
+        let pack = pack(
+            r#"
+format_version = 1
+id = "user.invalid-binding"
+name = "用户同级绑定"
+version = "1.0.0"
+
+[[rules]]
+id = "password"
+name = "口令"
+category = "credential"
+severity = "high"
+produces = "credential"
+
+[rules.matcher]
+type = "key_value"
+keys = ["password"]
+value_pattern = '(?P<value>[^ \t\r\n][^\r\n]{1,63})'
+value_group = "value"
+
+[[rules.bind_siblings]]
+key = "username"
+type = "account"
+relation = "part_of"
+
+[[rules.bind_siblings]]
+key = "url"
+type = "url"
+relation = "part_of"
+
+[[rules.examples.positive]]
+text = "password = Cedar#329"
+expect = "Cedar#329"
+expect_normalized = "Cedar#329"
+
+[[rules.examples.negative]]
+text = "password = ${DB_PASSWORD}"
+"#,
+        );
+        let (ruleset, report) = ruleset(&[pack]);
+        assert!(report.errors.is_empty(), "用户包不应因同级端点告警失败");
+        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&report.warnings[0]).expect("告警可序列化"),
+            serde_json::json!({
+                "code": "schema",
+                "rule": "password",
+                "field": "rules[0].bind_siblings[1]"
+            })
+        );
+
+        let mut session = ruleset.begin(
+            DocInput {
+                document_id: "doc_user_rule".into(),
+            },
+            Budget {
+                deadline: None,
+                max_mentions: 16,
+            },
+        );
+        let locator = Locator::default();
+        let password = BlockKind::KeyValue {
+            key: "password".into(),
+        };
+        let username = BlockKind::KeyValue {
+            key: "username".into(),
+        };
+        for (seq, kind, text) in [(0, &password, "Cedar#329"), (1, &username, "opsadmin")] {
+            session
+                .feed(&BlockInput {
+                    seq,
+                    block_id: if seq == 0 {
+                        "blk_password"
+                    } else {
+                        "blk_username"
+                    },
+                    parent_seq: None,
+                    kind,
+                    text,
+                    locator: &locator,
+                    hidden: None,
+                    origin: TextOrigin::Native,
+                    confidence: None,
+                })
+                .expect("用户规则可以运行");
+        }
+        let extraction = session.finish().expect("结束用户规则会话");
+        assert!(
+            extraction
+                .mentions
+                .iter()
+                .any(|mention| mention.entity_type == EntityType::Credential),
+            "用户规则仍应产出口令提及"
+        );
+        assert!(
+            extraction
+                .mentions
+                .iter()
+                .any(|mention| mention.entity_type == EntityType::Account),
+            "映射得上的账号同级绑定仍应产出账号提及"
+        );
+    }
+
     /// 候选数到上限之后，后面的块只计数、不再缓冲：缓冲不再随文档增长（内存有界），
     /// 块数与字节数照常统计，结果标 `truncated`。
     // REQ: EXT-001
@@ -943,77 +1048,6 @@ text = "none"
             rules,
             ["example.withdraw/net3", "example.withdraw/net31"],
             "前面的规则照常命中，坏规则不产出"
-        );
-    }
-
-    #[test]
-    fn prs_007_private_key_example_metadata_marks_the_pending_mention() {
-        let pack = pack(
-            r#"
-format_version = 1
-id = "example.private-key"
-name = "private key"
-version = "1.0.0"
-[[rules]]
-id = "pem"
-name = "pem"
-category = "credential"
-severity = "critical"
-produces = "private_key"
-[rules.matcher]
-type = "regex"
-pattern = '(?P<value>-----BEGIN PRIVATE KEY-----.*?-----END PRIVATE KEY-----)'
-value_group = "value"
-"#,
-        );
-        let (ruleset, report) = ruleset(&[pack]);
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        let mut session = ruleset.begin(
-            DocInput {
-                document_id: "doc_private_key".into(),
-            },
-            Budget {
-                deadline: None,
-                max_mentions: 10,
-            },
-        );
-        let locator = Locator::default();
-        session
-            .feed(&BlockInput {
-                seq: 0,
-                block_id: "blk_private_key",
-                parent_seq: None,
-                kind: &BlockKind::Paragraph,
-                text: "-----BEGIN PRIVATE KEY----- body -----END PRIVATE KEY-----",
-                locator: &locator,
-                hidden: None,
-                origin: TextOrigin::Native,
-                confidence: None,
-            })
-            .expect("喂私钥块");
-        session
-            .feed(&BlockInput {
-                seq: 1,
-                block_id: "meta_private_key_example",
-                parent_seq: Some(0),
-                kind: &BlockKind::Metadata {
-                    name: "private_key.example".into(),
-                },
-                text: "true",
-                locator: &locator,
-                hidden: None,
-                origin: TextOrigin::Native,
-                confidence: None,
-            })
-            .expect("喂示例元数据");
-        let extraction = session.finish().expect("结束");
-        assert_eq!(extraction.mentions.len(), 1);
-        assert!(extraction.mentions[0].example);
-        assert!(
-            extraction.mentions[0]
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name == "example" && attribute.value == "true")
         );
     }
 }

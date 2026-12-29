@@ -97,7 +97,7 @@ fn priority_of(value: i64) -> LlmPriority {
 }
 
 fn db_error(error: DbError) -> LlmError {
-    LlmError::Db(error.to_string())
+    LlmError::Store(error)
 }
 
 /// 解析 `--task`。
