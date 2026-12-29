@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -770,6 +770,30 @@ fn grf_008_split_private_key_alias_survives_resume_and_full_recheck() {
         assert_eq!(shown["decisions"], *history);
         assert_eq!(shown["first_seen"], *first_seen);
     }
+    let listed_ids: BTreeSet<_> = command(&w.engine, "finding.list", json!({"doc":doc,"limit":10}))
+        ["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| {
+            let id = item["id"].as_str()?.to_owned();
+            (w.show(&id)["finding"]["subkind"] == "private_key").then_some(id)
+        })
+        .collect();
+    assert_eq!(listed_ids.len(), 3, "续算后私钥发现应仍恰好三条");
+    let shown_ids: BTreeSet<_> = private_keys
+        .iter()
+        .map(|id| {
+            let shown = w.show(id)["finding"].clone();
+            assert_eq!(shown["state"], "fixed");
+            shown["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    println!("show_old_ids={shown_ids:?} list_ids={listed_ids:?}");
+    assert_eq!(
+        shown_ids, listed_ids,
+        "三个旧编号应一一对应列表中的三条发现"
+    );
 }
 
 fn private_key_variant(n: usize) -> String {
@@ -1124,10 +1148,12 @@ fn grf_008_split_releases_lock_for_waiter_between_segments() {
             .db
             .write(
                 OpSpec::new(AuditAction::RiskAnalyze, other_session.via).target(&other_session.id),
-                |_tx| Ok::<_, SqlError>(()),
+                |_tx| {
+                    acquired_by_waiter.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok::<_, SqlError>(())
+                },
             )
             .unwrap();
-        acquired_by_waiter.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let segment_number = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let segment_number_for_hook = std::sync::Arc::clone(&segment_number);
