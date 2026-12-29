@@ -91,6 +91,7 @@ fn prepare(layout: (usize, usize)) -> (Env, Engine, String) {
     .expect("抽取基准资料");
     // xtask-allow(R1): 基准夹具直接写入 extract 表，构造近口令提及。
     session.db.tamper_for_tests(&format!(
+        // xtask-allow(R1): 基准夹具直接写入 extract 表，构造近口令提及。
         "INSERT INTO ext_mention (mention_id,document_id,block_id,span_start,span_end,parts,entity_type,raw,normalized,canon_v,extractor_id,extractor_version,rule,pack_version,confidence,attributes,example,partial,unbound,parent_id,created_by,created_hlc)
          SELECT 'benchmark-near--' || substr(mention_id,-20),document_id,block_id,span_start,span_end,parts,'credential',raw,normalized,canon_v,'clairmap.rules',extractor_version,'cred.password-near-cn',pack_version,0.45,'[]',0,0,0,parent_id,created_by,created_hlc
          FROM ext_mention WHERE document_id='{doc}' AND entity_type='account' AND deleted=0"

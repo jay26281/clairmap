@@ -3842,6 +3842,7 @@ fn grf_008_confirmed_phones_keep_pii_risk_after_model_false_recalculation() {
     }
     // xtask-allow(R1): 风险门槛测试夹具直接调整 extract 提及置信度。
     world.tamper(&format!(
+        // xtask-allow(R1): 风险门槛测试夹具直接调整 extract 提及置信度。
         "UPDATE ext_mention SET confidence=0.10 WHERE document_id='{}' AND entity_type='phone' AND deleted=0",
         doc
     ));
