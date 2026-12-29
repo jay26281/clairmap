@@ -2556,9 +2556,9 @@ fn grf_002_password_reuse_impact_keeps_most_specific_merged_writing() {
         MentionFact {
             value: Some("db1.corp.lanchuan.net:5432"),
             ..mention(
-                "host-primary-detail",
-                "ledger.properties",
-                "target-a",
+                "host-backup-detail",
+                "ledger-copy.properties",
+                "target-b",
                 E::Host,
             )
         },
@@ -2590,7 +2590,8 @@ fn grf_002_password_reuse_impact_keeps_most_specific_merged_writing() {
         .filter(|reference| reference.role == ImpactRole::Target)
         .map(|reference| reference.id.as_str())
         .collect();
-    assert_eq!(targets, ["target-a"]);
+    // target-b 的写法按排序先是粗写法 db1，后是更细的带端口完整域名。
+    assert_eq!(targets, ["target-b"]);
 }
 
 #[test]
