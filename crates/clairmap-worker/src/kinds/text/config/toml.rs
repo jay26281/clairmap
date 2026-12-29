@@ -16,14 +16,13 @@ use super::common::{self, Collected, KeyPath, LineIndex};
 
 /// 工作栈的一项：路径段与要处理的节点。
 enum Task<'a> {
-    Table(KeyPath, Vec<String>, &'a toml_edit::Table),
-    ArrayOfTables(KeyPath, Vec<String>, &'a toml_edit::ArrayOfTables),
-    Value(KeyPath, Vec<String>, &'a Value),
+    Table(KeyPath, &'a toml_edit::Table),
+    ArrayOfTables(KeyPath, &'a toml_edit::ArrayOfTables),
+    Value(KeyPath, &'a Value),
     KeySpan(Range<usize>, u64),
-    AssignmentSpan(Range<usize>, Vec<String>, u64),
 }
 
-type Work<'a> = Vec<(Option<(Range<usize>, Vec<String>)>, Task<'a>)>;
+type Work<'a> = Vec<(Option<Range<usize>>, Task<'a>)>;
 
 struct Walker<'a> {
     text: &'a str,
@@ -42,19 +41,13 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         out,
         failed: false,
     };
-    let mut stack = vec![(
-        None,
-        Task::Table(KeyPath::default(), Vec::new(), document.as_table()),
-    )];
+    let mut stack = vec![(None, Task::Table(KeyPath::default(), document.as_table()))];
     while let Some((span, task)) = stack.pop() {
         if walker.failed {
             return false;
         }
-        if let Some((span, names)) = span {
-            stack.push((
-                None,
-                Task::AssignmentSpan(span, names, walker.out.accounted_blocks()),
-            ));
+        if let Some(span) = span {
+            stack.push((None, Task::KeySpan(span, walker.out.accounted_blocks())));
         }
         walker.run(task, &mut stack);
     }
@@ -82,16 +75,10 @@ fn push_index(path: &KeyPath, index: usize) -> KeyPath {
     next
 }
 
-fn push_name(names: &[String], name: &str) -> Vec<String> {
-    let mut next = names.to_vec();
-    next.push(name.to_owned());
-    next
-}
-
 impl<'a> Walker<'a> {
     fn run(&mut self, task: Task<'a>, stack: &mut Work<'a>) {
         match task {
-            Task::Table(mut path, names, table) => {
+            Task::Table(mut path, table) => {
                 if path.is_empty() {
                     path.set_record(FieldRecordKind::Section, 0);
                 } else if let Some(span) = table.span() {
@@ -101,6 +88,7 @@ impl<'a> Walker<'a> {
                     path.restore_record(None);
                 }
                 if !path.is_empty()
+                    && path.len() <= CONFIG_MAX_DEPTH
                     && table.is_empty()
                     && let Some(span) = table.span()
                 {
@@ -109,32 +97,45 @@ impl<'a> Walker<'a> {
                 // 反着压，弹出来的顺序才与源文件一致（indexmap 保插入序）
                 for (key, item) in table.iter().collect::<Vec<_>>().into_iter().rev() {
                     let next = push_key(&path, key);
-                    let next_names = push_name(&names, key);
                     // 用子树自己的计数判定键是否由叶子交代，不能借后续兄弟的块抵账。
-                    let task = match item {
-                        Item::Value(value) => Task::Value(next, next_names.clone(), value),
-                        Item::Table(sub) => Task::Table(next, next_names.clone(), sub),
-                        Item::ArrayOfTables(array) => {
-                            Task::ArrayOfTables(next, next_names.clone(), array)
+                    let (task, span) = match item {
+                        Item::Value(value) => {
+                            let key_span = table.key(key).and_then(Key::span);
+                            let span = match value {
+                                Value::InlineTable(inline) if !inline.is_empty() => key_span
+                                    .and_then(|span| self.recognized_container_span(span, &next)),
+                                _ => key_span.map(|span| self.recognized_key_span(span, &next)),
+                            };
+                            (Task::Value(next.clone(), value), span)
                         }
+                        Item::Table(sub) => (
+                            Task::Table(next.clone(), sub),
+                            table
+                                .key(key)
+                                .and_then(Key::span)
+                                .and_then(|span| self.recognized_container_span(span, &next)),
+                        ),
+                        Item::ArrayOfTables(array) => (
+                            Task::ArrayOfTables(next.clone(), array),
+                            table
+                                .key(key)
+                                .and_then(Key::span)
+                                .and_then(|span| self.recognized_container_span(span, &next)),
+                        ),
                         Item::None => continue,
                     };
-                    let span = table
-                        .key(key)
-                        .and_then(Key::span)
-                        .map(|span| (span, next_names));
                     stack.push((span, task));
                 }
             }
-            Task::ArrayOfTables(path, names, array) => {
+            Task::ArrayOfTables(path, array) => {
                 let items: Vec<_> = array.iter().collect();
                 for (i, item) in items.into_iter().enumerate().rev() {
                     let next = push_index(&path, i);
                     // 每个数组元素自己的表头注释在它的 decor 前缀里
-                    stack.push((None, Task::Table(next, names.clone(), item)));
+                    stack.push((None, Task::Table(next, item)));
                 }
             }
-            Task::Value(mut path, names, value) => {
+            Task::Value(mut path, value) => {
                 if path.len() > CONFIG_MAX_DEPTH {
                     self.failed = true;
                     return;
@@ -152,14 +153,14 @@ impl<'a> Walker<'a> {
                             );
                         }
                         for (key, inner) in inline.iter().collect::<Vec<_>>().into_iter().rev() {
-                            let next_names = push_name(&names, key);
-                            stack.push((
-                                inline
-                                    .key(key)
-                                    .and_then(Key::span)
-                                    .map(|span| (span, next_names.clone())),
-                                Task::Value(push_key(&path, key), next_names, inner),
-                            ));
+                            let next = push_key(&path, key);
+                            let key_span = inline.key(key).and_then(Key::span);
+                            let span = match inner {
+                                Value::InlineTable(child) if !child.is_empty() => key_span
+                                    .and_then(|span| self.recognized_container_span(span, &next)),
+                                _ => key_span.map(|span| self.recognized_key_span(span, &next)),
+                            };
+                            stack.push((span, Task::Value(next, inner)));
                         }
                     }
                     Value::Array(array) => {
@@ -176,7 +177,7 @@ impl<'a> Walker<'a> {
                             if let Some(span) = inner.span() {
                                 next.set_record(FieldRecordKind::ArrayElement, span.start);
                             }
-                            stack.push((None, Task::Value(next, names.clone(), inner)));
+                            stack.push((None, Task::Value(next, inner)));
                         }
                     }
                     _ => self.emit_value(&path, value),
@@ -185,11 +186,6 @@ impl<'a> Walker<'a> {
             Task::KeySpan(span, before) => {
                 if self.out.accounted_blocks() > before {
                     self.out.coverage.mark(span);
-                }
-            }
-            Task::AssignmentSpan(span, names, before) => {
-                if self.out.accounted_blocks() > before {
-                    self.mark_verified_key(&span, &names);
                 }
             }
         }
@@ -208,30 +204,46 @@ impl<'a> Walker<'a> {
         common::emit_leaf(self.out, self.lines, path, &text, start, end);
     }
 
-    /// 只在解析库交代的键下面确实出了块时补记键的原文位置。
-    fn mark_verified_key(&mut self, span: &Range<usize>, expected: &[String]) {
-        self.out.coverage.mark(span.clone());
-        let Some((start, end)) = key_range(self.text, span) else {
-            return;
+    /// 压栈时认键，认不出时只保留解析库给出的最后一段键。
+    fn recognized_key_span(&self, span: Range<usize>, path: &KeyPath) -> Range<usize> {
+        let Some((start, end)) = key_range(self.text, &span) else {
+            return span;
         };
         let Some(raw_key) = self.text.get(start..end) else {
-            return;
+            return span;
         };
+        if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
+            if let Ok(parsed) = Key::parse(raw_key)
+                && let Some(last) = parsed.last().and_then(Key::span)
+            {
+                return start + last.start..start + last.end;
+            }
+            return span;
+        }
         let Ok(parsed) = Key::parse(raw_key) else {
-            return;
+            return span;
         };
-        if parsed.is_empty() || parsed.len() > expected.len() {
-            return;
+        let names: Vec<_> = parsed.iter().map(Key::get).collect();
+        if path.matches_key_suffix(&names) {
+            start..end
+        } else {
+            span
         }
-        let expected = &expected[expected.len() - parsed.len()..];
-        if !parsed
-            .iter()
-            .zip(expected)
-            .all(|(actual, expected)| actual.get() == expected)
-        {
-            return;
+    }
+
+    fn recognized_container_span(
+        &self,
+        span: Range<usize>,
+        path: &KeyPath,
+    ) -> Option<Range<usize>> {
+        let (start, end) = key_range(self.text, &span)?;
+        let raw_key = self.text.get(start..end)?;
+        if raw_key.contains(['"', '\'']) && raw_key.contains([',', '{']) {
+            return None;
         }
-        self.out.coverage.mark(start..end);
+        let parsed = Key::parse(raw_key).ok()?;
+        let names: Vec<_> = parsed.iter().map(Key::get).collect();
+        path.matches_key_suffix(&names).then_some(start..end)
     }
 }
 
