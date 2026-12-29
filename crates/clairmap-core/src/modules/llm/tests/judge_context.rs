@@ -149,6 +149,24 @@ fn ext_012_true_password_sharing_an_account_value_is_still_judged() {
 }
 
 #[test]
+fn ext_012_direct_password_forms_survive_account_host_and_url_shapes() {
+    for value in [
+        "deploy@db-prod.example.com",
+        "db-prod.example.com",
+        "https://intranet.example/login",
+        "/admin/login",
+    ] {
+        let text = format!("password = {value}\n口令 {value}");
+        let (_, _, sent) = judge(&text, r#"{"j":"t"}"#);
+        assert!(
+            sent.iter()
+                .any(|(_, user)| user.contains(&format!("值：{value}"))),
+            "直接口令写法不能被挡住：{value}，{sent:?}"
+        );
+    }
+}
+
+#[test]
 fn llm_006_hash_types_do_not_list_hashes_as_a_false_positive() {
     let (_, _, sent) = judge(
         &format!("{}\n\npassword: FictionOnly7Z_Kept82", HASHES[0]),
@@ -1793,7 +1811,6 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
     }
 
     fn run_case(decision: Decision) {
-        println!("manual decision case: {decision:?}");
         let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
         let (env, engine) = env_and_engine();
         add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
@@ -2030,10 +2047,6 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                         right_mention.normalized.as_deref().expect("第二边规范值"),
                     )
                     .expect("第二边口令实体");
-                println!(
-                    "merge ids left={left} right={right} listed={:?}",
-                    entity_ids("credential")
-                );
                 let merged: Value = ok(
                     &engine,
                     "entity.merge",
