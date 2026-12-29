@@ -226,3 +226,28 @@ fn grf_008_finding_run_labels_changed_gone_and_reappeared_findings_individually(
     assert!(text.contains("高权限账号暴露  高 5.30 → 已消失"), "{text}");
     assert!(text.contains("凭据集中存放  新增 → 高 5.30"), "{text}");
 }
+
+#[test]
+fn grf_008_finding_run_marks_an_incomplete_receipt() {
+    let text = render::text(
+        "finding.run",
+        &serde_json::json!({
+            "documents": 1, "findings_new": 0, "findings_changed": 1, "findings_gone": 0,
+            "pending": 1, "failed": 0, "caught_up": false, "interrupted": true,
+            "budget_reached": false, "yielded": false,
+            "risk_changes_total": 2,
+            "risk_changes": [{
+                "id":"fnd_00000000000000000000000000000001",
+                "title":"高权限账号暴露", "from":"高 5.30", "to":"已消失"
+            }]
+        }),
+    );
+    assert!(
+        text.contains("还没算完，到现在为止有 2 条风险变了，列出 1 条"),
+        "{text}"
+    );
+    assert!(
+        text.contains("其余变化请用 clairmap finding list --include-gone 查看"),
+        "{text}"
+    );
+}

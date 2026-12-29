@@ -3,6 +3,8 @@
 use serde_json::json;
 
 use super::{command, reparse::*};
+use crate::infra::db::OpSpec;
+use clairmap_contracts::audit::AuditAction;
 
 /// 一段一个口令，编号从 `from` 起。
 fn lines(from: u32, count: u32) -> Vec<String> {
@@ -1164,6 +1166,33 @@ fn tamper_finding_to_low(world: &World, id: &str) {
         .unwrap();
 }
 
+fn tamper_finding_to_critical(world: &World, id: &str) {
+    world
+        .session
+        .db
+        .tamper_for_tests(&format!(
+            "UPDATE rsk_finding SET payload=json_set(payload,'$.severity.level','critical','$.score.score',9.9) WHERE id='{id}';\
+             UPDATE rsk_finding_body SET payload=json_set(payload,'$.severity.level','critical','$.score.score',9.9) WHERE finding_id='{id}' AND deleted=0"
+        ))
+        .unwrap();
+}
+
+fn enqueue_all(world: &World, docs: &[String]) {
+    world
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, world.session.via).target(&world.session.id),
+            |tx| {
+                for doc in docs {
+                    super::super::store::enqueue_plan(tx, doc, "all")?;
+                }
+                Ok::<_, crate::infra::db::SqlError>(())
+            },
+        )
+        .unwrap();
+}
+
 #[test]
 fn grf_008_finding_run_receipts_cover_document_changes() {
     let severe = vec![
@@ -1271,4 +1300,101 @@ fn grf_008_finding_run_receipts_report_project_pii_reappearance_as_new() {
     world.publish();
     let run = command(&world.engine, "finding.run", json!({"all":true}));
     receipt_change_by_title(&run, "大量个人信息暴露", "新增", "低 1.80");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_sort_gone_and_limit_the_full_change_set() {
+    let severe = vec![
+        "username=admin".to_owned(),
+        "password=Synthetic-Receipt-Sort-u73!".to_owned(),
+    ];
+    let world = World::new();
+    let docs: Vec<_> = (0..25)
+        .map(|index| world.add(&format!("回执排序资料 {index}")))
+        .collect();
+    for (index, doc) in docs.iter().enumerate() {
+        parse(&world, doc, 1, &format!("正文 {index}"), &severe);
+    }
+    world.settle();
+    let ids: Vec<_> = docs
+        .iter()
+        .map(|doc| world.id(doc, "privileged_account_exposure"))
+        .collect();
+    for (index, id) in ids.iter().enumerate() {
+        if index < 5 {
+            tamper_finding_to_critical(&world, id);
+        } else {
+            tamper_finding_to_low(&world, id);
+        }
+    }
+    for (index, doc) in docs.iter().enumerate() {
+        if index < 5 {
+            parse(&world, doc, 2, "资料已清空", &[]);
+        } else {
+            parse(&world, doc, 2, "资料重算", &severe);
+        }
+    }
+    world.publish();
+    enqueue_all(&world, &docs);
+    let new_doc = world.add("回执排序新增");
+    parse(&world, &new_doc, 1, "新资料", &severe);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    assert!(
+        run["risk_changes_total"].as_u64().unwrap_or(0) >= 20,
+        "总数必须是完整集合：{run}"
+    );
+    let changes = run["risk_changes"].as_array().expect("回执名单");
+    assert_eq!(changes.len(), 20, "名单最多 20 条");
+    assert!(changes[..5].iter().all(|item| item["to"] == "已消失"));
+    assert!(changes[5..].iter().all(|item| item["from"] != "新增"));
+}
+
+#[test]
+fn grf_008_finding_run_receipts_accumulate_changes_across_segments() {
+    let severe = vec![
+        "username=admin".to_owned(),
+        "password=Synthetic-Receipt-Segments-u73!".to_owned(),
+    ];
+    let world = World::new();
+    let docs: Vec<_> = (0..4)
+        .map(|index| world.add(&format!("回执分段资料 {index}")))
+        .collect();
+    for (index, doc) in docs.iter().enumerate() {
+        parse(&world, doc, 1, &format!("正文 {index}"), &severe);
+    }
+    world.settle();
+    for doc in &docs {
+        let id = world.id(doc, "privileged_account_exposure");
+        tamper_finding_to_low(&world, &id);
+        parse(&world, doc, 2, "重算", &severe);
+    }
+    world.publish();
+    enqueue_all(&world, &docs);
+    let first = super::super::run::with_test_evidence_segment_limit(1, || {
+        super::super::run::with_test_segment_stop_after(2, || {
+            command(&world.engine, "finding.run", json!({"all":true}))
+        })
+    });
+    assert!(first["risk_changes_total"].as_u64().unwrap_or(0) >= 1);
+    let second = super::super::run::with_test_evidence_segment_limit(1, || {
+        command(&world.engine, "finding.run", json!({"all":true}))
+    });
+    assert!(second["risk_changes_total"].as_u64().unwrap_or(0) >= 1);
+    let first_ids: std::collections::BTreeSet<_> = first["risk_changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    let second_ids: std::collections::BTreeSet<_> = second["risk_changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert!(
+        first_ids.is_disjoint(&second_ids),
+        "两轮回执不应重复：{first} {second}"
+    );
 }
