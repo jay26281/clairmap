@@ -1985,6 +1985,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                 );
                 session
                     .db
+                    // xtask-allow(R1): 测试夹具调整 extract 提及置信度，验证近口令决定。
                     .tamper_for_tests(&format!(
                         "UPDATE ext_mention SET confidence=0.99 WHERE document_id='{doc}' AND entity_type='credential';\
                          UPDATE ext_mention SET confidence=0.10 WHERE document_id='{doc}' AND entity_type='account'"
