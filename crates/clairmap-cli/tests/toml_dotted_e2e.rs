@@ -88,6 +88,12 @@ fn has_any_account_edge(value: &Value) -> bool {
     rows(value).iter().any(|edge| edge["type"] == "has_account")
 }
 
+fn has_credential_node(value: &Value) -> bool {
+    rows(value)
+        .iter()
+        .any(|edge| edge["from"]["type"] == "credential" || edge["to"]["type"] == "credential")
+}
+
 #[test]
 fn ext_006_toml_top_level_dotted_keys_bind_account_password_and_host() {
     let outcome = run_case(
@@ -405,4 +411,36 @@ fn ext_006_toml_table_with_empty_header_keeps_bindings() {
         "Tg#Fiction2026"
     ));
     assert_eq!(plaintext_severities(&outcome.findings), vec!["critical"]);
+}
+
+#[test]
+fn ext_006_toml_quoted_equals_container_binds_account_and_password() {
+    let outcome = run_case(
+        "toml-quoted-equals-container",
+        "users = { \"cn=app,dc=x\" = { username = \"svc_cn\", password = \"Tc#Fiction2026\" } }\n",
+    );
+    assert!(has_credential_edge(
+        &outcome.relations,
+        "svc_cn",
+        "Tc#Fiction2026"
+    ));
+    assert_eq!(plaintext_severities(&outcome.findings), vec!["critical"]);
+}
+
+#[test]
+fn ext_006_toml_empty_password_values_do_not_become_credentials() {
+    for (tag, body) in [
+        ("toml-empty-password-array", "password = []\n"),
+        ("toml-empty-password-inline", "password = {}\n"),
+        ("toml-empty-password-header", "[password]\n"),
+    ] {
+        let outcome = run_case(tag, body);
+        assert!(!has_credential_node(&outcome.relations), "{tag}");
+        assert!(
+            !rows(&outcome.findings)
+                .iter()
+                .any(|finding| finding["type"] == "plaintext_credential"),
+            "{tag}"
+        );
+    }
 }

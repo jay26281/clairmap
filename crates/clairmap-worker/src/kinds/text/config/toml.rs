@@ -420,6 +420,13 @@ mod tests {
             .collect()
     }
 
+    fn missing_texts(text: &str) -> Vec<String> {
+        missing_ranges(text)
+            .into_iter()
+            .map(|(_, range)| range)
+            .collect()
+    }
+
     fn parses(text: &str) -> bool {
         let lines = LineIndex::new(text);
         let mut out = Collected::default();
@@ -742,10 +749,153 @@ mod tests {
     }
 
     #[test]
-    fn prs_007_toml_quoted_comma_prefix_marks_only_its_last_key_segment() {
-        let text = "app = { \"db,x\".host = \"db.corp.example\" }\n";
-        let missing = missing_ranges(text);
-        assert!(missing.iter().all(|(_, range)| !range.contains("host")));
-        assert!(missing.iter().any(|(_, range)| range.contains("\"db,x\".")));
+    fn prs_007_toml_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "app = { \"db,x\".host = \"v\" }\n";
+        assert!(missing_ranges(once).is_empty());
+
+        let twice = "app = { \"db,x\".host = \"v\", \"db,x\".port = 1 }\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert!(
+            !missing_texts(twice)
+                .iter()
+                .any(|range| range.contains("port"))
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_comma_inline_container_is_covered() {
+        let text = "app = { \"a,b\" = { x = 1 } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a,b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_brace_inline_container_is_covered() {
+        let text = "app = { \"a{b\" = { x = 1 } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a{b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_quoted_equals_inline_container_is_covered() {
+        let text = "users = { \"cn=app,dc=x\" = { username = \"svc\", password = \"secret\" } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(
+            key_paths(text),
+            [
+                "users.cn=app,dc=x.username".to_owned(),
+                "users.cn=app,dc=x.password".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_long_key_inline_container_is_covered() {
+        let key = "k".repeat(super::super::common::MAX_KEY_BYTES + 128);
+        let text = format!("app = {{ {key} = {{ x = 1 }} }}\n");
+        assert!(missing_ranges(&text).is_empty());
+        let paths = key_paths(&text);
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].starts_with("app."));
+        assert!(paths[0].ends_with(".x"));
+    }
+
+    #[test]
+    fn prs_007_toml_table_child_container_is_covered() {
+        let text = "[app.\"a,b\"]\nx = 1\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a,b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_array_table_child_container_is_covered() {
+        let text = "[[app.\"a,b\"]]\nx = 1\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.a,b[0].x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_nested_inline_container_is_covered() {
+        let text = "app = { outer = { \"a,b\" = { x = 1 } } }\n";
+        assert!(missing_ranges(text).is_empty());
+        assert_eq!(key_paths(text), ["app.outer.a,b.x".to_owned()]);
+    }
+
+    #[test]
+    fn prs_007_toml_top_level_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "\"db,x\".host = \"v\"\n";
+        assert!(missing_ranges(once).is_empty());
+        let twice = "\"db,x\".host = \"v\"\n\"db,x\".port = 1\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert_eq!(
+            key_paths(twice),
+            ["db,x.host".to_owned(), "db,x.port".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_table_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "[app]\n\"db,x\".host = \"v\"\n";
+        assert!(missing_ranges(once).is_empty());
+        let twice = "[app]\n\"db,x\".host = \"v\"\n\"db,x\".port = 1\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert_eq!(
+            key_paths(twice),
+            ["app.db,x.host".to_owned(), "app.db,x.port".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_array_table_quoted_comma_prefix_is_accounted_by_occurrence() {
+        let once = "[[app]]\n\"db,x\".host = \"v\"\n";
+        assert!(missing_ranges(once).is_empty());
+        let twice = "[[app]]\n\"db,x\".host = \"v\"\n\"db,x\".port = 1\n";
+        assert_eq!(missing_texts(twice), vec!["\"db,x\".".to_owned()]);
+        assert_eq!(
+            key_paths(twice),
+            ["app[0].db,x.host".to_owned(), "app[0].db,x.port".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prs_007_toml_six_keys_then_64_segment_array_header_keeps_partial_failure() {
+        let path = dotted_path(64);
+        let mut text = String::new();
+        for index in 0..6 {
+            text.push_str(&format!("ok{index} = {index}\n"));
+        }
+        text.push_str(&format!("[[{path}]]\n# only comment\n"));
+        assert_eq!(
+            key_paths(&text),
+            (0..6).map(|index| format!("ok{index}")).collect::<Vec<_>>()
+        );
+        assert!(!missing_ranges(&text).is_empty());
+    }
+
+    #[test]
+    fn prs_007_toml_empty_array_at_byte_budget_is_omitted_but_verified() {
+        let probe_text = "a = []\n";
+        let lines = LineIndex::new(probe_text);
+        let mut probe = Collected::default();
+        probe.max_blocks = 128;
+        probe.max_bytes = 1 << 20;
+        probe.coverage = super::super::coverage::Coverage::new(probe_text.len());
+        assert!(parse(probe_text, &lines, &mut probe));
+        let budget = match &probe.blocks[0].spec.kind {
+            BlockKind::KeyValue { key } => key.len() + probe.blocks[0].spec.text.len(),
+            _ => panic!("探针应产出键值块"),
+        };
+
+        let text = "a = []\nb = []\n";
+        let lines = LineIndex::new(text);
+        let mut out = Collected::default();
+        out.max_blocks = 128;
+        out.max_bytes = budget;
+        out.coverage = super::super::coverage::Coverage::new(text.len());
+        assert!(parse(text, &lines, &mut out));
+        assert_eq!(out.blocks.len(), 1);
+        assert_eq!(out.omitted, 1);
+        assert!(out.quality.contains(&QualityFlag::Truncated));
+        assert!(out.coverage.missing(text, ConfigFormat::Toml).is_none());
     }
 }
