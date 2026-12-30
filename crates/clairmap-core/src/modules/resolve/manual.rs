@@ -1974,4 +1974,319 @@ mod tests {
             Ok(())
         }).unwrap();
     }
+
+    // 逐条扫描的旧写法，用于对照成员计数。
+    fn near_password_decisions_per_mention(
+        view: &Query<'_>,
+        ids: &HmacIds,
+        replay: &Replay,
+        document: &str,
+        locks: &[&CandidateLock],
+    ) -> Result<NearPasswordDecisions> {
+        let mut decisions = NearPasswordDecisions::default();
+        for lock in locks {
+            decisions.selected.insert((
+                lock.key.block_id.clone(),
+                u64::from(lock.key.span.start),
+                u64::from(lock.key.span.end),
+                lock.interpretation.entity_type,
+            ));
+        }
+        for mention in extract::graph_mentions(view, document, MAX_MENTIONS + 1)? {
+            let Some(canon) =
+                mention
+                    .canon_v
+                    .zip(mention.normalized.as_deref())
+                    .and_then(|(version, value)| {
+                        ids.entity_id(mention.entity_type, version, value).ok()
+                    })
+            else {
+                continue;
+            };
+            let assignment = replay.assignments.get(&SupportSlot {
+                basis_entity_id: canon.clone(),
+                mention_id: mention.id.clone(),
+                role: "direct".to_owned(),
+            });
+            let assigned = assignment.map(|item| item.entity_id.as_str());
+            let current = assigned
+                .and_then(|id| replay.canonical.get(id))
+                .or_else(|| replay.canonical.get(&canon))
+                .unwrap_or(&canon);
+            let split_out = assigned.is_some_and(|id| id != canon);
+            let merged_members = replay
+                .canonical
+                .values()
+                .filter(|id| id.as_str() == current.as_str())
+                .count();
+            if replay.entity_states.get(current) == Some(&Status::Rejected) {
+                decisions.rejected.insert((
+                    mention.block_id.clone(),
+                    u64::from(mention.span.start),
+                    u64::from(mention.span.end),
+                    mention.entity_type,
+                ));
+            }
+            let protected = replay.entity_states.get(current) == Some(&Status::Confirmed)
+                || (!replay.entity_states.contains_key(current)
+                    && (split_out || merged_members > 1));
+            if protected {
+                decisions.protected.insert((
+                    mention.block_id,
+                    u64::from(mention.span.start),
+                    u64::from(mention.span.end),
+                    mention.entity_type,
+                ));
+            }
+        }
+        Ok(decisions)
+    }
+
+    fn decision_command(
+        engine: &crate::Engine,
+        name: &str,
+        args: serde_json::Value,
+    ) -> serde_json::Value {
+        let reply = crate::commands::with_test_read_budget(None, || engine.run_command(name, args))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(reply.error.is_none(), "{name}: {:?}", reply.error);
+        reply.data
+    }
+
+    fn ip_decision_fixture(
+        project: &TestProject,
+        addresses: &[&str],
+    ) -> (crate::Engine, String, Vec<GraphMention>) {
+        let engine = project.env.engine();
+        let note = decision_command(
+            &engine,
+            "note.add",
+            json!({"text":"实体决定夹具", "no_parse":true}),
+        );
+        let doc = note["document_id"].as_str().expect("资料编号").to_owned();
+        let lines = addresses
+            .iter()
+            .map(|ip| format!("IP 地址 {ip}"))
+            .collect::<Vec<_>>();
+        crate::modules::graph::stage_paragraphs(
+            &project.session,
+            &doc,
+            1,
+            false,
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+            decision_command(
+                &engine,
+                "pipeline.run",
+                json!({"segment":["extract","graph"]}),
+            );
+        });
+        let mentions = project
+            .session
+            .db
+            .read(|view| extract::graph_mentions(view, &doc, MAX_MENTIONS + 1))
+            .expect("读取决定夹具提及");
+        assert_eq!(mentions.len(), addresses.len());
+        (engine, doc, mentions)
+    }
+
+    fn decision_location(mention: &GraphMention) -> (String, u64, u64, EntityType) {
+        (
+            mention.block_id.clone(),
+            u64::from(mention.span.start),
+            u64::from(mention.span.end),
+            mention.entity_type,
+        )
+    }
+
+    #[test]
+    fn ext_012_near_password_merge_counts_match_per_mention_scan() {
+        use crate::infra::db::{OpSpec, SqlError};
+        use clairmap_contracts::audit::AuditAction;
+
+        let project = TestProject::new();
+        let addresses = (1..=10)
+            .map(|index| format!("198.51.100.{index}"))
+            .collect::<Vec<_>>();
+        let (engine, doc, mentions) = ip_decision_fixture(
+            &project,
+            &addresses.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let (_, signer, _) = project.env.open_parts();
+        let ids = ids_of(&project.session);
+        let mentions = addresses
+            .iter()
+            .map(|ip| {
+                mentions
+                    .iter()
+                    .find(|mention| mention.normalized.as_ref() == Some(ip))
+                    .expect("IP 提及")
+            })
+            .collect::<Vec<_>>();
+        let entity = mentions
+            .iter()
+            .map(|mention| {
+                ids.entity_id(
+                    mention.entity_type,
+                    mention.canon_v.unwrap(),
+                    mention.normalized.as_deref().unwrap(),
+                )
+                .expect("实体编号")
+            })
+            .collect::<Vec<_>>();
+
+        let merged = decision_command(
+            &engine,
+            "entity.merge",
+            json!({"a":entity[0], "b":entity[1]}),
+        );
+        decision_command(
+            &engine,
+            "entity.cannot-link",
+            json!({"a":entity[2], "b":entity[3]}),
+        );
+        // 命令入口的人工合并会越过不能关联。用同一个签名决定入口写入一条会被挡住的规则合并。
+        let blocked = project
+            .session
+            .db
+            .write(
+                OpSpec::new(AuditAction::EntityDecision, project.session.via),
+                |tx| {
+                    let replay =
+                        load_replay(&tx.query_view(), &project.project_id, &signer, &[]).unwrap();
+                    let payload = DecisionPayload::Merge {
+                        left: vec![replay.identities[&entity[2]].clone()],
+                        right: vec![replay.identities[&entity[3]].clone()],
+                    };
+                    let signed =
+                        decision::append_local(tx, &signer, Source::Rule, payload).unwrap();
+                    Ok::<_, SqlError>(signed.envelope().id.clone())
+                },
+            )
+            .unwrap();
+
+        let second_merge = decision_command(
+            &engine,
+            "entity.merge",
+            json!({"a":entity[4], "b":entity[5]}),
+        );
+        let (kept, moved) = if entity[4] < entity[5] {
+            (4, 5)
+        } else {
+            (5, 4)
+        };
+        assert_eq!(second_merge["canonical_entity_ids"][0], entity[kept]);
+        let split = decision_command(
+            &engine,
+            "entity.split",
+            json!({
+                "id": entity[kept], "mention": [mentions[moved].id]
+            }),
+        );
+        decision_command(&engine, "entity.confirm", json!({"id":entity[6]}));
+        decision_command(&engine, "entity.reject", json!({"id":entity[7]}));
+        let alias = decision_command(
+            &engine,
+            "entity.alias-add",
+            json!({
+                "id":entity[8], "mention":mentions[9].id
+            }),
+        );
+
+        project
+            .session
+            .db
+            .read(|view| {
+                let replay = load_replay(view, &project.project_id, &signer, &[]).unwrap();
+                assert_eq!(
+                    replay.outcomes[merged["operation_id"].as_str().unwrap()],
+                    replay::Outcome::Applied
+                );
+                assert_eq!(replay.outcomes[&blocked], replay::Outcome::Blocked);
+                assert_eq!(replay.canonical[&entity[2]], entity[2]);
+                assert_eq!(replay.canonical[&entity[3]], entity[3]);
+                let split_owner = split["basis_entity_ids"][1].as_str().unwrap();
+                assert_eq!(
+                    replay.assignments[&SupportSlot {
+                        basis_entity_id: entity[moved].clone(),
+                        mention_id: mentions[moved].id.clone(),
+                        role: "direct".into(),
+                    }]
+                        .entity_id,
+                    split_owner
+                );
+                assert_ne!(
+                    replay.canonical[split_owner],
+                    replay.canonical[&entity[kept]]
+                );
+                assert!(replay.aliases[alias["alias_id"].as_str().unwrap()].present);
+                assert!(!replay.entity_states.contains_key(&entity[8]));
+
+                let expected =
+                    near_password_decisions_per_mention(view, &ids, &replay, &doc, &[]).unwrap();
+                let actual = near_password_decisions(view, &ids, &replay, &doc, &[]).unwrap();
+                assert_eq!(actual.protected, expected.protected);
+                assert_eq!(actual.rejected, expected.rejected);
+                assert_eq!(
+                    actual.protected,
+                    [0, 1, 4, 5, 6]
+                        .map(|index| decision_location(mentions[index]))
+                        .into()
+                );
+                assert_eq!(actual.rejected, [decision_location(mentions[7])].into());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn ext_012_selection_without_entity_decisions_keeps_arbitration() {
+        let project = TestProject::new();
+        let (engine, doc, mentions) = ip_decision_fixture(&project, &["198.51.100.41"]);
+        let mention = &mentions[0];
+        decision_command(
+            &engine,
+            "entity.select-mention",
+            json!({"mention":mention.id}),
+        );
+        let (_, signer, _) = project.env.open_parts();
+        let ids = ids_of(&project.session);
+
+        project
+            .session
+            .db
+            .read(|view| {
+                let replay = load_replay(view, &project.project_id, &signer, &[]).unwrap();
+                assert!(replay.canonical.is_empty());
+                assert!(replay.assignments.is_empty());
+                assert!(replay.entity_states.is_empty());
+                assert_eq!(replay.candidate_locks.len(), 1);
+                let selected_only = NearPasswordDecisions {
+                    selected: [decision_location(mention)].into(),
+                    ..Default::default()
+                };
+                with_manual_selections(view, &ids, &replay, &doc, |locks, actual| {
+                    assert_eq!(locks.len(), 1);
+                    assert_eq!(actual.selected, selected_only.selected);
+                    assert!(actual.protected.is_empty());
+                    assert!(actual.rejected.is_empty());
+                    let snapshot = extract::arbitrate_document(view, &doc, &ids, locks, actual)
+                        .unwrap()
+                        .unwrap();
+                    let selected_snapshot =
+                        extract::arbitrate_document(view, &doc, &ids, locks, &selected_only)
+                            .unwrap()
+                            .unwrap();
+                    assert!(snapshot == selected_snapshot, "只含选定时完整仲裁结论相同");
+                    assert_eq!(
+                        snapshot.winners.as_slice(),
+                        std::slice::from_ref(&mention.id)
+                    );
+                })
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
 }
