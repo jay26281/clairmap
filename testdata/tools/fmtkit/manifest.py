@@ -214,7 +214,7 @@ class Manifest:
         """给"埋设的口令也作为埋设值出现在其他文件中"的文件补上 password_reuse，返回被补的路径。
 
         规则与 validate 的跨文件口令复用检查一致：本文件 planted 中 type=credential 的值，
-        只要在别的文件的 planted 里出现（任意类型），就是口令复用。
+        只要在别的文件的 planted 里出现（任意类型），就是口令复用；显式标注同一台主机的文件除外。
         """
         where: dict = {}
         for e in self.doc["files"]:
@@ -223,6 +223,8 @@ class Manifest:
                     where.setdefault(p["value"], set()).add(e["path"])
         changed = []
         for e in self.doc["files"]:
+            if e.get("password_reuse_exempt"):
+                continue
             if "password_reuse" in e["risks"]:
                 continue
             for p in e["planted"]:

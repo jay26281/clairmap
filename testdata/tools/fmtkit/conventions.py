@@ -361,7 +361,7 @@ DEFAULTS: dict = {
     "manifest_optional": ["gaps"],
     "organization_required": ["full_name", "short_name", "english_name", "uscc"],
     "file_required": ["path", "appendix_b", "format", "scenario", "features", "planted", "risks"],
-    "file_optional": ["ocr_text"],
+    "file_optional": ["ocr_text", "password_reuse_exempt"],
     "planted_required": ["type", "value", "where"],
     # attributes（字符串 / 数字 / 布尔值的对象）、fictional_grade（A / B / C / N）、normalized（期望规范值）、
     # parts（复合值的各段原文）是可选字段，见 testdata/README.md"manifest.json 格式"
