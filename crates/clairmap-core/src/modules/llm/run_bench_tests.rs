@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::entity::{DecisionIdentity, EntityIdentityKind};
+use clairmap_contracts::ontology::{CANON_VERSION, EntityType, Status};
 use clairmap_rules::engine::arbitration::{
     Identity, Location, ManualSelection, ManualSelections, SelectionKey, Slot,
 };
@@ -15,7 +16,7 @@ use crate::infra::ids::HmacIds;
 use crate::modules::extract::arbitration::NearPasswordDecisions;
 use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
 use crate::modules::graph;
-use crate::modules::project;
+use crate::modules::{project, resolve};
 use crate::runtime::test_support::Env;
 use clairmap_contracts::extract_cmd::ExtractTrigger;
 
@@ -276,4 +277,78 @@ fn benchmark_arbitration(layout: (usize, usize)) {
 fn slow_ci_ext_012_arbitrate_document_benchmark() {
     benchmark_arbitration((SMALL_BLOCKS, SMALL_PER_BLOCK));
     benchmark_arbitration((LARGE_BLOCKS, LARGE_PER_BLOCK));
+}
+
+fn outside_identity_decisions(ids: &HmacIds) -> resolve::Replay {
+    let mut replay = resolve::Replay::default();
+    for index in 0..2_000 {
+        let id = ids
+            .entity_id(
+                EntityType::Account,
+                CANON_VERSION,
+                &format!("benchmark-external-{index}@benchmark-system"),
+            )
+            .expect("基准外部账号编号");
+        replay.identities.insert(
+            id.clone(),
+            DecisionIdentity {
+                id: id.clone(),
+                entity_type: EntityType::Account,
+                identity_kind: EntityIdentityKind::Deterministic,
+                canon_v: Some(CANON_VERSION),
+                supports: Vec::new(),
+            },
+        );
+        replay.canonical.insert(id.clone(), id.clone());
+        replay.entity_states.insert(id, Status::Confirmed);
+    }
+    assert_eq!(replay.canonical.len(), 2_000);
+    replay
+}
+
+fn benchmark_arbitration_with_manual_selections(layout: (usize, usize)) {
+    let (_env, engine, doc) = prepare(layout);
+    let (session, _, ids) = load_fixture(&engine, &doc);
+    let cases = [
+        ("none", resolve::Replay::default()),
+        ("outside_2000", outside_identity_decisions(&ids)),
+    ];
+    for (label, replay) in cases {
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let result = session
+                .db
+                .read(|view| {
+                    Ok::<_, crate::infra::db::SqlError>(resolve::with_manual_selections(
+                        view,
+                        &ids,
+                        &replay,
+                        &doc,
+                        |locks, decisions| {
+                            extract::arbitrate_document(view, &doc, &ids, locks, decisions)
+                        },
+                    ))
+                })
+                .expect("读取基准库")
+                .expect("应用人工选择")
+                .expect("仲裁基准");
+            samples.push(start.elapsed());
+            assert!(result.is_some(), "基准必须得到完整仲裁结论");
+        }
+        println!(
+            "with_manual_selections_and_arbitrate_document blocks={} mentions={} decisions={} median_ms={:.3}",
+            layout.0,
+            MENTIONS,
+            label,
+            median(samples).as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+#[ignore = "发布构建手工基准"]
+fn slow_ci_ext_012_arbitration_with_manual_selections_benchmark() {
+    benchmark_arbitration_with_manual_selections((SMALL_BLOCKS, SMALL_PER_BLOCK));
+    benchmark_arbitration_with_manual_selections((LARGE_BLOCKS, LARGE_PER_BLOCK));
 }
