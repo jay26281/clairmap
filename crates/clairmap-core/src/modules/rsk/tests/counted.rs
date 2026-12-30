@@ -1274,9 +1274,7 @@ fn grf_008_finding_run_receipts_report_document_reappearance_as_new() {
     parse(&world, &doc, 1, "正文", &severe);
     world.settle();
     parse(&world, &doc, 2, "资料已清空", &[]);
-    for _ in 0..3 {
-        world.publish();
-    }
+    world.publish();
     command(&world.engine, "finding.run", json!({}));
     parse(&world, &doc, 3, "资料恢复", &severe);
     world.publish();
