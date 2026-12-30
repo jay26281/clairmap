@@ -640,6 +640,10 @@ fn near_password_decisions(
             lock.interpretation.entity_type,
         ));
     }
+    let mut member_counts = BTreeMap::new();
+    for id in replay.canonical.values() {
+        *member_counts.entry(id.as_str()).or_insert(0usize) += 1;
+    }
     for mention in extract::graph_mentions(view, document, MAX_MENTIONS + 1)? {
         let Some(canon) = mention
             .canon_v
@@ -659,11 +663,7 @@ fn near_password_decisions(
             .or_else(|| replay.canonical.get(&canon))
             .unwrap_or(&canon);
         let split_out = assigned.is_some_and(|id| id != canon);
-        let merged_members = replay
-            .canonical
-            .values()
-            .filter(|id| id.as_str() == current.as_str())
-            .count();
+        let merged_members = member_counts.get(current.as_str()).copied().unwrap_or(0);
         if replay.entity_states.get(current) == Some(&Status::Rejected) {
             decisions.rejected.insert((
                 mention.block_id.clone(),
