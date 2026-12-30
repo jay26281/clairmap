@@ -271,20 +271,65 @@ fn outside_identity_decisions(ids: &HmacIds) -> resolve::Replay {
                 &format!("benchmark-external-{index}@benchmark-system"),
             )
             .expect("基准外部账号编号");
-        replay.identities.insert(
-            id.clone(),
-            DecisionIdentity {
-                id: id.clone(),
-                entity_type: EntityType::Account,
-                identity_kind: EntityIdentityKind::Deterministic,
-                canon_v: Some(CANON_VERSION),
-                supports: Vec::new(),
-            },
-        );
-        replay.canonical.insert(id.clone(), id.clone());
-        replay.entity_states.insert(id, Status::Confirmed);
+        record_confirmation(&mut replay, id, EntityType::Account, CANON_VERSION);
     }
     assert_eq!(replay.canonical.len(), 2_000);
+    replay
+}
+
+fn record_confirmation(replay: &mut resolve::Replay, id: String, kind: EntityType, version: u32) {
+    replay.identities.insert(
+        id.clone(),
+        DecisionIdentity {
+            id: id.clone(),
+            entity_type: kind,
+            identity_kind: EntityIdentityKind::Deterministic,
+            canon_v: Some(version),
+            supports: Vec::new(),
+        },
+    );
+    replay.canonical.insert(id.clone(), id.clone());
+    replay.entity_states.insert(id, Status::Confirmed);
+}
+
+fn document_identity_decisions(
+    session: &project::ProjectSession,
+    document: &str,
+    ids: &HmacIds,
+) -> resolve::Replay {
+    let mentions = session
+        .db
+        .read(|view| extract::graph_mentions(view, document, MENTIONS as u32 + 1))
+        .expect("基准资料提及");
+    let tokens = mentions
+        .iter()
+        .filter(|row| row.entity_type == EntityType::Credential)
+        .map(|row| {
+            let (version, value) = row
+                .canon_v
+                .zip(row.normalized.as_deref())
+                .expect("近口令规范值");
+            (
+                ids.entity_id(row.entity_type, version, value)
+                    .expect("近口令身份"),
+                version,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tokens.len(), MENTIONS / 2);
+    let mut replay = resolve::Replay::default();
+    for (id, version) in tokens.iter().take(2_000) {
+        record_confirmation(&mut replay, id.clone(), EntityType::Credential, *version);
+    }
+    assert_eq!(replay.canonical.len(), 2_000);
+    assert_eq!(
+        tokens
+            .iter()
+            .filter(|(id, _)| replay.entity_states.contains_key(id))
+            .count(),
+        2_000,
+        "基准资料中实际被确认的近口令提及数",
+    );
     replay
 }
 
@@ -294,6 +339,10 @@ fn benchmark_arbitration_with_manual_selections(layout: (usize, usize)) {
     let cases = [
         ("none", resolve::Replay::default()),
         ("outside_2000", outside_identity_decisions(&ids)),
+        (
+            "inside_2000",
+            document_identity_decisions(&session, &doc, &ids),
+        ),
     ];
     for (label, replay) in cases {
         let mut samples = Vec::new();
@@ -316,7 +365,10 @@ fn benchmark_arbitration_with_manual_selections(layout: (usize, usize)) {
                 .expect("应用人工选择")
                 .expect("仲裁基准");
             samples.push(start.elapsed());
-            assert!(result.is_some(), "基准必须得到完整仲裁结论");
+            assert!(
+                result.is_some_and(|snapshot| !snapshot.winners.is_empty()),
+                "基准必须得到有胜者的完整仲裁结论"
+            );
         }
         println!(
             "with_manual_selections_and_arbitrate_document blocks={} mentions={} decisions={} median_ms={:.3}",

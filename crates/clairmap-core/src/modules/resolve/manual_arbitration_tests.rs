@@ -180,8 +180,8 @@ fn same_place(project: &TestProject, engine: &Engine, generation: u32, doc: &str
     project
         .session
         .db
-        // xtask-allow(R1): 同一竞争位固定结构提示和置信度。
         .tamper_for_tests(&format!(
+            // xtask-allow(R1): 同一竞争位固定结构提示和置信度。
             "UPDATE ext_mention SET attributes='[]',confidence=0.3 WHERE mention_id='{id}'"
         ))
         .unwrap();
@@ -190,17 +190,17 @@ fn same_place(project: &TestProject, engine: &Engine, generation: u32, doc: &str
 
 const MODEL_TEXT: &str = r#"[{"name":"source_partition","value":"block_extract"}]"#;
 
-fn stamp_model(project: &TestProject, doc: &str, generation: u32) {
+fn stamp_producer(project: &TestProject, doc: &str, generation: u32, producer: &str) {
     use crate::infra::db::{meta_get, meta_set};
 
     project.session.db.write(OpSpec::new(AuditAction::LlmQueueChange, project.session.via), |tx| {
         let key = format!("ext_fact_revisions_v1:{doc}");
         let mut stamps: Value = serde_json::from_str(&meta_get(&tx.query_view(), &key)?.unwrap()).unwrap();
-        stamps["model_text"] = json!({
+        stamps[producer] = json!({
             "generation": generation, "revision": 0, "storage_dropped": 0, "candidates_rejected": 0
         });
         meta_set(tx, &key, &stamps.to_string())?;
-        Ok::<_, SqlError>(())
+        graph::invalidate_source_change(tx, doc)
     }).unwrap();
 }
 
@@ -257,6 +257,7 @@ fn ext_012_near_password_checks_each_collocated_account() {
     let near = add_near(&project, &first);
     let rejected = change_state(&project, &first, 1, Status::Rejected);
     let first_winners = winner(&project, &doc);
+    stamp_producer(&project, &doc, 1, "model_note");
     publish(&engine);
     let items = command(
         &engine,
@@ -325,6 +326,7 @@ fn ext_012_near_password_does_not_inherit_another_credentials_protection() {
         [account.id],
         "另一凭据的确认不能放行近口令"
     );
+    stamp_producer(&project, &doc, 1, "model_note");
     publish(&engine);
     let ids = HmacIds::new(project.session.keys.id_key());
     let expected = ids
@@ -356,7 +358,7 @@ fn ext_012_near_password_ignores_old_model_host_after_reextract() {
             attributes: MODEL_TEXT,
         },
     );
-    stamp_model(&project, &doc, 1);
+    stamp_producer(&project, &doc, 1, "model_text");
     assert!(rows(&project, &doc).iter().any(|row| row.id == host));
     let current = same_place(&project, &engine, 2, &doc);
     assert_eq!(current.block_id, account.block_id);
@@ -373,6 +375,7 @@ fn ext_012_near_password_ignores_old_model_host_after_reextract() {
     let near = add_near(&project, &current);
     change_state(&project, &current, 2, Status::Rejected);
     assert_eq!(winner(&project, &doc), [near], "旧主机不能压当前近口令");
+    stamp_producer(&project, &doc, 2, "model_note");
     publish(&engine);
     assert!(entity_ids(&engine, &doc, "account").is_empty());
     assert_eq!(entity_ids(&engine, &doc, "credential").len(), 1);
@@ -519,8 +522,8 @@ fn collocated_model_exception(kind: EntityType) {
         project
             .session
             .db
-            // xtask-allow(R1): 仅保留夹具指定的竞争行，底稿不进入仲裁。
             .tamper_for_tests(&format!(
+                // xtask-allow(R1): 仅保留夹具指定的竞争行，底稿不进入仲裁。
                 "UPDATE ext_mention SET deleted=1 WHERE mention_id='{id}'"
             ))
             .unwrap();
@@ -557,7 +560,7 @@ fn collocated_model_exception(kind: EntityType) {
             attributes: metadata,
         },
     );
-    stamp_model(&project, &doc, 1);
+    stamp_producer(&project, &doc, 1, "model_text");
     change_state(
         &project,
         &row_by_id(&project, &doc, &exception),
@@ -587,4 +590,293 @@ fn ext_012_near_password_same_account_phrase_needs_a_current_account() {
 #[test]
 fn ext_012_near_password_direct_password_exception_needs_current_evidence() {
     collocated_model_exception(EntityType::Credential);
+}
+
+#[test]
+fn ext_012_near_password_row_decisions_match_position_scan_without_collisions() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = note(&engine, "近口令逐行对照");
+    let labels = [
+        "驳回账号",
+        "确认口令",
+        "合并口令",
+        "拆出",
+        "拆后留下",
+        "合并受阻",
+        "只加别名",
+        "无编号主机",
+        "选定",
+    ];
+    let lines = (0..labels.len())
+        .map(|i| format!("账号 fixture{i}123"))
+        .collect::<Vec<_>>();
+    graph::stage_paragraphs(
+        &project.session,
+        &doc,
+        1,
+        false,
+        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    command(&engine, "extract.run", json!({"doc":doc}));
+    let input = rows(&project, &doc);
+    let accounts = (0..labels.len())
+        .map(|i| {
+            input
+                .iter()
+                .find(|row| {
+                    row.raw == format!("fixture{i}123") && row.entity_type == EntityType::Account
+                })
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+
+    // 先指定每块哪条是近口令，再从真实抽取库取回行核对，避免共用筛选漏掉一块。
+    let near_ids = accounts.iter().enumerate().map(|(i, account)| {
+        let value = format!("candidate-{}", if i == 4 { 3 } else { i });
+        let id = add_row(&project, account, RowSpec {
+            kind: EntityType::Credential, extractor: "fixture.near",
+            rule: Some("cred.password-near-cn"), normalized: Some(&value), confidence: 0.99, attributes: "[]",
+        });
+        let account_id = &account.id;
+        project.session.db
+            // xtask-allow(R1): 固定作为压制者的账号分数和结构提示。
+            .tamper_for_tests(&format!("UPDATE ext_mention SET attributes='[]',confidence=0.3 WHERE mention_id='{account_id}'"))
+            .unwrap();
+        id
+    }).collect::<Vec<_>>();
+    let confirmed_id = &near_ids[1];
+    project
+        .session
+        .db
+        .tamper_for_tests(&format!(
+            // xtask-allow(R1): 确认的是行内非缺省规范版本。
+            "UPDATE ext_mention SET canon_v=2 WHERE mention_id='{confirmed_id}'"
+        ))
+        .unwrap();
+    let host_id = add_row(
+        &project,
+        accounts[7],
+        RowSpec {
+            kind: EntityType::Host,
+            extractor: "fixture.host",
+            rule: None,
+            normalized: None,
+            confidence: 0.8,
+            attributes: "[]",
+        },
+    );
+    let current = rows(&project, &doc);
+    let near = (0..labels.len())
+        .map(|i| {
+            let row = current.iter().find(|row| row.id == near_ids[i]).unwrap();
+            assert_eq!(row.block_id, accounts[i].block_id, "{}", labels[i]);
+            assert_eq!(row.span, accounts[i].span, "{}", labels[i]);
+            row
+        })
+        .collect::<Vec<_>>();
+    let host = current.iter().find(|row| row.id == host_id).unwrap();
+    assert!(host.canon_v.is_none() && host.normalized.is_none());
+    let ids = HmacIds::new(project.session.keys.id_key());
+    let token = |row: &GraphMention| {
+        ids.entity_id(
+            row.entity_type,
+            row.canon_v.unwrap(),
+            row.normalized.as_deref().unwrap(),
+        )
+        .unwrap()
+    };
+
+    let mut replay = Replay::default();
+    for i in [0, 7] {
+        let account = token(accounts[i]);
+        replay.canonical.insert(account.clone(), account.clone());
+        replay.entity_states.insert(account, Status::Rejected);
+    }
+    let confirmed = token(near[1]);
+    replay
+        .canonical
+        .insert(confirmed.clone(), confirmed.clone());
+    replay.entity_states.insert(confirmed, Status::Confirmed);
+
+    let merged = token(near[2]);
+    let member = ids
+        .entity_id(EntityType::Credential, 1, "merged-fixture-member")
+        .unwrap();
+    replay.canonical.insert(member, merged.clone());
+    replay.canonical.insert(merged.clone(), merged);
+
+    let original = token(near[3]);
+    assert_eq!(original, token(near[4]));
+    let split = "ent_00000000000000000000000000000091".to_owned();
+    replay.canonical.insert(original.clone(), original.clone());
+    replay.canonical.insert(split.clone(), split.clone());
+    replay.assignments.insert(
+        SupportSlot {
+            basis_entity_id: original,
+            mention_id: near[3].id.clone(),
+            role: "direct".into(),
+        },
+        replay::Assignment {
+            entity_id: split,
+            operation_id: "fixture-split".into(),
+        },
+    );
+
+    let blocked = token(near[5]);
+    let separate = ids
+        .entity_id(EntityType::Credential, 1, "separate-fixture-member")
+        .unwrap();
+    replay.canonical.insert(blocked.clone(), blocked);
+    replay.canonical.insert(separate.clone(), separate);
+    replay
+        .outcomes
+        .insert("fixture-blocked".into(), replay::Outcome::Blocked);
+
+    let alias_owner = token(accounts[6]);
+    replay
+        .canonical
+        .insert(alias_owner.clone(), alias_owner.clone());
+    replay.aliases.insert(
+        "fixture-alias".into(),
+        replay::AliasOverride {
+            owner_entity_id: alias_owner,
+            basis: DecisionAliasBasis::Name {
+                evidence: evidence(accounts[6], 1).unwrap(),
+                provenance_id: None,
+            },
+            present: true,
+            operation_id: "fixture-alias".into(),
+            source: Source::Human,
+        },
+    );
+
+    project
+        .session
+        .db
+        .read(|view| {
+            for i in [1, 2, 8] {
+                let key = candidate_key(near[i]);
+                replay.candidate_locks.insert(
+                    replay::CandidateKey::new(&key),
+                    CandidateLock {
+                        key,
+                        interpretation: candidate(view, &ids, near[i], 1).unwrap(),
+                        operation_id: format!("fixture-lock-{i}"),
+                        pending: false,
+                    },
+                );
+            }
+            for clear in [false, true] {
+                if clear {
+                    for i in [1, 2] {
+                        replay
+                            .candidate_locks
+                            .remove(&replay::CandidateKey::new(&candidate_key(near[i])))
+                            .unwrap();
+                    }
+                }
+                let locks = replay.candidate_locks.values().collect::<Vec<_>>();
+                let old = super::tests::near_password_decisions_per_mention(
+                    view, &ids, &replay, &doc, &locks,
+                )
+                .unwrap();
+                let location = |row: &GraphMention| {
+                    (
+                        row.block_id.clone(),
+                        u64::from(row.span.start),
+                        u64::from(row.span.end),
+                        row.entity_type,
+                    )
+                };
+                assert_eq!(old.protected.len(), 3);
+                assert_eq!(old.rejected.len(), 2);
+                assert_eq!(old.selected.len(), if clear { 1 } else { 3 });
+                assert!(old.selected.contains(&location(near[8])));
+                let old_by_id: BTreeMap<_, _> = current
+                    .iter()
+                    .map(|row| (row.id.as_str(), location(row)))
+                    .collect();
+                let old_decision = NearPasswordDecisions {
+                    selected: old.selected,
+                    lookup: &|_, mention| {
+                        let key = &old_by_id[mention];
+                        if old.rejected.contains(key) {
+                            NearPasswordDecision::Rejected
+                        } else if old.protected.contains(key) {
+                            NearPasswordDecision::Protected
+                        } else {
+                            NearPasswordDecision::None
+                        }
+                    },
+                };
+                with_manual_selections(view, &ids, &replay, &doc, |locks, decisions| {
+                    let run = |decisions| {
+                        extract::arbitrate_document(view, &doc, &ids, locks, decisions)
+                            .unwrap()
+                            .unwrap()
+                    };
+                    let before = run(&old_decision);
+                    let after = run(decisions);
+                    let expected = [true, true, true, true, false, false, false, false, true];
+                    for (i, row) in near.iter().enumerate() {
+                        let old_won = before.winners.contains(&row.id);
+                        let new_won = after.winners.contains(&row.id);
+                        assert_eq!(new_won, old_won, "{}，撤锁={clear}", labels[i]);
+                        assert_eq!(new_won, expected[i], "{}，撤锁={clear}", labels[i]);
+                    }
+                    for i in [1, 2, 3] {
+                        assert_eq!(
+                            (decisions.lookup)(&token(near[i]), &near[i].id),
+                            NearPasswordDecision::Protected
+                        );
+                    }
+                    for i in [0, 7] {
+                        assert_eq!(
+                            (decisions.lookup)(&token(accounts[i]), &accounts[i].id),
+                            NearPasswordDecision::Rejected
+                        );
+                    }
+                })
+                .unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ext_012_current_near_password_replaces_the_selected_old_mention() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = note(&engine, "替补旧选定");
+    let base = same_place(&project, &engine, 1, &doc);
+    let alternate = add_near(&project, &base);
+    let selected = add_row(
+        &project,
+        &base,
+        RowSpec {
+            kind: EntityType::Credential,
+            extractor: "clairmap.llm",
+            rule: Some("cred.password-near-cn"),
+            normalized: Some("fixture123"),
+            confidence: 0.5,
+            attributes: MODEL_TEXT,
+        },
+    );
+    stamp_producer(&project, &doc, 1, "model_text");
+    publish(&engine);
+    command(
+        &engine,
+        "entity.select-mention",
+        json!({"mention":selected}),
+    );
+    assert_eq!(
+        winner(&project, &doc).as_slice(),
+        std::slice::from_ref(&selected)
+    );
+    let current = same_place(&project, &engine, 2, &doc);
+    assert_eq!(base.block_id, current.block_id);
+    assert!(!rows(&project, &doc).iter().any(|row| row.id == selected));
+    assert_eq!(winner(&project, &doc), [alternate]);
 }
