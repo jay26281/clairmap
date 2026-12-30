@@ -140,11 +140,7 @@ fn collect_risk_changes(
                     to: new_label,
                 },
                 category,
-                severity: if category == 0 || category == 1 {
-                    *old_severity
-                } else {
-                    new_severity
-                },
+                severity: *old_severity,
             });
         } else if current.active {
             let (title, label, severity) = finding_label(&current)?;
