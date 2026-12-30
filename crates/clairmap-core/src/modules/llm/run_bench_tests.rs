@@ -13,7 +13,7 @@ use serde_json::json;
 use super::{Document, load_document};
 use crate::Engine;
 use crate::infra::ids::HmacIds;
-use crate::modules::extract::arbitration::NearPasswordDecisions;
+use crate::modules::extract::arbitration::{NearPasswordDecision, NearPasswordDecisions};
 use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
 use crate::modules::graph;
 use crate::modules::{project, resolve};
@@ -148,19 +148,6 @@ fn manual_decisions(document: &Document, in_document: bool) -> ManualSelections<
     decisions
 }
 
-fn decision_key(
-    block_id: &str,
-    span: (u32, u32),
-    kind: EntityType,
-) -> (String, u64, u64, EntityType) {
-    (
-        block_id.to_owned(),
-        u64::from(span.0),
-        u64::from(span.1),
-        kind,
-    )
-}
-
 fn overlaps(left: (u32, u32), right: (u32, u32)) -> bool {
     left.0 < right.1 && right.0 < left.1
 }
@@ -169,16 +156,14 @@ fn near_password_decisions(
     session: &project::ProjectSession,
     document: &Document,
     label: &str,
-) -> NearPasswordDecisions {
-    let mut decisions = NearPasswordDecisions::default();
+) -> BTreeMap<String, NearPasswordDecision> {
+    let mut decisions = BTreeMap::new();
     if label == "none" {
         return decisions;
     }
     if label == "outside_2000" {
         for index in 0..2_000 {
-            decisions
-                .rejected
-                .insert((format!("outside-{index}"), 0, 1, EntityType::Account));
+            decisions.insert(format!("outside-{index}"), NearPasswordDecision::Rejected);
         }
         return decisions;
     }
@@ -194,9 +179,8 @@ fn near_password_decisions(
         .collect::<Vec<_>>();
     assert_eq!(near_hits.len(), 200, "基准资料应有 200 个资料内决定位置");
     for (index, near) in near_hits.iter().enumerate() {
-        let key = decision_key(&near.block_id, near.span, near.kind);
         if index < 180 {
-            decisions.protected.insert(key);
+            decisions.insert(near.id.clone(), NearPasswordDecision::Protected);
         } else {
             let blocker = hits.iter().find(|other| {
                 other.block_id == near.block_id
@@ -204,9 +188,7 @@ fn near_password_decisions(
                     && other.kind == EntityType::Account
             });
             let blocker = blocker.expect("每个近口令都应有同处账号");
-            decisions
-                .rejected
-                .insert(decision_key(&blocker.block_id, blocker.span, blocker.kind));
+            decisions.insert(blocker.id.clone(), NearPasswordDecision::Rejected);
         }
     }
     decisions
@@ -236,11 +218,7 @@ fn benchmark_arbitration(layout: (usize, usize)) {
     let (_env, engine, doc) = prepare(layout);
     let (session, document, ids) = load_fixture(&engine, &doc);
     let decisions = [
-        (
-            "none",
-            ManualSelections::new(),
-            NearPasswordDecisions::default(),
-        ),
+        ("none", ManualSelections::new(), BTreeMap::new()),
         (
             "outside_2000",
             manual_decisions(&document, false),
@@ -253,12 +231,16 @@ fn benchmark_arbitration(layout: (usize, usize)) {
         ),
     ];
     for (label, manual, near) in decisions {
+        let decisions = NearPasswordDecisions {
+            lookup: &|_, mention| near.get(mention).copied().unwrap_or_default(),
+            ..Default::default()
+        };
         let mut samples = Vec::new();
         for _ in 0..5 {
             let start = Instant::now();
             session
                 .db
-                .read(|view| extract::arbitrate_document(view, &doc, &ids, &manual, &near))
+                .read(|view| extract::arbitrate_document(view, &doc, &ids, &manual, &decisions))
                 .expect("仲裁基准");
             samples.push(start.elapsed());
         }

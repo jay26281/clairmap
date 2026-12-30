@@ -34,24 +34,46 @@ pub(crate) struct NearPasswordHit<'a> {
     pub(crate) span: (u64, u64),
     pub(crate) credential_kind_password: bool,
     pub(crate) rejected: bool,
+    pub(crate) user_rejected: bool,
+    pub(crate) user_protected: bool,
 }
 
-#[derive(Default)]
-pub(crate) struct NearPasswordDecisions {
-    pub(crate) selected: BTreeSet<(String, u64, u64, EntityType)>,
-    pub(crate) protected: BTreeSet<(String, u64, u64, EntityType)>,
-    pub(crate) rejected: BTreeSet<(String, u64, u64, EntityType)>,
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum NearPasswordDecision {
+    #[default]
+    None,
+    Rejected,
+    Protected,
 }
 
-pub(crate) fn near_password_hits_by_block<'a>(
-    hits: &'a [NearPasswordHit<'a>],
+pub(crate) type NearPasswordSelections = BTreeSet<(String, u64, u64, EntityType)>;
+
+pub(crate) struct NearPasswordDecisions<'a> {
+    pub(crate) selected: NearPasswordSelections,
+    pub(crate) lookup: &'a dyn Fn(&str, &str) -> NearPasswordDecision,
+}
+
+impl Default for NearPasswordDecisions<'_> {
+    fn default() -> Self {
+        Self {
+            selected: NearPasswordSelections::new(),
+            lookup: &|_, _| NearPasswordDecision::None,
+        }
+    }
+}
+
+fn near_password_hits_by_block<'a>(
+    hits: &[NearPasswordHit<'a>],
+    current: &[bool],
 ) -> HashMap<&'a str, Vec<NearPasswordHit<'a>>> {
     let mut grouped = HashMap::new();
-    for hit in hits {
-        grouped
-            .entry(hit.block_id)
-            .or_insert_with(Vec::new)
-            .push(*hit);
+    for (hit, &current) in hits.iter().zip(current) {
+        if current {
+            grouped
+                .entry(hit.block_id)
+                .or_insert_with(Vec::new)
+                .push(*hit);
+        }
     }
     grouped
 }
@@ -180,7 +202,7 @@ pub(crate) fn near_password_is_shadowed(
                 NearPasswordBlockCache::new(text).says_password_equals_account(span)
             })
         },
-        &NearPasswordDecisions::default(),
+        &NearPasswordSelections::new(),
     )
 }
 
@@ -188,7 +210,7 @@ pub(crate) fn near_password_is_shadowed_with_decisions(
     candidate: &NearPasswordHit<'_>,
     hits: &[NearPasswordHit<'_>],
     says_password_equals_account: impl FnOnce((u64, u64)) -> bool,
-    decisions: &NearPasswordDecisions,
+    selected: &NearPasswordSelections,
 ) -> bool {
     if !is_near_password_rule(candidate.rule) || candidate.kind != EntityType::Credential {
         return false;
@@ -199,7 +221,7 @@ pub(crate) fn near_password_is_shadowed_with_decisions(
         candidate.span.1,
         candidate.kind,
     );
-    if decisions.selected.contains(&key) || decisions.protected.contains(&key) {
+    if selected.contains(&key) || candidate.user_protected {
         return false;
     }
     let account_overlap = hits.iter().any(|other| {
@@ -239,13 +261,7 @@ pub(crate) fn near_password_is_shadowed_with_decisions(
     let mut all_rejected = true;
     for other in blockers {
         found = true;
-        let key = (
-            other.block_id.to_owned(),
-            other.span.0,
-            other.span.1,
-            other.kind,
-        );
-        if !decisions.rejected.contains(&key) {
+        if !other.user_rejected {
             all_rejected = false;
         }
     }
@@ -352,7 +368,7 @@ pub(crate) fn arbitrate_document(
     document: &str,
     ids: &HmacIds,
     manual: &ManualSelections<'_>,
-    decisions: &NearPasswordDecisions,
+    decisions: &NearPasswordDecisions<'_>,
 ) -> Result<Option<ArbitrationSnapshot>, SqlError> {
     let Some(state) = store::state_of(view, document)?.filter(|s| !s.truncated) else {
         return Ok(None);
@@ -407,22 +423,6 @@ pub(crate) fn arbitrate_document(
         .iter()
         .map(|row| parse_enum(&row.entity_type).ok_or_else(|| SqlError::row_shape(6)))
         .collect::<Result<_, _>>()?;
-    let near_hits: Vec<NearPasswordHit<'_>> = rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| NearPasswordHit {
-            block_id: &row.block_id,
-            kind: types[index],
-            rule: row.rule.as_deref(),
-            span: (row.span_start, row.span_end),
-            credential_kind_password: attributes[index].iter().any(|attribute| {
-                attribute.name == "credential_kind" && attribute.value == "password"
-            }),
-            rejected: false,
-        })
-        .collect();
-    let near_hits_by_block = near_password_hits_by_block(&near_hits);
-    let mut near_password_caches = HashMap::new();
     let tokens: Vec<Option<String>> = rows
         .iter()
         .zip(&types)
@@ -432,6 +432,40 @@ pub(crate) fn arbitrate_document(
                 .and_then(|(v, value)| ids.entity_id(*ty, v, value).ok())
         })
         .collect();
+    let revisions = super::commit::revisions(view, document)?;
+    let (near_hits, current): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let current = super::commit::mention_current(
+                &row.extractor_id,
+                &attributes[index],
+                &revisions,
+                head.generation,
+            );
+            let decision = tokens[index]
+                .as_deref()
+                .map(|id| (decisions.lookup)(id, &row.id))
+                .unwrap_or_default();
+            (
+                NearPasswordHit {
+                    block_id: &row.block_id,
+                    kind: types[index],
+                    rule: row.rule.as_deref(),
+                    span: (row.span_start, row.span_end),
+                    credential_kind_password: attributes[index].iter().any(|attribute| {
+                        attribute.name == "credential_kind" && attribute.value == "password"
+                    }),
+                    rejected: false,
+                    user_rejected: decision == NearPasswordDecision::Rejected,
+                    user_protected: decision == NearPasswordDecision::Protected,
+                },
+                current,
+            )
+        })
+        .unzip();
+    let near_hits_by_block = near_password_hits_by_block(&near_hits, &current);
+    let mut near_password_caches = HashMap::new();
     let loc_ok = |block: &str, start: u32, end: u32| {
         texts
             .get(block)
@@ -446,18 +480,13 @@ pub(crate) fn arbitrate_document(
         .enumerate()
         .map(|(i, r)| (r.id.as_str(), i))
         .collect();
-    let revisions = super::commit::revisions(view, document)?;
     let mut candidates = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let ty = types[index];
         let start = u32::try_from(row.span_start).unwrap_or(u32::MAX);
         let end = u32::try_from(row.span_end).unwrap_or(u32::MAX);
-        let covered = super::commit::mention_current(
-            &row.extractor_id,
-            &attributes[index],
-            &revisions,
-            head.generation,
-        ) && loc_ok(&row.block_id, start, end)
+        let covered = current[index]
+            && loc_ok(&row.block_id, start, end)
             && parts[index]
                 .iter()
                 .all(|MentionPart { block_id, span }| loc_ok(block_id, span.start, span.end));
@@ -516,7 +545,7 @@ pub(crate) fn arbitrate_document(
                             .as_ref()
                             .is_some_and(|cache| cache.says_password_equals_account(span))
                     },
-                    decisions,
+                    &decisions.selected,
                 ),
             ambiguous,
             low_entropy: hint.is_some_and(|h| h.low_entropy),
@@ -702,6 +731,8 @@ mod near_password_tests {
             span: (10, 20),
             credential_kind_password: false,
             rejected: false,
+            user_rejected: false,
+            user_protected: false,
         };
         let blocker = NearPasswordHit {
             block_id: "block",
@@ -710,29 +741,28 @@ mod near_password_tests {
             span: (10, 20),
             credential_kind_password: false,
             rejected: false,
+            user_rejected: false,
+            user_protected: false,
         };
         for near_state in ["none", "selected", "confirmed", "merged", "rejected"] {
             for blocker_state in ["none", "confirmed", "merged", "rejected"] {
-                let key = ("block".to_owned(), 10, 20, EntityType::Credential);
-                let blocker_key = ("block".to_owned(), 10, 20, EntityType::Account);
-                let mut decisions = NearPasswordDecisions::default();
+                let mut candidate = candidate;
+                let mut blocker = blocker;
+                let mut selected = NearPasswordSelections::new();
                 match near_state {
                     "selected" => {
-                        decisions.selected.insert(key.clone());
+                        selected.insert(("block".to_owned(), 10, 20, EntityType::Credential));
                     }
-                    "confirmed" | "merged" => {
-                        decisions.protected.insert(key.clone());
-                    }
+                    "confirmed" | "merged" => candidate.user_protected = true,
+                    "rejected" => candidate.user_rejected = true,
                     _ => {}
                 }
-                if blocker_state == "rejected" {
-                    decisions.rejected.insert(blocker_key);
-                }
+                blocker.user_rejected = blocker_state == "rejected";
                 let shadowed = near_password_is_shadowed_with_decisions(
                     &candidate,
                     &[candidate, blocker],
                     |_| false,
-                    &decisions,
+                    &selected,
                 );
                 let expected = !matches!(near_state, "selected" | "confirmed" | "merged")
                     && blocker_state != "rejected";
@@ -755,6 +785,8 @@ mod near_password_tests {
                 span: (start as u64, (start + "Fict#102".len()) as u64),
                 credential_kind_password: false,
                 rejected: false,
+                user_rejected: false,
+                user_protected: false,
             };
             let blocker = NearPasswordHit {
                 block_id: "block",
@@ -763,6 +795,8 @@ mod near_password_tests {
                 span: candidate.span,
                 credential_kind_password: false,
                 rejected: false,
+                user_rejected: false,
+                user_protected: false,
             };
             assert_eq!(
                 near_password_is_shadowed(&candidate, &[candidate, blocker], Some(text)),

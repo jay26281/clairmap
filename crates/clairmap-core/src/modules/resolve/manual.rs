@@ -36,7 +36,9 @@ use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
 use crate::infra::db::{DbError, Query, parse_enum};
 use crate::infra::ids::{HmacIds, is_uuid_v7, uuid_v7_at};
 use crate::infra::jobs::TaskState;
-use crate::modules::extract::arbitration::NearPasswordDecisions;
+use crate::modules::extract::arbitration::{
+    NearPasswordDecision, NearPasswordDecisions, NearPasswordSelections,
+};
 use crate::modules::extract::{self, GraphMention};
 use crate::modules::{ingest, parse};
 
@@ -624,66 +626,42 @@ fn manual_selections<T>(
     Ok(f(&selections))
 }
 
-fn near_password_decisions(
-    view: &Query<'_>,
-    ids: &HmacIds,
-    replay: &Replay,
-    document: &str,
-    locks: &[&CandidateLock],
-) -> Result<NearPasswordDecisions> {
-    let mut decisions = NearPasswordDecisions::default();
-    for lock in locks {
-        decisions.selected.insert((
-            lock.key.block_id.clone(),
-            u64::from(lock.key.span.start),
-            u64::from(lock.key.span.end),
-            lock.interpretation.entity_type,
-        ));
-    }
+fn near_password_selections(locks: &[&CandidateLock]) -> NearPasswordSelections {
+    locks
+        .iter()
+        .map(|lock| {
+            (
+                lock.key.block_id.clone(),
+                u64::from(lock.key.span.start),
+                u64::from(lock.key.span.end),
+                lock.interpretation.entity_type,
+            )
+        })
+        .collect()
+}
+
+fn near_password_lookup(replay: &Replay) -> impl Fn(&str, &str) -> NearPasswordDecision + '_ {
     let mut member_counts = BTreeMap::new();
     for id in replay.canonical.values() {
         *member_counts.entry(id.as_str()).or_insert(0usize) += 1;
     }
-    for mention in extract::graph_mentions(view, document, MAX_MENTIONS + 1)? {
-        let Some(canon) = mention
-            .canon_v
-            .zip(mention.normalized.as_deref())
-            .and_then(|(version, value)| ids.entity_id(mention.entity_type, version, value).ok())
-        else {
-            continue;
-        };
-        let assignment = replay.assignments.get(&SupportSlot {
-            basis_entity_id: canon.clone(),
-            mention_id: mention.id.clone(),
+    move |id, mention| {
+        let assigned = replay.assignments.get(&SupportSlot {
+            basis_entity_id: id.to_owned(),
+            mention_id: mention.to_owned(),
             role: "direct".to_owned(),
         });
-        let assigned = assignment.map(|item| item.entity_id.as_str());
-        let current = assigned
-            .and_then(|id| replay.canonical.get(id))
-            .or_else(|| replay.canonical.get(&canon))
-            .unwrap_or(&canon);
-        let split_out = assigned.is_some_and(|id| id != canon);
-        let merged_members = member_counts.get(current.as_str()).copied().unwrap_or(0);
-        if replay.entity_states.get(current) == Some(&Status::Rejected) {
-            decisions.rejected.insert((
-                mention.block_id.clone(),
-                u64::from(mention.span.start),
-                u64::from(mention.span.end),
-                mention.entity_type,
-            ));
-        }
-        let protected = replay.entity_states.get(current) == Some(&Status::Confirmed)
-            || (!replay.entity_states.contains_key(current) && (split_out || merged_members > 1));
-        if protected {
-            decisions.protected.insert((
-                mention.block_id,
-                u64::from(mention.span.start),
-                u64::from(mention.span.end),
-                mention.entity_type,
-            ));
+        let owner = assigned.map_or(id, |item| item.entity_id.as_str());
+        let canonical = replay.canonical.get(owner).map_or(owner, String::as_str);
+        match replay.entity_states.get(canonical) {
+            Some(Status::Rejected) => NearPasswordDecision::Rejected,
+            Some(Status::Confirmed) => NearPasswordDecision::Protected,
+            None if owner != id || member_counts.get(canonical).copied().unwrap_or(0) > 1 => {
+                NearPasswordDecision::Protected
+            }
+            _ => NearPasswordDecision::None,
         }
     }
-    Ok(decisions)
 }
 
 /// 改过读法之后，按旧读法的证据做的选择退出仲裁（D201）：以后改回原读法也不再算数。没有选择的资料不查库。
@@ -706,7 +684,7 @@ pub(in crate::modules) fn with_manual_selections<T>(
     ids: &HmacIds,
     replay: &Replay,
     document: &str,
-    f: impl FnOnce(&ManualSelections<'_>, &NearPasswordDecisions) -> T,
+    f: impl FnOnce(&ManualSelections<'_>, &NearPasswordDecisions<'_>) -> T,
 ) -> Result<T> {
     let mut locks = replay
         .candidate_locks
@@ -714,7 +692,11 @@ pub(in crate::modules) fn with_manual_selections<T>(
         .filter(|l| l.key.document_id == document)
         .collect::<Vec<_>>();
     retain_same_reading(view, document, &mut locks)?;
-    let decisions = near_password_decisions(view, ids, replay, document, &locks)?;
+    let lookup = near_password_lookup(replay);
+    let decisions = NearPasswordDecisions {
+        selected: near_password_selections(&locks),
+        lookup: &lookup,
+    };
     manual_selections(view, ids, document, &locks, |selections| {
         f(selections, &decisions)
     })
@@ -1854,8 +1836,11 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                     .filter(|l| l.key.document_id == fact.document_id && l.key != key);
                 let mut locks = rivals.chain([&proposed]).collect::<Vec<_>>();
                 retain_same_reading(view, &fact.document_id, &mut locks)?;
-                let decisions =
-                    near_password_decisions(view, ids, replay, &fact.document_id, &locks)?;
+                let lookup = near_password_lookup(replay);
+                let decisions = NearPasswordDecisions {
+                    selected: near_password_selections(&locks),
+                    lookup: &lookup,
+                };
                 let trial = manual_selections(view, ids, &fact.document_id, &locks, |locks| {
                     extract::arbitrate_document(view, &fact.document_id, ids, locks, &decisions)
                 })??
@@ -1975,15 +1960,22 @@ mod tests {
         }).unwrap();
     }
 
+    #[derive(Default)]
+    pub(super) struct OldNearPasswordDecisions {
+        pub(super) selected: NearPasswordSelections,
+        pub(super) protected: NearPasswordSelections,
+        pub(super) rejected: NearPasswordSelections,
+    }
+
     // 逐条扫描的旧写法，用于对照成员计数。
-    fn near_password_decisions_per_mention(
+    pub(super) fn near_password_decisions_per_mention(
         view: &Query<'_>,
         ids: &HmacIds,
         replay: &Replay,
         document: &str,
         locks: &[&CandidateLock],
-    ) -> Result<NearPasswordDecisions> {
-        let mut decisions = NearPasswordDecisions::default();
+    ) -> Result<OldNearPasswordDecisions> {
+        let mut decisions = OldNearPasswordDecisions::default();
         for lock in locks {
             decisions.selected.insert((
                 lock.key.block_id.clone(),
@@ -2225,7 +2217,21 @@ mod tests {
 
                 let expected =
                     near_password_decisions_per_mention(view, &ids, &replay, &doc, &[]).unwrap();
-                let actual = near_password_decisions(view, &ids, &replay, &doc, &[]).unwrap();
+                let lookup = near_password_lookup(&replay);
+                let mut actual = OldNearPasswordDecisions::default();
+                for row in &mentions {
+                    let (version, value) = row.canon_v.zip(row.normalized.as_deref()).unwrap();
+                    let id = ids.entity_id(row.entity_type, version, value).unwrap();
+                    match lookup(&id, &row.id) {
+                        NearPasswordDecision::Protected => {
+                            actual.protected.insert(decision_location(row));
+                        }
+                        NearPasswordDecision::Rejected => {
+                            actual.rejected.insert(decision_location(row));
+                        }
+                        NearPasswordDecision::None => {}
+                    }
+                }
                 assert_eq!(actual.protected, expected.protected);
                 assert_eq!(actual.rejected, expected.rejected);
                 assert_eq!(
@@ -2269,8 +2275,17 @@ mod tests {
                 with_manual_selections(view, &ids, &replay, &doc, |locks, actual| {
                     assert_eq!(locks.len(), 1);
                     assert_eq!(actual.selected, selected_only.selected);
-                    assert!(actual.protected.is_empty());
-                    assert!(actual.rejected.is_empty());
+                    let id = ids
+                        .entity_id(
+                            mention.entity_type,
+                            mention.canon_v.unwrap(),
+                            mention.normalized.as_deref().unwrap(),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        (actual.lookup)(&id, &mention.id),
+                        NearPasswordDecision::None
+                    );
                     let snapshot = extract::arbitrate_document(view, &doc, &ids, locks, actual)
                         .unwrap()
                         .unwrap();
