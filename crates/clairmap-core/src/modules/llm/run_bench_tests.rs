@@ -1,6 +1,7 @@
 //! 仅手工运行的发布构建基准。数据和测试文件要在主线与开发线上保持相同。
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::entity::{DecisionIdentity, EntityIdentityKind};
@@ -25,6 +26,7 @@ const SMALL_BLOCKS: usize = 10_000;
 const SMALL_PER_BLOCK: usize = 2;
 const LARGE_BLOCKS: usize = 40;
 const LARGE_PER_BLOCK: usize = 500;
+const NEAR_MENTION_PREFIX: &str = "benchmark-near--";
 
 fn stage_text(layout: (usize, usize)) -> Vec<String> {
     let (blocks, per_block) = layout;
@@ -90,11 +92,12 @@ fn prepare(layout: (usize, usize)) -> (Env, Engine, String) {
         },
     )
     .expect("抽取基准资料");
+    // 账号规则只捕获 # 之前的 Fict。近口令用提及编号区分身份，置信度设得足以在解除压制后胜出。
     // xtask-allow(R1): 基准夹具直接写入 extract 表，构造近口令提及。
     session.db.tamper_for_tests(&format!(
         // xtask-allow(R1): 基准夹具直接写入 extract 表，构造近口令提及。
         "INSERT INTO ext_mention (mention_id,document_id,block_id,span_start,span_end,parts,entity_type,raw,normalized,canon_v,extractor_id,extractor_version,rule,pack_version,confidence,attributes,example,partial,unbound,parent_id,created_by,created_hlc)
-         SELECT 'benchmark-near--' || substr(mention_id,-20),document_id,block_id,span_start,span_end,parts,'credential',raw,normalized,canon_v,'clairmap.rules',extractor_version,'cred.password-near-cn',pack_version,0.45,'[]',0,0,0,parent_id,created_by,created_hlc
+         SELECT '{NEAR_MENTION_PREFIX}' || substr(mention_id,-20),document_id,block_id,span_start,span_end,parts,'credential',raw,normalized || ':' || substr(mention_id,-20),canon_v,'clairmap.rules',extractor_version,'cred.password-near-cn',pack_version,0.99,'[]',0,0,0,parent_id,created_by,created_hlc
          FROM ext_mention WHERE document_id='{doc}' AND entity_type='account' AND deleted=0"
     )).expect("插入近口令基准命中");
     let count = session
@@ -377,7 +380,74 @@ fn benchmark_arbitration_with_manual_selections(layout: (usize, usize)) {
             label,
             median(samples).as_secs_f64() * 1000.0
         );
+        if label != "none" {
+            verify_identity_decisions(&session, &doc, &ids, &replay, label == "inside_2000");
+        }
     }
+}
+
+fn verify_identity_decisions(
+    session: &project::ProjectSession,
+    doc: &str,
+    ids: &HmacIds,
+    replay: &resolve::Replay,
+    inside: bool,
+) {
+    let protected = RefCell::new(Vec::new());
+    let snapshot = session
+        .db
+        .read(|view| {
+            Ok(resolve::with_manual_selections(
+                view,
+                ids,
+                replay,
+                doc,
+                |locks, decisions| {
+                    let counted = NearPasswordDecisions {
+                        selected: decisions.selected.clone(),
+                        lookup: &|id, mention| {
+                            let decision = (decisions.lookup)(id, mention);
+                            if decision == NearPasswordDecision::Protected {
+                                protected.borrow_mut().push(mention.to_owned());
+                            }
+                            decision
+                        },
+                    };
+                    extract::arbitrate_document(view, doc, ids, locks, &counted)
+                },
+            ))
+        })
+        .expect("读取基准库")
+        .expect("应用人工选择")
+        .expect("仲裁基准")
+        .expect("完整仲裁");
+    let protected = protected.into_inner();
+    assert_eq!(
+        protected.len(),
+        if inside { 2_000 } else { 0 },
+        "查法返回要保护的次数"
+    );
+    let protected: BTreeSet<_> = protected.into_iter().collect();
+    let protected_winners = snapshot
+        .winners
+        .iter()
+        .filter(|id| id.starts_with(NEAR_MENTION_PREFIX) && protected.contains(*id))
+        .count();
+    if inside {
+        assert!(protected_winners > 0, "资料内至少有一个受保护的近口令胜出");
+    } else {
+        assert!(
+            !snapshot
+                .winners
+                .iter()
+                .any(|id| id.starts_with(NEAR_MENTION_PREFIX)),
+            "资料外的决定不能让近口令胜出"
+        );
+    }
+    println!(
+        "identity_decisions_check inside={inside} protected={} protected_winners={protected_winners}",
+        protected.len()
+    );
 }
 
 #[test]

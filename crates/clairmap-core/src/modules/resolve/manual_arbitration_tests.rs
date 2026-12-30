@@ -255,6 +255,7 @@ fn ext_012_near_password_checks_each_collocated_account() {
     );
     let other = row_by_id(&project, &doc, &other_id);
     let near = add_near(&project, &first);
+    let near_row = row_by_id(&project, &doc, &near);
     let rejected = change_state(&project, &first, 1, Status::Rejected);
     let first_winners = winner(&project, &doc);
     stamp_producer(&project, &doc, 1, "model_note");
@@ -287,6 +288,25 @@ fn ext_012_near_password_checks_each_collocated_account() {
         .collect::<Vec<_>>();
     assert_eq!(account_ids, [kept]);
     assert!(!account_ids.contains(&rejected.as_str()));
+
+    // 追加决定的夹具直接写日志。再登记一个生产者版本，让图谱重发这份资料。
+    stamp_producer(&project, &doc, 1, "model_text");
+    publish(&engine);
+    let near_entity = ids
+        .entity_id(
+            EntityType::Credential,
+            near_row.canon_v.unwrap(),
+            near_row.normalized.as_deref().unwrap(),
+        )
+        .unwrap();
+    assert!(entity_ids(&engine, &doc, "account").is_empty());
+    let rejected_accounts = command(
+        &engine,
+        "entity.list",
+        json!({"doc":doc,"type":["account"],"state":"rejected"}),
+    );
+    assert!(rejected_accounts["items"].as_array().unwrap().is_empty());
+    assert_eq!(entity_ids(&engine, &doc, "credential"), [near_entity]);
 }
 
 #[test]
@@ -486,8 +506,16 @@ fn ers_005_over_limit_arbitration_keeps_selection_and_write_errors() {
         let error = engine
             .run_command(name, args)
             .err()
-            .unwrap_or_else(|| panic!("{name} 必须拒绝超限仲裁"));
-        (name, error.info().code)
+            .unwrap_or_else(|| panic!("{name} 必须拒绝超限仲裁"))
+            .info();
+        if matches!(name, "entity.create" | "entity.alias-add") {
+            assert_eq!(
+                error.advice.as_ref().map(|advice| advice.code.as_str()),
+                Some("entity.document_unsettled"),
+                "{name} 必须报告资料还没就绪"
+            );
+        }
+        (name, error.code)
     });
     let failures = failures.map(|(name, code)| (name, serde_json::to_value(code).unwrap()));
     assert_eq!(
