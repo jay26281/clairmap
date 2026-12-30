@@ -1308,22 +1308,25 @@ fn grf_008_finding_run_receipts_report_project_pii_reappearance_as_new() {
 
 #[test]
 fn grf_008_finding_run_receipts_sort_gone_and_limit_the_full_change_set() {
-    let severe = vec![
-        "username=admin".to_owned(),
-        "password=Synthetic-Receipt-Sort-u73!".to_owned(),
-    ];
     let world = World::new();
-    let docs: Vec<_> = (0..25)
+    let docs = (0..20)
         .map(|index| world.add(&format!("回执排序资料 {index}")))
-        .collect();
+        .collect::<Vec<_>>();
+    let phones = (0..1050)
+        .map(|index| format!("手机：139{:08}", 20_000_000 + index))
+        .collect::<Vec<_>>();
     for (index, doc) in docs.iter().enumerate() {
-        parse(&world, doc, 1, &format!("正文 {index}"), &severe);
+        parse(&world, doc, 1, &format!("正文 {index}"), &phones[..70]);
     }
     world.settle();
-    let ids: Vec<_> = docs
+    let ids = docs
         .iter()
-        .map(|doc| world.id(doc, "privileged_account_exposure"))
-        .collect();
+        .map(|doc| world.id(doc, "bulk_pii_exposure"))
+        .collect::<Vec<_>>();
+    let high = (5..docs.len()).min_by_key(|&index| &ids[index]).unwrap();
+    parse(&world, &docs[high], 2, "本轮高等级资料", &phones);
+    world.settle();
+
     for (index, id) in ids.iter().enumerate() {
         if index < 5 {
             tamper_finding_to_critical(&world, id);
@@ -1331,27 +1334,68 @@ fn grf_008_finding_run_receipts_sort_gone_and_limit_the_full_change_set() {
             tamper_finding_to_low(&world, id);
         }
     }
-    for (index, doc) in docs.iter().enumerate() {
-        if index < 5 {
-            parse(&world, doc, 2, "资料已清空", &[]);
-        } else {
-            parse(&world, doc, 2, "资料重算", &severe);
-        }
+    for (index, doc) in docs.iter().enumerate().filter(|(index, _)| *index < 5) {
+        parse(&world, doc, 2, &format!("清空 {index}"), &[]);
     }
     world.publish();
     enqueue_all(&world, &docs);
-    let new_doc = world.add("回执排序新增");
-    parse(&world, &new_doc, 1, "新资料", &severe);
+    // 新增与消失的资料数相等，项目级汇总标题也保持一致。
+    let new_docs = (0..5)
+        .map(|index| {
+            let doc = world.add(&format!("回执排序新增 {index}"));
+            parse(
+                &world,
+                &doc,
+                1,
+                &format!("新增中等级 {index}"),
+                &phones[..140],
+            );
+            doc
+        })
+        .collect::<Vec<_>>();
     world.publish();
     let run = command(&world.engine, "finding.run", json!({"all":true}));
-    assert!(
-        run["risk_changes_total"].as_u64().unwrap_or(0) >= 20,
-        "总数必须是完整集合：{run}"
-    );
+    let mut new_ids = new_docs
+        .iter()
+        .map(|doc| world.id(doc, "bulk_pii_exposure"))
+        .collect::<Vec<_>>();
+    new_ids.sort_unstable();
+    assert_eq!(run["risk_changes_total"], 25, "完整变化名单：{run}");
     let changes = run["risk_changes"].as_array().expect("回执名单");
-    assert_eq!(changes.len(), 20, "名单最多 20 条");
-    assert!(changes[..5].iter().all(|item| item["to"] == "已消失"));
-    assert!(changes[5..].iter().all(|item| item["from"] != "新增"));
+    let actual = changes
+        .iter()
+        .map(|row| {
+            [
+                row["id"].as_str().unwrap(),
+                row["from"].as_str().unwrap(),
+                row["to"].as_str().unwrap(),
+            ]
+        })
+        .collect::<Vec<_>>();
+
+    let mut gone = ids[..5]
+        .iter()
+        .map(|id| [id.as_str(), "严重 9.90", "已消失"])
+        .collect::<Vec<_>>();
+    gone.sort_unstable();
+    let mut upgrades = ids[5..]
+        .iter()
+        .map(|id| {
+            [
+                id.as_str(),
+                "提示 0.10",
+                if id == &ids[high] {
+                    "高 5.30"
+                } else {
+                    "低 1.80"
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    upgrades.sort_unstable();
+    gone.extend(new_ids.iter().map(|id| [id.as_str(), "新增", "中 3.50"]));
+    gone.extend(upgrades.into_iter().take(10));
+    assert_eq!(actual, gone);
 }
 
 #[test]
@@ -1547,5 +1591,54 @@ fn grf_008_finding_run_receipts_accumulate_changes_across_segments() {
     assert_eq!(
         final_interrupted, final_baseline,
         "中断再续最终清单必须等于一次跑完"
+    );
+}
+
+#[test]
+fn grf_008_risk_receipt_orders_upgrades_by_the_previous_level() {
+    let world = World::new();
+    let docs = [world.add("回执升档甲"), world.add("回执升档乙")];
+    let phones = [receipt_phone_values(0, 70), receipt_phone_values(70, 70)];
+    for (index, doc) in docs.iter().enumerate() {
+        parse(&world, doc, 1, &format!("升档资料 {index}"), &phones[index]);
+    }
+    world.settle();
+    let ids = docs
+        .each_ref()
+        .map(|doc| world.id(doc, "bulk_pii_exposure"));
+    let (small, large) = if ids[0] < ids[1] { (0, 1) } else { (1, 0) };
+    parse(&world, &docs[small], 2, "乙清空", &[]);
+    world.settle();
+
+    let mut more = phones[large].clone();
+    more.extend(receipt_phone_values(140, 70));
+    parse(&world, &docs[small], 3, "乙恢复", &phones[small]);
+    parse(&world, &docs[large], 2, "甲增加", &more);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    let changes = run["risk_changes"].as_array().unwrap();
+    let document_changes = changes
+        .iter()
+        .filter(|row| ids.iter().any(|id| row["id"] == *id))
+        .collect::<Vec<_>>();
+    assert_eq!(document_changes.len(), 2);
+    let added = document_changes
+        .iter()
+        .find(|row| row["id"] == ids[small])
+        .unwrap();
+    let upgraded = document_changes
+        .iter()
+        .find(|row| row["id"] == ids[large])
+        .unwrap();
+    assert_eq!(added["from"], "新增");
+    assert!(added["to"].as_str().unwrap().starts_with("低 "));
+    assert!(upgraded["from"].as_str().unwrap().starts_with("低 "));
+    assert!(upgraded["to"].as_str().unwrap().starts_with("中 "));
+    assert_eq!(
+        document_changes
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [&ids[small], &ids[large]]
     );
 }

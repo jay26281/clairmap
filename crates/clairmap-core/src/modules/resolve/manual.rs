@@ -2290,3 +2290,7 @@ mod tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "manual_arbitration_tests.rs"]
+mod arbitration_tests;
