@@ -1798,8 +1798,9 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
     use crate::modules::llm::run::{self, Models};
     use crate::modules::project;
     use clairmap_contracts::extract_cmd::ExtractTrigger;
-    use clairmap_contracts::ontology::EntityType;
+    use clairmap_contracts::ontology::{CANON_VERSION, EntityType};
     use clairmap_contracts::rulepack::RelaxLevel;
+    use clairmap_rules::canon::{CanonInput, Scope, canonical};
     use std::time::Duration;
 
     #[derive(Clone, Copy, Debug)]
@@ -1817,20 +1818,75 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         MergeRight,
     }
 
+    struct SplitAccount {
+        doc: String,
+        username: &'static str,
+        id: String,
+    }
+
+    fn split_accounts(engine: &Engine, ids: &HmacIds, move_same_place: bool) -> [SplitAccount; 2] {
+        let mut accounts = ["admin123", "admin124"].map(|username| {
+            let note: Value = ok(
+                engine,
+                "note.add",
+                json!({"text": format!("拆分账号夹具 {username}"), "no_parse": true}),
+            );
+            let doc = note["document_id"].as_str().expect("账号资料").to_owned();
+            let normalized = canonical(
+                EntityType::Account,
+                &CanonInput {
+                    raw: username,
+                    scope: Scope::UnknownInDocument(&doc),
+                    worker_fingerprint: None,
+                },
+            )
+            .expect("账号规范值");
+            let id = ids
+                .entity_id(EntityType::Account, CANON_VERSION, &normalized)
+                .expect("账号实体编号");
+            SplitAccount { doc, username, id }
+        });
+        // 合并取较小的编号做根。先按编号分角色，再给同处资料加上近口令。
+        accounts.sort_by(|left, right| left.id.cmp(&right.id));
+        if move_same_place {
+            accounts.reverse();
+        }
+        accounts
+    }
+
     fn run_case(decision: Decision) {
         let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
         let (env, engine) = env_and_engine();
         add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
-        let text = "账号 admin123，口令现在还是 admin123";
-        let doc = note_with_text(&engine, text);
         let runtime = engine.runtime().expect("运行时");
         let session =
             project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
                 .expect("项目会话");
+        let move_same_place = match decision {
+            Decision::RejectMovedSamePlace | Decision::RejectOtherAfterMovingSamePlace => {
+                Some(true)
+            }
+            Decision::RejectSamePlaceAfterMovingOther | Decision::RejectMovedOther => Some(false),
+            _ => None,
+        };
+        let split_accounts = move_same_place.map(|move_same_place| {
+            split_accounts(
+                &engine,
+                &HmacIds::new(session.keys.id_key()),
+                move_same_place,
+            )
+        });
+        let (doc, username) = match &split_accounts {
+            Some([same_place, _]) => (same_place.doc.clone(), same_place.username),
+            None => (
+                note_with_text(&engine, "账号 admin123，口令现在还是 admin123"),
+                "admin123",
+            ),
+        };
         crate::test_support::stage_graph_fixture_note(
             &engine,
             &doc,
-            "口令说明请参考下方样例，账号 admin123",
+            &format!("口令说明请参考下方样例，账号 {username}"),
         );
         let request = ExtractRequest {
             trigger: ExtractTrigger::Manual,
@@ -1875,7 +1931,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
         let password = mentions
             .items
             .iter()
-            .find(|row| row.entity_type == EntityType::Credential && row.raw == "admin123")
+            .find(|row| row.entity_type == EntityType::Credential && row.raw == username)
             .unwrap_or_else(|| {
                 panic!(
                     "近口令提及缺失: {}",
@@ -2058,16 +2114,13 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     account_mentions
                 );
                 let account = entity_ids("account").into_iter().next().expect("账号实体");
-                let other_value: Value = ok(
+                let [same_place, other_account] = split_accounts.expect("拆分账号夹具");
+                let other = other_account.doc;
+                crate::test_support::stage_graph_fixture_note(
                     &engine,
-                    "note.add",
-                    json!({"text":"拆分用第二个账号", "no_parse":true}),
+                    &other,
+                    &format!("账号 {}", other_account.username),
                 );
-                let other = other_value["document_id"]
-                    .as_str()
-                    .expect("第二份账号资料")
-                    .to_owned();
-                crate::test_support::stage_graph_fixture_note(&engine, &other, "账号 admin124");
                 let _: Value = ok(&engine, "extract.run", json!({"doc": other}));
                 let other_mentions: MentionList =
                     ok(&engine, "mention.list", json!({"doc": other}));
@@ -2082,21 +2135,28 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     .into_iter()
                     .find(|id| id != &account)
                     .expect("第二个账号实体");
+                assert_eq!(account, same_place.id, "{decision:?}：同处账号编号");
+                assert_eq!(
+                    other_entity, other_account.id,
+                    "{decision:?}：另一处账号编号"
+                );
+                let move_same_place = move_same_place.expect("拆分方向");
+                let retained_id = if move_same_place {
+                    &other_entity
+                } else {
+                    &account
+                };
                 let merged: Value = ok(
                     &engine,
                     "entity.merge",
                     json!({"a":account,"b":other_entity,"current":false}),
                 );
-                let account = merged["canonical_entity_ids"][0]
+                let root = merged["canonical_entity_ids"][0]
                     .as_str()
-                    .expect("合并后账号实体")
-                    .to_owned();
+                    .expect("合并后账号实体");
+                assert_eq!(root, retained_id, "{decision:?}：合并根应是留下方的编号");
                 let _: Value = ok(&engine, "extract.run", json!({"all": true}));
                 let _: Value = ok(&engine, "pipeline.run", json!({}));
-                let move_same_place = matches!(
-                    decision,
-                    Decision::RejectMovedSamePlace | Decision::RejectOtherAfterMovingSamePlace
-                );
                 let reject_same_place = matches!(
                     decision,
                     Decision::RejectMovedSamePlace | Decision::RejectSamePlaceAfterMovingOther
@@ -2114,7 +2174,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                 let split: Value = ok(
                     &engine,
                     "entity.split",
-                    json!({"id":account,"mention":[moved]}),
+                    json!({"id":root,"mention":[moved]}),
                 );
                 let sides = split["canonical_entity_ids"]
                     .as_array()
@@ -2123,6 +2183,7 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                     .map(|id| id.as_str().expect("实体编号").to_owned())
                     .collect::<Vec<_>>();
                 assert_eq!(sides.len(), 2, "拆分应有两边：{split}");
+                assert!(sides.contains(retained_id), "{decision:?}：拆分保留原编号");
                 let target_normalized = if reject_same_place {
                     same_place_mention
                         .normalized
@@ -2176,11 +2237,15 @@ fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
                 } else {
                     vec![EntityType::Account]
                 };
-                assert_eq!(winner_types(&doc, &mentions), expected);
+                assert_eq!(
+                    winner_types(&doc, &mentions),
+                    expected,
+                    "{decision:?}：当场"
+                );
                 let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
                 let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
                 let winners = winner_types(&doc, &mentions);
-                assert_eq!(winners, expected);
+                assert_eq!(winners, expected, "{decision:?}：重抽后");
             }
             Decision::MergeLeft | Decision::MergeRight => {
                 let ids = HmacIds::new(session.keys.id_key());
