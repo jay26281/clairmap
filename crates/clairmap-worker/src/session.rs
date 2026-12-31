@@ -224,6 +224,7 @@ pub(crate) fn placeholder_head(task: &Task) -> IrHead {
             detected: PLACEHOLDER_FORMAT.into(),
             extension_mismatch: false,
             encoding: None,
+            markdown_tables: None,
         },
         parser: ParserInfo {
             id: PLACEHOLDER_PARSER_ID.into(),

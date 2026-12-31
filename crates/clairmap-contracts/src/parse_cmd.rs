@@ -454,6 +454,46 @@ pub struct DocDetailParse {
     /// 按格式的统计（ADR-0038 D89 第 1 点，切片 7 新增）：只有 PDF、docx / doc、pptx / ppt 解析器的生效结果行有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<FormatStats>,
+    /// Markdown 表没有按结构读的情况。与解析完整性无关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_tables: Option<MarkdownTableNotice>,
+}
+
+/// Markdown 的结构化读法提示。回退的文字仍照常参与抽取。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarkdownTableNotice {
+    /// 按原文字读的异常表行总数。
+    pub skipped_line_count: u32,
+    /// 前十处的原文行号，从 1 起。
+    #[schemars(length(max = 10))]
+    pub skipped_lines: Vec<u32>,
+    /// 需要让整份资料沿用文字读法的原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<MarkdownTableFallback>,
+}
+
+impl MarkdownTableNotice {
+    pub const MAX_LINES: usize = 10;
+
+    pub fn is_empty(&self) -> bool {
+        self.skipped_line_count == 0 && self.fallback.is_none()
+    }
+
+    pub fn valid(&self) -> bool {
+        !self.is_empty()
+            && self.skipped_lines.len() == (self.skipped_line_count as usize).min(Self::MAX_LINES)
+            && self.skipped_lines.first() != Some(&0)
+            && self.skipped_lines.windows(2).all(|pair| pair[0] < pair[1])
+    }
+}
+
+/// 需要回退成文字的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkdownTableFallback {
+    BlockLimit,
+    PlanningBudget,
 }
 
 /// `doc show` 按格式的统计（[`DocDetailParse::stats`]，ADR-0038 D89 第 1 点）：由这一代落库的 IR 数出来。
@@ -825,6 +865,7 @@ mod tests {
         let value = serde_json::to_value(&attempt).expect("序列化");
         assert_eq!(value["worker_kind"], "container");
         let parse = DocDetailParse {
+            markdown_tables: None,
             generation: 0,
             state: codes::result::CURRENT.into(),
             parser_id: Some("clairmap.archive".into()),

@@ -52,6 +52,7 @@ fn enqueue_and_claim(project: &TestProject, subject: &str, generation: u32) -> C
 
 fn head(detected: &str, encoding: Option<TextEncoding>, ext: Option<&str>) -> AcceptedHead {
     AcceptedHead {
+        markdown_tables: None,
         sha256: SHA_HEX.into(),
         size: 4096,
         detected: detected.into(),
@@ -2059,6 +2060,56 @@ fn table_ir(detected: &str, cells: &[(u32, u32, &str)]) -> StagedIr<'static> {
     let mut ir = staged(blocks, Vec::new());
     ir.head = head(detected, Some(TextEncoding::Utf8), Some("txt"));
     ir
+}
+
+#[test]
+fn prs_007_markdown_notice_stays_with_the_published_attempt() {
+    use clairmap_contracts::parse_cmd::MarkdownTableNotice;
+    use clairmap_contracts::worker::DoneWarnings;
+
+    let project = TestProject::new();
+    let notice = MarkdownTableNotice {
+        skipped_line_count: 1,
+        skipped_lines: vec![3],
+        fallback: None,
+    };
+    for (generation, expected) in [(0, Some(notice)), (1, None)] {
+        let claimed = enqueue_and_claim(&project, DOC_A, generation);
+        let mut ir = table_ir("md", &[(0, 0, "字段"), (1, 0, "数据")]);
+        ir.head.declared_extension = Some("md".into());
+        ir.head.markdown_tables = expected.clone();
+        ir.stats.omitted_blocks = 0;
+        ir.stats.omitted_bytes = 0;
+        ir.quality.clear();
+        let mut outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+        outcome.warnings = Some(DoneWarnings {
+            nul_removed: 2,
+            ..DoneWarnings::default()
+        });
+        write_tx(&project.session, |tx| {
+            jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+            commit_staged(tx, &claimed, &outcome, &mut ir)
+        });
+        project
+            .session
+            .db
+            .read(|view| {
+                let parse = detail_parts(view, DOC_A, None, None)?
+                    .parse
+                    .expect("解析结果");
+                assert_eq!(parse.generation, generation);
+                assert_eq!(parse.markdown_tables, expected);
+                assert_eq!((parse.omitted_blocks, parse.omitted_bytes), (0, 0));
+                assert!(parse.quality.is_empty());
+                let counts = jobs::run_counts(view, OP_ID)?;
+                assert_eq!(
+                    counts.warnings["nul_removed"],
+                    2 * u64::from(generation + 1)
+                );
+                Ok(())
+            })
+            .expect("读法提示与原有告警");
+    }
 }
 
 /// 提交 `DOC_A` 的一代，返回（读法，起始代次，单元格情况）。

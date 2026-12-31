@@ -412,7 +412,7 @@ pub(crate) fn run_parse<'v, D: Dispatcher<'v>>(
 /// 4. 把上一代（代次小于本代、状态 `current` 的那一行）改成 `superseded` 并**删掉它的块与外部引用**（D54 第 5 点）；
 ///    上一代的 `unsupported` 行同样让位（删掉，它没有块）；`superseded` 的更旧各行不动。
 ///
-/// 不改任务表：那由 `jobs::finish_with_budget` 在同一事务的前面做了。本函数不读 `ing_` / `job_` 表（排抽取任务只写 `job_` 表）。
+/// 任务状态由 `jobs::finish_with_budget` 在同一事务的前面提交。读法提示写入这次尝试的告警记录。
 ///
 /// `read_as_table` 是派发时的快照：用户指定按表格读（D201）。读法摘要与 IR 在同一事务写下。
 pub(crate) fn commit_staged_read_as(
@@ -430,6 +430,9 @@ pub(crate) fn commit_staged_read_as(
         read_as_table,
     )?;
     let cells = write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
+    if let Some(notice) = &ir.head.markdown_tables {
+        jobs::save_markdown_table_notice(tx, &claimed.attempt_id, notice)?;
+    }
     let content = (read_as_table && ir.head.detected == "tsv").then(|| cells.content());
     if read_as_table || from.is_some() {
         store::set_read_as(
@@ -728,6 +731,12 @@ pub(crate) fn detail_parts(
         Some(row) => format_stats(view, document_id, row)?,
         None => None,
     };
+    let markdown_tables = match latest.as_ref() {
+        Some(row) if row.state == RESULT_CURRENT && row.detected.as_deref() == Some("md") => {
+            jobs::markdown_table_notice(view, &row.task_id)?
+        }
+        _ => None,
+    };
     let parse = latest.clone().map(|row| DocDetailParse {
         generation: row.generation,
         state: row.state,
@@ -750,6 +759,7 @@ pub(crate) fn detail_parts(
         failure_reason: task.as_ref().and_then(|task| task.error_class),
         members,
         stats,
+        markdown_tables,
     });
     let attempts = jobs::attempts_for_subject(
         view,
