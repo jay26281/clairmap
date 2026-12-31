@@ -1036,11 +1036,18 @@ fn ext_008_random_width_and_neighbours_never_panic() {
             } else {
                 text.replacen(full, half, times)
             };
-            let at = text
+            // 一半的机会专往标点前面插：切字符串的代码多半是从标点往回找。
+            let on_mark = below(2) == 0;
+            let places: Vec<usize> = text
                 .char_indices()
+                .filter(|(_, c)| !on_mark || c.is_ascii_punctuation())
                 .map(|(at, _)| at)
-                .nth(below(text.chars().count().max(1)))
-                .unwrap_or(0);
+                .collect();
+            let at = if places.is_empty() {
+                0
+            } else {
+                places[below(places.len())]
+            };
             text.insert_str(at, NEIGHBOURS[below(NEIGHBOURS.len())]);
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
