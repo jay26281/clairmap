@@ -125,8 +125,9 @@ class Case:
         mentions = {
             item["id"]: item
             for item in self.run("mention", "list", "--doc", doc, "--limit", "1000")["items"]
-            if item["type"] == "credential"
+            if item["type"] == "credential" and item["raw"] in expected
         }
+        assert {item["raw"] for item in mentions.values()} == set(expected), "缺少预期口令提及"
         visited = set()
         for item in self.run("finding", "list", "--doc", doc, "--limit", "1000")["items"]:
             if item["type"] != "plaintext_credential":
@@ -151,8 +152,10 @@ class Case:
                     assert (block["kind"]["row"], block["kind"]["column"]) == (row, column)
                 if line is not None:
                     assert block["locator"]["line_start"] == line
-                visited.add(value)
-        assert visited == set(expected), "没有找到全部预期的明文口令风险证据"
+                span = mention["span"]
+                assert block["text"].encode()[span["start"]:span["end"]] == value.encode()
+                visited.add(ident)
+        assert visited == set(mentions), "没有找到全部预期提及的明文口令风险证据"
 
     def answers(self, doc, *, locate):
         mentions = self.run("mention", "list", "--doc", doc, "--limit", "1000")["items"]
@@ -203,6 +206,9 @@ def comparison(cli, root):
             doc = case.ingest(md if fmt in ("md", "note") else source / f"data.{fmt}", note=fmt == "note")
             values = case.answers(doc, locate=True)
             print(f"{md.stem}/{fmt} 提及、关系、风险 {tuple(map(len, values))}", flush=True)
+            if md.stem == "vertical":
+                detail = case.run("doc", "show", doc, "--content")
+                assert sum(b["kind"]["type"] == "table_cell" for b in detail["content"]["blocks"]) == 6
             if md.stem == "ledger":
                 row_cells = rows_of(md)
                 if fmt in ("md", "note"):
@@ -258,32 +264,88 @@ def warnings_and_size(cli, root):
         if name in ("small", "oversized", "long-line"):
             case.risk_cells(doc, {assignment.split("=", 1)[1].strip(): (None, None, 1)},
                             paragraph=True)
-        if name in ("small", "long-line"):
-            assert any(block["kind"]["type"] == "table_cell" for block in detail["content"]["blocks"])
+        if name == "small":
+            assert parse["blocks"] == 18_008
+        if name == "long-line":
+            cells = [block["text"] for block in detail["content"]["blocks"] if block["kind"]["type"] == "table_cell"]
+            assert cells == ["甲", "乙", "左", "字" * 50_000]
+
+
+def review_case(cli, root, name):
+    def fixture(body):
+        src = root / f"{name}.md"
+        src.write_text(body, encoding="utf-8")
+        case = Case(cli, root / name)
+        return case, case.ingest(src)
+
+    if name == "r1":
+        query = "./reset?password=Vk8Rn27x;lang=zh"
+        absolute = "https://tester:FixtureLink9Xz@host.test/"
+        jdbc = "jdbc:postgresql://host.test/demo?password=FixtureQuery9&mode=demo"
+        targets = [query, absolute, jdbc, "#reset?token=FixtureCell9", "https://img.test/i.png"]
+        case, doc = fixture("分类 | 内容\n- | -\n"
+                            f"入口 | [重置]({query}) [控制台]({absolute})\n"
+                            f"连接 | [连接串]({jdbc})\n"
+                            f"索引 | [锚]({targets[3]}) ![图]({targets[4]})\n"
+                            "\n表下正文。\n")
+        case.risk_cells(doc, {"Vk8Rn27x": (None, None, 3), "FixtureLink9Xz": (None, None, 3),
+                              "FixtureQuery9": (None, None, 4)}, paragraph=True)
+        blocks = case.run("doc", "show", doc, "--content")["content"]["blocks"]
+        paragraphs = [block for block in blocks if block["kind"]["type"] == "paragraph"]
+        assert [block["text"].rstrip("\n") for block in paragraphs] == targets + ["表下正文。"]
+        assert [block["locator"]["line_start"] for block in paragraphs] == [3, 3, 4, 5, 5, 7]
+        assert [block["text"] for block in blocks if block["kind"]["type"] == "table_cell"] == [
+            "分类", "内容", "入口", "重置 控制台", "连接", "连接串", "索引", "锚 图"]
+    elif name == "r2":
+        case, doc = fixture("账号 | [**密码**](https://docs.test/field) | 主机\n- | - | -\n"
+                            "[svc_inv](https://docs.test/u) | [Bk7R5z8m](https://docs.test/p) | "
+                            "[edge-01](https://docs.test/h)\n")
+        case.risk_cells(doc, {"Bk7R5z8m": (1, 1, 3)})
+        mentions, relations, _ = case.answers(doc, locate=True)
+        assert {("account", "svc_inv"), ("host", "edge-01"), ("credential", "Bk7R5z8m")} <= set(mentions)
+        assert any({source, target} == {"svc_inv", "edge-01"} for _, source, target in relations)
+        industry = Case(cli, root / "manufacturing")
+        doc = industry.ingest(FIXTURES / "manufacturing.md")
+        mentions, relations, _ = industry.answers(doc, locate=False)
+        assert ("host", "press-edge-01") in mentions
+        assert any({source, target} == {"svc_line_a", "press-edge-01"} for _, source, target in relations)
+    elif name == "r3":
+        for i, blank in enumerate(("", "  ")):
+            name = f"r3-{i}"
+            case, doc = fixture(f"- > 说明\n{blank}\n    ~~~\n  A | B\n  - | -\n  x | y\n  ~~~\n\n"
+                                "username | password\n- | -\nsvc_a | Bx9Uv3xK\n")
+            blocks = case.run("doc", "show", doc, "--content")["content"]["blocks"]
+            assert [b["locator"]["line_start"] for b in blocks if b["kind"]["type"] == "table"] == [9]
+            assert [b["text"] for b in blocks if b["kind"]["type"] == "table_cell"] == [
+                "username", "password", "svc_a", "Bx9Uv3xK"]
+            case.risk_cells(doc, {"Bx9Uv3xK": (1, 1, 11)})
+    elif name == "r4":
+        case, doc = fixture("账号 | 密码\n- | -\nsvc_inv | Bk7R5z8m\n\n" + "|" * 20002 + "\n- | -\n")
+        detail = case.run("doc", "show", doc, "--content")
+        assert not detail["parse"].get("markdown_tables"), "空表头误触发回退"
+        assert sum(b["kind"]["type"] == "table" for b in detail["content"]["blocks"]) == 1
+        case.risk_cells(doc, {"Bk7R5z8m": (1, 1, 3)})
+    print(name, "通过", flush=True)
 
 
 def review_cases(cli, root):
-    password = "Fixture" + "Link9Xz"
-    query = "Fixture" + "Query9"
-    target = f"https://tester:{password}@host.test/"
-    query_target = f"jdbc:postgresql://host.test/demo?password={query}&mode=demo"
-    src = root / "credential-links.md"
-    src.write_text("用途 | 说明\n- | -\n"
-                   f"登录 | [控制台]({target})\n"
-                   f"连接 | [连接串]({query_target})\n"
-                   "文档 | [主页](https://docs.test/)\n"
-                   "索引 | [本地帮助](./help.md) [本节](#section)\n", encoding="utf-8")
-    case = Case(cli, root / "links")
+    for name in ("r1", "r2", "r3", "r4"):
+        review_case(cli, root, name)
+
+    raw_links = [
+        "[空白](./reset?password=FixtureSpace9; file)",
+        "[括号](./reset?password=FixtureParen9;(file))",
+        '[标题](./reset?password=FixtureTitle9; "名称")',
+    ]
+    src = root / "unsupported.md"
+    src.write_text("分类 | 内容\n- | -\n" + "".join(f"入口 | {raw}\n" for raw in raw_links), encoding="utf-8")
+    case = Case(cli, root / "unsupported")
     doc = case.ingest(src)
-    case.risk_cells(doc, {password: (1, 1, 3), query: (2, 1, 4)})
     detail = case.run("doc", "show", doc, "--content")
-    cells = [block["text"] for block in detail["content"]["blocks"]
-             if block["kind"]["type"] == "table_cell"]
-    assert "[主页](https://docs.test/)" in cells and "本地帮助 本节" in cells
-    mentions = case.run("mention", "list", "--doc", doc)["items"]
-    assert any(item["type"] == "url" and item["raw"] == "https://docs.test/"
-               for item in mentions)
-    assert f"[连接串]({query_target})" in cells
+    assert [block["text"] for block in detail["content"]["blocks"] if block["kind"].get("row", 0)
+            and block["kind"].get("column") == 1] == raw_links
+    assert all(block["kind"]["type"] != "paragraph" for block in detail["content"]["blocks"])
+    case.risk_cells(doc, {"FixtureSpace9": (1, 1, 3), "FixtureParen9": (2, 1, 4), "FixtureTitle9": (3, 1, 5)})
 
     src = root / "wide.md"
     last_password = "Fixture" + "Wide9Xx"
@@ -293,6 +355,7 @@ def review_cases(cli, root):
     doc = case.ingest(src)
     detail = case.run("doc", "show", doc, "--content")
     assert detail["parse"]["markdown_tables"]["fallback"] == "column_limit"
+    assert detail["parse"]["markdown_tables"].get("skipped_line_count", 0) == 0
     assert "超宽" in case.run("doc", "show", doc, as_json=False)
     assert detail["parse"]["omitted_blocks"] == detail["parse"]["omitted_bytes"] == 0
     case.risk_cells(doc, {last_password: (None, None, 1)}, paragraph=True)
@@ -306,6 +369,7 @@ def main():
     args.add_argument("--scratch", type=Path, required=True)
     args.add_argument("--size", action="store_true")
     args.add_argument("--review", action="store_true")
+    args.add_argument("--review-case", choices=("r1", "r2", "r3", "r4"))
     options = args.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=options.scratch.resolve()) as directory:
@@ -315,7 +379,9 @@ def main():
         cli = root / options.cli.name
         shutil.copy2(options.cli, cli)
         shutil.copy2(options.worker, runtime / options.worker.name)
-        if options.review:
+        if options.review_case:
+            review_case(str(cli), root, options.review_case)
+        elif options.review:
             review_cases(str(cli), root)
         elif options.size:
             warnings_and_size(str(cli), root)

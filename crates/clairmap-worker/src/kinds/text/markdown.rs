@@ -80,6 +80,8 @@ pub(super) struct Plan {
     pub(super) references: Vec<WireExternalRef>,
     pub(super) notice: MarkdownTableNotice,
     pub(super) invalid_encoding: bool,
+    link_paragraphs: Vec<(BlockSpec, Option<ExternalRefKind>)>,
+    pending_ref_count: usize,
     saw_table: bool,
     limit: Option<MarkdownTableFallback>,
     max_blocks: usize,
@@ -94,6 +96,8 @@ impl Plan {
             references: Vec::new(),
             notice: MarkdownTableNotice::default(),
             invalid_encoding: false,
+            link_paragraphs: Vec::new(),
+            pending_ref_count: 0,
             saw_table: false,
             limit: None,
             max_blocks: task.limits.max_blocks.min(MAX_GRAPH_DOCUMENT_BLOCKS as u32) as usize,
@@ -103,22 +107,28 @@ impl Plan {
     }
 
     fn push(&mut self, block: BlockSpec) {
-        if self.limit.is_some() {
-            return;
+        if self.reserve_block(&block.text) {
+            self.blocks.push(block);
         }
-        if self.blocks.len() >= self.max_blocks {
+    }
+
+    fn reserve_block(&mut self, text: &str) -> bool {
+        if self.limit.is_some() {
+            return false;
+        }
+        if self.blocks.len() + self.link_paragraphs.len() >= self.max_blocks {
             self.limit = Some(MarkdownTableFallback::BlockLimit);
-            return;
+            return false;
         }
         // 预留块属性、定位和帧包络。正文按实际 JSON 转义开销估算。
         self.estimated_bytes = self
             .estimated_bytes
-            .saturating_add(384 + block.text.bytes().map(plain::json_cost).sum::<usize>() as u64);
+            .saturating_add(384 + text.bytes().map(plain::json_cost).sum::<usize>() as u64);
         if self.estimated_bytes > self.max_output {
             self.limit = Some(MarkdownTableFallback::PlanningBudget);
-            return;
+            return false;
         }
-        self.blocks.push(block);
+        true
     }
 
     fn add_plain(
@@ -160,39 +170,20 @@ impl Plan {
                 self.limit = Some(MarkdownTableFallback::PlanningBudget);
                 return;
             }
-            let (value, references) = inline_text(raw);
+            let (value, links) = inline_text(raw);
+            let start = line.body_at + cell.start;
+            let end = line.body_at + cell.end;
+            self.add_links(links, start, line.number, !value.trim().is_empty(), task);
+            if self.limit.is_some() {
+                return;
+            }
             if value.trim().is_empty() {
                 continue;
             }
-            if value.len() > task.limits.max_block_text as usize
-                || value.bytes().map(plain::json_cost).sum::<usize>() + 384
-                    > (task.limits.max_frame as usize).min(crate::emit::BATCH_TARGET)
-            {
+            if !fits_block(&value, task) {
                 self.limit = Some(MarkdownTableFallback::PlanningBudget);
                 return;
             }
-            for target in references {
-                let Some(kind) = super::html::classify_remote(target, ExternalRefKind::Hyperlink)
-                else {
-                    continue;
-                };
-                if self.references.len() >= task.limits.max_external_refs as usize
-                    || target.len() > task.limits.max_string as usize
-                {
-                    self.limit = Some(MarkdownTableFallback::PlanningBudget);
-                    return;
-                }
-                self.estimated_bytes = self.estimated_bytes.saturating_add(
-                    128 + target.bytes().map(plain::json_cost).sum::<usize>() as u64,
-                );
-                self.references.push(WireExternalRef {
-                    kind,
-                    target: target.to_owned(),
-                    block: Some(self.blocks.len() as u32),
-                });
-            }
-            let start = line.body_at + cell.start;
-            let end = line.body_at + cell.end;
             self.push(
                 BlockSpec::new(
                     BlockKind::TableCell {
@@ -220,6 +211,83 @@ impl Plan {
         }
     }
 
+    fn add_links(
+        &mut self,
+        links: Vec<InlineLink<'_>>,
+        cell_start: usize,
+        line: u32,
+        has_cell: bool,
+        task: &Task,
+    ) {
+        // 表内链接的读法集中在这里。目标段和格共用同一预算。
+        if links.is_empty() {
+            return;
+        }
+        for link in links {
+            let kind = super::html::classify_remote(link.target, link.kind);
+            if kind.is_some() {
+                if self.references.len() + self.pending_ref_count
+                    >= task.limits.max_external_refs as usize
+                    || link.target.len() > task.limits.max_string as usize
+                {
+                    self.limit = Some(MarkdownTableFallback::PlanningBudget);
+                    return;
+                }
+                self.estimated_bytes = self.estimated_bytes.saturating_add(
+                    128 + link.target.bytes().map(plain::json_cost).sum::<usize>() as u64,
+                );
+            }
+            if !link.separate {
+                if let Some(kind) = kind {
+                    self.references.push(WireExternalRef {
+                        kind,
+                        target: link.target.to_owned(),
+                        block: has_cell.then_some(self.blocks.len() as u32),
+                    });
+                }
+                continue;
+            }
+            if !fits_block(link.target, task) {
+                self.limit = Some(MarkdownTableFallback::PlanningBudget);
+                return;
+            }
+            if !self.reserve_block(link.target) {
+                return;
+            }
+            let start = cell_start + link.offset;
+            // 用目标自己的字节区间。原段落的定位和同定位序号保持原样。
+            let block = BlockSpec::new(
+                BlockKind::Paragraph,
+                link.target.to_owned(),
+                Locator {
+                    line_start: Some(line),
+                    line_end: Some(line),
+                    source_span: Some(Span {
+                        start: start as u32,
+                        end: (start + link.target.len()) as u32,
+                    }),
+                    ..Locator::default()
+                },
+            );
+            self.pending_ref_count += usize::from(kind.is_some());
+            self.link_paragraphs.push((block, kind));
+        }
+    }
+
+    fn finish_links(&mut self) {
+        self.pending_ref_count = 0;
+        for (block, kind) in self.link_paragraphs.drain(..) {
+            if let Some(kind) = kind {
+                self.references.push(WireExternalRef {
+                    kind,
+                    target: block.text.clone(),
+                    block: Some(self.blocks.len() as u32),
+                });
+            }
+            self.blocks.push(block);
+        }
+    }
+
     fn report_line(&mut self, number: u32) {
         self.notice.skipped_line_count += 1;
         if self.notice.skipped_lines.len() < MarkdownTableNotice::MAX_LINES {
@@ -244,9 +312,22 @@ impl Plan {
                 pending = lines.next();
                 continue;
             };
-            if matches!(start, TableStart::TooWide) {
+            if let TableStart::TooWide(width) = start {
                 self.saw_table = true;
-                self.limit = Some(MarkdownTableFallback::ColumnLimit);
+                self.limit.get_or_insert(MarkdownTableFallback::ColumnLimit);
+                lines.next();
+                while let Some(line) = lines.peek().filter(|line| line.scope == header.scope) {
+                    let actual = cell_ranges(line.body).take(width + 1).count();
+                    if actual == 0 {
+                        break;
+                    }
+                    if actual > width {
+                        self.report_line(line.number);
+                    }
+                    lines.next();
+                }
+                pending = lines.next();
+                continue;
             }
             let TableStart::Valid(head) = start else {
                 self.report_line(next.number);
@@ -339,7 +420,10 @@ impl Plan {
                 }
             }
         }
-        // 抽取按连续的子格读同一个父表。原文块留在表后，仍带自己的行和字节区间。
+        // 抽取按连续的子格读同一个父表。目标段和多列行紧随其后，各自保留原位置。
+        if self.limit.is_none() {
+            self.finish_links();
+        }
         for (range, line) in extras {
             self.add_plain(text, range, line, task)?;
         }
@@ -445,20 +529,16 @@ impl Contexts {
         let mut body = line.body;
         let mut matched = 0;
         for (container, _) in &self.containers {
-            let Some(rest) = container.strip(body) else {
+            if let Some(rest) = container.strip(body) {
+                body = rest;
+            } else if !matches!(container, Container::List(_)) || !body.trim().is_empty() {
                 break;
-            };
-            body = rest;
+            }
             matched += 1;
         }
-        let missing = &self.containers[matched..];
-        // 列表里的空行可以省缩进；引用里的空行要有引用前缀。
-        let blank_in_list = body.trim().is_empty()
-            && missing
-                .iter()
-                .all(|(container, _)| matches!(container, Container::List(_)));
+        let inside_fence = matched == self.containers.len();
         if let Some((mark, count)) = self.fence {
-            if missing.is_empty() || blank_in_list {
+            if inside_fence {
                 if let Some(code) = strip_block_indent(body)
                     && let Some((closing, length, rest)) = fence(code)
                     && closing == mark
@@ -471,10 +551,10 @@ impl Contexts {
             }
             self.fence = None;
         }
-        if blank_in_list {
+        self.containers.truncate(matched);
+        if body.trim().is_empty() {
             return None;
         }
-        self.containers.truncate(matched);
         loop {
             let trimmed = strip_block_indent(body)?;
             let (container, rest) = if let Some(rest) = quote_prefix(body) {
@@ -562,7 +642,7 @@ fn fence(text: &str) -> Option<(u8, usize, &str)> {
 enum TableStart {
     Valid(Vec<Range<usize>>),
     Invalid,
-    TooWide,
+    TooWide(usize),
 }
 
 fn table_start(header: Line<'_>, divider: Line<'_>) -> Option<TableStart> {
@@ -591,14 +671,25 @@ fn table_start(header: Line<'_>, divider: Line<'_>) -> Option<TableStart> {
     if count == 0 {
         return None;
     }
-    let cells = split_cells(header.body, MAX_GRAPH_DOCUMENT_BLOCKS as usize)?;
-    match cells {
-        Cells::TooWide => Some(TableStart::TooWide),
-        Cells::Within(cells) if cells.iter().all(Range::is_empty) => None,
-        Cells::Within(_) if count > MAX_GRAPH_DOCUMENT_BLOCKS as usize => Some(TableStart::TooWide),
-        Cells::Within(cells) if ascii && count == cells.len() => Some(TableStart::Valid(cells)),
-        Cells::Within(_) => Some(TableStart::Invalid),
+    let limit = MAX_GRAPH_DOCUMENT_BLOCKS as usize;
+    let mut ranges = cell_ranges(header.body);
+    let cells: Vec<_> = ranges.by_ref().take(limit).collect();
+    let mut width = cells.len();
+    let mut has_text = cells.iter().any(|cell| !cell.is_empty());
+    for cell in ranges {
+        width += 1;
+        has_text |= !cell.is_empty();
     }
+    if !has_text {
+        return None;
+    }
+    if !ascii || count != width {
+        return Some(TableStart::Invalid);
+    }
+    if width > limit {
+        return Some(TableStart::TooWide(width));
+    }
+    Some(TableStart::Valid(cells))
 }
 
 fn is_heading(body: &str) -> bool {
@@ -664,7 +755,20 @@ fn trim_range(text: &str, range: Range<usize>) -> Range<usize> {
     start..(range.start + raw.trim_end().len()).max(start)
 }
 
-fn inline_text(raw: &str) -> (String, Vec<&str>) {
+fn fits_block(text: &str, task: &Task) -> bool {
+    text.len() <= task.limits.max_block_text as usize
+        && text.bytes().map(plain::json_cost).sum::<usize>() + 384
+            <= (task.limits.max_frame as usize).min(crate::emit::BATCH_TARGET)
+}
+
+struct InlineLink<'a> {
+    target: &'a str,
+    offset: usize,
+    kind: ExternalRefKind,
+    separate: bool,
+}
+
+fn inline_text(raw: &str) -> (String, Vec<InlineLink<'_>>) {
     if let Some(code) = whole_marker(raw, b'`', usize::MAX) {
         let code = if code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty() {
             &code[1..code.len() - 1]
@@ -693,19 +797,26 @@ fn inline_text(raw: &str) -> (String, Vec<&str>) {
             result.push_str(&visible(&text[cursor..end], true));
             cursor = end;
             pending = cursor;
-        } else if bytes[cursor] == b'['
-            && (cursor == 0 || bytes[cursor - 1] != b'!')
-            && let Some((length, label, target)) = link_at(&text[cursor..])
+        } else if matches!(bytes[cursor], b'[' | b'!')
+            && let Some(link) = inline_link(&text[cursor..])
         {
             result.push_str(&visible(&text[pending..cursor], false));
+            let label = whole_marker(link.label, b'*', 3)
+                .or_else(|| whole_marker(link.label, b'_', 3))
+                .unwrap_or(link.label);
             let label = visible(label, false);
-            if is_absolute_target(target) && label != target {
-                result.push_str(&text[cursor..cursor + length]);
-            } else {
-                result.push_str(&label);
+            let base = (raw.len() - text.len()) / 2 + cursor;
+            for (target, kind) in link.targets.into_iter().flatten() {
+                let address = &text[cursor + target.start..cursor + target.end];
+                refs.push(InlineLink {
+                    target: address,
+                    offset: base + target.start,
+                    kind,
+                    separate: label != address,
+                });
             }
-            refs.push(target);
-            cursor += length;
+            result.push_str(&label);
+            cursor += link.end;
             pending = cursor;
         } else {
             cursor += 1;
@@ -713,15 +824,6 @@ fn inline_text(raw: &str) -> (String, Vec<&str>) {
     }
     result.push_str(&visible(&text[pending..], false));
     (result, refs)
-}
-
-/// 绝对地址和显示文字不同时，保留链接写法供抽取。
-fn is_absolute_target(target: &str) -> bool {
-    target.contains("://")
-        || target.starts_with("//")
-        || target
-            .get(..7)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
 }
 
 /// 从右向左为每一段反引号找相同长度的下一段，避免在不闭合的标记上反复扫尾部。
@@ -777,21 +879,69 @@ fn whole_marker(text: &str, mark: u8, max: usize) -> Option<&str> {
     (!escaped && run != count).then_some(inner)
 }
 
-fn link_at(text: &str) -> Option<(usize, &str, &str)> {
-    let contents = text.strip_prefix('[')?;
+struct LinkSyntax<'a> {
+    end: usize,
+    label: &'a str,
+    targets: [Option<(Range<usize>, ExternalRefKind)>; 2],
+}
+
+fn inline_link(text: &str) -> Option<LinkSyntax<'_>> {
+    // 文档的徽章常用一张图片作链接文字。两处地址各保留自己的原位置。
+    if text.starts_with("[![") {
+        let (label, image, inner_end) = simple_link(&text[1..], 2)?;
+        let (target, end) = link_destination(text, inner_end + 1)?;
+        return Some(LinkSyntax {
+            end,
+            label,
+            targets: [
+                Some((
+                    image.start + 1..image.end + 1,
+                    ExternalRefKind::ExternalImage,
+                )),
+                Some((target, ExternalRefKind::Hyperlink)),
+            ],
+        });
+    }
+    let (label_start, kind) = if text.starts_with("![") {
+        (2, ExternalRefKind::ExternalImage)
+    } else if text.starts_with('[') {
+        (1, ExternalRefKind::Hyperlink)
+    } else {
+        return None;
+    };
+    let (label, target, end) = simple_link(text, label_start)?;
+    Some(LinkSyntax {
+        end,
+        label,
+        targets: [Some((target, kind)), None],
+    })
+}
+
+fn simple_link(text: &str, label_start: usize) -> Option<(&str, Range<usize>, usize)> {
+    let contents = &text[label_start..];
     let close = contents.find(['[', ']', '`', '\r', '\n'])?;
     let label = &contents[..close];
-    let rest = contents[close..].strip_prefix("](")?;
-    let end = rest.find(|ch: char| matches!(ch, ')' | '(' | '[') || ch.is_whitespace())?;
-    let raw = &rest[..end];
-    if label.is_empty() || raw.is_empty() || !rest[end..].starts_with(')') {
+    if label.is_empty() && label_start == 1 {
         return None;
     }
-    let target = raw
-        .strip_prefix('<')
-        .and_then(|raw| raw.strip_suffix('>'))
-        .unwrap_or(raw);
-    Some((text.len() - rest.len() + end + 1, label, target))
+    let (target, end) = link_destination(text, label_start + close)?;
+    Some((label, target, end))
+}
+
+fn link_destination(text: &str, close: usize) -> Option<(Range<usize>, usize)> {
+    let rest = text[close..].strip_prefix("](")?;
+    let end = rest.find(|ch: char| matches!(ch, ')' | '(' | '[') || ch.is_whitespace())?;
+    let raw = &rest[..end];
+    if raw.is_empty() || !rest[end..].starts_with(')') || raw.ends_with('\\') {
+        return None;
+    }
+    let start = close + 2;
+    let span = if raw.starts_with('<') && raw.ends_with('>') {
+        start + 1..start + end - 1
+    } else {
+        start..start + end
+    };
+    (!span.is_empty()).then_some((span, start + end + 1))
 }
 
 fn visible(mut text: &str, code: bool) -> String {

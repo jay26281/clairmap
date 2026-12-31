@@ -164,7 +164,7 @@ fn prs_003_markdown_inline_links_and_gbk() {
     for (row, column, value) in [
         (1, 0, "CORP\\admin"),
         (1, 1, "p*ss"),
-        (1, 2, "[名字](https://example.test)"),
+        (1, 2, "名字"),
         (2, 0, "Abc_123"),
         (2, 1, "a#1"),
         (2, 2, "line\nbreak"),
@@ -294,31 +294,31 @@ fn linear_case(kind: char) {
                     ),
                     (0, 0)
                 );
-                assert!(
-                    result
-                        .head
-                        .unwrap()
-                        .format
-                        .markdown_tables
-                        .as_ref()
-                        .is_none_or(|notice| {
-                            notice.fallback.is_none()
-                                && notice.skipped_line_count == u32::from(kind == '|')
-                        })
-                );
+                assert!(!result.done.quality.contains(&QualityFlag::Truncated));
+                let notice = result.head.unwrap().format.markdown_tables;
+                if kind == '|' {
+                    let notice = notice.expect("多列行必须有提示");
+                    assert_eq!(notice.fallback, None);
+                    assert_eq!(notice.skipped_line_count, 1);
+                    assert_eq!(notice.skipped_lines, [3]);
+                } else {
+                    assert!(notice.is_none());
+                }
                 assert_eq!(tables(&result.blocks), usize::from(kind != '>'));
                 match kind {
                     '|' => assert!(
                         result
                             .blocks
                             .iter()
-                            .any(|block| block.text.contains("| marker |"))
+                            .any(|block| { block.text == format!("| marker | {line} |") })
                     ),
-                    '>' => assert!(
+                    '>' => assert_eq!(
                         result
                             .blocks
                             .iter()
-                            .any(|block| block.text.contains("a | b"))
+                            .map(|block| block.text.as_str())
+                            .collect::<String>(),
+                        input
                     ),
                     _ => assert!(cells(&result.blocks).iter().any(|(row, column, value)| {
                         (*row, *column) == (1, 1)
@@ -369,33 +369,41 @@ fn prs_003_markdown_industry_examples_keep_their_own_table() {
 }
 
 #[test]
-fn prs_005_markdown_inline_links_keep_absolute_targets_and_code_literals() {
+fn prs_005_markdown_inline_links_keep_target_source_spans_and_code_literals() {
     let input = b"A | B\n- | -\nx | before [one](https://example.test/a) [two](//example.test/b) [mail](MAILTO:alice@example.test) [file](./file.md) [part](#part) [https://same.test](https://same.test) `&lt;`\n*alpha* | _bravo_";
     let run = super::tests::run_fake_full(input, &task_for(input, Some("md")), 12);
     assert!(cells(&run.blocks).contains(&(
         1,
         1,
-        "before [one](https://example.test/a) [two](//example.test/b) [mail](MAILTO:alice@example.test) file part https://same.test `&lt;`"
+        "before one two mail file part https://same.test `&lt;`"
     )));
     assert!(cells(&run.blocks).contains(&(2, 0, "alpha")));
     assert!(cells(&run.blocks).contains(&(2, 1, "bravo")));
     let targets: Vec<_> = run
-        .refs
+        .blocks
         .iter()
-        .map(|reference| reference.target.as_str())
+        .filter(|b| matches!(b.kind, BlockKind::Paragraph))
+        .map(|block| {
+            let span = block.locator.source_span.unwrap();
+            assert_eq!(
+                &input[span.start as usize..span.end as usize],
+                block.text.as_bytes()
+            );
+            assert_eq!(block.locator.line_start, Some(3));
+            block.text.as_str()
+        })
         .collect();
-    for target in [
-        "https://example.test/a",
-        "//example.test/b",
-        "https://same.test",
-    ] {
-        assert!(targets.contains(&target));
-    }
-    assert!(
-        !targets
-            .iter()
-            .any(|target| matches!(*target, "./file.md" | "#part"))
+    assert_eq!(
+        targets,
+        [
+            "https://example.test/a",
+            "//example.test/b",
+            "MAILTO:alice@example.test",
+            "./file.md",
+            "#part"
+        ]
     );
+    assert_eq!(run.refs.len(), 3);
 }
 
 #[test]
@@ -414,14 +422,24 @@ fn prs_003_markdown_mixed_quote_fences_keep_only_real_tables() {
         .map(|block| block.locator.line_start)
         .collect();
     assert_eq!(table_lines, [Some(6), Some(15)], "只允许两张真表");
+    assert_eq!(
+        cells(&run)
+            .iter()
+            .map(|(_, _, text)| *text)
+            .collect::<Vec<_>>(),
+        [
+            "listed", "real", "shown", "again", "separate", "real", "shown", "later"
+        ]
+    );
 }
 
 #[test]
 fn prs_007_markdown_wide_sparse_header_keeps_last_column() {
     let input = format!(
-        "| first |{} password=FixtureOnly9 |\n| - |{} - |\n",
+        "| first |{} password=FixtureOnly9 |\n| - |{} - |\n|{} more |\n",
         " |".repeat(20_000),
-        " - |".repeat(20_000)
+        " - |".repeat(20_000),
+        " x |".repeat(20_002)
     );
     let result = super::tests::run_fake_full(
         input.as_bytes(),
@@ -434,7 +452,8 @@ fn prs_007_markdown_wide_sparse_header_keeps_last_column() {
         notice.fallback,
         Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::ColumnLimit)
     );
-    assert_eq!(notice.skipped_lines, [2]);
+    assert_eq!(notice.skipped_lines, [3]);
+    assert_eq!(notice.skipped_line_count, 1);
     assert!(result.done.quality.is_empty());
     assert!(
         result
@@ -457,6 +476,11 @@ fn prs_007_markdown_fallback_keeps_counting_bad_rows() {
         4096,
     );
     let notice = result.head.unwrap().format.markdown_tables.unwrap();
+    assert_eq!(
+        notice.fallback,
+        Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::BlockLimit)
+    );
+    assert_eq!(tables(&result.blocks), 0);
     assert_eq!(notice.skipped_line_count, 16, "回退前后的异常行都要统计");
     assert_eq!(
         notice.skipped_lines,
@@ -473,10 +497,18 @@ fn prs_005_markdown_credential_links_keep_original_spelling() {
         .find(|(r, c, _)| (*r, *c) == (1, 1))
         .unwrap()
         .2;
-    assert_eq!(
-        value,
-        "[one](https://user:Example9@host.test/) [two](https://host.test/?token=Fixture42) [three](https://docs.test/)"
-    );
+    assert_eq!(value, "one two three");
+    for (index, target) in [
+        "https://user:Example9@host.test/",
+        "https://host.test/?token=Fixture42",
+        "https://docs.test/",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(run.blocks[5 + index].text, target);
+        assert_eq!(run.refs[index].block, Some((5 + index) as u32));
+    }
     assert_eq!(run.refs.len(), 3);
 }
 
@@ -505,4 +537,69 @@ fn sbx_005_markdown_linear_standalone_carriage_returns() {
     let long = measure(100_000);
     println!("单独回车：50000={short:?}，100000={long:?}");
     assert!(long <= short * 3 + Duration::from_millis(12));
+}
+
+#[test]
+fn prs_003_markdown_unsupported_link_targets_stay_in_the_cell() {
+    let raw = r#"[space](./a?password=FixtureSpace9; file) [paren](./a?password=FixtureParen9;(file)) [title](./a?password=FixtureTitle9; "名称")"#;
+    let input = format!("A | B\n- | -\nx | {raw}");
+    let run = super::tests::run_fake_full(
+        input.as_bytes(),
+        &task_for(input.as_bytes(), Some("md")),
+        31,
+    );
+    assert!(cells(&run.blocks).contains(&(1, 1, raw)));
+    assert!(run.refs.is_empty());
+    assert_eq!(run.blocks.len(), 5);
+}
+
+#[test]
+fn sbx_005_markdown_linear_link_rows_and_block_budget() {
+    use std::time::{Duration, Instant};
+    let measure = |rows, cols, structured| {
+        let input = format!(
+            "{}B | C\n{}- | -\n{}",
+            "A | ".repeat(cols - 2),
+            "- | ".repeat(cols - 2),
+            format!("{}[label](./fixture) | noun\n", "a | ".repeat(cols - 2)).repeat(rows)
+        );
+        let mut task = task_for(input.as_bytes(), Some("md"));
+        task.limits.max_blocks = 20_000;
+        (0..3)
+            .map(|_| {
+                let begin = Instant::now();
+                let result = super::tests::run_fake_full(input.as_bytes(), &task, 65_536);
+                let elapsed = begin.elapsed();
+                assert!(!result.done.quality.contains(&QualityFlag::Truncated));
+                assert_eq!(result.done.stats.omitted_bytes, 0);
+                assert_eq!(result.done.stats.omitted_blocks, 0);
+                assert_eq!(tables(&result.blocks), usize::from(structured));
+                let notice = result.head.unwrap().format.markdown_tables;
+                if structured {
+                    assert!(notice.is_none());
+                    assert_eq!(cells(&result.blocks).len(), cols * (rows + 1));
+                    assert_eq!(
+                        result
+                            .blocks
+                            .iter()
+                            .filter(|block| block.text == "./fixture")
+                            .count(),
+                        rows
+                    );
+                } else {
+                    assert_eq!(
+                        notice.unwrap().fallback,
+                        Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::BlockLimit)
+                    );
+                }
+                elapsed
+            })
+            .min()
+            .unwrap()
+    };
+    let small = measure(1500, 2, true);
+    let large = measure(3000, 2, true);
+    println!("链接行：1500={small:?}，3000={large:?}");
+    assert!(large <= small * 3 + Duration::from_millis(20));
+    measure(3000, 6, false);
 }
