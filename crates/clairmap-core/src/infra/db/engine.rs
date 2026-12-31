@@ -333,6 +333,7 @@ impl Core {
         bootstrap: bool,
         f: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
     ) -> Result<R, WriteError<E>> {
+        super::note_database_access();
         let mut guard = self.lock_writer();
         let writer = &mut *guard;
         match self.tx_once(writer, plan, bootstrap, f) {
@@ -419,6 +420,7 @@ impl Core {
         f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
     ) -> Result<R, SqlError> {
         let guard = TxGuard::begin_read(conn)?;
+        super::note_database_access();
         let result = f(&Query::read_only(conn));
         guard.rollback();
         result

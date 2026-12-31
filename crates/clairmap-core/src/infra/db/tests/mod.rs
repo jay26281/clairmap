@@ -144,9 +144,10 @@ pub(super) struct Env {
 
 impl Env {
     pub(super) fn new() -> Self {
-        Self {
-            dir: TempDir::new().expect("临时目录"),
-        }
+        let dir = TempDir::new().expect("临时目录");
+        // 这里的用例常常先开项目库。照产品入口先从数据目录定值，不落进“不知道设置就开着”的兜底（那条另起进程测）。
+        super::prepare_memory_protection(dir.path());
+        Self { dir }
     }
 
     pub(super) fn path(&self, name: &str) -> PathBuf {

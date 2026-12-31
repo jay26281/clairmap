@@ -131,11 +131,13 @@ impl fmt::Display for ConfigError {
             Self::NotProjectKey {
                 key,
                 reserved: false,
-            } if GLOBAL_FILE_ONLY_KEYS.contains(&key.as_str()) => write!(
-                f,
-                "{key} 不能在项目层设置：它只能在全局配置文件里设置（clairmap config set {key} <值>），\
+            } if key == HIGH_THROUGHPUT_KEY || GLOBAL_FILE_ONLY_KEYS.contains(&key.as_str()) => {
+                write!(
+                    f,
+                    "{key} 不能在项目层设置：它只能在全局配置文件里设置（clairmap config set {key} <值>），\
                  不走环境变量，也不随项目走"
-            ),
+                )
+            }
             Self::NotProjectKey {
                 key,
                 reserved: false,
@@ -199,7 +201,19 @@ pub(crate) struct KeyInfo {
 
 impl KeyInfo {
     fn segments(&self) -> impl Iterator<Item = &str> {
-        self.path.split('.')
+        let path = if self.is_database_memory_protection() {
+            HIGH_THROUGHPUT_KEY
+        } else {
+            &self.path
+        };
+        path.split('.')
+    }
+
+    pub(crate) fn is_database_memory_protection(&self) -> bool {
+        matches!(
+            self.path.as_str(),
+            DATABASE_MEMORY_PROTECTION_KEY | HIGH_THROUGHPUT_KEY
+        )
     }
 
     /// 保留键。
@@ -209,7 +223,7 @@ impl KeyInfo {
 
     /// 只认全局配置文件的键（[`GLOBAL_FILE_ONLY_KEYS`]）：不走环境变量层，也不进项目层。
     pub(crate) fn is_global_file_only(&self) -> bool {
-        GLOBAL_FILE_ONLY_KEYS.contains(&self.path.as_str())
+        self.is_database_memory_protection() || GLOBAL_FILE_ONLY_KEYS.contains(&self.path.as_str())
     }
 
     /// 这个键对应的环境变量名：`CLAIRMAP_` 加键名大写、点换成下划线（`import.on_duplicate` → `CLAIRMAP_IMPORT_ON_DUPLICATE`）。
@@ -241,17 +255,21 @@ pub(crate) const ENV_PREFIX: &str = "CLAIRMAP_";
 /// 不能让一个继承来的环境变量悄悄放宽。环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL` 因此不生效：发现它时不认它的值、照常按
 /// 全局文件执行，并提醒（[`Resolved::min_level_env_notice`]；`doctor` 报 `SANDBOX_MIN_LEVEL_ENV`，判定用
 /// [`classify_env_var`]）；设为 L0 要人确认（命令定义的“适配层不得代为确认”标记，见 `commands/config.rs`）。
-pub(crate) const GLOBAL_FILE_ONLY_KEYS: &[&str] =
-    &[MIN_LEVEL_KEY, HIGH_THROUGHPUT_KEY, MCP_PLAINTEXT_KEY];
+pub(crate) const GLOBAL_FILE_ONLY_KEYS: &[&str] = &[
+    MIN_LEVEL_KEY,
+    DATABASE_MEMORY_PROTECTION_KEY,
+    MCP_PLAINTEXT_KEY,
+];
 
 const LLM_AUTO_KEY: &str = "pipeline.llm_auto";
 pub(crate) const MCP_PLAINTEXT_KEY: &str = "mcp.plaintext_confirmed";
 
+pub(crate) const DATABASE_MEMORY_PROTECTION_KEY: &str = "performance.database_memory_protection";
 pub(crate) const HIGH_THROUGHPUT_KEY: &str = "performance.high_throughput";
 pub(crate) const HIGH_THROUGHPUT_ENV: &str = "CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT";
-pub(crate) const HIGH_THROUGHPUT_MESSAGE: &str = "高吞吐模式：开（数据库内存保护已关闭）";
-pub(crate) const HIGH_THROUGHPUT_ENV_MESSAGE: &str =
-    "环境变量 CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT 已忽略，高吞吐模式只认本机配置文件";
+const DATABASE_MEMORY_PROTECTION_ENV: &str = "CLAIRMAP_PERFORMANCE_DATABASE_MEMORY_PROTECTION";
+const PROTECTION_FILE_HINT: &str =
+    "这一项在配置文件里写作 performance.high_throughput，true 是关、false 是开";
 
 /// 最低沙箱等级的键。
 pub(crate) const MIN_LEVEL_KEY: &str = "sandbox.min_level";
@@ -287,7 +305,7 @@ pub(crate) enum EnvVarStatus {
     Effective,
     /// `CLAIRMAP_SANDBOX_MIN_LEVEL`：认识，但按规定不生效（报 `SANDBOX_MIN_LEVEL_ENV`，不报 `CONFIG_ENV_UNKNOWN`）。
     MinLevelIgnored,
-    HighThroughputIgnored,
+    MemoryProtectionIgnored,
     /// 不认识（多半是拼错的键，报 `CONFIG_ENV_UNKNOWN`）。
     Unknown,
 }
@@ -298,11 +316,26 @@ pub(crate) fn classify_env_var(name: &str) -> EnvVarStatus {
         EnvVarStatus::Effective
     } else if env_names_equal(MIN_LEVEL_ENV, name) {
         EnvVarStatus::MinLevelIgnored
-    } else if env_names_equal(HIGH_THROUGHPUT_ENV, name) {
-        EnvVarStatus::HighThroughputIgnored
+    } else if env_names_equal(HIGH_THROUGHPUT_ENV, name)
+        || env_names_equal(DATABASE_MEMORY_PROTECTION_ENV, name)
+    {
+        EnvVarStatus::MemoryProtectionIgnored
     } else {
         EnvVarStatus::Unknown
     }
+}
+
+pub(crate) fn ignored_memory_protection_env(names: &[String]) -> Option<String> {
+    let ignored: Vec<&str> = [HIGH_THROUGHPUT_ENV, DATABASE_MEMORY_PROTECTION_ENV]
+        .into_iter()
+        .filter(|var| names.iter().any(|name| env_names_equal(var, name)))
+        .collect();
+    (!ignored.is_empty()).then(|| {
+        format!(
+            "环境变量 {} 已忽略，数据库内存保护只认本机配置文件",
+            ignored.join("、")
+        )
+    })
 }
 
 /// 环境里是否有 [`MIN_LEVEL_ENV`]（大小写规则同 [`env_names_equal`]；不读值）。
@@ -439,15 +472,28 @@ fn collect(root: &Value, node: &Value, prefix: &str, out: &mut Vec<KeyInfo>) {
     }
 }
 
-/// 全部配置键，按路径排序。
+fn config_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        clairmap_contracts::find_contract("config")
+            .expect("配置契约已登记")
+            .schema()
+    })
+}
+
+/// 命令显示的配置键，按路径排序。数据库内存保护的文件键仍来自契约。
 pub(crate) fn catalog() -> &'static [KeyInfo] {
     static CATALOG: OnceLock<Vec<KeyInfo>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let schema = clairmap_contracts::find_contract("config")
-            .map(|contract| contract.schema())
-            .unwrap_or(Value::Null);
+        let schema = config_schema();
         let mut keys = Vec::new();
-        collect(&schema, &schema, "", &mut keys);
+        collect(schema, schema, "", &mut keys);
+        let protection = keys
+            .iter_mut()
+            .find(|key| key.path == HIGH_THROUGHPUT_KEY)
+            .expect("配置契约包含数据库内存保护");
+        protection.path = DATABASE_MEMORY_PROTECTION_KEY.to_string();
+        protection.description = "数据库内存保护。true 开、false 关，下一个进程生效。".to_string();
         keys.sort_by(|a, b| a.path.cmp(&b.path));
         keys
     })
@@ -471,6 +517,14 @@ fn distance(a: &str, b: &str) -> usize {
 /// 按键名找键；找不到时区分“是一组配置的名字”与“拼错了”。
 pub(crate) fn find_key(key: &str) -> Result<&'static KeyInfo, ConfigError> {
     let key = key.trim();
+    if key == HIGH_THROUGHPUT_KEY {
+        static LEGACY: OnceLock<KeyInfo> = OnceLock::new();
+        return Ok(LEGACY.get_or_init(|| KeyInfo {
+            path: HIGH_THROUGHPUT_KEY.to_string(),
+            kind: Kind::Boolean,
+            description: "数据库内存保护的老名字。true 关、false 开，下一个进程生效。".to_string(),
+        }));
+    }
     if let Some(info) = catalog().iter().find(|info| info.path == key) {
         return Ok(info);
     }
@@ -552,12 +606,61 @@ fn lookup<'a>(table: &'a toml::Table, info: &KeyInfo) -> Option<&'a toml::Value>
     None
 }
 
+/// Serde 也接受以数组表示结构体。配置契约要求对象，先按契约检查表的形状。
+fn validate_section(
+    root: &Value,
+    field: &Value,
+    value: &toml::Value,
+    section: &str,
+) -> Result<(), String> {
+    let field = resolve_schema(root, field);
+    if field.get("type").and_then(Value::as_str) != Some("object") {
+        return Ok(());
+    }
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("配置段 {section} 必须是表"))?;
+    if let Some(properties) = field.get("properties").and_then(Value::as_object) {
+        for (name, field) in properties {
+            if let Some(value) = table.get(name) {
+                validate_section(root, field, value, name)?;
+            }
+        }
+    }
+    if let Some(entry) = field
+        .get("additionalProperties")
+        .filter(|field| field.is_object())
+    {
+        for value in table.values() {
+            validate_section(root, entry, value, section)?;
+        }
+    }
+    Ok(())
+}
+
 /// 把原始表按 `Config` 校验：未知键、类型不符、取值越界都报错。
 pub(crate) fn validate(path: &Path, table: &toml::Table) -> Result<Config, ConfigError> {
     let bad = |reason: String| ConfigError::BadFile {
         path: path.to_path_buf(),
         reason,
     };
+    if table
+        .get("performance")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|section| section.contains_key("database_memory_protection"))
+    {
+        return Err(bad(format!(
+            "未知的配置键 {DATABASE_MEMORY_PROTECTION_KEY}。{PROTECTION_FILE_HINT}"
+        )));
+    }
+    let schema = config_schema();
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (name, field) in properties {
+            if let Some(value) = table.get(name) {
+                validate_section(schema, field, value, name).map_err(bad)?;
+            }
+        }
+    }
     let json = serde_json::to_value(table).map_err(|_| bad("无法转换配置内容".to_string()))?;
     serde_json::from_value::<Config>(json).map_err(|error| bad(error.to_string()))
 }
@@ -584,12 +687,34 @@ pub(crate) fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
                 .map_err(io_error)?;
             Some(bytes)
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(source) => return Err(io_error(source)),
+                Ok(_) => {
+                    return Err(ConfigError::BadFile {
+                        path,
+                        reason: "配置文件目录项存在，但读不到目标".to_string(),
+                    });
+                }
+            }
+        }
         Err(source) => return Err(io_error(source)),
     };
+    decode_file(path, original)
+}
+
+/// 校验实际将要写入的字节，使用与读取配置相同的解码规则。
+pub(crate) fn decode_file(path: PathBuf, original: Option<Vec<u8>>) -> Result<Loaded, ConfigError> {
     let table = match &original {
         None => toml::Table::new(),
         Some(bytes) => {
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(ConfigError::BadFile {
+                    path,
+                    reason: "文件太大（超过 1 MiB）".to_string(),
+                });
+            }
             let text = std::str::from_utf8(bytes).map_err(|_| ConfigError::BadFile {
                 path: path.clone(),
                 reason: "不是合法的 UTF-8 文本".to_string(),
@@ -623,6 +748,17 @@ pub(crate) fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
 
 /// 一个键的生效值：配置文件里的值，没有设置时是缺省值（没有缺省值为 `null`，列表为 `[]`）。
 fn effective(config: &Config, info: &KeyInfo) -> Value {
+    if info.is_database_memory_protection() {
+        let enabled = config
+            .performance
+            .database_memory_protection()
+            .unwrap_or(false);
+        return Value::Bool(if info.path == HIGH_THROUGHPUT_KEY {
+            !enabled
+        } else {
+            enabled
+        });
+    }
     let mut current = serde_json::to_value(config).unwrap_or(Value::Null);
     for segment in info.segments() {
         match current.get(segment) {
@@ -923,7 +1059,14 @@ pub(crate) fn resolve(
     env: &EnvSource,
     project: Option<&[(String, String)]>,
 ) -> Result<Resolved, ConfigError> {
-    let file = load(data_dir)?;
+    resolve_file(load(data_dir)?, env, project)
+}
+
+pub(crate) fn resolve_file(
+    file: Loaded,
+    env: &EnvSource,
+    project: Option<&[(String, String)]>,
+) -> Result<Resolved, ConfigError> {
     let min_level_env = min_level_env_present(env);
     let env = env_layer(env)?;
     let project = project.map(project_layer).transpose()?;
@@ -1214,6 +1357,9 @@ impl Staged {
     fn replace(mut self) -> io::Result<()> {
         let result = fs::rename(&self.temp, &self.target);
         self.done = result.is_ok();
+        if self.done {
+            crate::infra::crypto::keystore::sync_parent_dir(&self.target);
+        }
         result
     }
 }

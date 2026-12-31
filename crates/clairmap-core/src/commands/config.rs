@@ -7,7 +7,10 @@
 //!
 //! - 修改 `display.mask_secrets`（遮挡模式，SEC-012）记 `mask_mode_change`，`detail = {key, enabled}`；
 //! - 其他键记 `config_change`，`detail = {key}`——**只记键名，不记值**（值可能是路径或模式）；
-//! - 例外：`sandbox.min_level` 记 `detail = {key, old, new}`（等级是枚举值，不敏感；没有设置时记 `unset`）。
+//! - 例外：`sandbox.min_level` 与数据库内存保护记 `detail = {key, old, new}`（不敏感；没有设置时记 `unset`）。
+//!
+//! 数据库内存保护（D202）：命令认两个名字，文件只认老键，互为相反；把开着的关回去（`set` 与 `unset`、两个名字都算）
+//! 要人亲自确认，取到锁以后按文件里当时的值再核对一次。
 //!
 //! `sandbox.min_level`（sandbox.md 第 5.5 节）：只认全局文件；把它设为 L0 的 `config set` 带“适配层不得代为确认”的标记
 //! （[`CommandSpec::human_confirm`]），由引擎检查；环境里有不生效的 `CLAIRMAP_SANDBOX_MIN_LEVEL` 时，涉及这个键的命令与
@@ -15,15 +18,16 @@
 //!
 //! 写入的顺序是**先审计后出效果**（ADR-0028 第 4 条）：
 //!
-//! 1. 取数据目录的生命周期锁（与项目命令同一把）：读-改-写与其他进程互相串行，直到文件替换完才放开；
-//! 2. 在 `Db::write` 的事务里读出文件、改、校验，把新内容写进同目录的临时文件（`config::stage`，目标文件原样不动）；
-//!    审计事件随事务一起提交。准备或审计失败，事务回滚、临时文件删除，配置没有任何变化（LOG-003）；
-//! 3. 事件提交之后才原子地改名替换。替换失败则补记一条 `failure` 事件（`detail.error_class = "replace_failed"`）并报错。
+//! 1. 取数据目录的生命周期锁（与项目命令同一把），直到文件替换完才放开：读-改-写与其他进程互相串行，
+//!    不会拿手里的旧内容盖掉别人刚打开的保护；
+//! 2. 读出文件、核对人工确认、改，把将要写入的字节按读取的规则重新解析一遍，再写进同目录的临时文件（`config::stage`，
+//!    目标文件原样不动），然后提交审计事件。准备或审计失败时临时文件删除，配置没有任何变化（LOG-003）；
+//! 3. 事件提交之后才原子地改名替换，再尽力同步父目录。替换失败则补记一条 `failure` 事件（`detail.error_class = "replace_failed"`）并报错。
 //!
 //! 所以不存在“配置已经变了而没有审计”的窗口；进程恰好在第 2、3 步之间被杀时，留下的是“有事件而没有效果”（对审计是安全的方向），
 //! 重新执行同一条命令即可。
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::config_cmd::{
     ConfigChangeResult, ConfigEntry, ConfigGetParams, ConfigList, ConfigListParams,
@@ -32,7 +36,9 @@ use clairmap_contracts::config_cmd::{
 use serde_json::{Value, json};
 
 use super::project::{LOCK_TIMEOUT, command_error as project_command_error};
-use super::{ArgSpec, CommandError, CommandSpec, Confirmation, Effect, Example, Group, Reply};
+use super::{
+    ArgSpec, CommandError, CommandSpec, Confirmation, Consent, Effect, Example, Group, Reply,
+};
 use crate::Engine;
 use crate::config::{self, ConfigError, KeyInfo, MASK_SECRETS_KEY, MIN_LEVEL_KEY, Resolved};
 use crate::infra::db::{AuditDetail, OpSpec, WriteError};
@@ -89,10 +95,10 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ])
         .effect(Effect::ReadOnly)
         .sample(sample_get),
-        CommandSpec::engine(
+        CommandSpec::engine_with_consent(
             "config.set",
             "设置一个配置键的值（写入前按 Schema 校验，未知键报错）",
-            |engine, params: ConfigSetParams| set(engine, &params).map(Reply::ok),
+            |engine, params: ConfigSetParams, consent| set(engine, &params, consent).map(Reply::ok),
         )
         .args(SET_ARGS)
         .examples(&[
@@ -112,13 +118,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .effect(Effect::Write)
         .audit(&[AuditAction::ConfigChange, AuditAction::MaskModeChange])
         .needs_state()
-        // 把 sandbox.min_level 设为 L0 必须由人亲自确认（sandbox.md 第 5.5 节）；其余设置不需要。
-        .human_confirm(confirm_protection_change)
+        .human_confirm(confirm_set)
         .sample(sample_set),
-        CommandSpec::engine(
+        CommandSpec::engine_with_consent(
             "config.unset",
             "删除一个配置键的设置，恢复缺省值",
-            |engine, params: ConfigUnsetParams| unset(engine, &params).map(Reply::ok),
+            |engine, params: ConfigUnsetParams, consent| {
+                unset(engine, &params, consent).map(Reply::ok)
+            },
         )
         .args(UNSET_ARGS)
         .examples(&[Example {
@@ -128,6 +135,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .effect(Effect::Write)
         .audit(&[AuditAction::ConfigChange, AuditAction::MaskModeChange])
         .needs_state()
+        .human_confirm(confirm_unset)
         .sample(sample_unset),
         CommandSpec::engine(
             "config.list",
@@ -162,23 +170,24 @@ pub(crate) const MIN_LEVEL_L0_CONFIRM_TEXT: &str = "将把最低沙箱等级 san
      等级低于 L2 时每次解析都会警告，clairmap doctor 也会报告。\n\
      随时可以用 clairmap config set sandbox.min_level L1 改回，改回不需要确认。";
 
-/// 高吞吐模式的人工确认说明。
-const HIGH_THROUGHPUT_CONFIRM_TEXT: &str = "打开高吞吐模式后，数据库不再锁定并清除它在内存里用过的数据。解密后的资料内容和密钥可能被系统写进交换文件、休眠文件或崩溃转储，拿到这台机器磁盘的人可能从中恢复明文。建议同时开启系统盘加密（BitLocker、LUKS 等）并关闭休眠。数据库文件仍然加密存放。设置在下一条命令或重启界面后生效。";
+const MEMORY_PROTECTION_CONFIRM_TEXT: &str = "关闭以后，处理资料会变快，但解密后的内容和打开数据库的密钥，可能被系统写到硬盘上（交换文件、休眠文件、程序崩溃时的记录）。数据库文件照旧加密存放，但拿到这块硬盘的人要是恢复出密钥，就能打开整个数据库。建议打开系统盘加密，并关闭休眠。下一条命令或重启界面后生效。";
 
-/// 降低沙箱门槛、开启高吞吐模式或启用 MCP 明文前核对人工确认。
-fn confirm_protection_change(
-    engine: &Engine,
-    params: &Value,
-) -> Result<Option<Confirmation>, CommandError> {
-    let Ok(params) = serde_json::from_value::<ConfigSetParams>(params.clone()) else {
+fn confirm_set(engine: &Engine, raw: &Value) -> Result<Option<Confirmation>, CommandError> {
+    let Ok(params) = serde_json::from_value::<ConfigSetParams>(raw.clone()) else {
         return Ok(None);
     };
     let Ok(info) = config::find_key(&params.key) else {
         return Ok(None);
     };
-    match (info.path.as_str(), config::parse_value(info, &params.value)) {
+    let parsed = config::parse_value(info, &params.value);
+    if info.is_database_memory_protection() {
+        check_local_human_entry(engine, info)?;
+        let Ok(value) = parsed else { return Ok(None) };
+        return confirm_memory_protection(engine, &Change::set(info, value), raw);
+    }
+    match (info.path.as_str(), parsed) {
         (config::MCP_PLAINTEXT_KEY, Ok(toml::Value::Boolean(true))) => {
-            if engine.via != clairmap_contracts::audit::Via::Cli {
+            if engine.via != Via::Cli {
                 return Err(CommandError::new(ErrorCode::Denied, "请在本机终端启用 MCP"));
             }
             Ok(Some(Confirmation {
@@ -186,10 +195,6 @@ fn confirm_protection_change(
                 params: json!({ "key": config::MCP_PLAINTEXT_KEY, "value": "true" }),
             }))
         }
-        (config::HIGH_THROUGHPUT_KEY, Ok(toml::Value::Boolean(true))) => Ok(Some(Confirmation {
-            text: HIGH_THROUGHPUT_CONFIRM_TEXT.to_string(),
-            params: json!({ "key": config::HIGH_THROUGHPUT_KEY, "value": "true" }),
-        })),
         (MIN_LEVEL_KEY, Ok(toml::Value::String(level))) if level == "L0" => {
             Ok(Some(Confirmation {
                 text: MIN_LEVEL_L0_CONFIRM_TEXT.to_string(),
@@ -198,6 +203,33 @@ fn confirm_protection_change(
         }
         _ => Ok(None),
     }
+}
+
+fn confirm_unset(engine: &Engine, raw: &Value) -> Result<Option<Confirmation>, CommandError> {
+    let Ok(params) = serde_json::from_value::<ConfigUnsetParams>(raw.clone()) else {
+        return Ok(None);
+    };
+    let Ok(info) = config::find_key(&params.key) else {
+        return Ok(None);
+    };
+    if !info.is_database_memory_protection() {
+        return Ok(None);
+    }
+    check_local_human_entry(engine, info)?;
+    confirm_memory_protection(engine, &Change::Unset, raw)
+}
+
+fn confirm_memory_protection(
+    engine: &Engine,
+    change: &Change,
+    params: &Value,
+) -> Result<Option<Confirmation>, CommandError> {
+    let file =
+        config::load(&engine.locations()?.data_dir.path).map_err(|error| command_error(&error))?;
+    Ok(change.turns_protection_off(&file).then(|| Confirmation {
+        text: MEMORY_PROTECTION_CONFIRM_TEXT.to_string(),
+        params: params.clone(),
+    }))
 }
 
 /// 环境里有不生效的 `CLAIRMAP_SANDBOX_MIN_LEVEL` 时，把提醒放进引擎的一次性提示队列（sandbox.md 第 5.5 节）。
@@ -247,7 +279,7 @@ pub(super) fn command_error(error: &ConfigError) -> CommandError {
         ),
         ConfigError::BadFile { .. } => (
             ErrorCode::Usage,
-            "按提示修正该文件，或把它移走后重新运行（移走即恢复全部缺省值）",
+            "按提示修正该文件，或把它移走后重新运行（移走会恢复全部缺省值，数据库内存保护也会回到默认的关）",
         ),
         ConfigError::Io { .. } => (ErrorCode::Internal, "检查数据目录的权限与磁盘空间"),
         ConfigError::InvalidEnv { .. } => (
@@ -301,16 +333,24 @@ fn get(engine: &Engine, params: &ConfigGetParams) -> Result<ConfigEntry, Command
 impl Engine {
     /// 人读提示使用的项目层信息。只查已有的注册表，打不开时仍可照常显示本机配置。
     pub fn current_project_has_mask_setting(&self) -> bool {
-        self.locations()
-            .ok()
-            .and_then(|locations| crate::runtime::open_search_registry(&locations).ok())
-            .and_then(|(_, registry)| crate::modules::project::search_current(&registry, None).ok())
-            .is_some_and(|project| {
-                project
-                    .values
-                    .iter()
-                    .any(|(key, _)| key == MASK_SECRETS_KEY)
-            })
+        let (mask, used_db) = crate::infra::db::capture_database_access(|| {
+            self.locations()
+                .ok()
+                .and_then(|locations| crate::runtime::open_search_registry(&locations).ok())
+                .and_then(|(_, registry)| {
+                    crate::modules::project::search_current(&registry, None).ok()
+                })
+                .is_some_and(|project| {
+                    project
+                        .values
+                        .iter()
+                        .any(|(key, _)| key == MASK_SECRETS_KEY)
+                })
+        });
+        if used_db {
+            self.remind_memory_protection_fallback();
+        }
+        mask
     }
 }
 
@@ -334,7 +374,35 @@ enum Change {
     Unset,
 }
 
-fn set(engine: &Engine, params: &ConfigSetParams) -> Result<ConfigChangeResult, CommandError> {
+impl Change {
+    fn set(info: &KeyInfo, value: toml::Value) -> Self {
+        let value = match (info.path.as_str(), value) {
+            (config::DATABASE_MEMORY_PROTECTION_KEY, toml::Value::Boolean(enabled)) => {
+                toml::Value::Boolean(!enabled)
+            }
+            (_, value) => value,
+        };
+        Self::Set(value)
+    }
+
+    fn memory_protection(&self) -> Option<bool> {
+        match self {
+            Self::Set(value) => value.as_bool().map(|disabled| !disabled),
+            Self::Unset => None,
+        }
+    }
+
+    fn turns_protection_off(&self, file: &config::Loaded) -> bool {
+        file.config.performance.database_memory_protection() == Some(true)
+            && self.memory_protection() != Some(true)
+    }
+}
+
+fn set(
+    engine: &Engine,
+    params: &ConfigSetParams,
+    consent: Consent,
+) -> Result<ConfigChangeResult, CommandError> {
     let info = config::find_key(&params.key).map_err(|error| command_error(&error))?;
     if info.is_reserved() {
         return Err(command_error(&ConfigError::Reserved {
@@ -342,37 +410,36 @@ fn set(engine: &Engine, params: &ConfigSetParams) -> Result<ConfigChangeResult, 
         }));
     }
     let value = config::parse_value(info, &params.value).map_err(|error| command_error(&error))?;
-    let result = change(engine, info, &Change::Set(value))?;
-    if info.path == MASK_SECRETS_KEY && engine.via == clairmap_contracts::audit::Via::Cli {
+    let result = change(engine, info, &Change::set(info, value), consent)?;
+    if info.path == MASK_SECRETS_KEY && engine.via == Via::Cli {
         engine.push_notices(vec![MASK_SCOPE_NOTICE.to_string()]);
     }
     Ok(result)
 }
 
 fn check_local_human_entry(engine: &Engine, info: &KeyInfo) -> Result<(), CommandError> {
-    if info.path == config::MCP_PLAINTEXT_KEY && engine.via != clairmap_contracts::audit::Via::Cli {
+    if info.path == config::MCP_PLAINTEXT_KEY && engine.via != Via::Cli {
         return Err(CommandError::new(
             ErrorCode::Denied,
             "MCP 确认状态只能在本机终端修改",
         ));
     }
-    if info.path == config::HIGH_THROUGHPUT_KEY
-        && matches!(
-            engine.via,
-            clairmap_contracts::audit::Via::Mcp | clairmap_contracts::audit::Via::Api
-        )
-    {
+    if info.is_database_memory_protection() && !matches!(engine.via, Via::Cli | Via::Gui) {
         return Err(CommandError::new(
             ErrorCode::Denied,
-            "高吞吐模式只能在本机设置中修改",
+            "数据库内存保护只能在本机命令行或界面的设置中修改",
         ));
     }
     Ok(())
 }
 
-fn unset(engine: &Engine, params: &ConfigUnsetParams) -> Result<ConfigChangeResult, CommandError> {
+fn unset(
+    engine: &Engine,
+    params: &ConfigUnsetParams,
+    consent: Consent,
+) -> Result<ConfigChangeResult, CommandError> {
     let info = config::find_key(&params.key).map_err(|error| command_error(&error))?;
-    change(engine, info, &Change::Unset)
+    change(engine, info, &Change::Unset, consent)
 }
 
 /// 全局文件里最低沙箱等级的值（`L0`–`L3`），没有设置时为 `unset`（审计用；表已按契约校验，只可能是这几个值）。
@@ -382,15 +449,14 @@ fn level_text(table: &toml::Table, info: &KeyInfo) -> String {
         .unwrap_or_else(|| "unset".to_string())
 }
 
-/// 把修改应用到表上，返回表是否变化。
-fn high_throughput_detail(
+/// 审计以正向值记录显式的设置，没设为 unset。
+fn memory_protection_detail(
     detail: AuditDetail,
     key: &'static str,
-    table: &toml::Table,
-    info: &KeyInfo,
+    enabled: Option<bool>,
 ) -> AuditDetail {
-    match config::layer_value(table, info).and_then(|value| value.as_bool()) {
-        Some(value) => detail.flag(key, value),
+    match enabled {
+        Some(enabled) => detail.flag(key, enabled),
         None => detail.label(key, "unset"),
     }
 }
@@ -403,10 +469,10 @@ fn apply(table: &mut toml::Table, info: &KeyInfo, change: &Change) -> bool {
 }
 
 /// 文件替换失败后补记的失败事件：与成功事件同一个动作与键，`error_class` 说明失败在哪一步。记不上时返回 `false`。
-fn record_replace_failure(runtime: &Runtime, action: AuditAction, info: &KeyInfo) -> bool {
+fn record_replace_failure(runtime: &Runtime, action: AuditAction, key: &str) -> bool {
     let spec = OpSpec::new(action, runtime.via).detail(
         AuditDetail::new()
-            .id("key", &info.path)
+            .id("key", key)
             .label("error_class", "replace_failed"),
     );
     runtime
@@ -420,81 +486,100 @@ fn change(
     engine: &Engine,
     info: &KeyInfo,
     change: &Change,
+    consent: Consent,
 ) -> Result<ConfigChangeResult, CommandError> {
     check_local_human_entry(engine, info)?;
     let runtime = engine.runtime()?;
     let data_dir = &runtime.locations.data_dir.path;
-
-    // 读-改-写与其他进程互相串行：从读文件到替换完文件，一直持有生命周期锁。
-    let lock = LifecycleLock::acquire(data_dir, LOCK_TIMEOUT).map_err(project_command_error)?;
-
-    // 先读一次判断有没有变化：没有变化就不进写事务。环境变量层不合规时在这里就失败（USAGE），
-    // 不会出现“文件已经改了、结果却报错”。
+    // 一直拿到函数返回（文件已经替换完）才放开，见模块文档第 1 步。
+    let _lock = LifecycleLock::acquire(data_dir, LOCK_TIMEOUT).map_err(project_command_error)?;
     let resolved = local(engine, data_dir)?;
     if info.path == MIN_LEVEL_KEY {
         remind_min_level_env(engine, &resolved);
     }
-    let mut probe = resolved.file.table.clone();
-    if !apply(&mut probe, info, change) {
+
+    let protection = info.is_database_memory_protection();
+    if protection && change.turns_protection_off(&resolved.file) && consent != Consent::Human {
+        return Err(
+            CommandError::usage("关闭数据库内存保护须由人亲自确认；没有改动配置")
+                .with_hint("请重试并确认关闭"),
+        );
+    }
+    let mut table = resolved.file.table.clone();
+    if !apply(&mut table, info, change) {
         return Ok(ConfigChangeResult {
             entry: resolved.entry(info),
             changed: false,
         });
     }
 
+    let old_protection = resolved
+        .file
+        .config
+        .performance
+        .database_memory_protection();
+    let expected_protection = if protection {
+        change.memory_protection()
+    } else {
+        old_protection
+    };
+    let path = resolved.file.path.clone();
+    let text = config::render(&table);
+    // 先按读取的规则核对将要写入的内容：写出一份自己读不回来的文件，下次启动就不知道该开还是该关。
+    let prepared = config::decode_file(path.clone(), Some(text.into_bytes())).map_err(|error| {
+        CommandError::usage(format!("改完以后的配置不能用（{error}）；没有改动配置"))
+            .with_hint("把这一项的值改小，或先删掉不用的设置，再重新运行")
+    })?;
+    if prepared.config.performance.database_memory_protection() != expected_protection {
+        return Err(CommandError::new(
+            ErrorCode::Internal,
+            "配置写入前的数据库内存保护核对失败，配置没有改变",
+        ));
+    }
+    let after = config::resolve_file(prepared, engine.env(), None)
+        .map_err(|error| command_error(&error))?;
+    let staged = config::stage(
+        &path,
+        after.file.original.as_deref().expect("已校验写入内容"),
+    )
+    .map_err(|source| {
+        command_error(&ConfigError::Io {
+            path: path.clone(),
+            source,
+        })
+    })?;
+
     let action = if info.path == MASK_SECRETS_KEY {
         AuditAction::MaskModeChange
     } else {
         AuditAction::ConfigChange
     };
-    let spec = OpSpec::new(action, runtime.via);
-    // 在事务里重新读、改、校验，并把新内容准备成临时文件；目标文件此时原样不动。
-    let mut staged: Option<config::Staged> = None;
-    let written = runtime.global.write(spec, |tx| {
-        let current = config::load(data_dir)?;
-        let mut table = current.table.clone();
-        apply(&mut table, info, change);
-        let updated = config::validate(&current.path, &table)?;
-        let text = config::render(&table);
-        staged = Some(
-            config::stage(&current.path, text.as_bytes()).map_err(|source| ConfigError::Io {
-                path: current.path.clone(),
-                source,
-            })?,
-        );
-        // 事件的 detail 只含键名（遮挡模式另含开关状态，那就是事件要记录的内容）。
-        // 例外：最低沙箱等级记设置前后的值（枚举值，不敏感；没有设置时记 `unset`，command-api.md 第 11.5 节）。
-        let mut detail = AuditDetail::new().id("key", &info.path);
-        if info.path == MASK_SECRETS_KEY {
-            detail = detail.flag("enabled", updated.display.mask_secrets);
-        }
-        if info.path == MIN_LEVEL_KEY {
-            detail = detail
-                .id("old", &level_text(&current.table, info))
-                .id("new", &level_text(&table, info));
-        }
-        if info.path == config::HIGH_THROUGHPUT_KEY {
-            detail = high_throughput_detail(detail, "old", &current.table, info);
-            detail = high_throughput_detail(detail, "new", &table, info);
-        }
-        tx.set_detail(detail);
-        Ok::<(), ConfigError>(())
-    });
-    if let Err(error) = written {
-        // 事务没有提交：`staged` 在这里离开作用域，临时文件随之删除，目标文件从头到尾没有动过。
-        return Err(write_failure(error));
-    }
-    let Some(staged) = staged else {
-        return Err(CommandError::new(
-            ErrorCode::Internal,
-            "配置修改没有准备好新文件，配置没有改变",
-        ));
+    let key = if protection {
+        config::DATABASE_MEMORY_PROTECTION_KEY
+    } else {
+        &info.path
     };
+    let mut detail = AuditDetail::new().id("key", key);
+    if info.path == MASK_SECRETS_KEY {
+        detail = detail.flag("enabled", after.file.config.display.mask_secrets);
+    } else if info.path == MIN_LEVEL_KEY {
+        detail = detail
+            .id("old", &level_text(&resolved.file.table, info))
+            .id("new", &level_text(&after.file.table, info));
+    } else if protection {
+        detail = memory_protection_detail(detail, "old", old_protection);
+        detail = memory_protection_detail(detail, "new", expected_protection);
+    }
+    runtime
+        .global
+        .write(OpSpec::new(action, runtime.via).detail(detail), |_| {
+            Ok::<(), ConfigError>(())
+        })
+        .map_err(write_failure)?;
 
     // 事件已经提交：现在才让修改生效。
     if let Err(source) = staged.commit() {
-        let path = config::config_path(data_dir);
-        let recorded = record_replace_failure(&runtime, action, info);
+        let recorded = record_replace_failure(&runtime, action, key);
         return Err(CommandError::new(
             ErrorCode::Internal,
             format!(
@@ -511,11 +596,50 @@ fn change(
             "检查该文件的权限，以及是否被其他程序占用（杀毒软件、编辑器），然后重新运行同一条命令",
         ));
     }
-    drop(lock);
-
-    let after = local(engine, data_dir)?;
     Ok(ConfigChangeResult {
         entry: after.entry(info),
         changed: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::test_support::Env;
+
+    #[test]
+    fn sec_007_the_locked_change_rechecks_consent_after_another_writer_enables_protection() {
+        let env = Env::new();
+        let key = config::DATABASE_MEMORY_PROTECTION_KEY;
+        let engine = env.engine();
+        let unset = json!({"key": key});
+        assert!(
+            engine
+                .human_confirmation("config.unset", &unset)
+                .unwrap()
+                .is_none()
+        );
+        env.engine()
+            .run_command("config.set", json!({"key": key, "value": "true"}))
+            .unwrap();
+
+        // 直接进入已经过适配层预检的处理函数，模拟另一写入夹在预检和取锁之间。
+        let info = config::find_key(key).unwrap();
+        let result = change(&engine, info, &Change::Unset, Consent::None);
+        assert_eq!(result.unwrap_err().code, ErrorCode::Usage);
+        let file = config::load(&env.data_dir()).unwrap();
+        assert_eq!(
+            file.config.performance.database_memory_protection(),
+            Some(true)
+        );
+        let changes =
+            crate::modules::audit::list_events(&engine.runtime().unwrap().global).unwrap();
+        assert_eq!(
+            changes
+                .iter()
+                .filter(|event| event.action == "config_change")
+                .count(),
+            1
+        );
+    }
 }

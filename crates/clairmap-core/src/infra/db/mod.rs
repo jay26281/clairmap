@@ -43,6 +43,7 @@ mod tx;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -571,7 +572,40 @@ pub(crate) fn default_backup_dir(db_path: &Path) -> PathBuf {
         .map_or_else(|| PathBuf::from("backups"), |parent| parent.join("backups"))
 }
 
-pub(crate) use open::high_throughput_active;
+pub(crate) use open::{
+    memory_protection_active, memory_protection_fell_back, memory_protection_requested,
+    prepare_memory_protection, probe_memory_protection,
+};
+
+thread_local! {
+    static DATABASE_ACCESSED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// 把数据库访问归到本次调用。此前的调用或别的线程用过库，不算本次用过。
+pub(crate) fn capture_database_access<R>(run: impl FnOnce() -> R) -> (R, bool) {
+    struct Restore<'a>(&'a Cell<Option<bool>>, Option<bool>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0
+                .set(self.1.map(|outer| outer || self.0.get() == Some(true)));
+        }
+    }
+    DATABASE_ACCESSED.with(|accessed| {
+        let _restore = Restore(accessed, accessed.replace(Some(false)));
+        let result = run();
+        (result, accessed.get() == Some(true))
+    })
+}
+
+fn note_database_access() {
+    if memory_protection_fell_back() {
+        DATABASE_ACCESSED.with(|accessed| {
+            if accessed.get().is_some() {
+                accessed.set(Some(true));
+            }
+        });
+    }
+}
 
 /// 在现有快照核对某一步迁移，既不运行迁移，也不要求连接支持检查类 PRAGMA。
 pub(crate) fn has_migration(
