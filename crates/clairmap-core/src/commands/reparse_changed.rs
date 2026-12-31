@@ -18,7 +18,7 @@ use crate::infra::db::{AuditDetail, OpSpec, Query, SqlError, WriteError};
 use crate::infra::jobs::{self, TaskState};
 use crate::modules::llm::run::{ReparseModels, reparse_models};
 use crate::modules::parse::{self, reading_revision as reading};
-use crate::modules::resolve::{Current, People};
+use crate::modules::resolve::ReparsePeople;
 use crate::modules::{extract, ingest};
 
 const ARGS: &[ArgSpec] = &[
@@ -63,7 +63,7 @@ struct Row {
 
 struct Plan {
     rows: BTreeMap<String, Row>,
-    people: People,
+    people: ReparsePeople,
     registered: BTreeSet<String>,
     runnable: BTreeSet<String>,
     model_followup: Vec<String>,
@@ -89,7 +89,7 @@ impl Plan {
             }
         }
         let ids: BTreeSet<_> = expired.keys().cloned().collect();
-        let people = People::read(view, &ids, Current::Parsed)?;
+        let people = ReparsePeople::read(view, &ids)?;
         let latest: BTreeMap<_, _> =
             jobs::latest_tasks(view, &ids.into_iter().collect::<Vec<_>>())?
                 .into_iter()
@@ -178,13 +178,13 @@ impl Plan {
             .into_iter()
             .map(|task| (task.subject_id, (task.generation, task.state)))
             .collect();
-        let people = People::read(view, &selected, Current::Parsed)?;
+        let people = ReparsePeople::read(view, &selected)?;
         selected.retain(|id| self.rows[id].task == latest.get(id).copied() && !people.affected(id));
         Ok(selected)
     }
 
     fn counts(&self) -> ReparseChangedCounts {
-        let (people, minor_only) = self.people.reading_counts(&self.registered);
+        let (people, minor_only) = self.people.counts();
         let eligible = self.runnable.len() as u64;
         let mut counts = ReparseChangedCounts {
             eligible,
@@ -255,6 +255,8 @@ impl Plan {
             registered: page(true)
                 .map(|(id, row)| item(id, row))
                 .collect::<Result<_, SqlError>>()?,
+            registered_guidance: (!self.registered.is_empty())
+                .then(|| REGISTERED_REPARSE_GUIDANCE.to_owned()),
             completed: Vec::new(),
             model_followup: self
                 .model_followup

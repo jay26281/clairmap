@@ -225,6 +225,13 @@
       },
       "type": "array"
     },
+    "registered_guidance": {
+      "description": "放在人工决定名单旁，逐份指引用户补登记。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "reparsed": {
       "format": "uint64",
       "minimum": 0,

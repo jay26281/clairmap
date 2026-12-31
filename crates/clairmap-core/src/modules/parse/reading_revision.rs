@@ -285,7 +285,7 @@ pub(super) fn source(view: &Query<'_>, id: &str) -> Result<Option<(u32, i64)>, S
     store::source(view, id)
 }
 
-/// 批量排队的资料换代前，沿用单份重新解析的人工决定判断。
+/// 领取和提交批量任务前，重新核对人工决定的历史出处。
 pub(crate) fn claim_allowed(
     view: &Query<'_>,
     claimed: &crate::infra::jobs::Claimed,
@@ -308,5 +308,5 @@ pub(crate) fn claim_allowed(
         && ready(ocr != 0, evidence.body_only, note)
         && !evidence.header
         && (!evidence.body_only || evidence.body_committed)
-        && !resolve::reparse_affects(view, id)?)
+        && !resolve::ReparsePeople::read(view, &[id.clone()].into())?.affected(id))
 }

@@ -710,7 +710,7 @@ impl<L: Lane> Run<'_, '_, L> {
         let mut held_here = 0_u64;
         let claimed_at = self.claimed_at.get(&claimed.task_id).copied();
         let first = self.write(|tx, lane| {
-            if outcome.result == AttemptResult::Done
+            if matches!(outcome.result, AttemptResult::Done | AttemptResult::Blocked)
                 && !Self::changed_claim_allowed(tx, lane, &claimed)?
             {
                 return Ok(Finished::Lost);

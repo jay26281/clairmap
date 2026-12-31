@@ -411,34 +411,6 @@ impl People {
         self.count_affected(document) > 0
     }
 
-    /// 批量名单与单份重解析使用同一判断，并另外统计仅含次要影响的资料。
-    pub(crate) fn reading_counts(&self, documents: &BTreeSet<String>) -> (u64, u64) {
-        let mut major = BTreeSet::new();
-        let mut people = 0;
-        for person in &self.people {
-            let on: Vec<_> = person
-                .supports
-                .iter()
-                .map(|s| &s.document)
-                .chain(person.written.iter().map(|w| &w.document))
-                .filter(|id| documents.contains(*id))
-                .collect();
-            if !on.is_empty() {
-                people += 1;
-                if person.sure() {
-                    major.extend(on);
-                }
-            }
-        }
-        for choice in self.loose(documents) {
-            if let Some(id) = documents.get(&choice.document) {
-                major.insert(id);
-            }
-            people += 1;
-        }
-        (people, (documents.len() - major.len()) as u64)
-    }
-
     /// 名单的代号要含的：各人在这几份资料上的证据归属，与写在这几份上的决定。
     pub(crate) fn fingerprint(&self, documents: &BTreeSet<String>) -> Vec<String> {
         let mut parts = Vec::new();

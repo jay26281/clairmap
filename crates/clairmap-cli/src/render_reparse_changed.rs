@@ -2,7 +2,8 @@
 use std::fmt::Write;
 
 use clairmap_contracts::reparse_changed::{
-    ReparseChanged, ReparseChangedCounts, ReparseChangedSummary, ReparseState,
+    REGISTERED_REPARSE_GUIDANCE, ReparseChanged, ReparseChangedCounts, ReparseChangedSummary,
+    ReparseState,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -37,7 +38,7 @@ fn summary(out: &mut String, counts: &ReparseChangedCounts) {
         );
         let _ = writeln!(
             out,
-            "这些资料继续使用旧读法，表里的账号口令可能仍认不出来。请核对名单，逐份重新解析。"
+            "这些资料继续使用旧读法，表里的账号口令可能仍认不出来。{REGISTERED_REPARSE_GUIDANCE}"
         );
     }
     if counts.queued != 0 {

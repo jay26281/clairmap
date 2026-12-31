@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub const REGISTERED_REPARSE_GUIDANCE: &str = "做一份，就照提示补登一份，再做下一份。";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReparseChangedParams {
@@ -105,6 +107,9 @@ pub struct ReparseChanged {
     pub summary: ReparseChangedCounts,
     pub documents: Vec<ReparseChangedDocument>,
     pub registered: Vec<ReparseChangedDocument>,
+    /// 放在人工决定名单旁，逐份指引用户补登记。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_guidance: Option<String>,
     pub completed: Vec<ReparseChangedDocument>,
     pub model_followup: Vec<ReparseChangedDocument>,
     pub offset: u32,

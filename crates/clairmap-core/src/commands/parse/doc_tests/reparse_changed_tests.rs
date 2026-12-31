@@ -15,14 +15,18 @@ fn seed(env: &Env, engine: &Engine, name: &str, text: &str, markdown: bool) -> S
     let id = import(env, engine, name, text);
     let claimed = claim(engine);
     assert_eq!(claimed.subject_id, id);
+    publish_old(engine, &claimed, text, markdown);
+    id
+}
+
+fn publish_old(engine: &Engine, claimed: &Claimed, text: &str, markdown: bool) {
     let mut block = accepted(0, BlockKind::Paragraph, text, 1, None, TextOrigin::Native);
-    block.id = format!("blk_{}", &id[4..]);
+    block.id = format!("blk_{}", &claimed.subject_id[4..]);
     let mut staged = ir(vec![block]);
     if markdown {
         staged.head.detected = "md".into();
     }
-    reading_revision::with_old_writer(|| settle(engine, &claimed, &done_outcome(), Some(staged)));
-    id
+    reading_revision::with_old_writer(|| settle(engine, claimed, &done_outcome(), Some(staged)));
 }
 
 fn register(engine: &Engine, doc: &str) {
@@ -53,6 +57,10 @@ fn acc_413_registered_documents_are_only_listed() {
     assert_eq!(preview["summary"]["with_registered"]["people"], 1);
     assert_eq!(preview["registered"][0]["document_id"], registered);
     assert_eq!(preview["registered"][0]["people"], 1);
+    assert_eq!(
+        preview["registered_guidance"],
+        "做一份，就照提示补登一份，再做下一份。"
+    );
     assert_eq!(preview["documents"][0]["document_id"], ordinary);
     for forbidden in [
         "include_registered",
@@ -67,6 +75,121 @@ fn acc_413_registered_documents_are_only_listed() {
     assert_eq!(queued["summary"]["queued"], 1);
     assert_eq!(queued["summary"]["eligible"], 0);
     assert_eq!(queued["registered"][0]["document_id"], registered);
+}
+
+fn names(env: &Env, engine: &Engine, people: &[&str]) {
+    let path = env.root().join("names.toml");
+    let mut dictionary = String::from(
+        "format_version = 1\nid = 'example.reparse-names'\nname = '虚构人名'\nversion = '1.0.0'\nkind = 'keywords'\nproduces = 'person'\n",
+    );
+    for person in people {
+        dictionary.push_str(&format!("\n[[entries]]\nkey = '{person}'\n"));
+    }
+    std::fs::write(&path, dictionary).unwrap();
+    let _: Value = ok(
+        engine,
+        "dict.import",
+        json!({"path": path, "to_project": true}),
+    );
+}
+
+fn people_mentions(engine: &Engine, doc: &str) -> Value {
+    ok(
+        engine,
+        "mention.list",
+        json!({"doc": doc, "entity_type": "person"}),
+    )
+}
+
+fn rerun_old_reading(engine: &Engine, doc: &str, text: &str) {
+    let _: Value = ok(
+        engine,
+        "doc.reparse",
+        json!({"document": doc, "until": "none", "invalidate_registered": true}),
+    );
+    let task = claim(engine);
+    assert_eq!(task.subject_id, doc);
+    assert_eq!(task.generation, 1);
+    publish_old(engine, &task, text, true);
+    let _: Value = ok(engine, "pipeline.run", json!({}));
+}
+
+fn check_history_kept(env: &Env, engine: &Engine, doc: &str) {
+    names(env, engine, &["顾岚青"]);
+    let _: Value = ok(engine, "extract.run", json!({"stale": true}));
+    let _: Value = ok(engine, "pipeline.run", json!({}));
+    assert_eq!(people_mentions(engine, doc)["items"], json!([]));
+    let _: Value = ok(
+        engine,
+        "doc.reparse",
+        json!({"document": doc, "list_registered": true}),
+    );
+    let ordinary = seed(
+        env,
+        engine,
+        "普通.md",
+        "| 项 | 值 |\n| --- | --- |\n| A | B |",
+        true,
+    );
+    let result = changed(engine, json!({"enqueue_only": true}));
+    assert_eq!(result["summary"]["queued"], 1);
+    assert_eq!(result["documents"][0]["document_id"], ordinary);
+    assert_eq!(result["registered"][0]["document_id"], doc);
+    assert_eq!(result["registered"][0]["people"], 1);
+    let task = claim(engine);
+    assert_eq!(task.subject_id, ordinary);
+}
+
+#[test]
+fn ext_010_batch_protects_selection_from_an_older_generation() {
+    let env = Env::new();
+    let engine = env.engine();
+    names(&env, &engine, &["林知遥", "顾岚青"]);
+    let text = "值班记录：林知遥\n\n| 项 | 值 |\n| --- | --- |\n| 检查 | 完成 |";
+    let doc = seed(&env, &engine, "选定.md", text, true);
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    let mentions = people_mentions(&engine, &doc);
+    let mention = &mentions["items"][0]["id"];
+    let _: Value = ok(
+        &engine,
+        "entity.select-mention",
+        json!({"mention": mention}),
+    );
+    rerun_old_reading(&engine, &doc, text);
+    let selection: Value = ok(&engine, "entity.selection", json!({"mention": mention}));
+    assert_eq!(selection["state"], "selected");
+    check_history_kept(&env, &engine, &doc);
+}
+
+#[test]
+fn ext_010_batch_protects_the_source_of_a_removed_alias() {
+    let env = Env::new();
+    let engine = env.engine();
+    names(&env, &engine, &["林知遥", "沈雨浦", "顾岚青"]);
+    let home = seed(&env, &engine, "登记.txt", "值班记录：林知遥", false);
+    let text = "值班记录：沈雨浦\n\n| 项 | 值 |\n| --- | --- |\n| 检查 | 完成 |";
+    let doc = seed(&env, &engine, "别名.md", text, true);
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    let home_mentions = people_mentions(&engine, &home);
+    let source_mentions = people_mentions(&engine, &doc);
+    let created: Value = ok(
+        &engine,
+        "entity.create",
+        json!({"mention": home_mentions["items"][0]["id"]}),
+    );
+    let id = &created["canonical_entity_ids"][0];
+    let alias: Value = ok(
+        &engine,
+        "entity.alias-add",
+        json!({"id": id, "mention": source_mentions["items"][0]["id"]}),
+    );
+    let _: Value = ok(
+        &engine,
+        "entity.alias-remove",
+        json!({"id": id, "alias": alias["alias_id"]}),
+    );
+    rerun_old_reading(&engine, &doc, text);
+    check_history_kept(&env, &engine, &doc);
 }
 
 #[test]
@@ -370,9 +493,85 @@ fn log_003_nfr_005_kill_old_extraction_while_batch_publishes() {
     kill_and_resume("old_extract_claimed");
 }
 
+fn publish_blocked(engine: &Engine, task: &Claimed, detected: &str) {
+    let (_, session) = write_session(engine, None, AuditAction::Parse).unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+            let attempt = AttemptOutcome::bare(AttemptResult::Blocked, None);
+            jobs::finish_with_budget(tx, task, &attempt, TreeBudget::ABSOLUTE)?;
+            let mut staged = ir(Vec::new());
+            staged.head.detected = detected.into();
+            parse::commit_blocked(tx, task, &attempt, &mut staged)
+        })
+        .unwrap();
+}
+
+#[test]
+fn ext_010_batch_protects_a_dormant_registration_after_password_retries() {
+    let env = Env::new();
+    let engine = env.engine();
+    names(&env, &engine, &["沈雨浦", "顾岚青"]);
+    let text = "虚构值班记录：沈雨浦";
+    let doc = import(&env, &engine, "口令.pdf", text);
+    let publish_pdf = |task: &Claimed| {
+        let mut body = accepted(0, BlockKind::Paragraph, text, 1, None, TextOrigin::Native);
+        body.id = format!("blk_{}", &doc[4..]);
+        let marker = accepted(
+            1,
+            BlockKind::Metadata {
+                name: "pdf.encryption.user_password".into(),
+            },
+            "required",
+            1,
+            None,
+            TextOrigin::Native,
+        );
+        let mut staged = ir(vec![body, marker]);
+        staged.head.detected = "pdf".into();
+        staged.head.parser.id = "clairmap.pdf".into();
+        reading_revision::with_old_writer(|| settle(&engine, task, &done_outcome(), Some(staged)));
+    };
+    publish_pdf(&claim(&engine));
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    register(&engine, &doc);
+    names(&env, &engine, &["顾岚青"]);
+    let _: Value = ok(&engine, "extract.run", json!({"stale": true}));
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    assert_eq!(people_mentions(&engine, &doc)["items"], json!([]));
+    let _: Value = ok(
+        &engine,
+        "doc.reparse",
+        json!({"document": doc, "until":"none", "invalidate_registered": true}),
+    );
+    publish_blocked(&engine, &claim(&engine), "pdf");
+    let add = |value: &str| {
+        let result = engine
+            .run_command_with_password(
+                "password.add",
+                json!({"until":"none"}),
+                zeroize::Zeroizing::new(value.into()),
+            )
+            .unwrap();
+        assert_eq!(result.data["requeued"], 1);
+    };
+    add("fictional-wrong");
+    publish_blocked(&engine, &claim(&engine), "pdf");
+    let waiting = changed(&engine, json!({"preview":true}));
+    assert_eq!(waiting["registered"][0]["state"], "password_required");
+    add("fictional-right");
+    publish_pdf(&claim(&engine));
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    let result = changed(&engine, json!({"enqueue_only":true}));
+    assert_eq!(result["registered"][0]["document_id"], doc);
+    assert_eq!(result["registered"][0]["people"], 1);
+    let status: Value = ok(&engine, "doc.show", json!({"document": doc}));
+    assert_eq!(status["parse"]["generation"], 3);
+    assert_eq!(status["parse"]["task_state"], "done");
+}
+
 #[test]
 fn ext_010_password_retry_still_protects_manual_decisions() {
-    use clairmap_contracts::worker::AttemptResult;
     let env = Env::new();
     let Some(exe) = test_install(&env) else {
         return;
@@ -400,16 +599,7 @@ fn ext_010_password_retry_still_protects_manual_decisions() {
         })
         .unwrap();
     let blocked = claim(&engine);
-    session
-        .db
-        .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
-            let attempt = AttemptOutcome::bare(AttemptResult::Blocked, None);
-            jobs::finish_with_budget(tx, &blocked, &attempt, TreeBudget::ABSOLUTE)?;
-            let mut staged = ir(Vec::new());
-            staged.head.detected = "md".into();
-            parse::commit_blocked(tx, &blocked, &attempt, &mut staged)
-        })
-        .unwrap();
+    publish_blocked(&engine, &blocked, "md");
     let waiting = changed(&engine, json!({"preview":true}));
     assert_eq!(waiting["registered"][0]["document_id"], doc);
     assert_eq!(waiting["registered"][0]["state"], "password_required");
