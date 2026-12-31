@@ -111,10 +111,6 @@ impl Plan {
             let model_evidence = model_sources.get(&id).copied().unwrap_or_default();
             let state = match task.map(|task| task.state) {
                 Some(TaskState::Queued | TaskState::Running) => ReparseState::Queued,
-                _ if people.affected(&id) => {
-                    registered.insert(id.clone());
-                    ReparseState::Registered
-                }
                 Some(TaskState::Blocked) => ReparseState::PasswordRequired,
                 Some(TaskState::Held) => ReparseState::Held,
                 Some(TaskState::Failed | TaskState::Unsupported) => ReparseState::Failed,
@@ -125,6 +121,10 @@ impl Plan {
                     && (!model_evidence.body_committed || !model_for(view, &id, model)?) =>
                 {
                     ReparseState::ModelUnavailable
+                }
+                _ if people.affected(&id) => {
+                    registered.insert(id.clone());
+                    ReparseState::Registered
                 }
                 _ => {
                     runnable.insert(id.clone());
