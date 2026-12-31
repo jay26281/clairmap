@@ -292,7 +292,7 @@ def review_case(cli, root, name):
         assert detail["parse"]["markdown_tables"]["fallback"] == "table_has_links"
         assert [block["text"] for block in detail["content"]["blocks"]] == [body]
         assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
-        assert "表里有链接" in case.run("doc", "show", doc, as_json=False)
+        assert "这份资料的表格里有链接，所以整份按文字读，表里的账号口令可能认不出来；要认得全，把链接去掉，或者另存成 csv、Excel 再导入。" in case.run("doc", "show", doc, as_json=False)
         mentions, _, _ = case.answers(doc, locate=False)
         expected = {"Vk8)Rn27x", "Kb7mQ92x", "Dk7mP9s2Va3qT4r8Bw5nH6z1Yu2cX7f9"}
         assert {value for kind, value in mentions if kind == "credential"} == expected
@@ -329,6 +329,42 @@ def review_case(cli, root, name):
 def review_cases(cli, root):
     for name in ("r1", "r2", "r3", "r4"):
         review_case(cli, root, name)
+
+    src = root / "bare-addresses.md"
+    src.write_text("账号 | 密码 | 地址 | 说明\n- | - | - | -\n"
+                   "svc_a | Ab[12]xz | http://192.0.2.5:8080 | [可选]\n"
+                   "svc_b | N9a]b8Zx | <http://192.0.2.6:8080> | [mysql] <键>\n", encoding="utf-8")
+    case = Case(cli, root / "bare-addresses")
+    doc = case.ingest(src)
+    case.risk_cells(doc, {"Ab[12]xz": (1, 1, 3), "N9a]b8Zx": (2, 1, 4)})
+    detail = case.run("doc", "show", doc, "--content")
+    assert not detail["parse"].get("markdown_tables")
+    blocks = {block["id"]: block for block in detail["content"]["blocks"]}
+    mentions = case.run("mention", "list", "--doc", doc)["items"]
+    _, relations, _ = case.answers(doc, locate=False)
+    for row, (account, secret, address) in enumerate((
+        ("svc_a", "Ab[12]xz", "http://192.0.2.5:8080"),
+        ("svc_b", "N9a]b8Zx", "http://192.0.2.6:8080"),
+    ), start=1):
+        for col, (kind, value) in enumerate((("account", account), ("credential", secret), ("url", address))):
+            mention, = [item for item in mentions if (item["type"], item["raw"]) == (kind, value)]
+            cell = blocks[mention["block_id"]]["kind"]
+            assert (cell["type"], cell["row"], cell["column"]) == ("table_cell", row, col)
+        assert ("uses_credential", account, secret) in relations
+        assert any(kind == "served_by" and left == address for kind, left, _ in relations)
+
+    for num, definition in enumerate(("[控制台]: /portal", "> [控制台]: /portal")):
+        src = root / f"reference-{num}.md"
+        src.write_text(f"A | B\n- | -\na | [控制台]\n\n{definition}", encoding="utf-8")
+        case = Case(cli, root / f"reference-{num}")
+        doc = case.ingest(src)
+        detail = case.run("doc", "show", doc, "--content")
+        assert detail["parse"]["markdown_tables"]["fallback"] == "table_has_links"
+        assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
+        assert (
+            "这份资料的表格里有链接，所以整份按文字读，表里的账号口令可能认不出来；"
+            "要认得全，把链接去掉，或者另存成 csv、Excel 再导入。"
+        ) in case.run("doc", "show", doc, as_json=False)
 
     src = root / "wide.md"
     last_password = "Fixture" + "Wide9Xx"

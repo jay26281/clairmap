@@ -731,7 +731,7 @@ export const zhCN = {
   "docs.reparse.table": "按表格重新解析",
   "docs.reparse.table.hint": "把这份资料按制表符分隔的表格读。会重新解析，上面人工处理过的人员可能要重新登记：先列出名单，你确认才做",
   "docs.reparse.text": "改回文本",
-  "docs.read.table_has_links": "表里有链接，这份照文字读。",
+  "docs.read.table_has_links": "这份资料的表格里有链接，所以整份按文字读，表里的账号口令可能认不出来；要认得全，把链接去掉，或者另存成 csv、Excel 再导入。",
   "docs.reparse.text.hint": "撤回“按表格读”的指定，按原来的读法重新解析，上面人工处理过的人员可能要重新登记：先列出名单，你确认才做",
   "docs.read.table": "按用户指定读成表格",
   "docs.read.waiting.table": "已指定按表格读，还没有生效",

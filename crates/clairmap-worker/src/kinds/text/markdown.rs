@@ -80,6 +80,7 @@ pub(super) struct Plan {
     pub(super) notice: MarkdownTableNotice,
     pub(super) invalid_encoding: bool,
     saw_table: bool,
+    has_reference_definition: bool,
     limit: Option<MarkdownTableFallback>,
     max_blocks: usize,
     max_output: u64,
@@ -93,6 +94,7 @@ impl Plan {
             notice: MarkdownTableNotice::default(),
             invalid_encoding: false,
             saw_table: false,
+            has_reference_definition: false,
             limit: None,
             max_blocks: task.limits.max_blocks.min(MAX_GRAPH_DOCUMENT_BLOCKS as u32) as usize,
             max_output: task.limits.output_stop.saturating_sub(8192),
@@ -202,7 +204,9 @@ impl Plan {
     }
 
     fn check_table_links(&mut self, row: &str) {
-        if self.limit != Some(MarkdownTableFallback::TableHasLinks) && may_contain_link(row) {
+        if self.limit != Some(MarkdownTableFallback::TableHasLinks)
+            && may_contain_link(row, self.has_reference_definition)
+        {
             self.limit = Some(MarkdownTableFallback::TableHasLinks);
         }
     }
@@ -215,6 +219,8 @@ impl Plan {
     }
 
     fn scan(&mut self, text: &str, task: &Task) -> Result<(), ConnError> {
+        self.has_reference_definition =
+            physical_lines(text).any(|(_, line, _)| reference_definition(line));
         let protected = front_matter(text);
         let mut contexts = Contexts::default();
         let mut lines = physical_lines(text)
@@ -681,17 +687,36 @@ fn fits_block(text: &str, task: &Task) -> bool {
             <= (task.limits.max_frame as usize).min(crate::emit::BATCH_TARGET)
 }
 
-/// 只用标记决定是否走原来的文字读法。即使在代码内或链接残缺也保守回退。
-fn may_contain_link(row: &str) -> bool {
-    row.contains('[')
-        || row.contains("](")
-        || row.split('<').skip(1).any(|rest| {
-            let prefix = rest.split(['>', ' ', '\t']).next().unwrap_or_default();
-            prefix.contains([':', '@'])
-                || prefix.starts_with("//")
-                || prefix.eq_ignore_ascii_case("a")
-                || prefix.eq_ignore_ascii_case("img")
-        })
+// 定义可以在表格之后，也可以在多层引用中。
+fn reference_definition(mut line: &str) -> bool {
+    while let Some(rest) = quote_prefix(line) {
+        line = rest;
+    }
+    let Some(body) = strip_block_indent(line).and_then(|s| s.strip_prefix('[')) else {
+        return false;
+    };
+    body.split_once(']').is_some_and(|(label, rest)| {
+        !label.trim().is_empty()
+            && !label.contains('[')
+            && rest
+                .strip_prefix(':')
+                .is_some_and(|address| !address.trim().is_empty())
+    })
+}
+
+fn may_contain_link(row: &str, has_reference_definition: bool) -> bool {
+    row.contains("](")
+        || row.contains("![")
+        || row.contains("][")
+        || has_reference_definition
+            && row.contains('[')
+            && row.contains(']')
+            && cell_ranges(row).any(|cell| {
+                row[cell].split('[').skip(1).any(|part| {
+                    part.split_once(']')
+                        .is_some_and(|(label, _)| !label.trim().is_empty())
+                })
+            })
 }
 
 fn inline_text(raw: &str) -> String {

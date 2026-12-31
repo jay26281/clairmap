@@ -395,12 +395,7 @@ fn prs_005_markdown_link_markers_make_the_entire_document_plain() {
         "![//h/p](//h/p)",
         "[![docs](https://h.test/i)](https://h.test/p)",
         "[name][id]",
-        "[id]",
         "[name](<https://h.test/a(b)>)",
-        "<https://h.test/a>",
-        "<name@host.test>",
-        "<mailto:person@host.test>",
-        r#"<img src="./picture">"#,
         r#"[name](https://h.test/a "说明")"#,
         "[name](<https://ops:Example)Only9@host.test/>)",
         "[name](unfinished",
@@ -413,6 +408,34 @@ fn prs_005_markdown_link_markers_make_the_entire_document_plain() {
         assert_link_fallback(&format!("{before}{value} | B\n- | -\nx | y\n\n后文\n"));
         assert_link_fallback(&format!("{before}A | B\n- | -\n{value} | y\n\n后文\n"));
     }
+}
+
+#[test]
+fn prs_005_markdown_short_reference_needs_a_document_definition() {
+    let input = "账号 | 密码 | 地址 | 说明\n- | - | - | -\nsvc_a | Ab[12]xz | <http://192.0.2.5:8080> | [可选] [mysql] <键> <ops@example.test>\n";
+    let run = blocks(input.as_bytes(), "md", 41);
+    assert!(cells(&run).contains(&(1, 1, "Ab[12]xz")));
+    assert!(cells(&run).contains(&(1, 2, "<http://192.0.2.5:8080>")));
+    assert!(cells(&run).contains(&(1, 3, "[可选] [mysql] <键> <ops@example.test>")));
+    for def in [
+        "[控制台]: /path",
+        "   [控制台]: https://host.test/",
+        "> > [控制台]: ./index",
+    ] {
+        assert_link_fallback(&format!("A | B\n- | -\nx | [控制台]\n\n{def}"));
+    }
+    for def in ["    [控制台]: /path", "[控制台]: ", "[控制台] : /path"] {
+        assert_eq!(
+            tables(&blocks(
+                format!("A | B\n- | -\nx | [控制台]\n\n{def}").as_bytes(),
+                "md",
+                17
+            )),
+            1
+        );
+    }
+    let split_label = "A | B\n- | -\n[控制 | 台]\n\n[控制台]: /path";
+    assert_eq!(tables(&blocks(split_label.as_bytes(), "md", 17)), 1);
 }
 
 #[test]
