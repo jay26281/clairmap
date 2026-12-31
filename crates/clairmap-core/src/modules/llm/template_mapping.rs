@@ -311,7 +311,7 @@ pub(crate) fn record_column_revocation(
     header: &str,
 ) -> Result<(), SqlError> {
     let view = tx.query_view();
-    let Some(ir) = parse::current_ir(&view, document)? else {
+    let Some(ir) = parse::extraction_ir(&view, document)? else {
         return Ok(());
     };
     if parse::location_block(&view, document, ir.generation, header)?.is_some_and(|block| {
@@ -386,7 +386,7 @@ fn load_confirmation(
     let Some(input) = super::lifecycle::Input::current(view, document)? else {
         return Ok(Err(unavailable()));
     };
-    let Some(head) = parse::current_ir(view, document)? else {
+    let Some(head) = parse::extraction_ir(view, document)? else {
         return Ok(Err(unavailable()));
     };
     let Some(job) = store::latest_job_for(view, document, LlmTask::HeaderMap, None, true)? else {
@@ -719,7 +719,7 @@ pub(crate) fn seed_confirmable_header(
             ],
         )?;
         let view = tx.query_view();
-        let generation = parse::current_ir(&view, document)?
+        let generation = parse::extraction_ir(&view, document)?
             .ok_or_else(|| SqlError::row_shape(0))?
             .generation;
         let block_id = parse::current_text_blocks(&view, document, BLOCK_LIMIT)?

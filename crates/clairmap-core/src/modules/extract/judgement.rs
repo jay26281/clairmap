@@ -629,7 +629,7 @@ fn blocked(
     active: (&str, RulesetOptions),
     current: &mut HashMap<String, bool>,
 ) -> Result<Option<OutdatedJudgementBlock>, SqlError> {
-    let Some(head) = parse::current_ir(view, doc)? else {
+    let Some(head) = parse::extraction_ir(view, doc)? else {
         return Ok(Some(OutdatedJudgementBlock::NotParsed));
     };
     let input = super::graph_read::graph_input(view, doc, head.generation)?;
@@ -686,7 +686,7 @@ fn outdated_document(
     let Some(cache) = decode(&text) else {
         return Ok(None);
     };
-    let Some(head) = parse::current_ir(view, doc)? else {
+    let Some(head) = parse::extraction_ir(view, doc)? else {
         return Ok(Some(Outdated::default()));
     };
     let spots = all_spots(view, doc, head.generation, words)?;
@@ -951,7 +951,7 @@ pub(crate) fn age_for_test(
     words: &Arc<RequiredWords>,
 ) -> Result<usize, SqlError> {
     let view = tx.query_view();
-    let generation = parse::current_ir(&view, doc)?
+    let generation = parse::extraction_ir(&view, doc)?
         .expect("已有解析结果")
         .generation;
     let Spots {

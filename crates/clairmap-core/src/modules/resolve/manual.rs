@@ -338,7 +338,7 @@ fn evidence(m: &GraphMention, generation: u32) -> Result<DecisionEvidenceRef> {
 }
 
 fn generation(view: &Query<'_>, document: &str) -> Result<u32> {
-    let head = parse::current_ir(view, document)?.ok_or(Error::Conflict)?;
+    let head = parse::extraction_ir(view, document)?.ok_or(Error::Conflict)?;
     if extract::complete_graph_input(view, document, head.generation)?.is_none() {
         return Err(Error::Conflict);
     }
@@ -1034,7 +1034,7 @@ pub(in crate::modules) fn recovery(view: &Query<'_>, basis: &DecisionIdentity) -
             continue;
         }
         let document = document.clone();
-        let current = parse::current_ir(view, &document)?.map(|head| head.generation);
+        let current = parse::extraction_ir(view, &document)?.map(|head| head.generation);
         let fact = extract::graph_mention(view, &support.evidence.mention_id)?
             .filter(|fact| fact.document_id == document);
         let (Some(generation), Some(fact)) = (current, fact) else {

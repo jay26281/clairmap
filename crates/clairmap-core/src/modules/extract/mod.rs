@@ -256,7 +256,7 @@ pub(crate) fn navigation_entities(
     if !crate::infra::db::has_migration(view, "ext", 1)? {
         return Ok(Vec::new());
     }
-    let Some(ir) = crate::modules::parse::current_ir(view, doc)? else {
+    let Some(ir) = crate::modules::parse::extraction_ir(view, doc)? else {
         return Ok(Vec::new());
     };
     let mentions = view.query_all(

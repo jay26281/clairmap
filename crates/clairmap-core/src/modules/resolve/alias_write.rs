@@ -99,7 +99,7 @@ pub(in crate::modules) fn project_aliases(
             count += retire(tx, &id, &owner)?;
         }
     }
-    let generation = parse::current_ir(&tx.query_view(), document)?.map(|head| head.generation);
+    let generation = parse::extraction_ir(&tx.query_view(), document)?.map(|head| head.generation);
     for (id, a) in &replay.aliases {
         if let DecisionAliasBasis::Name {
             evidence,

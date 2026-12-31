@@ -144,7 +144,7 @@ pub(super) fn mention_current(
 
 /// 模型在这份资料当前这一代里跑过没有。
 pub(crate) fn model_ran(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-    let Some(head) = crate::modules::parse::current_ir(view, document)? else {
+    let Some(head) = crate::modules::parse::extraction_ir(view, document)? else {
         return Ok(false);
     };
     Ok(revisions(view, document)?.iter().any(|(producer, row)| {

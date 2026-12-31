@@ -1697,6 +1697,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "parse_generation_changed": {
+          "description": "其中旧程序误用了等口令的解析代的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "reextracting": {
           "description": "按旧规则抽过、已经排队或正在重抽的资料数。它们做完以前仍算重抽这一步。",
           "format": "uint64",
@@ -1704,7 +1710,7 @@
           "type": "integer"
         },
         "rules_changed": {
-          "description": "规则或词表在抽取之后变过，重抽才能发布最新结果的资料数。",
+          "description": "规则、词表或解析输入已过期，重抽才能发布最新结果的资料数。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

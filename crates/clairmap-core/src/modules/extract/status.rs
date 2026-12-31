@@ -690,7 +690,7 @@ impl<'a, 'db> MentionProjection<'a, 'db> {
     }
 
     fn coverage(&self, document: &str) -> Result<Option<ProjectionDoc>, SqlError> {
-        let Some(head) = parse::current_ir(self.view, document)? else {
+        let Some(head) = parse::extraction_ir(self.view, document)? else {
             return Ok(None);
         };
         let Some(spans) = document_spans(self.view, document, head.generation)? else {
@@ -842,14 +842,16 @@ fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> 
 /// 各规则指纹抽完、没在排队重抽的资料数。
 ///
 /// 没做完的通常很少，所以先按指纹数全部，再把它们扣掉，不逐份核对任务。
-pub(crate) fn completed_extractions(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
-    let mut counts = store::fingerprint_counts(view)?;
+pub(crate) fn completed_extractions(
+    view: &Query<'_>,
+) -> Result<Vec<(Option<String>, u64)>, SqlError> {
+    let mut counts = store::reextract_counts(view)?;
     let unsettled = jobs::pipeline_unsettled_extractions(view)?;
     if unsettled.is_empty() {
         return Ok(counts);
     }
-    let mut documents: HashMap<String, Vec<String>> = HashMap::new();
-    for (fingerprint, document) in store::fingerprints_of(view, &unsettled)? {
+    let mut documents: HashMap<Option<String>, Vec<String>> = HashMap::new();
+    for (fingerprint, document) in store::reextract_fingerprints_of(view, &unsettled)? {
         documents.entry(fingerprint).or_default().push(document);
     }
     for (fingerprint, count) in &mut counts {
@@ -866,14 +868,15 @@ pub(crate) fn completed_extractions(view: &Query<'_>) -> Result<Vec<(String, u64
 pub(crate) fn count_pipeline_rules_changed(
     view: &Query<'_>,
     global: &Query<'_>,
-    completed: &[(String, u64)],
+    completed: &[(Option<String>, u64)],
     valid: Option<&[String]>,
 ) -> Result<u64, SqlError> {
     let mut stale = 0;
     for (fingerprint, count) in completed {
-        let current = match valid {
-            Some(valid) => valid.contains(fingerprint),
-            None => fingerprint_current(view, global, fingerprint)?,
+        let current = match (fingerprint, valid) {
+            (Some(fp), Some(valid)) => valid.contains(fp),
+            (Some(fp), None) => fingerprint_current(view, global, fp)?,
+            (None, _) => false,
         };
         if !current {
             stale += count;
@@ -892,8 +895,8 @@ pub(crate) fn count_reextracting(
     if moving.is_empty() {
         return Ok(0);
     }
-    let mut counts = HashMap::<String, u64>::new();
-    for (fingerprint, _) in store::fingerprints_of(view, &moving)? {
+    let mut counts = HashMap::<Option<String>, u64>::new();
+    for (fingerprint, _) in store::reextract_fingerprints_of(view, &moving)? {
         *counts.entry(fingerprint).or_default() += 1;
     }
     let counts: Vec<_> = counts.into_iter().collect();
@@ -904,15 +907,24 @@ pub(crate) fn count_reextracting(
 pub(crate) fn reextract_hint(
     view: &Query<'_>,
     global: &Query<'_>,
-    completed: &[(String, u64)],
+    completed: &[(Option<String>, u64)],
     valid: &[String],
 ) -> Result<Option<ReextractHint>, SqlError> {
     let rules_changed = count_pipeline_rules_changed(view, global, completed, Some(valid))?;
+    let parse_generation_changed: u64 = completed
+        .iter()
+        .filter(|(fp, _)| fp.is_none())
+        .map(|(_, count)| count)
+        .sum();
     let missing = if super::has_model_dictionary(view)? {
         let automatic = valid.get(1..).unwrap_or_default();
         completed
             .iter()
-            .filter(|(fingerprint, _)| automatic.contains(fingerprint))
+            .filter(|(fingerprint, _)| {
+                fingerprint
+                    .as_ref()
+                    .is_some_and(|fp| automatic.contains(fp))
+            })
             .map(|(_, count)| count)
             .sum()
     } else {
@@ -922,7 +934,7 @@ pub(crate) fn reextract_hint(
     if rules_changed + missing + reextracting == 0 {
         return Ok(None);
     }
-    let changed = if rules_changed == 0 {
+    let changed = if rules_changed == parse_generation_changed {
         Vec::new()
     } else {
         let valid = serde_json::to_string(valid).map_err(|_| SqlError::row_shape(0))?;
@@ -933,6 +945,7 @@ pub(crate) fn reextract_hint(
     };
     Ok(Some(ReextractHint {
         rules_changed,
+        parse_generation_changed,
         missing_model_terms: missing,
         changed,
         waiting_risk: 0,

@@ -221,7 +221,11 @@ fn publish_document(
     let arbitration = if removed {
         None
     } else {
-        Some(arbitrate(&view, ids, &prior, doc)?)
+        let snapshot = arbitrate(&view, ids, &prior, doc)?;
+        if snapshot.parse_generation != generation {
+            return Err(EntityDecisionError::Conflict);
+        }
+        Some(snapshot)
     };
     let winners = arbitration
         .as_ref()

@@ -34,7 +34,7 @@ pub(crate) fn independent_credential(
     )?;
     for other in docs {
         if crate::modules::ingest::search_document(view, &other)?
-            && let Some(head) = crate::modules::parse::current_ir(view, &other)?
+            && let Some(head) = crate::modules::parse::extraction_ir(view, &other)?
             && super::super::graph_read::complete_rule_input(view, &other, head.generation)?
                 .is_some()
         {

@@ -558,7 +558,7 @@ pub(in crate::commands) fn upstream_failed(
 fn reextract_among(
     view: &Query<'_>,
     global: &Query<'_>,
-    completed: &[(String, u64)],
+    completed: &[(Option<String>, u64)],
     waiting_risk: u64,
 ) -> Result<Option<ReextractHint>, SqlError> {
     if !table(view, "grf_projection_state")? {

@@ -905,6 +905,8 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 
 `pipeline status` 和 `pipeline run` 可返回 `reparse_changed` 摘要。检查期间 `checking` 为真，省略 `counts`，可用 `list_command` 获取准数。读法号独立于块 ID。升级提示说明怎样从升级前的备份退回。
 
+等待口令期间，重抽使用最后读成功的结果。旧项目曾抽过等口令的半份时，`reextract.parse_generation_changed` 标出其中需要重抽的份数，运行 `extract run --stale` 后会重新发布抽取、图谱和风险结果。
+
 ### 12.8 口令本命令（PRS-007、SEC-012、LOG-004、LLM-001，ADR-0036 D63 第 4 点、D68 第 1 点）
 
 每个项目有一本口令本（加密的项目库里的 `prs_password` 表，本机类 L：不同步、不随项目导出；storage.md 第 6.3.5 节），至多 32 条；加密的压缩包、KeePass 库等文件的任务带着它们当候选口令去试（sandbox.md 第 8.5 节）。实现在 `crates/clairmap-core/src/commands/password.rs` 与 `modules/parse/passwords.rs`；输出类型的字段级定义以 `schemas/cli.password-*` 为准。三条都不进简要帮助（D68 第 1 点），只在完整帮助里。
