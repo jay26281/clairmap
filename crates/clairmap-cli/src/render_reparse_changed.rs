@@ -92,7 +92,7 @@ pub(super) fn render(data: &Value) -> Option<String> {
             ReparseState::OcrDisabled => "文字识别关闭",
             ReparseState::OcrModelMissing => "没有可用的文字识别模型",
             ReparseState::ModelHeader => "用模型认过表头",
-            ReparseState::ModelUnavailable => "有内容只靠模型认出，目前没有可用模型",
+            ReparseState::ModelUnavailable => "有内容只靠模型认出，暂时不能换代",
             ReparseState::Reparsed => "已重新解析",
         };
         let _ = writeln!(

@@ -299,14 +299,14 @@ pub(crate) fn claim_allowed(
     let Some((generation, ocr)) = source(view, id)? else {
         return Ok(false);
     };
-    let (header, model_only) =
-        extract::changed_reading_model_sources(view, &[(id.clone(), generation)])?
-            .remove(id)
-            .unwrap_or_default();
-    let note =
-        model_only && ingest::document_origin(view, id)? == Some(ingest::DocumentOrigin::Note);
+    let evidence = extract::changed_reading_model_sources(view, &[(id.clone(), generation)])?
+        .remove(id)
+        .unwrap_or_default();
+    let note = evidence.body_only
+        && ingest::document_origin(view, id)? == Some(ingest::DocumentOrigin::Note);
     Ok(ingest::search_document(view, id)?
-        && ready(ocr != 0, model_only, note)
-        && !header
+        && ready(ocr != 0, evidence.body_only, note)
+        && !evidence.header
+        && (!evidence.body_only || evidence.body_committed)
         && !resolve::reparse_affects(view, id)?)
 }

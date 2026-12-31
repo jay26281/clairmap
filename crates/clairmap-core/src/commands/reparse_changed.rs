@@ -108,7 +108,7 @@ impl Plan {
                 return Ok(None);
             }
             let task = latest.get(&id);
-            let (header, model_only) = model_sources.get(&id).copied().unwrap_or_default();
+            let model_evidence = model_sources.get(&id).copied().unwrap_or_default();
             let state = match task.map(|task| task.state) {
                 Some(TaskState::Queued | TaskState::Running) => ReparseState::Queued,
                 _ if people.affected(&id) => {
@@ -120,8 +120,12 @@ impl Plan {
                 Some(TaskState::Failed | TaskState::Unsupported) => ReparseState::Failed,
                 _ if candidate.ocr && ocr == OcrReady::Disabled => ReparseState::OcrDisabled,
                 _ if candidate.ocr && ocr == OcrReady::NoModel => ReparseState::OcrModelMissing,
-                _ if header => ReparseState::ModelHeader,
-                _ if model_only && !model_for(view, &id, model)? => ReparseState::ModelUnavailable,
+                _ if model_evidence.header => ReparseState::ModelHeader,
+                _ if model_evidence.body_only
+                    && (!model_evidence.body_committed || !model_for(view, &id, model)?) =>
+                {
+                    ReparseState::ModelUnavailable
+                }
                 _ => {
                     runnable.insert(id.clone());
                     ReparseState::Eligible
@@ -135,7 +139,16 @@ impl Plan {
                     failure: task
                         .and_then(|t| t.error_class)
                         .map(jobs::reason_key)
-                        .map(str::to_owned),
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            (state == ReparseState::ModelUnavailable).then(|| {
+                                if model_evidence.body_committed {
+                                    "当前没有可用的正文抽取模型".into()
+                                } else {
+                                    "旧正文的模型提交记录不全，无法核对换代后的补跑".into()
+                                }
+                            })
+                        }),
                     task: task.map(|t| (t.generation, t.state)),
                 },
             );
@@ -246,8 +259,12 @@ impl Plan {
                 .take(limit as usize)
                 .map(|id| {
                     let mut item = document(view, project, id, ReparseState::Reparsed, Vec::new())?;
+                    let task = match ingest::document_origin(view, id)? {
+                        Some(ingest::DocumentOrigin::Note) => "note_extract",
+                        _ => "block_extract",
+                    };
                     item.next = Some(format!(
-                        "clairmap llm run --document {id} --project {project}"
+                        "clairmap llm run --document {id} --task {task} --project {project}"
                     ));
                     Ok(item)
                 })
@@ -296,7 +313,7 @@ fn document(
             Some("保留当前的模型表头结果，等重新解析能够保留它时再做".into())
         }
         ReparseState::ModelUnavailable => {
-            Some("先配置并测试可用的本机或自托管模型，再刷新名单".into())
+            Some("用通过测试的本机或自托管模型补跑这份资料的正文抽取，再刷新名单".into())
         }
         _ => None,
     };

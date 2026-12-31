@@ -505,9 +505,38 @@ fn llm_004_new_model_generation_clears_followup() {
     reading_revision::with_pending(|| settle(&engine, &claimed, &done_outcome(), Some(stage)));
     let reopened = changed(&env.engine(), json!({"preview":true}));
     assert_eq!(reopened["model_followup"][0]["document_id"], doc);
+    assert!(
+        reopened["model_followup"][0]["next"]
+            .as_str()
+            .unwrap()
+            .contains("--task block_extract")
+    );
     assert!(publish(1));
     assert_eq!(
         changed(&env.engine(), json!({"preview":true}))["model_followup"],
         json!([])
     );
+}
+
+#[test]
+fn prs_010_ocr_blocks_without_a_model_stay_on_the_old_generation() {
+    let env = Env::new();
+    let engine = env.engine();
+    let doc = import(&env, &engine, "之前做过识别.md", TABLE);
+    let task = claim(&engine);
+    let mut staged = ir(vec![accepted(
+        0,
+        BlockKind::Paragraph,
+        TABLE,
+        1,
+        None,
+        TextOrigin::Ocr,
+    )]);
+    staged.head.detected = "md".into();
+    reading_revision::with_old_writer(|| settle(&engine, &task, &done_outcome(), Some(staged)));
+    super::super::set_test_ocr(false);
+    let report = changed(&engine, json!({"enqueue_only":true}));
+    assert_eq!(report["summary"]["queued"], 0);
+    assert_eq!(report["documents"][0]["document_id"], doc);
+    assert_eq!(report["documents"][0]["state"], "ocr_model_missing");
 }
