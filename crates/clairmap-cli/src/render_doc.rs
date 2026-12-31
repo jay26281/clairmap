@@ -33,6 +33,7 @@ use clairmap_core::text::{safe_display, safe_display_content};
 /// 此后新增的命令登记在这里。
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("doc.locate", render_locate),
+    ("doc.reparse-changed", super::reparse_changed::render),
     ("doc.facets", facets),
     ("doc.classify", |data| {
         let result: clairmap_contracts::classify::DocClassifyResult =
@@ -324,6 +325,39 @@ pub(crate) fn parse_summary(parse: &DocDetailParse) -> String {
         // 按格式的统计（切片 7，ADR-0038 D89 第 1 点）。
         if let Some(line) = parse.stats.as_ref().and_then(stats_line) {
             out.push_str(&format!("  {line}\n"));
+        }
+        if let Some(notice) = &parse.markdown_tables {
+            use clairmap_contracts::parse_cmd::MarkdownTableFallback;
+            match notice.fallback {
+                Some(MarkdownTableFallback::BlockLimit) => out.push_str(
+                    "  表格读法：拆格会超过单份资料的块数上限，这份照文字读。可以另存成 CSV，分成几份导入。\n",
+                ),
+                Some(MarkdownTableFallback::ColumnLimit) => out.push_str(
+                    "  表格读法：有超宽的表，这份照文字读。可以另存成 CSV，分成几份导入。\n",
+                ),
+                Some(MarkdownTableFallback::PlanningBudget) => out.push_str(
+                    "  表格读法：超过结构化读取的预算，这份照文字读。可以另存成 CSV，分成几份导入。\n",
+                ),
+                Some(MarkdownTableFallback::TableHasLinks) => out.push_str(
+                    "  表格读法：这份资料的表格里有链接，所以整份按文字读，表里的账号口令可能认不出来；要认得全，把链接去掉，或者另存成 csv、Excel 再导入。\n",
+                ),
+                Some(MarkdownTableFallback::TableNeedsTextContext) => out.push_str(
+                    "  表格读法：这份资料的表格里有密钥或摘要，暂时整份按文字读，表里的账号口令可能认不出来；另存成 csv、Excel 再导入认得更全。\n",
+                ),
+                None => {}
+            }
+            if notice.skipped_line_count != 0 {
+                let lines = notice
+                    .skipped_lines
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                out.push_str(&format!(
+                    "  表格读法：{} 处照文字读，分隔行或数据行不合列数或分隔符要求（行号 {lines}）。\n",
+                    notice.skipped_line_count
+                ));
+            }
         }
         if parse.extension_mismatch {
             out.push_str(&format!(
@@ -2345,6 +2379,7 @@ mod tests {
     #[test]
     fn prs_003_doc_show_stats_line_lists_present_counts() {
         let mut parse = DocDetailParse {
+            markdown_tables: None,
             generation: 0,
             state: codes::result::CURRENT.into(),
             parser_id: Some("clairmap.pdf".into()),
@@ -2404,6 +2439,7 @@ mod tests {
     #[test]
     fn log_005_parse_summary_and_unsupported_wording() {
         let parse = DocDetailParse {
+            markdown_tables: None,
             generation: 2,
             state: codes::result::CURRENT.into(),
             parser_id: Some("clairmap.config".into()),
@@ -2493,6 +2529,7 @@ mod tests {
     #[test]
     fn prv_002_parse_summary_and_doc_list_escape_untrusted_fields() {
         let parse = DocDetailParse {
+            markdown_tables: None,
             generation: 0,
             state: codes::result::CURRENT.into(),
             parser_id: Some("clairmap.text".into()),

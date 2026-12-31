@@ -12,6 +12,7 @@
 
 mod ocr_cache;
 mod passwords;
+pub(super) mod reading;
 #[cfg(test)]
 mod tests;
 

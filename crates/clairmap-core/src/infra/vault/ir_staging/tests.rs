@@ -607,6 +607,7 @@ const PARSER_TAG: &str = "clairmap.text@1";
 
 fn head() -> AcceptedHead {
     AcceptedHead {
+        markdown_tables: None,
         sha256: SHA_HEX.into(),
         size: 1234,
         detected: "text".into(),

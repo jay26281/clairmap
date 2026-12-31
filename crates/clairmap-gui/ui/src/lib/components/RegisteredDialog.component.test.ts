@@ -52,6 +52,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.app.currentId = "project";
   mocks.registeredView.projectId = "project";
+  mocks.registeredView.seen = false;
 });
 
 // REQ: EXT-010, NTE-003
@@ -59,10 +60,11 @@ test("重新解析前列出人工处理过的实体；取消什么都不做，�
   mocks.registeredView.loss = held(["doc_1"]);
   mocks.call.mockResolvedValue({ ok: true, notices: [], suggestions: [] });
   const target = document.createElement("div");
-  const component = mount(RegisteredDialog, { target });
+  const component = mount(RegisteredDialog, { target, props: { fromReadingUpdates: true } });
   await tick();
   expect(target.textContent).toContain("林知遥");
   expect(target.textContent).toContain("有的会自动认回来，有的要重新登记");
+  expect(target.textContent).toContain("做一份，就照提示补登一份，再做下一份。");
   buttons(target, "先不做")[0]!.click();
   expect(mocks.closeOverlay).toHaveBeenCalledOnce();
   expect(mocks.call).not.toHaveBeenCalled();
@@ -301,4 +303,28 @@ test("回执写明失效的原来是什么状态、以前的决定不跟过去�
   expect(gone).toContain("已驳回");
   expect(gone).toContain("以前的确认、合并、别名不会跟到重新登记的实体上");
   expect(await show([row("ent_3", "confirmed", "partial")])).not.toContain("不会跟到重新登记的实体上");
+});
+
+// REQ: EXT-010
+test.each(["open", "closed"])("只有候选选定失效时保留回执（%s）", async (window) => {
+  mocks.registeredView.loss = held(["doc_1"]);
+  let answer: (value: unknown) => void = () => {};
+  mocks.call.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  buttons(target, "仍要重新解析这一份")[0]!.click();
+  const selections = [{ mention_id: "men_1", document_id: "doc_1", text: "候选甲" }];
+  mocks.registeredView.loss = { ...held(["doc_1"]), selections };
+  if (window === "closed") {
+    await unmount(component);
+    expect(mocks.registeredView.seen).toBe(false);
+  }
+  answer({ ok: true, notices: [], suggestions: [] });
+  await flush();
+  expect(mocks.closeOverlay).not.toHaveBeenCalled();
+  expect(mocks.registeredView.loss).toMatchObject({ total: 0, selections, held: undefined });
+  if (window === "open") {
+    await unmount(component);
+  }
 });

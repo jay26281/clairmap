@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::Span;
 
+/// 图谱发布一份资料允许的最大内容块数，worker 可据此提前选择读法。
+pub const MAX_GRAPH_DOCUMENT_BLOCKS: u64 = 20_000;
+
 /// IR 主版本。
 pub const IR_VERSION: u32 = 1;
 

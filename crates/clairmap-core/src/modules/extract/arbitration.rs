@@ -16,11 +16,10 @@ use clairmap_rules::engine::support;
 use super::{projection::parts, store};
 use crate::infra::db::{Query, SqlError, parse_enum};
 use crate::infra::ids::HmacIds;
-use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::parse;
 
 /// 一份资料发布进图谱最多这么多内容块（表格一格算一块）。放不下的提示与拆表的行数也从这里算。
-pub(crate) const MAX_BLOCKS: u64 = 20_000;
+pub(crate) const MAX_BLOCKS: u64 = clairmap_contracts::ir::MAX_GRAPH_DOCUMENT_BLOCKS;
 /// 一份资料发布进图谱最多这么多提及，图谱、实体与提示都用这一个数。
 pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
@@ -373,16 +372,16 @@ pub(crate) fn arbitrate_document(
     let Some(state) = store::state_of(view, document)?.filter(|s| !s.truncated) else {
         return Ok(None);
     };
-    if !jobs::latest_task_of(view, JobKind::Extract, document)?
-        .is_some_and(|task| task.state == TaskState::Done && task.task_id == state.task_id)
-    {
-        return Ok(None);
-    }
-    let Some(head) = parse::current_ir(view, document)?
+    let Some(head) = parse::extraction_ir(view, document)?
         .filter(|head| head.generation == state.parse_generation && head.blocks <= MAX_BLOCKS)
     else {
         return Ok(None);
     };
+    if super::graph_read::complete_graph_input(view, document, head.generation)?
+        .is_none_or(|(task, _)| task != state.task_id)
+    {
+        return Ok(None);
+    }
     let rows = store::active_for_document(view, document, MAX_MENTIONS + 1)?;
     if rows.len() > MAX_MENTIONS as usize {
         return Ok(None);

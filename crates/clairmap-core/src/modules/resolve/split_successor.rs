@@ -90,7 +90,7 @@ fn active_support(view: &Query<'_>, replay: &Replay, row: &SplitSupport) -> Resu
     if !matches!(
         ingest::document_visibility(view, &evidence.document)?,
         Some(ingest::DocumentVisibility::Current)
-    ) || parse::current_ir(view, &evidence.document)?
+    ) || parse::extraction_ir(view, &evidence.document)?
         .is_none_or(|ir| ir.generation != evidence.generation)
     {
         return Ok(false);
@@ -167,7 +167,7 @@ fn restorable(view: &Query<'_>, replay: &Replay, id: &str) -> Result<bool, Error
                 ingest::document_visibility(view, &evidence.document_id)?,
                 Some(ingest::DocumentVisibility::Current)
             )
-            && parse::current_ir(view, &evidence.document_id)?
+            && parse::extraction_ir(view, &evidence.document_id)?
                 .is_some_and(|ir| ir.generation == evidence.generation)
         {
             return Ok(true);

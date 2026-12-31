@@ -98,6 +98,10 @@ export function lossOf(data: unknown): RegisteredLoss | null {
   return found ? { ...(found as unknown as RegisteredLoss), entities: (found.entities as RegisteredImpact[] | undefined) ?? [] } : null;
 }
 
+export function hasLoss(loss: RegisteredLoss | null | undefined): boolean {
+  return !!loss && (loss.total > 0 || (loss.selections?.length ?? 0) > 0);
+}
+
 /** 几次后台推进各弄没几个：还没看过的并在一起，后来的不顶掉先来的。 */
 export function mergeLoss(before: RegisteredLoss | null, next: RegisteredLoss): RegisteredLoss {
   if (!before) {
@@ -115,11 +119,14 @@ export function mergeLoss(before: RegisteredLoss | null, next: RegisteredLoss): 
 }
 
 /**
- * 名单里的一份换成新列出来的，或做完了拿掉（`next` 为空）。其余几份留着；整批的个数与代号按旧名单算的，不再给。
+ * 名单里的一份新增、换成新列出来的，或做完了拿掉（`next` 为空）。其余几份留着；整批的个数与代号按旧名单算的，不再给。
  * 一份都不剩时为 undefined。
  */
 export function replaceHeld(held: RegisteredHold, document: string, next?: HeldDocument): RegisteredHold | undefined {
   const items = held.items.flatMap((item) => (item.document_id === document ? (next ? [next] : []) : [item]));
+  if (next && !held.items.some((item) => item.document_id === document)) {
+    items.push(next);
+  }
   const documents = held.documents - (held.items.length - items.length);
   if (documents <= 0) {
     return undefined;
@@ -144,7 +151,7 @@ export function heldAfter(before: RegisteredHold | undefined, next: RegisteredHo
     return next ?? before;
   }
   const item = next.items[0];
-  if (single && item && before.items.length > 1 && before.items.some((entry) => entry.document_id === item.document_id)) {
+  if (single && item) {
     return replaceHeld(before, item.document_id, item);
   }
   return next;

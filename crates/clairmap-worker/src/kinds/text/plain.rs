@@ -49,7 +49,7 @@ const BLOCK_JSON_OVERHEAD: usize = 256;
 
 /// 一个字节进 JSON 字符串后的字节数：控制字符 6 个（`\u00XX`），引号与反斜杠 2 个，其余 1 个。
 #[inline]
-fn json_cost(byte: u8) -> usize {
+pub(super) fn json_cost(byte: u8) -> usize {
     match byte {
         0..=0x1F => 6,
         b'"' | b'\\' => 2,
@@ -268,19 +268,12 @@ fn run<S: Source, Sink: IrSink>(
     sink: &mut Sink,
     task: &Task,
 ) -> Result<TextOutcome, ConnError> {
-    let hard = usize::try_from(task.limits.max_block_text)
-        .unwrap_or(usize::MAX)
-        .clamp(1, MAX_BLOCK_BYTES);
-    let frame = usize::try_from(task.limits.max_frame)
-        .unwrap_or(usize::MAX)
-        .min(crate::emit::BATCH_TARGET);
-    let json_budget = frame.max(BLOCK_JSON_OVERHEAD + 64);
     // 一律按“有 BOM”构造：解码器核对后没有 BOM 就什么都不丢
     let mut decoder = Decoder::new(Detected {
         encoding,
         bom: true,
     });
-    let mut builder = BlockBuilder::new(mode, language, hard, json_budget);
+    let mut builder = builder_for(mode, language, task);
     let mut emitted = 0_u32;
     let mut text = String::new();
     loop {
@@ -339,6 +332,28 @@ fn run<S: Source, Sink: IrSink>(
         },
         quality,
     })
+}
+
+/// 给 Markdown 之间的正文使用同一段落构造器，位置以整个解码后文件为准。
+pub(super) fn paragraphs_at(
+    text: &str,
+    start: u64,
+    line: u32,
+    task: &Task,
+    emit: &mut Emit<'_>,
+) -> Result<u64, ConnError> {
+    let mut builder = builder_for(Mode::Paragraph, None, task);
+    builder.off = start;
+    builder.line = u64::from(line);
+    builder.feed(text, emit)?;
+    builder.finish(emit)?;
+    Ok(builder.dropped)
+}
+
+fn builder_for(mode: Mode, language: Option<&'static str>, task: &Task) -> BlockBuilder {
+    let hard = (task.limits.max_block_text as usize).clamp(1, MAX_BLOCK_BYTES);
+    let frame = (task.limits.max_frame as usize).min(crate::emit::BATCH_TARGET);
+    BlockBuilder::new(mode, language, hard, frame.max(BLOCK_JSON_OVERHEAD + 64))
 }
 
 type Emit<'a> = dyn FnMut(BlockSpec) -> Result<bool, ConnError> + 'a;
@@ -554,25 +569,12 @@ impl BlockBuilder {
             self.line_end(emit)?;
         }
         while !rest.is_empty() {
-            let nl = rest.find('\n');
-            // 只在第一个换行之前找 `\r`：普通 LF 文本里一个 `\r` 也没有，从头扫到块尾会让每一行都扫一遍
-            // 整个剩余块（64 KiB 一块、每块几百行时是平方级；1 GiB 日志实测 188 秒）
-            let cr = match nl {
-                Some(nl) => rest[..nl].find('\r'),
-                None => rest.find('\r'),
-            };
-            let (idx, ch) = match (nl, cr) {
-                (None, None) => {
-                    self.content(rest, emit)?;
-                    return Ok(());
-                }
-                (Some(i), None) => (i, '\n'),
-                (None, Some(i)) => (i, '\r'),
-                (Some(a), Some(b)) if a < b => (a, '\n'),
-                (_, Some(b)) => (b, '\r'),
+            let Some(idx) = rest.find(['\r', '\n']) else {
+                self.content(rest, emit)?;
+                return Ok(());
             };
             self.content(&rest[..idx], emit)?;
-            if ch == '\n' {
+            if rest.as_bytes()[idx] == b'\n' {
                 rest = &rest[idx + 1..];
                 self.term("\n", emit)?;
                 self.line_end(emit)?;

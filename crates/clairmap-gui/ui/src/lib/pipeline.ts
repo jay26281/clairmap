@@ -5,6 +5,7 @@
 //   按契约的形状给出逐步推进的进度、几种等待条件与失败项，用于先把面板、顶栏、检索与实体页的提示做完。
 // 两者都没有时没有来源：面板退回原来的写法（本窗口任务与最近批次），加一句“待核心更新”。
 
+import type { ReadingUpdateHint } from "./reading-updates";
 import { t, type MessageKey } from "./i18n";
 import type { Outcome } from "./ipc";
 
@@ -68,6 +69,7 @@ export interface PipelineStatus {
   cleaning?: boolean;
   /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
   reextract?: ReextractHint;
+  reparse_changed?: ReadingUpdateHint;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
   /** 图片没有识别文字的资料；没有时不报。 */
@@ -160,6 +162,7 @@ export interface OcrSkippedHint {
 }
 
 export interface ReextractHint {
+  parse_generation_changed?: number;
   rules_changed: number;
   missing_model_terms: number;
   /** 变过的词典与规则：ID 是用户自己起的，只经 SafeText 显示；模型词表另有中文名。 */
@@ -183,14 +186,19 @@ export function reextractText(hint: ReextractHint | undefined): string {
   }
   const count = (value: number): string => value.toLocaleString();
   const parts: string[] = [];
-  if (hint.rules_changed > 0) {
+  const repair = hint.parse_generation_changed ?? 0;
+  const rulesChanged = Math.max(0, hint.rules_changed - repair);
+  if (rulesChanged > 0) {
     const changed = hint.changed ?? [];
     const listed = changed.slice(0, MAX_REEXTRACT_NAMES).map((source) => source.name ?? source.id).join("、");
     const names = changed.length > MAX_REEXTRACT_NAMES ? t("reextract.more", { names: listed, count: changed.length }) : listed;
-    parts.push(t("reextract.changed", { names: names === "" ? t("reextract.rules") : names, count: count(hint.rules_changed) }));
-    if (hint.waiting_risk > 0) {
-      parts.push(t("reextract.waiting", { count: count(hint.waiting_risk) }));
-    }
+    parts.push(t("reextract.changed", { names: names === "" ? t("reextract.rules") : names, count: count(rulesChanged) }));
+  }
+  if (repair > 0) {
+    parts.push(t("reextract.generation", { count: count(repair) }));
+  }
+  if (hint.rules_changed > 0 && hint.waiting_risk > 0) {
+    parts.push(t("reextract.waiting", { count: count(hint.waiting_risk) }));
   }
   if (hint.dictionary_unreadable) {
     parts.push(t("reextract.unreadable"));
@@ -403,6 +411,7 @@ export interface SegmentRun {
 }
 
 export interface PipelineRun {
+  reparse_changed?: ReadingUpdateHint;
   segments: SegmentRun[];
   caught_up: boolean;
   budget_reached?: boolean;
@@ -456,6 +465,7 @@ export type PipelineRetryParams = { segment: PipelineSegment } & ({ reason: stri
 
 /** 顶栏与面板顶上的总进度：不算不适用的段。各段单位不同（资料、索引目标、模型任务），这里只是“还剩多少事”的直观量。 */
 export interface Overall {
+  readingUpdates?: ReadingUpdateHint;
   done: number;
   total: number;
   failed: number;
@@ -590,8 +600,9 @@ export function overall(status: PipelineStatus, halt: Halt = {}): Overall {
   const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
   // 换新版以前图谱就没做完的旧项目：核心不报追平，可在等人点重抽，没有一段在做、也没有可做的
   // 全部暂停时照旧写已暂停
-  const resting = !working && !halt.allPaused && consent > 0 && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
-  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(others ? { others } : {}), ...(riskRules ? { riskRules } : {}), upkeep, ...(risk ? { risk } : {}), ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
+  const readingUpdates = status.reparse_changed;
+  const resting = !working && !halt.allPaused && (consent > 0 || readingUpdates !== undefined) && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
+  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(readingUpdates ? { readingUpdates } : {}), ...(others ? { others } : {}), ...(riskRules ? { riskRules } : {}), upkeep, ...(risk ? { risk } : {}), ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
 }
 
 function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {
@@ -628,6 +639,15 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.held) {
     // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
     return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
+  }
+  if (total.readingUpdates?.unavailable) {
+    return { key: "readingUpdates.unavailable", vars: {} };
+  }
+  if (total.readingUpdates?.checking) {
+    return { key: "readingUpdates.checking", vars: {} };
+  }
+  if (total.readingUpdates?.counts) {
+    return { key: "readingUpdates.count", vars: { count: total.readingUpdates.counts.documents.toLocaleString() } };
   }
   if (!total.riskRules && total.incomplete) {
     return { key: "pipeline.incomplete", vars: {} };
@@ -772,6 +792,11 @@ export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wai
   }
   if (run.interrupted) {
     return "again";
+  }
+  if (run.reparse_changed && run.segments.every((segment) =>
+    segment.remaining === 0 && segment.state !== "running" && segment.state !== "queued" && segment.state !== "waiting_lock",
+  )) {
+    return "idle";
   }
   // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
   // 某一段若每次都用满预算却始终推不动，runLoop 连续 BUDGET_ONLY_LIMIT 次之后改按没进展退避（BUG-29）。

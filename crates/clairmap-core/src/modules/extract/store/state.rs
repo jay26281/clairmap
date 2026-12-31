@@ -268,28 +268,77 @@ pub(crate) fn count_doc_states(view: &Query<'_>) -> Result<u64, SqlError> {
     .map(|count| u64::try_from(count).unwrap_or(0))
 }
 
-/// 上次抽取所用规则集指纹与 `current_fp` 不同的文档数（`extract status` 的“有文档按旧规则集抽取”）。
+/// 抽取所用的规则或解析输入已过期的资料数。
 pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u64, SqlError> {
-    view.query_i64(
-        "SELECT count(*) FROM ext_doc_state WHERE task_id <> '' AND ruleset_fp <> ?1",
-        &[Param::from(current_fp)],
-    )
-    .map(|count| u64::try_from(count).unwrap_or(0))
+    Ok(reextract_counts(view)?
+        .into_iter()
+        .filter(|(fp, _)| fp.as_deref() != Some(current_fp))
+        .map(|(_, count)| count)
+        .sum())
 }
 
-/// 各规则集指纹抽过的文档数。
+/// 有效规则输入的各指纹份数。
 pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
-    // 指纹没有索引。分组要先排序，10 万份时比逐行数慢好几倍。
+    Ok(reextract_counts(view)?
+        .into_iter()
+        .filter_map(|(fp, n)| fp.map(|fp| (fp, n)))
+        .collect())
+}
+
+/// 按最后成功的解析输入计数。`None` 是旧程序误用等口令代抽出的结果。
+pub(crate) fn reextract_counts(view: &Query<'_>) -> Result<Vec<(Option<String>, u64)>, SqlError> {
     let mut counts = std::collections::BTreeMap::new();
-    view.query_all(
-        "SELECT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",
-        &[],
-        |row| {
-            *counts.entry(row.get_text(0)?).or_insert(0) += 1;
-            Ok(())
-        },
-    )?;
+    visit_reextract_fingerprints(view, None, |fp, _| *counts.entry(fp).or_insert(0) += 1)?;
     Ok(counts.into_iter().collect())
+}
+
+pub(crate) fn reextract_fingerprints_of(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<Vec<(Option<String>, String)>, SqlError> {
+    let mut rows = Vec::new();
+    visit_reextract_fingerprints(view, Some(documents), |fp, document| {
+        rows.push((fp, document))
+    })?;
+    Ok(rows)
+}
+
+fn visit_reextract_fingerprints(
+    view: &Query<'_>,
+    documents: Option<&[String]>,
+    mut visit: impl FnMut(Option<String>, String),
+) -> Result<(), SqlError> {
+    let waiting = crate::modules::parse::awaiting_password_generations(view)?;
+    let documents = documents
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| SqlError::row_shape(0))?;
+    let filter = if documents.is_some() {
+        "AND document_id IN (SELECT value FROM json_each(?1))"
+    } else {
+        ""
+    };
+    let params = documents
+        .as_deref()
+        .map_or_else(Vec::new, |ids| vec![ids.into()]);
+    view.for_each(
+        &format!(
+            "SELECT document_id, ruleset_fp, parse_generation FROM ext_doc_state
+                  WHERE task_id<>'' {filter}"
+        ),
+        &params,
+        |row| {
+            let document = row.get_text(0)?;
+            let matches_generation = match waiting.get(&document) {
+                Some(None) => return Ok(true),
+                Some(Some(generation)) => i64::from(*generation) == row.get_i64(2)?,
+                None => true,
+            };
+            let fp = matches_generation.then(|| row.get_text(1)).transpose()?;
+            visit(fp, document);
+            Ok(true)
+        },
+    )
 }
 
 /// 这一时刻之后变过的项目词典 ID，停用与删除的也算。
@@ -353,12 +402,19 @@ pub(in super::super) fn rule_states_page(
     view: &Query<'_>,
     after: Option<&str>,
     limit: u32,
-) -> Result<Vec<(String, String, i64)>, SqlError> {
+) -> Result<Vec<(String, String, i64, u32)>, SqlError> {
     view.query_all(
-        "SELECT document_id, ruleset_fp, extracted_hlc FROM ext_doc_state
+        "SELECT document_id, ruleset_fp, extracted_hlc, parse_generation FROM ext_doc_state
          WHERE task_id <> '' AND document_id > ?1 ORDER BY document_id LIMIT ?2",
         &[after.unwrap_or_default().into(), limit.into()],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)?)),
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                row.get_text(1)?,
+                row.get_i64(2)?,
+                u32::try_from(row.get_i64(3)?).map_err(|_| SqlError::row_shape(3))?,
+            ))
+        },
     )
 }
 

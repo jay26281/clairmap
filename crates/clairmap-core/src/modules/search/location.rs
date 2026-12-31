@@ -1292,6 +1292,7 @@ mod tests {
         });
         let mut ir = StagedIr {
             head: AcceptedHead {
+                markdown_tables: None,
                 sha256: crate::infra::db::hex_lower(&Sha256::digest(BODY.as_bytes())),
                 size: BODY.len() as u64,
                 detected: "text".into(),
