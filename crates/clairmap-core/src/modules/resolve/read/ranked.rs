@@ -124,6 +124,11 @@ pub(crate) fn ranked_entity_page(
             Default::default()
         };
         let degrees = if matches!(sort, Some(DegreeAsc | DegreeDesc)) {
+            // 关系数排序的候选只有固定大小的排序键和 ID；本批必定装不下时，先报预算。
+            let batch_bytes: usize = ids.iter().map(|id| size_of::<Candidate>() + id.len()).sum();
+            if batch_bytes > MAX_RANK_BYTES - bytes {
+                return Err(ReadError::Budget);
+            }
             graph::list_degrees(snap, &ids)?
         } else {
             Default::default()

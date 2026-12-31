@@ -419,12 +419,15 @@ fn extract_status(
     params: &ExtractStatusParams,
 ) -> Result<ExtractStatus, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
-    let options = ruleset_options(&runtime)?;
     let archived = project::registry_state(&runtime.project_env(), &session.id)
         .map_err(super::project::command_error)?
         == project::ProjectState::Archived;
     let nested = session.db.read(|project| {
         Ok(runtime.global.read(|global| {
+            let options = RulesetOptions {
+                model_dictionary: true,
+                relax_level: crate::modules::llm::read_relaxation_level(global)?,
+            };
             let mut status = extract::status_configured(project, global, options, archived)?;
             if params.outdated_judgements {
                 status.outdated_judgement_list = Some(extract::outdated_judgement_list(

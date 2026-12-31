@@ -58,12 +58,15 @@ mod keep_terms_tests;
 mod projection;
 mod relaxed;
 mod retirement;
+mod rule_summary;
 mod rule_version;
 mod ruleset;
 mod run;
 mod source;
 mod status;
 mod store;
+#[cfg(test)]
+pub(crate) use self::status::status_full_assembly;
 
 #[cfg(test)]
 pub(crate) use self::admin::set_pack_source_for_test;

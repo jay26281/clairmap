@@ -1039,6 +1039,13 @@ pub(super) fn fixed_error(error: DbError) -> CommandError {
     }
 }
 
+fn degree_sort_budget_error() -> CommandError {
+    CommandError::new(
+        ErrorCode::Conflict,
+        "资料太多，这种排法算不完，先换一种排法",
+    )
+}
+
 pub(super) fn read_error(error: ReadError) -> CommandError {
     match error {
         ReadError::Usage => CommandError::usage("图谱选择器无效"),
@@ -1244,6 +1251,11 @@ fn read_target_with_documents<T>(
         ids,
     } = target;
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
+    let degree_sort = request.name == "entity.list"
+        && matches!(
+            request.scope.get("sort").and_then(Value::as_str),
+            Some("degree_asc" | "degree_desc"),
+        );
     let deadline = Some(Instant::now() + GRAPH_READ_TIME);
     #[cfg(test)]
     let injected = TEST_READ_BUDGET.get();
@@ -1325,7 +1337,10 @@ fn read_target_with_documents<T>(
                         ))
                     },
                 )
-                .map_err(read_error)?;
+                .map_err(|error| match error {
+                    ReadError::Budget if degree_sort => degree_sort_budget_error(),
+                    other => read_error(other),
+                })?;
                 let Some(data) = data else {
                     return Err(if complete {
                         CommandError::new(ErrorCode::NotFound, "没有此图谱条目")
@@ -1365,6 +1380,9 @@ fn read_target_with_documents<T>(
             || budget.load(Ordering::Relaxed)
             || deadline.is_some_and(|at| Instant::now() > at))
     {
+        if degree_sort {
+            return Err(degree_sort_budget_error());
+        }
         return Err(CommandError::new(
             ErrorCode::Conflict,
             "图谱读取超过单次工作预算，稍后重试",
@@ -1503,6 +1521,26 @@ mod tests {
             assert_eq!(&item["id"], id);
             assert_eq!(item["evidence_count"], count);
         }
+    }
+
+    #[test]
+    fn ers_002_degree_sort_budget_suggests_another_sort() {
+        let env = Env::new();
+        let engine = env.engine();
+        graph::sample_graph_command(&engine, "merge");
+        for sort in ["degree_asc", "degree_desc"] {
+            let result = with_test_read_budget(Some(0), || {
+                engine.run_command("entity.list", json!({"sort":sort}))
+            });
+            let error = result.expect_err("预算已用完");
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_eq!(error.message, "资料太多，这种排法算不完，先换一种排法");
+        }
+        let ordinary = with_test_read_budget(Some(0), || {
+            engine.run_command("entity.list", json!({"sort":"value_asc"}))
+        });
+        let error = ordinary.expect_err("预算已用完");
+        assert_eq!(error.message, "图谱超过单次读取预算");
     }
 
     #[test]

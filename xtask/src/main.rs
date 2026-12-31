@@ -3,6 +3,7 @@
 mod arch;
 mod bench;
 mod bench_extract;
+mod builtin_status;
 mod crt_static;
 mod eval_extract;
 mod eval_findings;
@@ -31,6 +32,7 @@ use anyhow::{Context, Result, bail};
 
 const USAGE: &str = "用法：cargo xtask <命令>
 
+  builtin-status [--check]  生成随发行版分发的内置规则摘要，或与完整装配对照
   schema [--check]      生成 schemas/ 下的 JSON Schema；--check 只检查是否与代码一致（ARC-006）
   ontology              本体一致性：docs/specs/ontology.md 的实体类型与关系表同 clairmap-contracts 逐项一致，
                         testdata/tools/fmtkit/conventions.py 的 ALL_ENTITY_TYPES 与 EntityType::ALL 一致（ERS-001、ERS-010）
@@ -162,6 +164,7 @@ fn run() -> Result<()> {
         "eval-findings" => eval_findings::run_command(&root, rest),
         "eval-llm" => eval_llm::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
+        "builtin-status" => builtin_status::run(&root, rest),
         "checks" => quick_checks(&root),
         "ci" => ci(&root, rest),
         "ci-list-test-args" => ci_list_test_args(rest),
@@ -425,6 +428,7 @@ fn ci_list_test_args(rest: &[String]) -> Result<()> {
 /// （测试里嵌入文档的 crate 由该任务另外跑它们的测试），不需要构建核心。
 fn quick_checks(root: &Path) -> Result<()> {
     cargo(root, &["fmt", "--all", "--", "--check"])?;
+    builtin_status::check_inputs(root)?;
     schema::run(root, true)?;
     ontology::run(root)?;
     reqs::run(root)?;

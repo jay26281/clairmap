@@ -17,6 +17,7 @@ use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
 use clairmap_contracts::pipeline::ReextractHint;
 
 use super::projection::{SensitiveSpans, document_spans, parts};
+use super::rule_summary::{self, RuleSummary};
 use super::rule_version::{FingerprintUse, cached_fingerprint};
 use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, PageQuery, StoredMention};
@@ -77,6 +78,19 @@ pub(crate) fn stale_reasons(
     counts: &[(String, u64)],
     current: &str,
 ) -> Result<Option<StaleReasons>, SqlError> {
+    count_stale_reasons(view, global, counts, current, || {
+        rule_summary::current(global, view, RulesetOptions::default())
+            .map(|summary| summary.fingerprint)
+    })
+}
+
+fn count_stale_reasons(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    counts: &[(String, u64)],
+    current: &str,
+    plain_fingerprint: impl Fn() -> Result<String, SqlError>,
+) -> Result<Option<StaleReasons>, SqlError> {
     let mut reasons = StaleReasons::default();
     if counts.iter().all(|(used, _)| used == current) || !super::has_model_dictionary(view)? {
         return Ok(None);
@@ -84,7 +98,7 @@ pub(crate) fn stale_reasons(
     for (used, count) in counts.iter().filter(|(used, _)| used != current) {
         // 有证明就不必装配。旧项目没有证明时，按不带词表的选项算一次。
         let plain = super::rule_version::extraction_proof(global, view, used)?.is_some()
-            || *used == assembled_fingerprint(view, global, RulesetOptions::default())?;
+            || *used == plain_fingerprint()?;
         if plain {
             reasons.missing_model_terms += count;
         } else {
@@ -111,8 +125,33 @@ pub(crate) fn status_configured(
     options: RulesetOptions,
     archived: bool,
 ) -> Result<ExtractStatus, SqlError> {
-    let active = active_ruleset_with_options(global, Some(view), options)?;
-    let fingerprint = hex_lower(&active.ruleset.fingerprint());
+    let summary = rule_summary::current(global, view, options)?;
+    status_with_rules(view, global, options, archived, summary, false)
+}
+
+#[cfg(test)]
+pub(crate) fn status_full_assembly(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+    archived: bool,
+) -> Result<ExtractStatus, SqlError> {
+    let summary = RuleSummary::assemble(global, view, options)?;
+    status_with_rules(view, global, options, archived, summary, true)
+}
+
+fn status_with_rules(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+    archived: bool,
+    summary: RuleSummary,
+    compare_full: bool,
+) -> Result<ExtractStatus, SqlError> {
+    let RuleSummary {
+        fingerprint,
+        yara_rules,
+    } = summary;
     let tasks = jobs::state_counts_of(view, EXTRACT_KINDS)?
         .into_iter()
         .map(|(state, count)| TaskCount {
@@ -127,8 +166,21 @@ pub(crate) fn status_configured(
             count,
         })
         .collect();
-    let mentions = type_counts(view, None)?;
-    let (example, partial, unbound) = store::flag_counts(view, None)?;
+    let (mentions, flags) = if cfg!(test) && compare_full {
+        let mentions = type_counts(view, None)?;
+        let (example, partial, unbound) = store::flag_counts(view, None)?;
+        (
+            mentions,
+            FlagCounts {
+                example,
+                partial,
+                unbound,
+            },
+        )
+    } else {
+        let (counts, flags) = store::project_mention_counts(view)?;
+        (mention_type_counts(counts)?, flags)
+    };
     let tags = store::tag_counts(view, None)?
         .into_iter()
         .map(|(tag, count)| TagCount { tag, count })
@@ -138,26 +190,31 @@ pub(crate) fn status_configured(
         tasks,
         failures,
         mentions,
-        flags: FlagCounts {
-            example,
-            partial,
-            unbound,
-        },
+        flags,
         tags,
         documents_extracted: store::count_doc_states(view)?,
         documents_stale: store::count_stale_states(view, &fingerprint)?,
-        stale_reasons: stale_reasons(
+        stale_reasons: count_stale_reasons(
             view,
             global,
             &store::fingerprint_counts(view)?,
             &fingerprint,
+            || {
+                let options = RulesetOptions::default();
+                let summary = if cfg!(test) && compare_full {
+                    RuleSummary::assemble(global, view, options)?
+                } else {
+                    rule_summary::current(global, view, options)?
+                };
+                Ok(summary.fingerprint)
+            },
         )?,
         ruleset: fingerprint,
         canon_v: clairmap_contracts::ontology::CANON_VERSION,
         ontology_revision: clairmap_contracts::ontology::ONTOLOGY_REVISION,
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
-        yara_rules: active.ruleset.yara_rules().len() as u32,
+        yara_rules,
         outdated_judgements,
         outdated_judgement_list: None,
     })
@@ -769,7 +826,11 @@ fn span_of(start: u64, end: u64) -> Result<Span, SqlError> {
 
 /// 生效的提及按实体类型的计数（墓碑不算）。
 fn type_counts(view: &Query<'_>, document_id: Option<&str>) -> Result<Vec<TypeCount>, SqlError> {
-    store::count_mentions_by_type(view, document_id)?
+    mention_type_counts(store::count_mentions_by_type(view, document_id)?)
+}
+
+fn mention_type_counts(counts: Vec<(String, u64)>) -> Result<Vec<TypeCount>, SqlError> {
+    counts
         .into_iter()
         .map(|(text, count)| {
             Ok(TypeCount {

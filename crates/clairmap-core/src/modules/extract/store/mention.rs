@@ -1052,6 +1052,38 @@ pub(crate) fn count_mentions_by_type(
     })
 }
 
+/// 全项目一起数类型与标记，避免用类型索引逐条回表取标记。
+pub(crate) fn project_mention_counts(
+    view: &Query<'_>,
+) -> Result<
+    (
+        Vec<(String, u64)>,
+        clairmap_contracts::extract_cmd::FlagCounts,
+    ),
+    SqlError,
+> {
+    let mut counts = Vec::new();
+    let mut flags = clairmap_contracts::extract_cmd::FlagCounts {
+        example: 0,
+        partial: 0,
+        unbound: 0,
+    };
+    view.for_each(
+        "SELECT entity_type, count(*), sum(example), sum(partial), sum(unbound)
+         FROM ext_mention NOT INDEXED WHERE deleted = 0
+         GROUP BY entity_type ORDER BY entity_type",
+        &[],
+        |row| {
+            counts.push((row.get_text(0)?, count_of(row.get_i64(1)?)));
+            flags.example += count_of(row.get_i64(2)?);
+            flags.partial += count_of(row.get_i64(3)?);
+            flags.unbound += count_of(row.get_i64(4)?);
+            Ok(true)
+        },
+    )?;
+    Ok((counts, flags))
+}
+
 /// 带保留标记的生效提及数：（示例值，掩码值，裸端口）。
 pub(crate) fn flag_counts(
     view: &Query<'_>,
