@@ -279,6 +279,8 @@ impl Plan {
             limit,
             reparsed: 0,
             reextracted: 0,
+            registered_reextract_pending: 0,
+            registered_loss: None,
         })
     }
 }
@@ -405,17 +407,13 @@ fn run(
             Ok(runtime.global.read(|global| {
                 let plan = Plan::read(view, ocr, model)?;
                 let pending = jobs::changed_work_pending(view)?;
-                let stale = if pending {
-                    Vec::new()
-                } else {
-                    extract::changed_reading_stale(view, global, model_options)?
-                };
+                let stale = extract::changed_reading_stale(view, global, model_options)?;
                 Ok((plan, pending, stale, view.write_revision()?))
             }))
         })
         .map_err(extract_failure)?
         .map_err(extract_failure)?;
-    let (since, queued) = session
+    let (since, queued, registered_reextract_pending) = session
         .db
         .write(
             OpSpec::new(AuditAction::Parse, session.via).target(project.clone()),
@@ -437,11 +435,23 @@ fn run(
                     ingest::gone_among(&tx.query_view(), stale.iter().map(|row| &row.document))?
                 };
                 let mut reextract = 0_u64;
+                let mut registered_reextract_pending = 0_u64;
+                let stale_ids = stale.iter().map(|row| row.document.clone()).collect();
+                let people = ReparsePeople::read(&tx.query_view(), &stale_ids)?;
                 for row in &stale {
-                    if !gone.contains(&row.document)
-                        && extract::changed_reading_still_stale(&tx.query_view(), row)?
+                    if gone.contains(&row.document)
+                        || !extract::changed_reading_still_stale(&tx.query_view(), row)?
                     {
-                        jobs::enqueue_changed_extract(tx, &row.document, true)?;
+                        continue;
+                    }
+                    if people.affected(&row.document) {
+                        registered_reextract_pending += 1;
+                    } else if !pending
+                        && plan.rows.get(&row.document).is_none_or(|entry| {
+                            matches!(entry.state, ReparseState::Eligible | ReparseState::Queued)
+                        })
+                        && jobs::enqueue_changed_extract(tx, &row.document, true)?
+                    {
                         reextract += 1;
                     }
                 }
@@ -453,6 +463,7 @@ fn run(
                 Ok((
                     tx.hlc_packed().saturating_sub(1),
                     !selected.is_empty() || reextract != 0,
+                    registered_reextract_pending,
                 ))
             },
         )
@@ -464,7 +475,11 @@ fn run(
     if params.enqueue_only || (!pending && !queued) {
         return session
             .db
-            .read(output)
+            .read(|view| {
+                let mut result = output(view)?;
+                result.registered_reextract_pending = registered_reextract_pending;
+                Ok(result)
+            })
             .map(Reply::ok)
             .map_err(extract_failure);
     }
@@ -484,7 +499,7 @@ fn run(
             parse_limit: None,
         },
     )?;
-    let result = session
+    let mut result = session
         .db
         .read(|view| {
             let mut result = output(view)?;
@@ -512,6 +527,8 @@ fn run(
             Ok(result)
         })
         .map_err(extract_failure)?;
+    result.registered_reextract_pending = registered_reextract_pending;
+    result.registered_loss = followed.run.registered_loss;
     if let Some(error) = followed.parse_error {
         return Ok(Reply::failed(
             result,

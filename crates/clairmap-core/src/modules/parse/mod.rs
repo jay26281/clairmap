@@ -1258,6 +1258,8 @@ pub(crate) struct IrHead {
     pub(crate) parser_version: Option<String>,
     /// 这一代落库的块数。
     pub(crate) blocks: u64,
+    pub(crate) task_id: String,
+    pub(crate) partial: bool,
 }
 
 /// 抽取用的一块 IR。
@@ -1300,12 +1302,28 @@ pub(crate) struct IrExternalRef {
     pub(crate) block_seq: Option<u32>,
 }
 
-/// 文档当前（最新成功）的那一代：`prs_result` 里状态为 `current` 的最大代次；没有生效的结果行为 `None`。
+/// 文档当前的结果，包含更新的等口令结果。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<IrHead>, SqlError> {
+    ir_head(view, document_id, "state='current'")
+}
+
+const EXTRACTABLE_IR: &str =
+    "state='current' AND coalesce(quality,'') NOT LIKE '%\"password_required\"%'";
+
+/// 抽取与发布抽取事实以最后成功的解析结果为准。等口令的半份仍可在解析详情查看。
+pub(crate) fn extraction_ir(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<IrHead>, SqlError> {
+    ir_head(view, document_id, EXTRACTABLE_IR)
+}
+
+fn ir_head(view: &Query<'_>, document_id: &str, valid: &str) -> Result<Option<IrHead>, SqlError> {
     view.query_opt(
-        "SELECT generation, parser_id, parser_version, blocks FROM prs_result \
-         WHERE document_id = ?1 AND state = 'current' ORDER BY generation DESC LIMIT 1",
+        &format!("SELECT generation,parser_id,parser_version,blocks,task_id,
+                    omitted_blocks<>0 OR omitted_bytes<>0 OR coalesce(quality,'') LIKE '%\"truncated\"%'
+                  FROM prs_result WHERE document_id=?1 AND {valid} ORDER BY generation DESC LIMIT 1"),
         &[crate::infra::db::Param::from(document_id)],
         |row| {
             Ok(IrHead {
@@ -1313,6 +1331,8 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
                 parser_id: row.get_opt_text(1)?,
                 parser_version: row.get_opt_text(2)?,
                 blocks: store::to_u64(row.get_i64(3)?),
+                task_id: row.get_text(4)?,
+                partial: row.get_i64(5)? != 0,
             })
         },
     )
@@ -1370,8 +1390,10 @@ pub(crate) fn settled_generation(
     document_id: &str,
 ) -> Result<Option<u32>, SqlError> {
     view.query_opt(
-        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current'
-         AND coalesce(quality,'') NOT LIKE '%\"password_required\"%' ORDER BY generation DESC LIMIT 1",
+        &format!(
+            "SELECT generation FROM prs_result WHERE document_id=?1 AND {EXTRACTABLE_IR}
+                  ORDER BY generation DESC LIMIT 1"
+        ),
         &[document_id.into()],
         |row| Ok(store::to_u32(row.get_i64(0)?)),
     )
@@ -1680,14 +1702,46 @@ pub(crate) fn documents_with_ir(
     after: Option<&str>,
     limit: u32,
 ) -> Result<Vec<String>, SqlError> {
+    documents_among_ir(view, after, limit, "state='current'")
+}
+
+pub(crate) fn documents_for_extraction(
+    view: &Query<'_>,
+    after: Option<&str>,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    documents_among_ir(view, after, limit, EXTRACTABLE_IR)
+}
+
+fn documents_among_ir(
+    view: &Query<'_>,
+    after: Option<&str>,
+    limit: u32,
+    valid: &str,
+) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' \
-         AND document_id > ?1 ORDER BY document_id LIMIT ?2",
+        &format!(
+            "SELECT DISTINCT document_id FROM prs_result WHERE {valid}
+                  AND document_id > ?1 ORDER BY document_id LIMIT ?2"
+        ),
         &[
             crate::infra::db::Param::from(after.unwrap_or("")),
             crate::infra::db::Param::from(i64::from(limit)),
         ],
         |row| row.get_text(0),
+    )
+}
+
+/// 旧版误把只有等口令结果的资料也记作抽过。按成功结果的口径排除它们。
+pub(crate) fn password_only_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    if jobs::blocked_count(view, None)? == 0 {
+        return Ok(Vec::new());
+    }
+    view.query_all(
+        &format!("SELECT DISTINCT p.document_id FROM prs_result p
+                  WHERE p.state='current' AND p.quality LIKE '%\"password_required\"%'
+                    AND NOT EXISTS (SELECT 1 FROM prs_result WHERE document_id=p.document_id AND {EXTRACTABLE_IR})"),
+        &[], |row| row.get_text(0),
     )
 }
 

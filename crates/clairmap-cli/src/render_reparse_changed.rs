@@ -76,6 +76,14 @@ pub(super) fn render(data: &Value) -> Option<String> {
             result.reparsed, result.reextracted
         );
     }
+    if result.registered_reextract_pending != 0 {
+        let _ = writeln!(
+            out,
+            "还有 {} 份有人工决定的资料待按新规则重抽。请单独运行 clairmap extract run --stale --project {}。",
+            result.registered_reextract_pending,
+            safe_display(&result.project)
+        );
+    }
     for row in result
         .documents
         .iter()

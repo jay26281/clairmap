@@ -1065,7 +1065,7 @@ impl Run<'_> {
                 let has_ir = self
                     .session
                     .db
-                    .read(|view| Ok(parse::current_ir(view, &document_id)?.is_some()))?;
+                    .read(|view| Ok(parse::extraction_ir(view, &document_id)?.is_some()))?;
                 if has_ir {
                     self.write(|tx| {
                         jobs::release_explicit_extract(tx, &document_id)?;
@@ -1078,7 +1078,7 @@ impl Run<'_> {
                 let mut after: Option<String> = None;
                 loop {
                     let page = self.session.db.read(|view| {
-                        parse::documents_with_ir(view, after.as_deref(), ENQUEUE_PAGE)
+                        parse::documents_for_extraction(view, after.as_deref(), ENQUEUE_PAGE)
                     })?;
                     if page.is_empty() {
                         break;
@@ -1113,7 +1113,7 @@ impl Run<'_> {
                                 || super::commit::revisions(view, &doc)?
                                     .get(&FactProducer::Rules)
                                     .is_some_and(|stamp| stamp.revision != revision);
-                            if stale && parse::current_ir(view, &doc)?.is_some() {
+                            if stale && parse::extraction_ir(view, &doc)?.is_some() {
                                 out.push(doc);
                             }
                         }
@@ -1271,6 +1271,12 @@ fn redundant_changed_extract(
     task: &Claimed,
     fingerprint: &str,
 ) -> Result<bool, SqlError> {
+    if jobs::is_after_changed_extract(view, &task.task_id)?
+        && crate::modules::resolve::ReparsePeople::read(view, &[task.subject_id.clone()].into())?
+            .affected(&task.subject_id)
+    {
+        return Ok(true);
+    }
     Ok(jobs::shares_changed_extract(view, task)?
         && super::changed_reading::changed_extraction_current(view, &task.subject_id, fingerprint)?)
 }
@@ -1354,7 +1360,7 @@ fn commit_batch(
             continue; // 没有当前 IR：尝试记 done，不写任何东西
         };
         let generation = *generation;
-        if !parse::current_ir(&tx.query_view(), document_id)?
+        if !parse::extraction_ir(&tx.query_view(), document_id)?
             .is_some_and(|head| head.generation == generation)
             || store::state_of(&tx.query_view(), document_id)?
                 .is_some_and(|state| state.extract_generation > claimed.generation)
@@ -1579,7 +1585,7 @@ fn match_document(
     document_id: &str,
 ) -> DocOutcome {
     let deadline = Instant::now() + request.doc_timeout;
-    let head = match reader.read(|view| parse::current_ir(view, document_id)) {
+    let head = match reader.read(|view| parse::extraction_ir(view, document_id)) {
         Ok(Some(head)) => head,
         Ok(None) => {
             return DocOutcome::Matched {
@@ -3724,7 +3730,7 @@ mod tests {
                 .expect("待抽取");
                 assert_eq!(claimed.subject_id, doc);
                 assert_eq!(
-                    parse::current_ir(&tx.query_view(), doc)?.map(|head| head.generation),
+                    parse::extraction_ir(&tx.query_view(), doc)?.map(|head| head.generation),
                     Some(0)
                 );
                 commit_batch(

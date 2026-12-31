@@ -270,9 +270,11 @@ pub(crate) fn count_doc_states(view: &Query<'_>) -> Result<u64, SqlError> {
 
 /// 上次抽取所用规则集指纹与 `current_fp` 不同的文档数（`extract status` 的“有文档按旧规则集抽取”）。
 pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u64, SqlError> {
+    let waiting = password_only_json(view)?;
     view.query_i64(
-        "SELECT count(*) FROM ext_doc_state WHERE task_id <> '' AND ruleset_fp <> ?1",
-        &[Param::from(current_fp)],
+        "SELECT count(*) FROM ext_doc_state WHERE task_id <> '' AND ruleset_fp <> ?1
+         AND document_id NOT IN (SELECT value FROM json_each(?2))",
+        &[Param::from(current_fp), waiting.as_str().into()],
     )
     .map(|count| u64::try_from(count).unwrap_or(0))
 }
@@ -281,15 +283,22 @@ pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u
 pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
     // 指纹没有索引。分组要先排序，10 万份时比逐行数慢好几倍。
     let mut counts = std::collections::BTreeMap::new();
+    let waiting = password_only_json(view)?;
     view.query_all(
-        "SELECT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",
-        &[],
+        "SELECT ruleset_fp FROM ext_doc_state WHERE task_id <> ''
+         AND document_id NOT IN (SELECT value FROM json_each(?1))",
+        &[waiting.as_str().into()],
         |row| {
             *counts.entry(row.get_text(0)?).or_insert(0) += 1;
             Ok(())
         },
     )?;
     Ok(counts.into_iter().collect())
+}
+
+fn password_only_json(view: &Query<'_>) -> Result<String, SqlError> {
+    let waiting = crate::modules::parse::password_only_documents(view)?;
+    serde_json::to_string(&waiting).map_err(|_| SqlError::row_shape(0))
 }
 
 /// 这一时刻之后变过的项目词典 ID，停用与删除的也算。
@@ -340,10 +349,12 @@ pub(crate) fn fingerprints_of(
     documents: &[String],
 ) -> Result<Vec<(String, String)>, SqlError> {
     let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    let waiting = password_only_json(view)?;
     view.query_all(
         "SELECT ruleset_fp, document_id FROM ext_doc_state WHERE task_id <> ''
-         AND document_id IN (SELECT value FROM json_each(?1))",
-        &[documents.as_str().into()],
+         AND document_id IN (SELECT value FROM json_each(?1))
+         AND document_id NOT IN (SELECT value FROM json_each(?2))",
+        &[documents.as_str().into(), waiting.as_str().into()],
         |row| Ok((row.get_text(0)?, row.get_text(1)?)),
     )
 }

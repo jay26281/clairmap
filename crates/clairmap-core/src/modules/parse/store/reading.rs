@@ -25,7 +25,8 @@ pub(in crate::modules::parse) fn has_older(
 ) -> Result<bool, SqlError> {
     Ok(view.query_i64(
         "SELECT EXISTS(SELECT 1 FROM prs_result WHERE state='current' AND parser_id=?1
-         AND coalesce(reading_revision,0)<?2 AND (?3 IS NULL OR detected=?3))",
+         AND coalesce(reading_revision,0)<?2 AND (?3 IS NULL OR detected=?3)
+         AND coalesce(quality,'') NOT LIKE '%\"password_required\"%')",
         &[parser.into(), revision.into(), detected.into()],
     )? != 0)
 }
@@ -45,6 +46,7 @@ pub(in crate::modules::parse) fn older(
     view.query_all(
         "SELECT document_id, generation, quality FROM prs_result
          WHERE state='current' AND parser_id=?1 AND coalesce(reading_revision,0)<?2 AND (?3 IS NULL OR detected=?3)
+         AND coalesce(quality,'') NOT LIKE '%\"password_required\"%'
          ORDER BY document_id, generation DESC",
         &[parser.into(), revision.into(), detected.into()],
         |row| {

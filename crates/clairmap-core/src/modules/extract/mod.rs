@@ -142,8 +142,8 @@ pub(crate) use self::status::{
 };
 
 pub(crate) use self::changed_reading::{
-    changed_reading_model_followups, changed_reading_model_sources, changed_reading_publications,
-    changed_reading_stale, changed_reading_still_stale,
+    body_model_committed, changed_reading_model_followups, changed_reading_model_sources,
+    changed_reading_publications, changed_reading_stale, changed_reading_still_stale,
 };
 pub(crate) use self::column::{
     ColumnHint, access_type as column_access_type, candidate_type as column_candidate_type,
@@ -259,7 +259,7 @@ pub(crate) fn navigation_entities(
     if !crate::infra::db::has_migration(view, "ext", 1)? {
         return Ok(Vec::new());
     }
-    let Some(ir) = crate::modules::parse::current_ir(view, doc)? else {
+    let Some(ir) = crate::modules::parse::extraction_ir(view, doc)? else {
         return Ok(Vec::new());
     };
     let mentions = view.query_all(

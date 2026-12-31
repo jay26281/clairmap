@@ -118,7 +118,6 @@ pub(crate) struct Candidate {
     pub(crate) generation: u32,
     pub(crate) reasons: Vec<ReparseReason>,
     pub(crate) ocr: bool,
-    waiting_password: bool,
 }
 
 fn detected(reason: ReparseReason) -> Option<&'static str> {
@@ -136,10 +135,15 @@ pub(crate) fn has_work_to_check(view: &Query<'_>) -> Result<bool, SqlError> {
             return Ok(true);
         }
     }
-    crate::infra::jobs::changed_parse_published(view)
+    Ok(!model_followups(view)?.is_empty())
 }
 
 pub(crate) fn model_followups(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    if !crate::infra::jobs::has_changed_publication(view)?
+        || !crate::modules::extract::body_model_committed(view)?
+    {
+        return Ok(Vec::new());
+    }
     let tasks = crate::infra::jobs::changed_parse_publications(view)?;
     crate::modules::extract::changed_reading_model_followups(
         view,
@@ -190,20 +194,14 @@ pub(crate) fn expired_unless(
             return Ok(None);
         }
         for row in rows {
-            let blocked = row.quality.contains(&QualityFlag::PasswordRequired);
-            if !hits.contains(&(row.id.clone(), row.generation))
-                && !(blocked && c.reason == ReparseReason::PdfPasswordState)
-            {
+            if !hits.contains(&(row.id.clone(), row.generation)) {
                 continue;
             }
             let candidate = found.entry(row.id).or_insert_with(|| Candidate {
                 generation: row.generation,
-                waiting_password: blocked,
                 ..Candidate::default()
             });
-            if (candidate.waiting_password && !blocked) || candidate.generation == row.generation {
-                candidate.generation = row.generation;
-                candidate.waiting_password = blocked;
+            if candidate.generation == row.generation {
                 if !candidate.reasons.contains(&c.reason) {
                     candidate.reasons.push(c.reason);
                 }

@@ -20,6 +20,26 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
+/// 前缀下是否有记录含任一指定的 JSON 字段。
+pub(crate) fn meta_has_json_fields(
+    view: &Query<'_>,
+    prefix: &str,
+    first: &str,
+    second: &str,
+) -> Result<bool, SqlError> {
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM sys_meta WHERE key>?1 AND key<?2
+         AND (json_type(value,?3) IS NOT NULL OR json_type(value,?4) IS NOT NULL))",
+        &[
+            prefix.into(),
+            end.as_str().into(),
+            first.into(),
+            second.into(),
+        ],
+    )? != 0)
+}
+
 /// 前缀接上 `ids` 里各个编号的键，有的列出编号与值，一条语句读完。
 pub(crate) fn meta_get_each(
     view: &Query<'_>,

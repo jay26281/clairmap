@@ -2220,10 +2220,10 @@ pub(crate) fn pipeline_failures(
 
 pub(crate) fn retry_pipeline_task(tx: &mut Tx<'_>, task: &str) -> Result<bool, SqlError> {
     Ok(tx.execute(
-        "UPDATE job_task AS t SET state='queued', attempts=0, op_id=NULL, updated_hlc=?2
-         WHERE task_id=?1 AND state='failed' AND NOT EXISTS (
-             SELECT 1 FROM job_task newer WHERE newer.kind=t.kind
-               AND newer.subject_id=t.subject_id AND newer.generation>t.generation)",
+        &format!(
+            "UPDATE job_task AS t SET state='queued', attempts=0, op_id=NULL, updated_hlc=?2
+                  WHERE task_id=?1 AND state='failed' AND {CURRENT_GENERATION}"
+        ),
         &[task.into(), tx.hlc_packed().into()],
     )? == 1)
 }
@@ -2274,19 +2274,19 @@ pub(crate) fn changed_parse_generation(
     )? != 0)
 }
 
-pub(crate) fn changed_parse_published(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='parse' AND state='done' AND priority=?1)",
-        &[CHANGED_READING.into()],
-    )? != 0)
-}
-
 pub(crate) fn changed_parse_publications(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
     view.query_all(
         "SELECT subject_id,generation FROM job_task WHERE kind='parse' AND state='done' AND priority=?1",
         &[CHANGED_READING.into()],
         |row| Ok((row.get_text(0)?, from_sql_u32(row.get_i64(1)?))),
     )
+}
+
+pub(crate) fn has_changed_publication(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='parse' AND state='done' AND priority=?1)",
+        &[CHANGED_READING.into()],
+    )? != 0)
 }
 
 pub(crate) fn is_changed_parse(view: &Query<'_>, task: &str) -> Result<bool, SqlError> {
@@ -2324,19 +2324,23 @@ pub(crate) fn enqueue_changed_extract(
     tx: &mut Tx<'_>,
     document: &str,
     after: bool,
-) -> Result<(), SqlError> {
+) -> Result<bool, SqlError> {
     // 已登记的重抽沿用原任务。新解析成功可以提前取回原先暂缓的重抽。
     let existing = tx.query_opt(
-        "SELECT task_id FROM job_task WHERE kind='extract' AND subject_id=?1
+        "SELECT task_id,state='queued' FROM job_task WHERE kind='extract' AND subject_id=?1
          AND (state='queued' OR (state='held' AND priority=?2)) ORDER BY generation DESC LIMIT 1",
         &[document.into(), AFTER_CHANGED_READING.into()],
-        |row| row.get_text(0),
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
     )?;
-    let task = if let Some(task) = existing {
+    let task = if let Some((task, queued)) = existing {
+        if after && queued {
+            // 普通待办已有自己的来源，批量入口不改变它的优先级和执行权限。
+            return Ok(false);
+        }
         task
     } else {
         let Some(generation) = enqueue_next(tx, JobKind::Extract, document)? else {
-            return Ok(());
+            return Ok(false);
         };
         latest_task_of(&tx.query_view(), JobKind::Extract, document)?
             .filter(|task| task.generation == generation)
@@ -2352,13 +2356,20 @@ pub(crate) fn enqueue_changed_extract(
         "UPDATE job_task SET state=?2,priority=?3 WHERE task_id=?1",
         &[task.as_str().into(), state.into(), priority.into()],
     )?;
-    Ok(())
+    Ok(true)
+}
+
+pub(crate) fn is_after_changed_extract(view: &Query<'_>, task: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM job_task WHERE task_id=?1 AND priority=?2)",
+        &[task.into(), AFTER_CHANGED_READING.into()],
+    )? != 0)
 }
 
 /// 用户明确要求重抽，放行这份只需重抽的资料。等待新解析结果的同一份仍不能提前抽取。
 pub(crate) fn release_explicit_extract(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
     tx.execute(
-        "UPDATE job_task SET state='queued' WHERE kind='extract' AND subject_id=?1 AND state='held' AND priority=?2
+        "UPDATE job_task SET state='queued',priority=0 WHERE kind='extract' AND subject_id=?1 AND state IN ('held','queued') AND priority=?2
          AND NOT EXISTS(SELECT 1 FROM job_task p WHERE p.kind='parse' AND p.subject_id=?1
            AND p.priority=?3 AND p.state IN ('queued','running'))",
         &[document.into(), AFTER_CHANGED_READING.into(), CHANGED_READING.into()],

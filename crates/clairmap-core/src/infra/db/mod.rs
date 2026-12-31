@@ -69,7 +69,9 @@ pub(crate) use error::{
 #[allow(unused_imports)]
 pub(crate) use inspect::{MigrationStatus, ModuleVersion, ReadOnlyDb, ScanDeadline};
 #[allow(unused_imports)]
-pub(crate) use meta::{meta_any, meta_get, meta_get_each, meta_scan, meta_set};
+pub(crate) use meta::{
+    meta_any, meta_get, meta_get_each, meta_has_json_fields, meta_scan, meta_set,
+};
 #[allow(unused_imports)]
 pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]

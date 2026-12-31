@@ -16,6 +16,15 @@ pub(crate) struct ReadingModelEvidence {
     pub(crate) body_committed: bool,
 }
 
+pub(crate) fn body_model_committed(view: &Query<'_>) -> Result<bool, SqlError> {
+    crate::infra::db::meta_has_json_fields(
+        view,
+        "ext_fact_revisions_v1:",
+        "$.model_note",
+        "$.model_text",
+    )
+}
+
 pub(crate) fn changed_reading_model_sources(
     view: &Query<'_>,
     sources: &[(String, u32)],
@@ -98,7 +107,7 @@ pub(super) fn changed_extraction_current(
     fingerprint: &str,
 ) -> Result<bool, SqlError> {
     let (Some(head), Some(state)) = (
-        parse::current_ir(view, document)?,
+        parse::extraction_ir(view, document)?,
         store::state_of(view, document)?,
     ) else {
         return Ok(false);
@@ -133,7 +142,7 @@ pub(crate) fn changed_reading_stale(
             break;
         }
         for (doc, fp, revision) in &page {
-            if parse::current_ir(view, doc)?.is_none() {
+            if parse::extraction_ir(view, doc)?.is_none() {
                 continue;
             }
             if fp == &fingerprint
