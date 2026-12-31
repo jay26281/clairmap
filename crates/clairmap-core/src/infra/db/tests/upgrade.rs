@@ -4324,19 +4324,68 @@ fn nfr_006_upgrade_from_entity_page_keys_keeps_project_data() {
 
 fn check_entity_page_keys(upgraded: &Upgraded) {
     check_restored(upgraded);
-    let indexes = upgraded
+    upgraded
         .session
         .db
         .read(|view| {
-            view.query_all(
-                "SELECT name FROM sqlite_schema WHERE type='index'
-             AND name IN ('ers_entity_page_keys','grf_relation_page_keys') ORDER BY name",
-                &[],
-                |row| row.get_text(0),
-            )
+            for (name, pragma, columns, predicate) in [
+                (
+                    "ers_entity_page_keys",
+                    "PRAGMA index_xinfo(ers_entity_page_keys)",
+                    &[
+                        ("entity_type", 0),
+                        ("confidence", 1),
+                        ("id", 0),
+                        ("state", 0),
+                    ][..],
+                    "id=canonical_id AND deleted=0 AND state<>'rejected'",
+                ),
+                (
+                    "grf_relation_page_keys",
+                    "PRAGMA index_xinfo(grf_relation_page_keys)",
+                    &[
+                        ("from_entity_id", 0),
+                        ("to_entity_id", 0),
+                        ("relation_type", 0),
+                        ("identity_attributes_json", 0),
+                        ("state", 0),
+                    ][..],
+                    "deleted=0 AND state<>'rejected' AND from_entity_id<>to_entity_id",
+                ),
+            ] {
+                let keys: Vec<_> = view
+                    .query_all(pragma, &[], |row| {
+                        if row.get_i64(5)? == 0 {
+                            return Ok(None);
+                        }
+                        Ok(Some((row.get_text(2)?, row.get_i64(3)?)))
+                    })?
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                assert!(
+                    keys.iter()
+                        .map(|(column, desc)| (column.as_str(), *desc))
+                        .eq(columns.iter().copied()),
+                    "{name}"
+                );
+                let sql = view.query_row(
+                    "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1",
+                    &[name.into()],
+                    |row| row.get_text(0),
+                )?;
+                assert_eq!(
+                    sql.split_once("WHERE")
+                        .unwrap()
+                        .1
+                        .trim()
+                        .trim_end_matches(';'),
+                    predicate
+                );
+            }
+            Ok::<_, SqlError>(())
         })
         .unwrap();
-    assert_eq!(indexes, ["ers_entity_page_keys", "grf_relation_page_keys"]);
 }
 
 /// 第 8 版带处置与证据的风险结果，升级后原样留着，旧证据行标明还没认过。

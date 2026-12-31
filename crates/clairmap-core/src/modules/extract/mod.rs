@@ -103,7 +103,7 @@ pub(crate) use self::graph_read::{
     complete_graph_input, complete_rule_input as complete_rule_snapshot, document_has_mentions,
     evidence_at_block, evidence_location, evidence_mentions, graph_input, graph_mention,
     graph_mention_budget_exceeded, graph_mentions, has_mentions, near_hosts, risk_account_mentions,
-    same_text_mentions,
+    rule_extractions_waiting, same_text_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]

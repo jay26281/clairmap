@@ -7,14 +7,15 @@ use clairmap_contracts::ontology::Status;
 use super::*;
 use crate::infra::db::Param;
 
-const KEYS: &str = "
-eligible AS (
-    SELECT e.id,e.confidence FROM ers_entity e INDEXED BY ers_entity_page_keys
-    WHERE e.id=e.canonical_id AND e.deleted=0 AND e.state<>'rejected'
-      AND e.entity_type IN (SELECT value FROM json_each(?1))
-      AND (?2 IS NULL OR e.state=?2)
-      AND (?3 IS NULL OR e.confidence>=?3) AND (?4 IS NULL OR e.confidence<?4)
-)";
+const ELIGIBILITY: &str = "
+    e.id=e.canonical_id AND e.deleted=0 AND e.state<>'rejected'
+    AND e.entity_type IN (SELECT value FROM json_each(?1))
+    AND (?2 IS NULL OR e.state=?2)
+    AND (?3 IS NULL OR e.confidence>=?3) AND (?4 IS NULL OR e.confidence<?4)
+";
+const KEYWORD_MEMBERSHIP: &str = "(?5 IS NULL OR e.id IN (SELECT value FROM json_each(?5)))";
+// 计入 36 字节 ID 的字符串、哈希槽与扩容、以及序列化后的 UTF-8 缓冲。
+const MAX_KEYWORD_IDS: usize = MAX_RANK_BYTES / 256;
 
 pub(super) fn supports(filter: &EntityFilter<'_>) -> bool {
     !filter.include_retired
@@ -80,7 +81,7 @@ fn candidate_params(args: &Args) -> [Param<'_>; 4] {
 
 fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult<String> {
     let mut passing = HashSet::new();
-    let mut bytes = 0;
+    let mut over_budget = false;
     // 一次扫描检查名单标签与归并成员的规范值。排名时仍筛选规范实体。
     snap.view.for_each(
         "SELECT canonical_id,CASE WHEN id=canonical_id THEN label ELSE '' END,coalesce(normalized,'')
@@ -95,9 +96,12 @@ fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult
         |row| {
             if contains_folded(row.get_str(1)?, query) || contains_folded(row.get_str(2)?, query) {
                 let id = row.get_str(0)?;
+                if !full_id(id, "ent_") {
+                    return Err(SqlError::row_shape(0));
+                }
                 if !passing.contains(id) {
-                    bytes += size_of::<String>() + id.len();
-                    if bytes > MAX_RANK_BYTES {
+                    if passing.len() == MAX_KEYWORD_IDS {
+                        over_budget = true;
                         return Ok(false);
                     }
                     passing.insert(id.to_owned());
@@ -106,11 +110,10 @@ fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult
             Ok(true)
         },
     )?;
-    if bytes > MAX_RANK_BYTES {
+    if over_budget {
         return Err(ReadError::Budget);
     }
-    let mut passing: Vec<_> = passing.into_iter().collect();
-    passing.sort_unstable();
+    // SQL 只用这个数组检验成员资格，顺序不参与排序或游标。
     Ok(json(&passing)?)
 }
 
@@ -180,6 +183,26 @@ impl Keys<'_> {
     ) -> ReadResult<Vec<Candidate>> {
         let mut params = candidate_params(&self.args).to_vec();
         params.push(self.keyword.as_deref().into());
+        if !after.is_empty() {
+            params.push(after.into());
+            let support = if matches!(self.sort, EvidenceAsc | EvidenceDesc) {
+                "AND EXISTS (SELECT 1 FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                             WHERE s.effective_entity_id=e.id AND s.deleted=0)"
+            } else {
+                ""
+            };
+            let eligible = snap.view.query_i64(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM ers_entity e WHERE e.id=?6
+                    AND {ELIGIBILITY} AND {KEYWORD_MEMBERSHIP} {support})"
+                ),
+                &params,
+            )?;
+            params.pop();
+            if eligible == 0 {
+                return Err(ReadError::StaleCursor);
+            }
+        }
         if matches!(self.sort, ValueAsc | ValueDesc) {
             return values(snap, self.sort, after, limit, &params);
         }
@@ -192,7 +215,7 @@ impl Keys<'_> {
                 .filter(|kind| kind.phase() == OntologyPhase::M1)
                 .collect::<Vec<_>>(),
         )?;
-        let (symmetric, relation_types);
+        let (symmetric, relation_types, eligible);
         let (keys, metric) = if degree {
             (symmetric, relation_types) = graph::degree_page_types()?;
             params.extend([
@@ -235,10 +258,15 @@ impl Keys<'_> {
                 LIVE_NODES
             };
             (keys, graph::degree_page_metric(plan))
-        } else if confidence {
-            (KEYS, CONFIDENCE)
         } else {
-            (KEYS, EVIDENCE)
+            eligible = format!(
+                "eligible AS (SELECT e.id,e.confidence FROM ers_entity e
+                 INDEXED BY ers_entity_page_keys WHERE {ELIGIBILITY})"
+            );
+            (
+                eligible.as_str(),
+                if confidence { CONFIDENCE } else { EVIDENCE },
+            )
         };
         let (direction, comparison) = if descending(Some(self.sort)) {
             ("DESC", "<")
@@ -288,15 +316,28 @@ fn values(
         )
     };
     // 只取一列标签和 ID，保留 Rust 的全角与 Unicode 折叠口径。
-    let sql = "SELECT e.id,e.label FROM ers_entity e NOT INDEXED
-        WHERE e.id=e.canonical_id AND e.deleted=0 AND e.state<>'rejected'
-          AND e.entity_type IN (SELECT value FROM json_each(?1))
-          AND (?2 IS NULL OR e.state=?2)
-          AND (?3 IS NULL OR e.confidence>=?3) AND (?4 IS NULL OR e.confidence<?4)
-          AND (?5 IS NULL OR e.id IN (SELECT value FROM json_each(?5)))";
+    let sql = format!(
+        "SELECT e.id,e.label FROM ers_entity e NOT INDEXED WHERE {ELIGIBILITY} AND {KEYWORD_MEMBERSHIP}"
+    );
+    let limit = limit as usize;
     let mut candidates = Vec::new();
     let mut bytes = 0;
-    snap.view.for_each(sql, params, |row| {
+    let mut over_budget = false;
+    let trim = |rows: &mut Vec<Candidate>| {
+        if rows.len() > limit {
+            rows.select_nth_unstable_by(limit, |a, b| compare_candidates(a, b, reversed));
+            rows.truncate(limit);
+        }
+    };
+    let row_bytes = |row: &Candidate| {
+        size_of::<Candidate>()
+            + row.id.len()
+            + match &row.key {
+                Key::Value(label) => label.capacity(),
+                _ => 0,
+            }
+    };
+    snap.view.for_each(&sql, params, |row| {
         let label = fold(row.get_str(1)?);
         let id = row.get_str(0)?;
         if anchor.as_ref().is_none_or(|key| {
@@ -308,32 +349,28 @@ fn values(
             .then_with(|| id.cmp(after))
             .is_gt()
         }) {
-            bytes += size_of::<Candidate>() + id.len() + label.len();
-            if bytes > MAX_RANK_BYTES {
-                return Ok(false);
-            }
-            candidates.push(Candidate {
+            let row = Candidate {
                 id: id.to_owned(),
                 key: Key::Value(label),
-            });
+            };
+            let weight = row_bytes(&row);
+            if candidates.len() >= 2 * limit || bytes + weight > MAX_RANK_BYTES {
+                trim(&mut candidates);
+                bytes = candidates.iter().map(row_bytes).sum();
+            }
+            if bytes + weight > MAX_RANK_BYTES {
+                over_budget = true;
+                return Ok(false);
+            }
+            bytes += weight;
+            candidates.push(row);
         }
         Ok(true)
     })?;
-    if bytes > MAX_RANK_BYTES {
+    if over_budget {
         return Err(ReadError::Budget);
     }
-    let limit = limit as usize;
-    if candidates.len() > limit {
-        candidates.select_nth_unstable_by(limit, |a, b| {
-            (if reversed {
-                b.key.cmp(&a.key)
-            } else {
-                a.key.cmp(&b.key)
-            })
-            .then_with(|| a.id.cmp(&b.id))
-        });
-        candidates.truncate(limit);
-    }
+    trim(&mut candidates);
     sort_candidates(&mut candidates, Some(sort));
     Ok(candidates)
 }
@@ -346,7 +383,7 @@ pub(super) fn page(
     start: &Position,
     limit: u32,
     related: bool,
-) -> ReadResult<(Page<EntitySummary>, bool, bool)> {
+) -> ReadResult<(Page<EntitySummary>, bool)> {
     let mut after = match start.key.as_slice() {
         [] if start.segment == 0 => String::new(),
         [id] if start.segment == 0 && full_id(id, "ent_") => id.clone(),
@@ -359,13 +396,12 @@ pub(super) fn page(
         .map(|query| matching_ids(snap, &args, query))
         .transpose()?;
     let by_degree = matches!(sort, DegreeAsc | DegreeDesc);
-    let published_current = snap.current_supports();
     let corrections = if by_degree {
         graph::corrected_page_degrees(snap)?
     } else {
         None
     };
-    let approximate = by_degree && corrections.is_none();
+    let correction_incomplete = by_degree && corrections.is_none();
     let used_published_only = by_degree && snap.current_supports();
     let corrections = corrections
         .as_ref()
@@ -387,7 +423,6 @@ pub(super) fn page(
     // 允许短键补位。证据失效、合并后的规范值不唯一时，前 50 个键未必填得满一页。
     let capacity = (limit + 80).max(128);
     let mut prepared = HashMap::new();
-    let mut known_degrees = None;
     let mut rows = Vec::new().into_iter();
     let mut at_end = false;
     let next = std::iter::from_fn(|| {
@@ -404,7 +439,6 @@ pub(super) fn page(
                     .map(|row| row.id.as_str())
                     .collect::<Vec<_>>();
                 prepared.clear();
-                known_degrees = None;
                 if !ids.is_empty() {
                     for (basis, supports) in
                         store::live_endpoint_inputs(snap.view, &ids)?.unwrap_or_default()
@@ -427,35 +461,25 @@ pub(super) fn page(
                         .filter(|item| matches_item(ranking.query, item));
                         prepared.insert(id, item);
                     }
-                    if !by_degree && published_current {
-                        let visible: Vec<_> = prepared
-                            .values()
-                            .flatten()
-                            .map(|item| item.id.as_str())
-                            .collect();
-                        known_degrees = Some(graph::list_degrees(snap, &visible)?);
-                    }
                 }
                 rows = new_rows.into_iter();
             }
             Ok(rows.next().map(|row: Candidate| {
                 let item = prepared.remove(&row.id);
-                let count = known_degrees
-                    .as_ref()
-                    .map(|counts| counts.get(&row.id).copied().unwrap_or(0));
-                (row, item, count)
+                (row, item)
             }))
         };
         load().transpose()
     });
     // 取页和取详情共用一个迭代器状态。键批尚未用完时，不重跑排名查询。
+    let mut enriched = 0;
+    let mut mismatches = HashSet::new();
     let page = collect_page(
         snap,
         next,
         limit,
         |row| {
-            let (row, item, count) = row?;
-            let batched = item.is_some();
+            let (row, item) = row?;
             let mut item = match item {
                 Some(item) => item,
                 None => {
@@ -465,20 +489,20 @@ pub(super) fn page(
                         .filter(|item| matches_item(ranking.query, item))
                 }
             };
-            if let Some(item) = &mut item {
-                if by_degree
-                    && !approximate
-                    && let Key::Metric(count) = row.key
+            if let Some(item) = &mut item
+                && enriched < limit
+            {
+                graph::enrich_entity_list(snap, item, related)?;
+                enriched += 1;
+                let count = match sort {
+                    DegreeAsc | DegreeDesc => item.degree,
+                    EvidenceAsc | EvidenceDesc => Some(item.evidence_count),
+                    _ => None,
+                };
+                if let (Some(checked), Key::Metric(key)) = (count, row.key)
+                    && checked != key
                 {
-                    item.degree = Some(count);
-                }
-                if !by_degree && batched {
-                    item.degree = count;
-                }
-                if approximate {
-                    graph::enrich_unsettled_entity(snap, item, related)?;
-                } else {
-                    graph::enrich_entity_list(snap, item, related)?;
+                    mismatches.insert(item.id.clone());
                 }
             }
             Ok((Position::new(0, vec![row.id]), item))
@@ -486,7 +510,10 @@ pub(super) fn page(
         start,
         false,
     )?;
-    Ok((page, approximate, used_published_only))
+    let order_may_differ = correction_incomplete
+        || page.items.iter().any(|item| mismatches.contains(&item.id))
+        || graph::ranked_page_may_be_stale(snap)?;
+    Ok((page, order_may_differ))
 }
 
 #[cfg(test)]
@@ -530,6 +557,10 @@ mod tests {
                     assert!(matches!(&next[..], [row] if row.id == connected
                         && matches!(row.key, Key::Metric(count) if count > 0)));
                     assert!(keys.candidates(snap, connected, 1)?.is_empty());
+                    assert!(matches!(
+                        keys.candidates(snap, "ent_ffffffffffffffffffffffffffffffff", 1),
+                        Err(ReadError::StaleCursor)
+                    ));
                     Ok(())
                 }))
             }))

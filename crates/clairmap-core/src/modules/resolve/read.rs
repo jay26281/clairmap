@@ -23,9 +23,9 @@ mod location;
 mod ranked;
 use location::{LocationBlocks, LocationGroups};
 pub(in crate::modules) use location::{LocationGroup, LocationGroupKind, entities_at_mention};
-#[cfg(test)]
-pub(crate) use ranked::ranked_entity_page_reference;
 pub(crate) use ranked::{EntityRanking, fold as fold_entity_query, ranked_entity_page};
+#[cfg(test)]
+pub(crate) use ranked::{ranked_entity_page_reference, with_reference_entity_rank};
 
 /// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
 pub(crate) struct PageBudget<'a> {

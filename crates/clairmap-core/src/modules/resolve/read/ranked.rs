@@ -45,15 +45,17 @@ fn descending(sort: Option<EntitySort>) -> bool {
     )
 }
 
+fn compare_candidates(a: &Candidate, b: &Candidate, reversed: bool) -> std::cmp::Ordering {
+    (if reversed {
+        b.key.cmp(&a.key)
+    } else {
+        a.key.cmp(&b.key)
+    })
+    .then_with(|| a.id.cmp(&b.id))
+}
+
 fn sort_candidates(rows: &mut [Candidate], sort: Option<EntitySort>) {
-    rows.sort_unstable_by(|a, b| {
-        (if descending(sort) {
-            b.key.cmp(&a.key)
-        } else {
-            a.key.cmp(&b.key)
-        })
-        .then_with(|| a.id.cmp(&b.id))
-    });
+    rows.sort_unstable_by(|a, b| compare_candidates(a, b, descending(sort)));
 }
 
 fn matches_item(query: Option<&str>, item: &EntitySummary) -> bool {
@@ -66,6 +68,23 @@ fn matches_item(query: Option<&str>, item: &EntitySummary) -> bool {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static USE_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_reference_entity_rank<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            USE_REFERENCE.set(self.0);
+        }
+    }
+    let _restore = Restore(USE_REFERENCE.replace(true));
+    f()
+}
+
 pub(crate) fn ranked_entity_page(
     snap: &Snapshot<'_, '_>,
     filter: &EntityFilter<'_>,
@@ -75,26 +94,26 @@ pub(crate) fn ranked_entity_page(
     related: bool,
 ) -> ReadResult<(Page<EntitySummary>, bool)> {
     filter.evidence.validate()?;
-    let initially_current = snap.current_supports();
+    let limit = if ranking.sort.is_some() {
+        limit.min(64)
+    } else {
+        limit
+    };
+    #[cfg(test)]
+    let fast_path = !USE_REFERENCE.get();
+    #[cfg(not(test))]
+    let fast_path = true;
     if let Some(sort) = ranking.sort
+        && fast_path
         && page_keys::supports(filter)
     {
-        let (page, approximate, used_published_only) =
-            page_keys::page(snap, filter, &ranking, sort, start, limit, related)?;
-        if matches!(sort, DegreeAsc | DegreeDesc)
-            && used_published_only
-            && initially_current
-            && !snap.current_supports()
-        {
-            return page_keys::page(snap, filter, &ranking, sort, start, limit, related)
-                .map(|(page, approximate, _)| (page, approximate));
-        }
-        return Ok((page, approximate));
+        return page_keys::page(snap, filter, &ranking, sort, start, limit, related);
     }
-    ranked_entity_page_reference(snap, filter, ranking, start, limit, |item| {
+    let ranked = ranking.sort.is_some();
+    let page = ranked_entity_page_reference(snap, filter, ranking, start, limit, |item| {
         graph::enrich_entity_list(snap, item, related)
-    })
-    .map(|page| (page, false))
+    })?;
+    Ok((page, ranked && graph::ranked_page_may_be_stale(snap)?))
 }
 
 pub(crate) fn ranked_entity_page_reference(
@@ -258,11 +277,6 @@ pub(crate) fn ranked_entity_page_reference(
             let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?
                 .filter(|item| matches_item(ranking.query, item));
             if let Some(item) = &mut item {
-                if matches!(sort, Some(DegreeAsc | DegreeDesc))
-                    && let Key::Metric(count) = row.key
-                {
-                    item.degree = Some(count);
-                }
                 enrich(item)?;
             }
             Ok((Position::new(0, vec![row.id]), item))

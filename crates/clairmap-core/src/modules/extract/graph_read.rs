@@ -171,6 +171,14 @@ impl GraphInput {
     }
 }
 
+/// 与逐份图谱证据读取使用同一份任务和提交事实，只查看抽取段。
+pub(crate) fn rule_extractions_waiting(view: &Query<'_>) -> Result<bool, SqlError> {
+    jobs::rule_extractions_waiting(
+        view,
+        "SELECT document_id,task_id FROM ext_doc_state WHERE task_id<>''",
+    )
+}
+
 pub(crate) fn graph_input(
     view: &Query<'_>,
     doc: &str,

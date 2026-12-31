@@ -27,8 +27,6 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay, value_budget_exceeded,
 };
 pub(crate) use read::entity_stats_page;
-#[cfg(test)]
-pub(crate) use read::ranked_entity_page_reference;
 pub(super) use read::{
     CheckedDocuments, DocumentPass, MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument,
     Support, collect_page, endpoint, full_id, inspect_supports, live_relation_endpoint,
@@ -48,6 +46,8 @@ pub(in crate::modules) use read::{
 pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
+#[cfg(test)]
+pub(crate) use read::{ranked_entity_page_reference, with_reference_entity_rank};
 pub(crate) use registered::{
     Current, Impact, Loose, Losses, People, Redo, Standing, described, recoveries, reparse_affects,
     retired_recoveries, stranded,

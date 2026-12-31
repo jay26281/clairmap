@@ -1338,6 +1338,14 @@ pub(crate) fn degree_page_types() -> Result<(String, String), SqlError> {
     ))
 }
 
+/// 已登记的覆盖和待办之外，核对抽取任务与权威提交。跨文件待办在本地图谱追平时仍可存在。
+pub(crate) fn ranked_page_may_be_stale(snap: &Snapshot<'_, '_>) -> ReadResult<bool> {
+    let view = snap.view;
+    Ok(!snap.current_supports()
+        || maintenance::pipeline_due(view)?
+        || crate::modules::extract::rule_extractions_waiting(view)?)
+}
+
 /// 只校正小范围失效。受影响资料既可使边的证据失效，也可让边的另一端失去活证据。
 pub(crate) fn corrected_page_degrees(
     snap: &Snapshot<'_, '_>,
@@ -1377,6 +1385,8 @@ pub(crate) fn corrected_page_degrees(
     edges.extend(store::incident_for_nodes(
         snap.view, &ids, "", None, EDGE_LIMIT,
     )?);
+    edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    edges.dedup_by(|a, b| a.id == b.id);
     if edges.len() >= EDGE_LIMIT as usize {
         return Ok(None);
     }
@@ -1415,22 +1425,4 @@ pub(crate) fn corrected_page_degrees(
         }
     }
     Ok(Some(counts))
-}
-
-/// 排名只能用未校正的发布键时，页上的数仍以当前可见邻接为准。
-pub(crate) fn enrich_unsettled_entity(
-    snap: &Snapshot<'_, '_>,
-    item: &mut EntitySummary,
-    related: bool,
-) -> ReadResult<()> {
-    const EDGE_LIMIT: u32 = 128;
-    if store::incident_for_nodes(snap.view, &[&item.id], "", None, EDGE_LIMIT)?.len()
-        > EDGE_LIMIT as usize
-    {
-        return Ok(());
-    }
-    match enrich_entity_list(snap, item, related) {
-        Err(ReadError::Budget) => Ok(()),
-        result => result,
-    }
 }

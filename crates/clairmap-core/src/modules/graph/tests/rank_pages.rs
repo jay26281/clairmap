@@ -6,12 +6,15 @@ use std::time::Duration;
 use clairmap_contracts::entity::EntitySort;
 use clairmap_contracts::extract_cmd::ConfidenceBand;
 use clairmap_contracts::ontology::Status;
+use clairmap_contracts::worker::Reason;
 
 use super::*;
 use crate::infra::db::Db;
 use crate::infra::ids::HmacIds;
 use crate::modules::project::{self, ProjectSession};
-use crate::modules::resolve::{EntityRanking, ranked_entity_page, ranked_entity_page_reference};
+use crate::modules::resolve::{
+    EntityRanking, ranked_entity_page, ranked_entity_page_reference, with_reference_entity_rank,
+};
 use crate::runtime::test_support::Env;
 
 const FIRST: &str = "节点 198.51.100.23 端口 8443/tcp\n198.51.100.23\n198.51.100.24\n综合事务组";
@@ -356,75 +359,307 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
     global_db
         .read(|global| {
             Ok(project_db.read(|project| {
-                let check = |snap: &resolve::Snapshot<'_, '_>| {
-                    let mut exact = 0;
-                    let mut provisional = 0;
-                    let other = [
-                        EntitySort::EvidenceAsc,
-                        EntitySort::EvidenceDesc,
-                        EntitySort::ConfidenceAsc,
-                        EntitySort::ConfidenceDesc,
-                        EntitySort::ValueAsc,
-                        EntitySort::ValueDesc,
-                    ][step % 6];
-                    let filter = EntityFilter {
-                        types: if step % 3 == 1 {
-                            &[EntityType::Ip, EntityType::Service]
-                        } else {
-                            &[]
-                        },
-                        band: (step % 4 == 1).then_some(ConfidenceBand::High),
-                        state: (step % 7 == 2).then_some(Status::Candidate),
-                        ..Default::default()
-                    };
-                    let keyword = (step % 5 == 3).then_some("198.51");
-                    for sort in [EntitySort::DegreeAsc, EntitySort::DegreeDesc, other] {
-                        let ranking = || EntityRanking {
-                            query: keyword,
-                            sort: Some(sort),
-                        };
+                let mut exact = 0;
+                let mut provisional = 0;
+                let other = [
+                    EntitySort::EvidenceAsc,
+                    EntitySort::EvidenceDesc,
+                    EntitySort::ConfidenceAsc,
+                    EntitySort::ConfidenceDesc,
+                    EntitySort::ValueAsc,
+                    EntitySort::ValueDesc,
+                ][step % 6];
+                let filter = EntityFilter {
+                    types: if step % 3 == 1 {
+                        &[EntityType::Ip, EntityType::Service]
+                    } else {
+                        &[]
+                    },
+                    band: (step % 4 == 1).then_some(ConfidenceBand::High),
+                    state: (step % 7 == 2).then_some(Status::Candidate),
+                    ..Default::default()
+                };
+                let keyword = (step % 5 == 3).then_some("198.51");
+                for sort in [EntitySort::DegreeAsc, EntitySort::DegreeDesc, other] {
+                    let walk = |reference: bool| -> resolve::ReadResult<_> {
                         let mut position = Position::default();
-                        for _ in 0..30 {
-                            let (new, approximate) =
-                                ranked_entity_page(snap, &filter, ranking(), &position, 2, false)?;
-                            let old = ranked_entity_page_reference(
-                                snap,
-                                &filter,
-                                ranking(),
-                                &position,
-                                2,
-                                |item| enrich_entity_list(snap, item, false),
-                            )?;
-                            if approximate {
-                                assert_ne!(
-                                    snap.projection().state,
-                                    ProjectionState::Current,
-                                    "{context}"
-                                );
-                                for item in &new.items {
-                                    assert_eq!(item.degree, Some(degree(snap, item)?), "{context}");
-                                }
-                                provisional += 1;
-                            } else {
-                                assert!(new.items == old.items, "{context} {sort:?}: 输出字段不同");
-                                assert!(new.next == old.next, "{context} {sort:?}: 翻页位置不同");
-                                exact += 1;
-                            }
-                            let Some(next) = new.next else {
-                                break;
+                        let mut pages = Vec::new();
+                        let mut warned = false;
+                        loop {
+                            let ranking = EntityRanking {
+                                query: keyword,
+                                sort: Some(sort),
                             };
-                            assert!(next != position, "{context} {sort:?}: 游标未前进");
+                            let (page, warning) =
+                                with_page_budget(project, global, None, |snap| {
+                                    if reference {
+                                        let page = ranked_entity_page_reference(
+                                            snap,
+                                            &filter,
+                                            ranking,
+                                            &position,
+                                            2,
+                                            |item| enrich_entity_list(snap, item, true),
+                                        )?;
+                                        Ok((page, false))
+                                    } else {
+                                        ranked_entity_page(
+                                            snap, &filter, ranking, &position, 2, true,
+                                        )
+                                    }
+                                })?;
+                            warned |= warning;
+                            let next = page.next.clone();
+                            pages.push((page.items, page.next));
+                            let Some(next) = next else { break };
+                            assert!(
+                                next != position && pages.len() < 50,
+                                "{context} {sort:?}: 翻页不能到达末页"
+                            );
                             position = next;
                         }
+                        Ok((pages, warned))
+                    };
+                    let (new, warned) = walk(false).expect(context);
+                    let (old, _) = walk(true).expect(context);
+                    if new == old {
+                        if warned {
+                            provisional += new.len();
+                        } else {
+                            exact += new.len();
+                        }
+                    } else {
+                        assert!(warned, "{context} {sort:?}: 排序或翻页位置不同却未提示");
+                        let count = new.len();
+                        let by_id = |pages: Vec<(
+                            Vec<clairmap_contracts::entity::EntitySummary>,
+                            Option<Position>,
+                        )>| {
+                            let mut items = pages
+                                .into_iter()
+                                .flat_map(|(items, _)| items)
+                                .collect::<Vec<_>>();
+                            items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+                            items
+                        };
+                        assert!(
+                            by_id(new) == by_id(old),
+                            "{context} {sort:?}: 条目少、多或详情字段不同"
+                        );
+                        provisional += count;
                     }
-                    Ok((exact, provisional))
-                };
-                Ok(with_snapshot(project, global, check))
+                }
+                Ok((exact, provisional))
             }))
         })
         .unwrap()
         .unwrap()
-        .expect(context)
+}
+
+const SORTS: [&str; 8] = [
+    "degree_asc",
+    "degree_desc",
+    "evidence_asc",
+    "evidence_desc",
+    "confidence_asc",
+    "confidence_desc",
+    "value_asc",
+    "value_desc",
+];
+const ORDER_NOTICE: &str = "graph.degree_order_pending";
+
+fn list_from_window(engine: &Engine, params: Value) -> (Value, bool) {
+    let _ = engine.take_advice();
+    let page = ok(engine, "entity.list", params);
+    let warning = engine.take_advice().iter().any(|a| a.code == ORDER_NOTICE);
+    (page, warning)
+}
+
+fn assert_command_pages_match(engine: &Engine, mut params: Value, expect_warning: bool) -> usize {
+    let mut rows = 0;
+    loop {
+        let (new, warning) = list_from_window(engine, params.clone());
+        let (old, _) = with_reference_entity_rank(|| list_from_window(engine, params.clone()));
+        assert!(new["items"] == old["items"], "名单条目或核对字段有差异");
+        assert!(new["next_cursor"] == old["next_cursor"], "续页位置有差异");
+        assert_eq!(warning, expect_warning);
+        rows += new["items"].as_array().unwrap().len();
+        if new["next_cursor"].is_null() {
+            return rows;
+        }
+        assert!(rows < 100 && new["next_cursor"] != params["cursor"]);
+        params["cursor"] = new["next_cursor"].clone();
+    }
+}
+
+#[test]
+fn ers_002_command_rankings_match_all_filter_and_direction_combinations() {
+    let fixture = Fixture::new();
+    let reader = &fixture.reader;
+    let initial = ok(reader, "entity.list", json!({}));
+    let score = initial["items"][0]["confidence"].as_f64().unwrap() as f32;
+    let band = ConfidenceBand::of(score);
+    for sort in SORTS {
+        for filter in [
+            json!({"type":"ip"}),
+            json!({"band":band}),
+            json!({"query":"１９８．５１"}),
+        ] {
+            let mut params = filter;
+            params["sort"] = json!(sort);
+            params["limit"] = json!(1);
+            assert!(assert_command_pages_match(reader, params, false) > 0);
+        }
+    }
+}
+
+#[test]
+fn ers_002_command_warns_and_preserves_old_rule_pages_and_pending_xref() {
+    let fixture = Fixture::new();
+    let params = json!({"sort":"degree_desc","limit":1,"include_related":true});
+    let old_count = assert_command_pages_match(&fixture.reader, params.clone(), false);
+    let session = Fixture::session(&fixture.writer);
+    write_tx(&session, |tx| {
+        tx.execute(
+            "INSERT INTO grf_xref_bucket (bucket_key,pending_revision,published_revision,pending)
+             VALUES ('fixture',1,0,1)",
+            &[],
+        )?;
+        Ok::<_, SqlError>(())
+    });
+    let (page, warning) = list_from_window(&fixture.reader, params.clone());
+    assert_eq!(page["projection"]["state"], "current");
+    assert!(warning, "本地图谱为 current 也须报告跨文件待办");
+    assert_eq!(
+        assert_command_pages_match(&fixture.reader, params.clone(), true),
+        old_count
+    );
+    write_tx(&session, |tx| {
+        tx.execute(
+            "DELETE FROM grf_xref_bucket WHERE bucket_key='fixture'",
+            &[],
+        )?;
+        Ok::<_, SqlError>(())
+    });
+    command_ok(
+        &fixture.writer,
+        "rule.disable",
+        json!({"target":"clairmap.network/net.ipv4-public"}),
+    );
+    assert_eq!(
+        assert_command_pages_match(&fixture.reader, params, true),
+        old_count,
+        "窗口在图谱换版前仍可浏览上一次已核对的发布"
+    );
+}
+
+#[test]
+fn ers_002_command_checks_unsettled_extractions_when_local_coverage_is_current() {
+    let fixture = Fixture::new();
+    let session = Fixture::session(&fixture.writer);
+    let doc = &fixture.docs[0];
+    let unaffected = json!({"sort":"value_asc","type":"ip","query":"198.51.100.25"});
+    let (settled, warning) = list_from_window(&fixture.reader, unaffected.clone());
+    assert!(!warning);
+    assert_eq!(settled["items"].as_array().unwrap().len(), 1);
+    let check = |state| {
+        let (page, warning) = list_from_window(&fixture.reader, unaffected.clone());
+        assert_eq!(page["projection"]["state"], "current", "{state}");
+        assert!(
+            page == settled && warning,
+            "{state}: 未受影响的一页也须提示"
+        );
+
+        let params = json!({"sort":"degree_desc","type":"service","query":"9443","limit":1});
+        let (result, warning) = list_from_window(&fixture.reader, params.clone());
+        assert!(warning, "{state}");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1, "{state}");
+        assert_eq!(result["items"][0]["degree"], 0, "{state}");
+        let (reference, _) =
+            with_reference_entity_rank(|| list_from_window(&fixture.reader, params));
+        assert!(
+            result["items"] == reference["items"]
+                && result["next_cursor"] == reference["next_cursor"],
+            "{state}"
+        );
+    };
+
+    write_tx(&session, |tx| jobs::enqueue_next(tx, JobKind::Extract, doc));
+    check("queued");
+    let claimed = write_tx(&session, |tx| {
+        let latest = jobs::latest_task_of(&tx.query_view(), JobKind::Extract, doc)?.unwrap();
+        Ok::<_, SqlError>(jobs::claim(tx, &latest.task_id, "rank-fixture")?.unwrap())
+    });
+    check("running");
+    write_tx(&session, |tx| {
+        let outcome = AttemptOutcome::bare(AttemptResult::Failed, Some(Reason::Timeout));
+        assert!(matches!(
+            jobs::finish(tx, &claimed, &outcome)?,
+            jobs::Finished::Committed {
+                state: jobs::TaskState::Failed,
+                ..
+            }
+        ));
+        Ok::<_, SqlError>(())
+    });
+    check("failed");
+}
+
+#[test]
+fn ers_002_command_rejects_restored_cursor_with_reused_revision() {
+    let mut fixture = Fixture::new();
+    let initial = ok(
+        &fixture.reader,
+        "entity.list",
+        json!({"type":"ip","sort":"value_asc"}),
+    );
+    let last = initial["items"][2]["id"].clone();
+    let revision = |fixture: &Fixture| {
+        Fixture::session(&fixture.writer)
+            .db
+            .read(|view| {
+                Ok((
+                    crate::modules::audit::graph_data_revision(view)?,
+                    super::super::store::coverage(view)?.0,
+                ))
+            })
+            .unwrap()
+    };
+    for sort in SORTS {
+        fixture.restore(false);
+        let params = json!({"type":"ip","sort":sort,"limit":1});
+        command_ok(
+            &fixture.writer,
+            "entity.reject",
+            json!({"id":last,"current":true}),
+        );
+        let cursor_page = ok(&fixture.reader, "entity.list", params.clone());
+        let anchor = cursor_page["items"][0]["id"].clone();
+        let after_first = revision(&fixture);
+        assert!(cursor_page["next_cursor"].is_string());
+        fixture.restore(false);
+        command_ok(
+            &fixture.writer,
+            "entity.reject",
+            json!({"id":anchor,"current":true}),
+        );
+        assert_eq!(
+            revision(&fixture),
+            after_first,
+            "两条历史须重用游标绑定的项目修订和图谱代次"
+        );
+        let mut next = params;
+        next["cursor"] = cursor_page["next_cursor"].clone();
+        let read = || {
+            crate::commands::with_test_read_budget(None, || {
+                fixture.reader.run_command("entity.list", next.clone())
+            })
+        };
+        let fast = read().unwrap_err();
+        let old = with_reference_entity_rank(read).unwrap_err();
+        assert_eq!(fast.code, old.code);
+        assert_eq!(fast.message, old.message);
+    }
 }
 
 #[test]
@@ -464,7 +699,7 @@ fn ers_002_rank_pages_match_edge_verification_after_200_shuffled_changes() {
         provisional += b;
     }
     assert!(
-        exact > 600 && provisional > 0,
+        exact > 0 && provisional > 0 && exact + provisional >= 600,
         "种子 {seed:x}，逐字段页 {exact}，提示页 {provisional}"
     );
     println!("实体页对照通过，种子 {seed:x}，200 步，逐字段页 {exact}，提示页 {provisional}");

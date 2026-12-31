@@ -45,7 +45,7 @@ pub(crate) use maintenance::{
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
     DegreePagePlan, corrected_page_degrees, degree_page_metric, degree_page_types,
-    enrich_unsettled_entity, relation_documents,
+    ranked_page_may_be_stale, relation_documents,
 };
 pub(crate) use read::{
     RelationFilter, RelationIdentity, RiskReadError, degree, enrich_entity_list,
