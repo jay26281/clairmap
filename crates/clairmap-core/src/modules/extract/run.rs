@@ -1260,8 +1260,6 @@ struct BatchOutcome {
     requeued: Vec<String>,
 }
 
-/// 在一个写事务里提交一批文档（至多 [`BATCH_DOCUMENTS`] 份或 [`BATCH_ROWS`] 行）：
-/// 每份文档先核对解析代次，再结束尝试（`jobs::finish`，带条件），成功后写提及、标签与状态行。
 fn redundant_changed_extract(
     view: &Query<'_>,
     task: &Claimed,
@@ -1271,6 +1269,8 @@ fn redundant_changed_extract(
         && super::changed_reading::changed_extraction_current(view, &task.subject_id, fingerprint)?)
 }
 
+/// 在一个写事务里提交一批文档（至多 [`BATCH_DOCUMENTS`] 份或 [`BATCH_ROWS`] 行）：
+/// 每份文档先核对解析代次，再结束尝试（`jobs::finish`，带条件），成功后写提及、标签与状态行。
 fn commit_batch(
     tx: &mut Tx<'_>,
     context: &CommitContext,
