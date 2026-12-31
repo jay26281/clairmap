@@ -668,9 +668,13 @@ impl<'a> UnitRun<'a> {
         } else {
             RegexHits::Captures(regex.regex.captures_iter(text))
         };
-        let assignment = password_assignment::regex_rule(&rule.reference);
+        let assignment = rule.reference == password_assignment::UNQUOTED;
+        let legacy = password_assignment::legacy_regex(&rule.reference);
         let mut assignment_end = 0;
-        for (overall, captures) in hits {
+        for (index, (overall, captures)) in hits.enumerate() {
+            if index % 256 == 0 {
+                self.check_deadline()?;
+            }
             if overall.start() >= cut || self.relaxed_limit(self.drafts.len())? {
                 break;
             }
@@ -694,20 +698,22 @@ impl<'a> UnitRun<'a> {
             if value.start() >= cut {
                 break;
             }
-            if assignment {
-                if value.start() < assignment_end {
+            if assignment || legacy {
+                if assignment && value.start() < assignment_end {
                     continue;
                 }
                 let Some(checked) = password_assignment::regex_value(
                     &rule.reference,
-                    &text[..own],
+                    text,
                     value,
                     &self.buffer[k].kind,
                 ) else {
                     continue;
                 };
                 value = checked;
-                assignment_end = value.end();
+                if assignment {
+                    assignment_end = value.end();
+                }
             }
             let Some(located) = Located::new(self.buffer, k, text, cut, value.start(), value.end())
             else {
@@ -883,16 +889,6 @@ impl<'a> UnitRun<'a> {
                     return Ok(());
                 };
                 let value = block.text[span.start as usize..span.end as usize].to_string();
-                // 已去引号或转义的结构值，其源区间和当前文本可能长短不同，照旧交给结构规则。
-                if password_assignment::key_value_rule(&rule.reference)
-                    && matches!(block.kind, BlockKind::KeyValue { .. })
-                    && block
-                        .source_span
-                        .is_none_or(|span| (span.end - span.start) as usize == block.text.len())
-                    && !password_assignment::structured_literal(key, &value, &block.kind)
-                {
-                    return Ok(());
-                }
                 let located = Located {
                     block: k,
                     span,

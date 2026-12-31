@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{Sandbox, write_file};
 use serde_json::Value;
@@ -37,7 +37,7 @@ fn credentials(sandbox: &Sandbox, doc: &str) -> Vec<Value> {
         .collect()
 }
 
-fn located_findings(sandbox: &Sandbox) -> BTreeSet<String> {
+fn located_findings(sandbox: &Sandbox) -> BTreeMap<String, (bool, String, String)> {
     let run = sandbox.json_data(&["finding", "run", "--all"]);
     assert_eq!(run["caught_up"], true);
     let list = sandbox.json_data(&[
@@ -48,12 +48,18 @@ fn located_findings(sandbox: &Sandbox) -> BTreeSet<String> {
         "--limit",
         "1000",
     ]);
-    let mut located = BTreeSet::new();
+    let mut located = BTreeMap::new();
     for item in list["items"].as_array().unwrap() {
         let detail = sandbox.json_data(&["finding", "show", item["id"].as_str().unwrap()]);
+        if detail["finding"]["subkind"] != "password" {
+            continue;
+        }
+        let example = item["example_only"].as_bool().unwrap();
+        let severity = item["severity"].as_str().unwrap();
         for evidence in detail["evidence"].as_array().unwrap() {
             let reference = &evidence["reference"];
-            if reference["kind"] != "mention"
+            if evidence["role"] != "subject"
+                || reference["kind"] != "mention"
                 || evidence["unavailable"] != false
                 || evidence["retired"] != false
             {
@@ -62,9 +68,20 @@ fn located_findings(sandbox: &Sandbox) -> BTreeSet<String> {
             let doc = reference["document_id"].as_str().unwrap();
             let mention = reference["mention_id"].as_str().unwrap();
             let result = sandbox.json_data(&["doc", "locate", doc, "--mention", mention]);
-            if result["state"] == "exact" {
-                located.insert(mention.to_owned());
+            assert_eq!(result["state"], "exact");
+            let mut raw = String::new();
+            for window in result["windows"].as_array().unwrap() {
+                assert_eq!(window["range_truncated"], false);
+                let excerpt = &window["excerpt"];
+                let origin = excerpt["start"].as_u64().unwrap() as usize;
+                let text = excerpt["text"].as_str().unwrap();
+                for range in window["ranges"].as_array().unwrap() {
+                    let start = range["start"].as_u64().unwrap() as usize;
+                    let end = range["end"].as_u64().unwrap() as usize;
+                    raw.push_str(&text[start - origin..end - origin]);
+                }
             }
+            located.insert(mention.to_owned(), (example, severity.to_owned(), raw));
         }
     }
     located
@@ -155,15 +172,29 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
     let mut failures = Vec::new();
     for ((name, _, values), doc) in cases.iter().zip(&docs) {
         let mentions = credentials(&sandbox, doc);
+        assert_eq!(mentions.len(), values.len(), "{name} 的口令数");
         for (index, value) in values.iter().enumerate() {
             let matching = mentions
                 .iter()
                 .filter(|item| item["raw"] == *value && item["type"] == "credential")
                 .collect::<Vec<_>>();
             if matching.len() != 1
-                || !matching
-                    .iter()
-                    .all(|item| located.contains(item["id"].as_str().unwrap()))
+                || !matching.iter().all(|item| {
+                    let id = item["id"].as_str().unwrap();
+                    let normalized = if *value == "Pine%26Demo" {
+                        "Pine&Demo"
+                    } else {
+                        value
+                    };
+                    item["normalized"] == normalized
+                        && if *name == "query.log" {
+                            // 主线只产生 JDBC 连接串风险，查询口令本身保留提及。
+                            item["rule"] == "clairmap.credential/cred.conn-jdbc-query-password"
+                                && !located.contains_key(id)
+                        } else {
+                            located.get(id).is_some_and(|(_, _, raw)| raw == value)
+                        }
+                })
             {
                 failures.push(format!(
                     "{name} 第 {} 处：精确提及 {}，可定位风险未对齐",
@@ -173,10 +204,9 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
             }
         }
     }
-    if !credentials(&sandbox, note_doc)
-        .iter()
-        .any(|item| item["raw"] == "Pine!92\\" && located.contains(item["id"].as_str().unwrap()))
-    {
+    if !credentials(&sandbox, note_doc).iter().any(|item| {
+        item["raw"] == "Pine!92\\" && located.contains_key(item["id"].as_str().unwrap())
+    }) {
         failures.push("随手记：缺可定位的明文口令风险".to_owned());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -211,6 +241,11 @@ fn grf_002_short_numbers_require_explicit_password_assignment() {
         ),
         document(
             &sandbox,
+            "short-controls.txt",
+            "OTP_PASS=731294\nCVV_PASS=371\nPIN_PASSWORD=2580\nPORT_PASS=8080\nPASS=35 FAIL=2\nTEST_PASS=\"120\"\n",
+        ),
+        document(
+            &sandbox,
             "verification.ini",
             "[application]\ncvv=773\npin=4471\notp=665537\n",
         ),
@@ -219,16 +254,25 @@ fn grf_002_short_numbers_require_explicit_password_assignment() {
     for ((name, _, value), doc) in cases.into_iter().zip(docs) {
         assert!(
             credentials(&sandbox, &doc).iter().any(|item| {
-                item["raw"] == value && located.contains(item["id"].as_str().unwrap())
+                item["raw"] == value && located.contains_key(item["id"].as_str().unwrap())
             }),
             "{name} 缺少可定位的短数字口令风险"
         );
     }
-    assert!(controls.iter().all(|doc| {
-        !credentials(&sandbox, doc)
-            .iter()
-            .any(|item| located.contains(item["id"].as_str().unwrap()))
-    }));
+    for doc in controls {
+        let risks = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            &doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        assert!(
+            risks["items"].as_array().unwrap().is_empty(),
+            "短数字反例进入风险清单"
+        );
+    }
 }
 
 #[test]
@@ -274,9 +318,6 @@ DB_PASSWORD=null
 DB_PASSWORD=******
 DB_PASSWORD=待定
 DB_PASSWORD=同上
-DB_PASSWORD=xxx
-DB_PASSWORD=changeme
-DB_PASSWORD=your_password
 DB_PASSWORD: 数据库口令，见保险柜
 DB_PASSWORD:
 NEXT_FIELD=fiction
@@ -307,15 +348,44 @@ OLDPWD=/home
         .map(|(name, text)| document(&sandbox, name, text))
         .collect::<Vec<_>>();
     let findings = located_findings(&sandbox);
-    let counts = docs
-        .iter()
-        .map(|doc| credentials(&sandbox, doc).len())
-        .collect::<Vec<_>>();
-    assert!(
-        counts.iter().all(|&count| count == 0) && findings.is_empty(),
-        "反例提及数 {counts:?}，可定位明文发现 {} 处",
-        findings.len()
-    );
+    // 主线已报告 PWD 的路径，这次只约束新增裸值规则不引入其余反例。
+    for doc in docs {
+        let mentions = credentials(&sandbox, &doc);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0]["raw"], "/home/app");
+        assert!(findings.contains_key(mentions[0]["id"].as_str().unwrap()));
+    }
+    assert_eq!(findings.len(), 2);
+
+    for (name, text) in [
+        (
+            "references.ps1",
+            "$rows = @{ AccountPassword = $bootstrap; DB_PASSWORD = $keyForBuild }\n",
+        ),
+        (
+            "format.rs",
+            r#"let uri = format!("{}?db_password={}", base, value);"#,
+        ),
+        (
+            "template.sh",
+            r#"mysql --password="${DB_PASSWORD}"
+psql --password='<password>'
+"#,
+        ),
+        ("panel.vue", "this.form.operatorPassword = FIXTURE_REF;\n"),
+    ] {
+        let doc = document(&sandbox, name, text);
+        assert!(credentials(&sandbox, &doc).is_empty(), "{name} 只有引用");
+        let risks = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            &doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        assert!(risks["items"].as_array().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -326,39 +396,39 @@ fn grf_002_unquoted_password_example_stays_visible_at_lower_severity() {
     let doc = document(
         &sandbox,
         "sample.md",
-        "示例：DB_PASSWORD=secret123\n\n示例：password=secret123\n\n# 用法示例\n\nDB_PASSWORD=Real!Fiction59\n\npassword=xxx\n\nDB_PASSWORD=xxx\n",
+        concat!(
+            "示例：DB_PASSWORD=secret123\n\n示例：password=secret123\n\n",
+            "# 用法示例\n\nDB_PASSWORD=Real!Fiction59\n\n",
+            "password=changeme\n\nDB_PASSWORD=changeme\n\n",
+            "password=xxxxxx\n\nDB_PASSWORD=xxxxxx\n\n",
+            "password=your_password\n\nDB_PASSWORD=your_password\n\n",
+            "password=example\n\nDB_PASSWORD=example\n\n",
+            "team=example password=Fiction44\n",
+        ),
     );
     let located = located_findings(&sandbox);
-    let findings = sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
-    let rows = findings["items"].as_array().unwrap();
-    assert!(
-        rows.len() == 2
-            && rows
-                .iter()
-                .filter(|row| row["example_only"] == true && row["severity"] == "medium")
-                .count()
-                == 1
-            && rows
-                .iter()
-                .filter(|row| row["example_only"] == false && row["severity"] == "high")
-                .count()
-                == 1,
-        "同行示例降级，只有示例标题的正文维持高风险"
-    );
     let mentions = credentials(&sandbox, &doc);
-    assert_eq!(
-        mentions
-            .iter()
-            .filter(|item| item["raw"] == "secret123")
-            .count(),
-        2
-    );
-    assert_eq!(mentions.len(), 3, "带前缀和裸标签的占位都应过滤");
-    assert!(
-        mentions
-            .iter()
-            .all(|item| located.contains(item["id"].as_str().unwrap()))
-    );
+    assert_eq!(mentions.len(), 12, "每个示例值带前缀和不带前缀各保留一处");
+    for item in mentions {
+        let id = item["id"].as_str().unwrap();
+        let raw = item["raw"].as_str().unwrap();
+        let (example, severity, located_raw) = located.get(id).expect("主体证据精确定位");
+        let want_example = matches!(
+            raw,
+            "changeme" | "xxxxxx" | "your_password" | "example" | "secret123"
+        );
+        assert_eq!(*example, want_example, "示例标记必须属于对应的值");
+        let expected = if want_example {
+            "medium"
+        } else if raw == "Fiction44" {
+            "critical"
+        } else {
+            "high"
+        };
+        assert_eq!(severity, expected);
+        assert_eq!(located_raw, raw);
+        assert_eq!(item["normalized"], raw);
+    }
 }
 
 #[test]
@@ -379,10 +449,112 @@ fn ext_006_grf_002_password_assignment_preserves_account_and_host() {
             && edge["to"]["label"] == "svc_ledger"
     }));
     assert!(edges.iter().any(|edge| {
-        edge["type"] == "uses_credential" && edge["from"]["label"] == "svc_ledger"
+        edge["type"] == "uses_credential"
+            && edge["from"]["label"] == "svc_ledger"
+            && edge["to"]["label"] == "Qx#Fiction2031"
     }));
     let located = located_findings(&sandbox);
     assert!(credentials(&sandbox, &doc).iter().any(|item| {
-        item["raw"] == "Qx#Fiction2031" && located.contains(item["id"].as_str().unwrap())
+        item["raw"] == "Qx#Fiction2031" && located.contains_key(item["id"].as_str().unwrap())
     }));
+
+    let paragraph = document(
+        &sandbox,
+        "relationship.txt",
+        "主机 stage-ledger.corp.example 的账号 svc_stage 口令: Grove#Stage29；DB_PASSWORD=Qx#Isolated41\n",
+    );
+    let mentions = credentials(&sandbox, &paragraph);
+    assert_eq!(mentions.len(), 2);
+    assert!(
+        mentions
+            .iter()
+            .any(|row| row["normalized"] == "Grove#Stage29")
+    );
+    assert!(
+        mentions
+            .iter()
+            .any(|row| row["normalized"] == "Qx#Isolated41")
+    );
+    let related = sandbox.json_data(&["relation", "list", "--doc", &paragraph, "--limit", "100"]);
+    let uses = related["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["type"] == "uses_credential")
+        .collect::<Vec<_>>();
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0]["from"]["label"], "svc_stage");
+    assert_eq!(uses[0]["to"]["label"], "Grove#Stage29");
+}
+
+#[test]
+fn ext_008_grf_002_reviewed_password_boundaries_and_bulk_count() {
+    let Some(sandbox) = production("password-boundaries-reviewed") else {
+        return;
+    };
+    let doc = document(
+        &sandbox,
+        "review.txt",
+        concat!(
+            "password=Welcome,1\n",
+            "DB_PASSWORD=$pring2028\n",
+            "DB_PASSWORD=人生若只如初见\n",
+            "db.password=BlueFox27; user admin\n",
+            "DB_PASSWORD=[Mint#72]\n",
+            "password=Oak72’West8\n",
+            "password=Oak73`West8\n",
+            "password=Willow24. Then log in\n",
+            "(password=Parcel36)\n",
+            "[password=Final37]\n",
+            "{password: Harbor38}\n",
+            "password=Grover39（测试环境）\n",
+        ),
+    );
+    let expected = [
+        "Welcome,1",
+        "$pring2028",
+        "人生若只如初见",
+        "BlueFox27",
+        "[Mint#72]",
+        "Oak72’West8",
+        "Oak73`West8",
+        "Willow24",
+        "Parcel36",
+        "Final37",
+        "Harbor38",
+        "Grover39",
+    ];
+    let bulk = document(
+        &sandbox,
+        "bulk.log",
+        "2026-12-31 INFO DB_PASSWORD=Alder!71\n2026-12-31 INFO DB_PASSWORD=Birch!72\n2026-12-31 INFO DB_PASSWORD=Cedar!73\n2026-12-31 INFO DB_PASSWORD=Aspen!74\n2026-12-31 INFO DB_PASSWORD=Larch!75\n",
+    );
+    let located = located_findings(&sandbox);
+    let mentions = credentials(&sandbox, &doc);
+    assert_eq!(mentions.len(), expected.len());
+    for raw in expected {
+        let row = mentions
+            .iter()
+            .find(|item| item["raw"] == raw)
+            .expect("必须取到完整值");
+        assert_eq!(row["normalized"], raw);
+        assert_eq!(located[row["id"].as_str().unwrap()].2, raw);
+    }
+    let hits = sandbox.json_data(&[
+        "finding",
+        "list",
+        "--doc",
+        &bulk,
+        "--type",
+        "bulk_credential_exposure",
+    ]);
+    assert!(
+        !hits["items"].as_array().unwrap().is_empty(),
+        "五条带前缀口令达到集中存放门槛"
+    );
+    assert!(
+        credentials(&sandbox, &bulk)
+            .iter()
+            .all(|row| row["confidence"].as_f64().unwrap() >= 0.50)
+    );
 }

@@ -87,6 +87,7 @@ fn ext_005_builtin_packs_parse_by_contract() {
         assert_eq!(pack.id, expected_id, "{file} 的包 ID 与文件名不一致");
         assert_eq!(pack.format_version, RULE_PACK_VERSION, "{file}");
         let version = match pack.id.as_str() {
+            "clairmap.credential" => "1.0.1",
             "clairmap.mobile" => "1.1.0",
             _ => "1.0.0",
         };
@@ -480,7 +481,7 @@ fn ext_004_long_password_word_line() {
 #[test]
 fn ext_004_long_password_line_with_many_invalid_assignments() {
     check_assignment_line(
-        &"DB_PASSWORD=get_password() DB_PASSWORD=xxx ".repeat(950),
+        &"DB_PASSWORD=get_password() DB_PASSWORD=${RUN_VALUE} ".repeat(950),
         0,
     );
 }
@@ -488,4 +489,116 @@ fn ext_004_long_password_line_with_many_invalid_assignments() {
 #[test]
 fn ext_004_long_password_line_with_many_valid_assignments() {
     check_assignment_line(&"DB_PASSWORD=Fict#Sample2026! ".repeat(1100), 1100);
+}
+
+#[test]
+fn ext_008_bare_password_retains_both_original_segments() {
+    let (ruleset, report) = compiled();
+    assert!(report.errors.is_empty());
+    let first = "password=Oak72";
+    let second = "”West8 next=yes";
+    let boundary = first.len() as u32;
+    let result = common::run(
+        &ruleset,
+        &[
+            common::InputBlock::paragraph("blk_password_left", first).source_span(0, boundary),
+            common::InputBlock::paragraph("blk_password_right", second)
+                .source_span(boundary, boundary + second.len() as u32),
+        ],
+    );
+    let credentials: Vec<_> = result
+        .mentions
+        .iter()
+        .filter(|row| row.entity_type == EntityType::Credential)
+        .collect();
+    assert_eq!(credentials.len(), 1);
+    let row = credentials[0];
+    assert_eq!(row.raw, "Oak72\t”West8");
+    assert_eq!(row.normalized.as_deref(), Some("Oak72”West8"));
+    assert_eq!((row.span.start, row.span.end), (9, boundary));
+    assert_eq!(row.parts.len(), 1);
+    assert_eq!(row.parts[0].block_id, "blk_password_right");
+    assert_eq!((row.parts[0].span.start, row.parts[0].span.end), (0, 8));
+    assert!(
+        row.attributes.iter().any(|attribute| {
+            attribute.name == "credential_kind" && attribute.value == "password"
+        })
+    );
+}
+
+#[test]
+fn ext_008_url_query_keeps_the_token_even_with_a_long_path() {
+    let (ruleset, report) = compiled();
+    assert!(report.errors.is_empty());
+    let text = format!(
+        "GET https://service.example.test/{}?password=Birch，Fiction7&next=1",
+        "x".repeat(384),
+    );
+    let result = common::run(
+        &ruleset,
+        &[common::InputBlock::paragraph("blk_url_password", &text)],
+    );
+    let credentials: Vec<_> = result
+        .mentions
+        .iter()
+        .filter(|row| row.entity_type == EntityType::Credential)
+        .collect();
+    assert_eq!(credentials.len(), 1);
+    let token = credentials[0];
+    assert_eq!(token.raw, "Birch，Fiction7");
+    assert_eq!(token.normalized.as_deref(), Some("Birch，Fiction7"));
+    assert!(token.parent.is_some());
+    assert!(
+        token
+            .attributes
+            .iter()
+            .any(|attribute| { attribute.name == "credential_kind" && attribute.value == "token" })
+    );
+}
+
+#[test]
+fn ext_004_password_dense_line_doubles_in_both_block_kinds() {
+    use std::time::{Duration, Instant};
+
+    let (ruleset, report) = compiled();
+    assert!(report.errors.is_empty());
+    for language in [None, Some("python")] {
+        let measure = |mib: usize| {
+            let sample = "DB_PASS: 7 ";
+            let text = sample.repeat((mib << 20) / sample.len());
+            let mut block = common::InputBlock::paragraph("blk_password_dense", &text);
+            if let Some(language) = language {
+                block.kind = clairmap_contracts::ir::BlockKind::Code {
+                    language: Some(language.to_owned()),
+                };
+            }
+            let start = Instant::now();
+            let result = common::run_budget(
+                &ruleset,
+                &[block],
+                clairmap_rules::engine::Budget {
+                    deadline: Some(start + Duration::from_secs(120)),
+                    max_mentions: 250_000,
+                },
+            );
+            let elapsed = start.elapsed();
+            assert!(!result.truncated);
+            assert_eq!(
+                result
+                    .mentions
+                    .iter()
+                    .filter(|row| row.entity_type == EntityType::Credential)
+                    .count(),
+                text.len() / sample.len()
+            );
+            elapsed
+        };
+        let one = measure(1);
+        let two = measure(2);
+        println!("{language:?} 1 MiB {one:?}，2 MiB {two:?}");
+        assert!(
+            two.as_secs_f64() / one.as_secs_f64() < 3.5,
+            "倍长后用时异常"
+        );
+    }
 }

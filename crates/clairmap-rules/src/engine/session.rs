@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use clairmap_contracts::common::Span;
@@ -51,6 +52,7 @@ pub(crate) struct FedBlock {
     pub(super) config: Option<ConfigField>,
     pub(super) apk_role: Option<(EntityType, &'static str)>,
     pub text: String,
+    pub(super) lines: OnceLock<super::util::LineIndex>,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
     pub(super) source_line: Option<u32>,
@@ -59,6 +61,17 @@ pub(crate) struct FedBlock {
     pub(super) password_sheet: bool,
     pub origin: TextOrigin,
     pub confidence: Option<f32>,
+}
+
+impl FedBlock {
+    pub(super) fn lines(&self) -> &super::util::LineIndex {
+        self.lines
+            .get_or_init(|| super::util::LineIndex::new(&self.text, &self.kind))
+    }
+
+    pub(super) fn line_range(&self, at: usize) -> (usize, usize) {
+        self.lines().range(at.min(self.text.len()), self.text.len())
+    }
 }
 
 /// 会话为什么停了。
@@ -313,6 +326,7 @@ impl<'r> ExtractSession<'r> {
             config,
             apk_role: self.apk_metadata.then(|| apk_role(block)).flatten(),
             text: block.text.to_string(),
+            lines: OnceLock::new(),
             source_span: block.locator.source_span,
             source_line: block.locator.line_start,
             password_continuation: false,

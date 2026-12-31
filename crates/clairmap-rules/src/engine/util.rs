@@ -54,19 +54,95 @@ pub(crate) fn ceil_char_boundary(text: &str, index: usize) -> usize {
     at
 }
 
-/// `pos` 所在的那一行在 `text` 里的字节区间（不含行结束符）；`pos` 夹在文本范围内。
-/// “同一行”是近邻绑定与降噪过滤器的最小范围。
-pub(crate) fn line_range(text: &str, pos: usize) -> (usize, usize) {
-    let pos = pos.min(text.len());
-    let start = match text[..pos].rfind('\n') {
-        Some(newline) => newline + 1,
-        None => 0,
-    };
-    let end = match text[pos..].find('\n') {
-        Some(newline) => pos + newline,
-        None => text.len(),
-    };
-    (start, end)
+/// 每块只建一次行界和源码中注释、字符串的区间。
+pub(super) struct LineIndex {
+    newlines: Vec<usize>,
+    protected: Vec<std::ops::Range<usize>>,
+}
+
+impl LineIndex {
+    pub(super) fn new(text: &str, kind: &clairmap_contracts::ir::BlockKind) -> Self {
+        let bytes = text.as_bytes();
+        let newlines = bytes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &b)| (b == b'\n').then_some(at))
+            .collect();
+        let mut protected = Vec::new();
+        let clairmap_contracts::ir::BlockKind::Code {
+            language: Some(language),
+        } = kind
+        else {
+            return Self {
+                newlines,
+                protected,
+            };
+        };
+        let hash_comment = matches!(
+            language.as_str(),
+            "python" | "powershell" | "shell" | "sh" | "bash" | "ruby"
+        );
+        let mut at = 0;
+        while at < bytes.len() {
+            let tail = &bytes[at..];
+            let end = if tail.starts_with(b"//") || hash_comment && tail[0] == b'#' {
+                tail.iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |len| at + len)
+            } else if tail.starts_with(b"/*") {
+                tail[2..]
+                    .windows(2)
+                    .position(|w| w == b"*/")
+                    .map_or(bytes.len(), |len| at + len + 4)
+            } else if matches!(tail[0], b'"' | b'\'' | b'`')
+                && !(language == "rust"
+                    && tail[0] == b'\''
+                    && tail.get(1).is_some_and(u8::is_ascii_alphabetic)
+                    && tail.get(2) != Some(&b'\''))
+            {
+                let quote = tail[0];
+                let mut end = at + 1;
+                while end < bytes.len() {
+                    let byte = bytes[end];
+                    end += 1;
+                    if byte == quote {
+                        break;
+                    }
+                    if byte == b'\\' {
+                        end = (end + 1).min(bytes.len());
+                    } else if byte == b'\n' && quote == b'\'' {
+                        break;
+                    }
+                }
+                end
+            } else {
+                at += 1;
+                continue;
+            };
+            protected.push(at..end);
+            at = end;
+        }
+        Self {
+            newlines,
+            protected,
+        }
+    }
+
+    pub(super) fn range(&self, at: usize, len: usize) -> (usize, usize) {
+        let row = self.newlines.partition_point(|&end| end < at);
+        let start = row
+            .checked_sub(1)
+            .map_or(0, |previous| self.newlines[previous] + 1);
+        let end = self.newlines.get(row).copied().unwrap_or(len);
+        (start, end)
+    }
+
+    pub(super) fn protected(&self, at: usize) -> bool {
+        let index = self.protected.partition_point(|range| range.end <= at);
+        self.protected
+            .get(index)
+            .is_some_and(|range| range.contains(&at))
+    }
 }
 
 /// 去掉首尾空白之后的区间；全是空白时没有区间。
@@ -176,11 +252,12 @@ mod tests {
     #[test]
     fn engine_util_line_ranges_and_boundaries() {
         let text = "第一行 192.0.2.1\n第二行\t8080\n\n第四行";
-        assert_eq!(line_range(text, 0), (0, 19));
-        assert_eq!(line_range(text, 19), (0, 19), "行结束符属于前一行");
-        assert_eq!(line_range(text, 20), (20, 34));
-        assert_eq!(line_range(text, 35), (35, 35), "空行");
-        assert_eq!(line_range(text, usize::MAX), (36, 45));
+        let index = LineIndex::new(text, &clairmap_contracts::ir::BlockKind::Paragraph);
+        assert_eq!(index.range(0, text.len()), (0, 19));
+        assert_eq!(index.range(19, text.len()), (0, 19), "行结束符属于前一行");
+        assert_eq!(index.range(20, text.len()), (20, 34));
+        assert_eq!(index.range(35, text.len()), (35, 35), "空行");
+        assert_eq!(index.range(text.len(), text.len()), (36, 45));
         assert_eq!(floor_char_boundary(text, 1), 0);
         assert_eq!(floor_char_boundary(text, 3), 3);
         assert_eq!(ceil_char_boundary(text, 1), 3);

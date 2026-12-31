@@ -254,16 +254,7 @@ pub(super) fn from_match(
         && crate::validate::check(&clairmap_contracts::rulepack::Validator::Phone, value);
     let low_entropy = matches!(entity, E::Credential | E::PasswordHash)
         && (named(&["cvv", "cvv2", "cvc", "pin", "otp", "验证码", "短信验证码"])
-            || (value.len() <= 6
-                && value.bytes().all(|byte| byte.is_ascii_digit())
-                && !(entity == E::Credential
-                    && rule.is_some_and(|rule| {
-                        super::matching::password_assignment::explicit_assignment(
-                            &rule.reference,
-                            key,
-                            left,
-                        )
-                    }))));
+            || (value.len() <= 6 && value.bytes().all(|byte| byte.is_ascii_digit())));
     Hint {
         structure,
         context,

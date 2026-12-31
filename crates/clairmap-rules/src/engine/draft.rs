@@ -15,7 +15,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use clairmap_contracts::common::Span;
@@ -24,10 +24,13 @@ use clairmap_contracts::ontology::CANON_VERSION;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 use clairmap_contracts::rulepack::RelaxLevel;
 
+use super::matching::password_assignment as assignment;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
 use super::support;
-use super::util::{hidden_reason_name, key_last_segment, key_prefix, line_range};
+use super::util::{
+    ceil_char_boundary, floor_char_boundary, hidden_reason_name, key_last_segment, key_prefix,
+};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
 use crate::canon::{self, CanonError, Scope};
 use crate::ids::mention_id;
@@ -139,7 +142,7 @@ pub(crate) fn is_mask_char(c: char) -> bool {
 /// 口令在 URL 里（同一行前面有 `://`，紧挨着的是查询参数 `password=`、`pwd=` 或用户信息的 `user:`）且带
 /// `%XX` 转义时，返回按 URL 编码解码后的原值；解不成合法 UTF-8 或没有转义时返回 `None`。
 pub(crate) fn url_component_secret(before: &str, value: &str) -> Option<String> {
-    if !before.contains("://") || !value.contains('%') {
+    if !value.contains('%') || !before.contains("://") {
         return None;
     }
     let lower = before.to_ascii_lowercase();
@@ -350,9 +353,13 @@ fn account_key(key: &str) -> bool {
 
 /// 扁平配置的账号只认同一块、相同键路径前缀下唯一的主机。
 /// 外层 Option 表示是否确实读到了配置账号键；空的系统标识仍走文档兜底。
-fn config_account_system(draft: &Draft, anchors: &[Anchor], text: &str) -> Option<Option<String>> {
-    let line = line_range(text, draft.span.start as usize);
-    let (key, value) = dotted_assignment(&text[line.0..line.1])?;
+fn config_account_system(
+    draft: &Draft,
+    anchors: &[Anchor],
+    block: &FedBlock,
+) -> Option<Option<String>> {
+    let line = block.line_range(draft.span.start as usize);
+    let (key, value) = dotted_assignment(&block.text[line.0..line.1])?;
     if (draft.span.start as usize) < line.0 + value || !account_key(key) {
         return None;
     }
@@ -698,7 +705,7 @@ impl ExtractSession<'_> {
                 continue;
             }
             let block = &self.buffer[draft.block];
-            let line = line_range(&block.text, draft.span.start as usize);
+            let line = block.line_range(draft.span.start as usize);
             let assignment = dotted_assignment(&block.text[line.0..line.1]);
             // 域名等候选晚于作用域绑定才降噪。键名在此先退出锚点池。
             if assignment.is_some_and(|(_, value)| (draft.span.start as usize) < line.0 + value) {
@@ -781,7 +788,7 @@ impl ExtractSession<'_> {
                         // 写明的服务不合法，不能借同一行里别的目标。
                         ScopeChoice::Unknown
                     }
-                    None => config_account_system(draft, &anchors, &self.buffer[draft.block].text)
+                    None => config_account_system(draft, &anchors, &self.buffer[draft.block])
                         .unwrap_or_else(|| {
                             nearest_anchor(
                                 draft,
@@ -881,26 +888,62 @@ impl ExtractSession<'_> {
         }
         drafts.extend(bound);
 
-        // 逐个产出（草稿按值交出去，不再复制属性、原文与附加区间）；父提及没有留下来的嵌套提及也不留。
+        // 候选通过所有收尾检查并实际留下后，才撤掉同一起点的短候选。
+        let reference = |draft: &Draft| {
+            draft
+                .rule
+                .map(|index| self.rs.rules[index].reference.as_str())
+        };
+        let mut new_at = HashMap::new();
+        for (index, draft) in drafts.iter().enumerate() {
+            if reference(draft) == Some(assignment::UNQUOTED) {
+                new_at.insert((draft.block, draft.span.start), index);
+            }
+        }
         let count = drafts.len();
-        let mut kept: Vec<bool> = Vec::with_capacity(count);
+        let mut upgrades = HashMap::new();
+        let mut redundant = vec![false; count];
+        let mut delayed = vec![false; count];
+        for (index, draft) in drafts.iter().enumerate() {
+            if !reference(draft).is_some_and(assignment::legacy_regex) {
+                continue;
+            }
+            let Some(&new) = new_at.get(&(draft.block, draft.span.start)) else {
+                continue;
+            };
+            let full = &drafts[new];
+            if full.raw.len() > draft.raw.len() && full.raw.starts_with(&draft.raw) {
+                upgrades.insert(index, new);
+                delayed[new] = true;
+            } else {
+                redundant[new] = true;
+            }
+        }
+        let mut drafts: Vec<_> = drafts.into_iter().map(Some).collect();
+        let mut kept = vec![false; count];
         let mut deferred = Vec::new();
-        for (index, draft) in drafts.into_iter().enumerate() {
-            if relaxed {
+        for index in 0..count {
+            if relaxed || index % 256 == 0 {
                 self.check_deadline()?;
+            }
+            if redundant[index] || delayed[index] {
+                continue;
+            }
+            let draft = drafts[index].take().expect("草稿按顺序消费");
+            if let Some(&new) = upgrades.get(&index).filter(|&&new| !redundant[new]) {
+                if let Some(full) = drafts[new].take() {
+                    kept[new] = self.emit_draft(full)?;
+                }
+                if kept[new] {
+                    continue;
+                }
             }
             if let Some(&parent) = connection_children.get(&index) {
                 deferred.push((parent, draft));
-                kept.push(false);
-                continue;
+            } else if draft.parent.is_none_or(|parent| kept[parent]) {
+                kept[index] = self.emit_draft(draft)?;
             }
-            if draft.parent.is_some_and(|parent| !kept[parent]) {
-                kept.push(false);
-                continue;
-            }
-            kept.push(self.emit_draft(draft)?);
             if self.stopped != Stop::Running {
-                kept.extend(std::iter::repeat_n(false, count - kept.len()));
                 break;
             }
         }
@@ -941,7 +984,40 @@ impl ExtractSession<'_> {
         self.stats.candidates += 1;
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
-        let (line_start, line_end) = line_range(text, (draft.span.start as usize).min(text.len()));
+        let (line_start, line_end) = block.line_range(draft.span.start as usize);
+        let start = (draft.span.start as usize).clamp(line_start, line_end);
+        let end = (draft.span.end as usize).clamp(start, line_end);
+        let reference = draft
+            .rule
+            .map(|index| self.rs.rules[index].reference.as_str());
+        let password_assignment = reference.is_some_and(assignment::assignment_rule);
+        let local_start = ceil_char_boundary(
+            text,
+            line_start.max(start.saturating_sub(assignment::CONTEXT_LIMIT)),
+        );
+        let local_end = floor_char_boundary(
+            text,
+            line_end.min(end.saturating_add(assignment::CONTEXT_LIMIT)),
+        );
+        let before = &text[local_start..start];
+        let after = &text[end..local_end];
+        if password_assignment {
+            let rule = reference.expect("口令赋值规则");
+            let key = if assignment::key_value_rule(rule) {
+                block.key.as_deref()
+            } else {
+                None
+            };
+            if assignment::template(&draft.value)
+                || assignment::numeric_noise(rule, key, before, &draft.value, after)
+                || !block.lines().protected(start)
+                    && !block.lines().protected(local_start)
+                    && assignment::legacy_code(rule, &draft.raw, before, after, &block.kind)
+            {
+                self.stats.suppressed += 1;
+                return Ok(false);
+            }
+        }
         let prose = if matches!(block.kind, BlockKind::Paragraph)
             && draft.role == Role::Main
             && draft.parts.is_empty()
@@ -993,28 +1069,29 @@ impl ExtractSession<'_> {
                     draft.span.start as usize - line_start..draft.span.end as usize - line_start,
                 );
             if hash
-                || text
-                    .get(line_start..draft.span.start as usize)
-                    .is_some_and(code_password_example)
+                || if password_assignment && line_end - line_start > 2048 {
+                    code_password_example(before)
+                } else {
+                    text.get(line_start..draft.span.start as usize)
+                        .is_some_and(code_password_example)
+                }
             {
                 self.stats.suppressed += 1;
                 return Ok(false);
             }
         }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
-        let mut example = draft.rule.is_some_and(|index| {
-            super::matching::password_assignment::explicit_example(
-                &self.rs.rules[index].reference,
-                text.get(line_start..draft.span.start as usize)
-                    .unwrap_or_default(),
-            )
-        });
+        let mut example = reference.is_some_and(|rule| assignment::explicit_example(rule, before));
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
             let context = NoiseContext {
                 entity_type: draft.entity_type,
                 value: &draft.value,
-                line: &text[line_start..line_end],
+                line: if password_assignment {
+                    &text[local_start..local_end]
+                } else {
+                    &text[line_start..line_end]
+                },
                 block_kind: &block.kind,
                 exclusions: self.rs.dicts.exclusions(),
             };
@@ -1057,8 +1134,12 @@ impl ExtractSession<'_> {
             Cow::Owned(decoded)
         } else if draft.entity_type == EntityType::Credential
             && let Some(decoded) = url_component_secret(
-                text.get(line_start..draft.span.start as usize)
-                    .unwrap_or_default(),
+                if reference == Some(assignment::UNQUOTED) {
+                    before
+                } else {
+                    text.get(line_start..draft.span.start as usize)
+                        .unwrap_or_default()
+                },
                 &draft.value,
             )
         {
@@ -1280,6 +1361,26 @@ impl ExtractSession<'_> {
             (draft.span.start as usize).saturating_sub(line_start),
             draft.rule.map(|index| &self.rs.rules[index]),
         );
+        if hint.low_entropy
+            && password_assignment
+            && draft.entity_type == EntityType::Credential
+            && matches!(
+                block.kind,
+                BlockKind::Paragraph | BlockKind::Code { .. } | BlockKind::KeyValue { .. }
+            )
+            && draft
+                .value
+                .trim_matches(['"', '\''])
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            && assignment::explicit_assignment(
+                reference.expect("口令赋值规则"),
+                block.key.as_deref(),
+                before,
+            )
+        {
+            hint.low_entropy = false;
+        }
         // 父链或角色标记也须证明来自当前引擎，而不是旧的混合载荷。
         hint.structure |= draft.parent_id.is_some()
             || draft.bind_group.is_some()
@@ -1651,7 +1752,7 @@ fn nearest_anchor(
     buffer: &[FedBlock],
     accept: impl Fn(&Anchor) -> bool,
 ) -> Option<usize> {
-    let line = line_range(&buffer[draft.block].text, draft.span.start as usize);
+    let line = buffer[draft.block].line_range(draft.span.start as usize);
     let distance = |anchor: &Anchor| {
         if anchor.span.end <= draft.span.start {
             draft.span.start - anchor.span.end

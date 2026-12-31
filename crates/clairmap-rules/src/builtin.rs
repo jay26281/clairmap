@@ -142,6 +142,7 @@ mod tests {
             assert!(ids.insert(pack.id.clone()), "包 ID 重复：{}", pack.id);
             assert_eq!(pack.format_version, RULE_PACK_VERSION, "{file}");
             let version = match pack.id.as_str() {
+                "clairmap.credential" => "1.0.1",
                 "clairmap.mobile" => "1.1.0",
                 _ => "1.0.0",
             };
