@@ -540,3 +540,15 @@ fn prs_010_ocr_blocks_without_a_model_stay_on_the_old_generation() {
     assert_eq!(report["documents"][0]["document_id"], doc);
     assert_eq!(report["documents"][0]["state"], "ocr_model_missing");
 }
+
+#[test]
+fn log_001_batch_preview_is_read_only_and_empty_execution_is_audited() {
+    let env = Env::new();
+    let engine = env.engine();
+    let _: Value = ok(&engine, "init", json!({}));
+    let before = engine.runtime().unwrap().audit_chain_counts();
+    let _ = changed(&engine, json!({"preview":true}));
+    assert_eq!(engine.runtime().unwrap().audit_chain_counts(), before);
+    let _ = changed(&engine, json!({"enqueue_only":true}));
+    assert_ne!(engine.runtime().unwrap().audit_chain_counts(), before);
+}

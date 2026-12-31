@@ -51,7 +51,7 @@ pub(super) fn spec() -> CommandSpec {
     .audit(pipeline::ACTIONS)
     .local_only()
     .needs_state()
-    .sample(|_, _| serde_json::json!({"preview": true}))
+    .sample(|_, _| serde_json::json!({"enqueue_only": true}))
 }
 
 struct Row {
@@ -409,54 +409,64 @@ fn run(
         })
         .map_err(extract_failure)?
         .map_err(extract_failure)?;
-    let mut since = None;
-    if !plan.runnable.is_empty() || !stale.is_empty() {
-        since = session
-            .db
-            .write(
-                OpSpec::new(AuditAction::Parse, session.via).target(project.clone()),
-                |tx| {
-                    let selected = plan.queueable(&tx.query_view(), version)?;
-                    for id in &selected {
-                        let ingest::Reparse::Queued {
-                            generation,
-                            reused: false,
-                        } = ingest::reparse(tx, id, None)?
-                        else {
-                            return Err(SqlError::row_shape(0));
-                        };
-                        jobs::tag_changed_parse(tx, id, generation)?;
-                    }
-                    let gone = if stale.is_empty() || tx.query_view().write_revision()? == version {
-                        Vec::new()
-                    } else {
-                        ingest::gone_among(&tx.query_view(), stale.iter().map(|row| &row.document))?
+    let (since, queued) = session
+        .db
+        .write(
+            OpSpec::new(AuditAction::Parse, session.via).target(project.clone()),
+            |tx| {
+                let selected = plan.queueable(&tx.query_view(), version)?;
+                for id in &selected {
+                    let ingest::Reparse::Queued {
+                        generation,
+                        reused: false,
+                    } = ingest::reparse(tx, id, None)?
+                    else {
+                        return Err(SqlError::row_shape(0));
                     };
-                    for row in &stale {
-                        if !gone.contains(&row.document)
-                            && extract::changed_reading_still_stale(&tx.query_view(), row)?
-                        {
-                            jobs::enqueue_changed_extract(tx, &row.document, true)?;
-                        }
+                    jobs::tag_changed_parse(tx, id, generation)?;
+                }
+                let gone = if stale.is_empty() || tx.query_view().write_revision()? == version {
+                    Vec::new()
+                } else {
+                    ingest::gone_among(&tx.query_view(), stale.iter().map(|row| &row.document))?
+                };
+                let mut reextract = 0_u64;
+                for row in &stale {
+                    if !gone.contains(&row.document)
+                        && extract::changed_reading_still_stale(&tx.query_view(), row)?
+                    {
+                        jobs::enqueue_changed_extract(tx, &row.document, true)?;
+                        reextract += 1;
                     }
-                    tx.set_detail(AuditDetail::new().count("requeued", selected.len() as u64));
-                    Ok(Some(tx.hlc_packed().saturating_sub(1)))
-                },
-            )
-            .map_err(write_failure)?;
-    }
+                }
+                tx.set_detail(
+                    AuditDetail::new()
+                        .count("requeued", selected.len() as u64)
+                        .count("reextract_queued", reextract),
+                );
+                Ok((
+                    tx.hlc_packed().saturating_sub(1),
+                    !selected.is_empty() || reextract != 0,
+                ))
+            },
+        )
+        .map_err(write_failure)?;
     #[cfg(test)]
-    if since.is_some() {
+    if queued {
         crate::runtime::test_support::reparse_kill_checkpoint("confirmed");
     }
-    if params.enqueue_only || (!pending && since.is_none()) {
+    if params.enqueue_only || (!pending && !queued) {
         return session
             .db
             .read(output)
             .map(Reply::ok)
             .map_err(extract_failure);
     }
-    let since = since.unwrap_or_else(|| i64::try_from(version).unwrap_or(i64::MAX));
+    let since = if queued {
+        since
+    } else {
+        i64::try_from(version).unwrap_or(i64::MAX)
+    };
     let followed = pipeline::follow(
         engine,
         &runtime,
