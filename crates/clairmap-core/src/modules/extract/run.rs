@@ -955,6 +955,11 @@ impl Run<'_> {
                 if !pending.is_empty() {
                     self.commit(pending)?;
                     *pending_rows = 0;
+                    if draining && !self.interrupted() && !self.batch_expired() {
+                        // 提交前，同一资料的新任务可能正等旧任务结束。
+                        draining = false;
+                        continue;
+                    }
                 }
                 if draining && !self.interrupted() && !self.batch_expired() {
                     // 队列取完：本次运行待重试的任务排在最后。
@@ -984,6 +989,7 @@ impl Run<'_> {
                     {
                         self.commit(pending)?;
                         *pending_rows = 0;
+                        draining = false;
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
