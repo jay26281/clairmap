@@ -565,41 +565,49 @@ fn sbx_005_markdown_linear_link_rows_and_block_budget() {
         );
         let mut task = task_for(input.as_bytes(), Some("md"));
         task.limits.max_blocks = 20_000;
-        (0..3)
-            .map(|_| {
-                let begin = Instant::now();
-                let result = super::tests::run_fake_full(input.as_bytes(), &task, 65_536);
-                let elapsed = begin.elapsed();
-                assert!(!result.done.quality.contains(&QualityFlag::Truncated));
-                assert_eq!(result.done.stats.omitted_bytes, 0);
-                assert_eq!(result.done.stats.omitted_blocks, 0);
-                assert_eq!(tables(&result.blocks), usize::from(structured));
-                let notice = result.head.unwrap().format.markdown_tables;
-                if structured {
-                    assert!(notice.is_none());
-                    assert_eq!(cells(&result.blocks).len(), cols * (rows + 1));
-                    assert_eq!(
-                        result
-                            .blocks
-                            .iter()
-                            .filter(|block| block.text == "./fixture")
-                            .count(),
-                        rows
-                    );
-                } else {
-                    assert_eq!(
-                        notice.unwrap().fallback,
-                        Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::BlockLimit)
-                    );
-                }
-                elapsed
-            })
-            .min()
-            .unwrap()
+        let begin = Instant::now();
+        let result = super::tests::run_fake_full(input.as_bytes(), &task, 65_536);
+        let elapsed = begin.elapsed();
+        assert!(!result.done.quality.contains(&QualityFlag::Truncated));
+        assert_eq!(result.done.stats.omitted_bytes, 0);
+        assert_eq!(result.done.stats.omitted_blocks, 0);
+        assert_eq!(tables(&result.blocks), usize::from(structured));
+        let notice = result.head.unwrap().format.markdown_tables;
+        if structured {
+            assert!(notice.is_none());
+            assert_eq!(cells(&result.blocks).len(), cols * (rows + 1));
+            assert_eq!(
+                result
+                    .blocks
+                    .iter()
+                    .filter(|block| block.text == "./fixture")
+                    .count(),
+                rows
+            );
+        } else {
+            assert_eq!(
+                notice.unwrap().fallback,
+                Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::BlockLimit)
+            );
+        }
+        elapsed
     };
-    let small = measure(1500, 2, true);
-    let large = measure(3000, 2, true);
-    println!("链接行：1500={small:?}，3000={large:?}");
-    assert!(large <= small * 3 + Duration::from_millis(20));
+    let sizes = [1500, 3000, 6000];
+    let mut samples = [[Duration::ZERO; 3]; 3];
+    for trial in 0..3 {
+        let round = sizes.map(|rows| measure(rows, 2, true));
+        println!("链接行第 {} 遍（1500、3000、6000）：{round:?}", trial + 1);
+        for (series, sample) in samples.iter_mut().zip(round) {
+            series[trial] = sample;
+        }
+    }
+    let medians = samples.map(|mut series| {
+        series.sort_unstable();
+        series[1]
+    });
+    println!("链接行中位数（1500、3000、6000）：{medians:?}");
+    for pair in medians.windows(2) {
+        assert!(pair[1] <= pair[0] * 3 + Duration::from_millis(20));
+    }
     measure(3000, 6, false);
 }
