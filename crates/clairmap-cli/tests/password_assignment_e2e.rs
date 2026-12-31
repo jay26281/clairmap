@@ -93,13 +93,13 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
         ),
         (
             "setup.sh",
-            "docker run -e DB_PASSWORD=Flint#21 demo\nDB_PASSWORD=Birch$42 ./run.sh\n",
-            &["Flint#21", "Birch$42"],
+            "docker run -e DB_PASSWORD=Flint#21 demo\nDB_PASSWORD=Birch$42 ./run.sh\nDB_PASSWORD=Beech!62\\\n true\n",
+            &["Flint#21", "Birch$42", "Beech!62"],
         ),
         (
             "Dockerfile",
-            "FROM scratch\nENV DB_PASSWORD=Maple!71\nARG REDIS_PASS=Cedar@58\n",
-            &["Maple!71", "Cedar@58"],
+            "FROM scratch\nENV DB_PASSWORD=Maple!71\nARG REDIS_PASS=Cedar@58\nENV DB_PASSWORD=Alder!27\\\n NEXT=1\n",
+            &["Maple!71", "Cedar@58", "Alder!27"],
         ),
         (
             "docker-compose.yml",
@@ -129,8 +129,13 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
                 "Ash!36",
                 "Yew!43",
                 "Teak!54",
-                "Fir!65",
+                "Fir!65\\",
             ],
+        ),
+        (
+            "boundaries.log",
+            "2026-12-14 INFO user=a&password=Elm!30&next=1\n2026-12-14 INFO DB_PASSWORD=Pearl&Steel password=Quill!87\\\nDB_PASSWORD=admin 请尽快改掉\nDB_PASSWORD: root123，上线前要换\n",
+            &["Elm!30", "Pearl&Steel", "Quill!87\\", "admin", "root123"],
         ),
     ];
     let docs = cases
@@ -140,7 +145,7 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
     let note = sandbox
         .run_stdin(
             &["note", "add", "--text", "-", "--json"],
-            b"DB_PASSWORD=Pine!92",
+            b"DB_PASSWORD=Pine!92\\",
         )
         .success()
         .data();
@@ -170,11 +175,60 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
     }
     if !credentials(&sandbox, note_doc)
         .iter()
-        .any(|item| item["raw"] == "Pine!92" && located.contains(item["id"].as_str().unwrap()))
+        .any(|item| item["raw"] == "Pine!92\\" && located.contains(item["id"].as_str().unwrap()))
     {
         failures.push("随手记：缺可定位的明文口令风险".to_owned());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn grf_002_short_numbers_require_explicit_password_assignment() {
+    let Some(sandbox) = production("explicit-numeric-password") else {
+        return;
+    };
+    let cases = [
+        ("equals.txt", "password=123456\n", "123456"),
+        ("colon.txt", "password: 123456\n", "123456"),
+        (
+            "structured.ini",
+            "[application]\npassword = 123456\n",
+            "123456",
+        ),
+        ("prefixed.txt", "DB_PASS=123456\n", "123456"),
+        (
+            "prefixed.ini",
+            "[application]\nDB_PASSWORD = 123456\n",
+            "123456",
+        ),
+    ];
+    let docs = cases.map(|(name, text, _)| document(&sandbox, name, text));
+    let controls = [
+        document(
+            &sandbox,
+            "verification.txt",
+            "password is 447713\n验证码：337791\n",
+        ),
+        document(
+            &sandbox,
+            "verification.ini",
+            "[application]\ncvv=773\npin=4471\notp=665537\n",
+        ),
+    ];
+    let located = located_findings(&sandbox);
+    for ((name, _, value), doc) in cases.into_iter().zip(docs) {
+        assert!(
+            credentials(&sandbox, &doc).iter().any(|item| {
+                item["raw"] == value && located.contains(item["id"].as_str().unwrap())
+            }),
+            "{name} 缺少可定位的短数字口令风险"
+        );
+    }
+    assert!(controls.iter().all(|doc| {
+        !credentials(&sandbox, doc)
+            .iter()
+            .any(|item| located.contains(item["id"].as_str().unwrap()))
+    }));
 }
 
 #[test]
@@ -269,18 +323,41 @@ fn grf_002_unquoted_password_example_stays_visible_at_lower_severity() {
     let Some(sandbox) = production("unquoted-password-example") else {
         return;
     };
-    let doc = document(&sandbox, "sample.md", "示例：DB_PASSWORD=secret123\n");
+    let doc = document(
+        &sandbox,
+        "sample.md",
+        "示例：DB_PASSWORD=secret123\n\n示例：password=secret123\n\n# 用法示例\n\nDB_PASSWORD=Real!Fiction59\n\npassword=xxx\n\nDB_PASSWORD=xxx\n",
+    );
     let located = located_findings(&sandbox);
     let findings = sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
     let rows = findings["items"].as_array().unwrap();
     assert!(
-        rows.len() == 1
-            && rows[0]["example_only"] == true
-            && rows[0]["severity"] == "medium"
-            && credentials(&sandbox, &doc)
+        rows.len() == 2
+            && rows
                 .iter()
-                .any(|item| located.contains(item["id"].as_str().unwrap())),
-        "该处文档举例应有且仅有一条降级后仍可定位的明文风险"
+                .filter(|row| row["example_only"] == true && row["severity"] == "medium")
+                .count()
+                == 1
+            && rows
+                .iter()
+                .filter(|row| row["example_only"] == false && row["severity"] == "high")
+                .count()
+                == 1,
+        "同行示例降级，只有示例标题的正文维持高风险"
+    );
+    let mentions = credentials(&sandbox, &doc);
+    assert_eq!(
+        mentions
+            .iter()
+            .filter(|item| item["raw"] == "secret123")
+            .count(),
+        2
+    );
+    assert_eq!(mentions.len(), 3, "带前缀和裸标签的占位都应过滤");
+    assert!(
+        mentions
+            .iter()
+            .all(|item| located.contains(item["id"].as_str().unwrap()))
     );
 }
 
