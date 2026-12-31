@@ -939,3 +939,120 @@ fn ext_008_xml_namespace_uri_keeps_true_value() {
         "普通属性里的地址保留"
     );
 }
+
+/// 半角冒号前面是汉字、全角标点、不换行空格、表情符号的：引擎不许崩，地址和网段照样认得出。
+#[test]
+fn ext_008_multibyte_before_ascii_colon_keeps_the_address() {
+    let ruleset = builtin_ruleset();
+    for prefix in [
+        "管理地址",
+        "服务器IP",
+        "，ip",
+        "（ip",
+        "【ip",
+        "“ip",
+        "网关”",
+        "网关）",
+        "地址\u{a0}",
+        "地址\u{3000}",
+        "地址😀",
+        "ＩＰ",
+        "é",
+    ] {
+        for (entity_type, value) in [
+            (EntityType::Ip, "10.2.3.4"),
+            (EntityType::Cidr, "10.2.3.0/24"),
+        ] {
+            let line = format!("{prefix}:{value}");
+            let extraction = lines(ruleset, &[&line]);
+            assert_eq!(
+                mentions_of(&extraction, entity_type, value).len(),
+                1,
+                "{line:?} 应认出 {entity_type:?}"
+            );
+        }
+    }
+}
+
+/// 内置规则的样例拆开，标点随机换成全角或半角、随机挨着汉字和别的多字节字符放：一次都不许崩。
+/// 种子固定，失败时按提示里的序号重放。
+#[test]
+fn ext_008_random_width_and_neighbours_never_panic() {
+    const SWAPS: &[(&str, &str)] = &[
+        (":", "："),
+        (",", "，"),
+        ("(", "（"),
+        (")", "）"),
+        ("[", "【"),
+        ("]", "】"),
+        (" ", "\u{3000}"),
+        (".", "．"),
+        ("=", "＝"),
+        ("/", "／"),
+        ("@", "＠"),
+        ("-", "－"),
+    ];
+    const NEIGHBOURS: &[&str] = &[
+        "址", "，", "（", "】", "“", "”", "Ａ", "😀", "é", "e\u{301}", "İ", "\u{a0}", "\u{200b}",
+        "𠮷", ":", ".", "/", "=", "@", "-", " ", "v", "0",
+    ];
+    fn collect(value: &toml::Value, seeds: &mut Vec<String>) {
+        match value {
+            toml::Value::Table(table) => {
+                for (key, inner) in table {
+                    match inner {
+                        toml::Value::String(text) if key == "text" && text.len() < 2_000 => {
+                            seeds.push(text.clone());
+                        }
+                        _ => collect(inner, seeds),
+                    }
+                }
+            }
+            toml::Value::Array(items) => items.iter().for_each(|item| collect(item, seeds)),
+            _ => {}
+        }
+    }
+    let ruleset = builtin_ruleset();
+    let mut seeds = Vec::new();
+    for (file, text) in builtin::packs() {
+        let pack: toml::Value = toml::from_str(text).unwrap_or_else(|_| panic!("{file} 读不出"));
+        collect(&pack, &mut seeds);
+    }
+    assert!(seeds.len() > 500, "内置样例只收到 {} 段", seeds.len());
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % n as u64).expect("小于 n")
+    };
+    for round in 0..4_000 {
+        let mut text = seeds[below(seeds.len())].clone();
+        for _ in 0..=below(4) {
+            let (half, full) = SWAPS[below(SWAPS.len())];
+            let times = 1 + below(3);
+            text = if below(2) == 0 {
+                text.replacen(half, full, times)
+            } else {
+                text.replacen(full, half, times)
+            };
+            // 一半的机会专往标点前面插：切字符串的代码多半是从标点往回找。
+            let on_mark = below(2) == 0;
+            let places: Vec<usize> = text
+                .char_indices()
+                .filter(|(_, c)| !on_mark || c.is_ascii_punctuation())
+                .map(|(at, _)| at)
+                .collect();
+            let at = if places.is_empty() {
+                0
+            } else {
+                places[below(places.len())]
+            };
+            text.insert_str(at, NEIGHBOURS[below(NEIGHBOURS.len())]);
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lines(ruleset, &[&text]);
+        }));
+        assert!(result.is_ok(), "第 {round} 段崩了：{text:?}");
+    }
+}
