@@ -96,6 +96,19 @@ describe("重新解析的回执", () => {
     expect(state.foregroundBusy()).toBe(false);
   });
 
+  it("从读法更新名单逐份确认后返回原名单和后台任务面板", async () => {
+    state.openOverlay("activity");
+    state.openOverlay("reading-updates");
+    next = held;
+    await state.call("doc.reparse", { document: "doc_1", until: "none" });
+    expect(state.app.overlay).toBe("registered");
+    expect(state.readingUpdatesOpen()).toBe(true);
+    state.closeOverlay();
+    expect(state.app.overlay).toBe("reading-updates");
+    state.closeOverlay();
+    expect(state.app.overlay).toBe("activity");
+  });
+
   it("先是都还在，后台推进时另一份真有人失效：要提示，点开列得出是谁", async () => {
     next = kept;
     await state.call("doc.reparse", { document: "doc_1" });

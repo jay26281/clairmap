@@ -129,7 +129,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | "reading-updates" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm" | "finding";
@@ -394,9 +394,25 @@ export function lastDocsRoute(): Route {
   return last ? { page: "docs", filters: { ...last.filters }, ...(last.view ? { view: last.view } : {}), ...(last.doc ? { doc: last.doc } : {}) } : { page: "docs", filters: {} };
 }
 
+// 确认单份重读后回到原名单，保留所在页。
+let readingNavigation = $state<{ project: string | null; activity: boolean; confirming: boolean } | null>(null);
+
+export function readingUpdatesOpen(): boolean {
+  return app.overlay === "reading-updates" || (
+    app.overlay === "registered" && readingNavigation?.project === app.currentId && readingNavigation.confirming
+  );
+}
+
 export function openOverlay(overlay: Overlay): void {
   if (!overlayAllowed(overlay)) {
     return;
+  }
+  if (overlay === "reading-updates") {
+    readingNavigation = { project: app.currentId, activity: app.overlay === "activity", confirming: false };
+  } else if (overlay === "registered" && app.overlay === "reading-updates" && readingNavigation) {
+    readingNavigation.confirming = true;
+  } else if (overlay !== "registered" || app.overlay !== "registered") {
+    readingNavigation = null;
   }
   app.overlay = overlay;
 }
@@ -424,7 +440,14 @@ export function openClassify(documents: string[]): void {
 }
 
 export function closeOverlay(): void {
-  app.overlay = null;
+  if (readingNavigation?.project === app.currentId && app.overlay === "registered" && readingNavigation.confirming) {
+    readingNavigation.confirming = false;
+    app.overlay = "reading-updates";
+    return;
+  }
+  app.overlay = app.overlay === "reading-updates" && readingNavigation?.project === app.currentId
+    && readingNavigation.activity ? "activity" : null;
+  readingNavigation = null;
 }
 
 export function setSidebarCollapsed(collapsed: boolean): void {
@@ -1182,7 +1205,7 @@ async function stillListed(id: string): Promise<boolean> {
 }
 
 /** 项目库没升级好之前打不开的浮层：都要读写当前项目，这时只会报忙或版本不匹配。 */
-const PROJECT_OVERLAYS: readonly Overlay[] = ["import", "note", "palette", "classify"];
+const PROJECT_OVERLAYS: readonly Overlay[] = ["import", "note", "palette", "classify", "reading-updates"];
 
 /** 这个浮层现在能不能开；不能时说明原因。核版本只要一小会儿，不拦。 */
 function overlayAllowed(overlay: Overlay): boolean {

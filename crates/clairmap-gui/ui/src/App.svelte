@@ -14,6 +14,7 @@
   import NoteDialog from "./lib/components/NoteDialog.svelte";
   import ProjectOpening from "./lib/components/ProjectOpening.svelte";
   import ProjectSwitcher from "./lib/components/ProjectSwitcher.svelte";
+  import ReadingUpdateDialog from "./lib/components/ReadingUpdateDialog.svelte";
   import RegisteredDialog from "./lib/components/RegisteredDialog.svelte";
   import QaPanel from "./lib/components/QaPanel.svelte";
   import SafeText from "./lib/components/SafeText.svelte";
@@ -36,6 +37,7 @@
     pushNotice,
     openNote,
     openOverlay,
+  readingUpdatesOpen,
     pendingTotal,
     projectTitle,
     setSidebarCollapsed,
@@ -323,6 +325,9 @@
     {#if app.overlay === "activity"}<ActivityCenter />{/if}
     {#if app.overlay === "switcher"}<ProjectSwitcher />{/if}
     {#if app.overlay === "classify"}<ClassifyDialog />{/if}
+    {#if readingUpdatesOpen()}
+      {#key app.currentId}<ReadingUpdateDialog visible={app.overlay === "reading-updates"} />{/key}
+    {/if}
     {#if app.overlay === "registered"}<RegisteredDialog />{/if}
 
     <div class="toasts" aria-live="polite">
