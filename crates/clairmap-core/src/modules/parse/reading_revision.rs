@@ -131,11 +131,35 @@ fn detected(reason: ReparseReason) -> Option<&'static str> {
 
 pub(crate) fn has_work_to_check(view: &Query<'_>) -> Result<bool, SqlError> {
     for c in changes() {
-        if store::has_older(view, c.parser, c.revision, detected(c.reason))? {
+        if !store::has_older(view, c.parser, c.revision, detected(c.reason))? {
+            continue;
+        }
+        if c.reason != ReparseReason::MarkdownTables || has_old_markdown_table(view, c)? {
             return Ok(true);
         }
     }
     Ok(!model_followups(view)?.is_empty())
+}
+
+fn has_old_markdown_table(view: &Query<'_>, change: &Change) -> Result<bool, SqlError> {
+    let pairs: Vec<_> = store::older(view, change.parser, change.revision, Some("md"))?
+        .into_iter()
+        .map(|row| (row.id, row.generation))
+        .collect();
+    let mut current = None;
+    let mut lines = MarkdownLines::default();
+    store::visit_lines(view, &pairs, |pair, text, start, end, span| {
+        if current.as_ref() != Some(&pair) {
+            if lines.matches() {
+                return false;
+            }
+            current = Some(pair);
+            lines = MarkdownLines::default();
+        }
+        lines.block(&text, start, end, span);
+        !lines.found
+    })?;
+    Ok(lines.matches())
 }
 
 pub(crate) fn model_followups(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
@@ -174,9 +198,7 @@ pub(crate) fn expired_unless(
                 })?;
                 lines
                     .into_iter()
-                    .filter_map(|(key, line)| {
-                        (line.found || markdown_separator(&line.tail)).then_some(key)
-                    })
+                    .filter_map(|(key, line)| line.matches().then_some(key))
                     .collect()
             }
             ReparseReason::LegacyWordTables => pairs.into_iter().collect(),
@@ -249,6 +271,10 @@ struct MarkdownLines {
 }
 
 impl MarkdownLines {
+    fn matches(&self) -> bool {
+        self.found || markdown_separator(&self.tail)
+    }
+
     fn block(
         &mut self,
         text: &str,

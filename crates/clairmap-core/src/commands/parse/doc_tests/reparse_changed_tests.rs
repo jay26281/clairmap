@@ -279,6 +279,18 @@ fn acc_413_unrelated_pdf_and_rdp_values_are_not_old_readings() {
 }
 
 #[test]
+fn acc_413_completed_status_ignores_markdown_with_unrelated_punctuation() {
+    let env = Env::new();
+    let engine = env.engine();
+    seed(&env, &engine, "普通.md", "格式举例：A | B - C", true);
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    let engine = env.engine().with_via(clairmap_contracts::audit::Via::Gui);
+    let status: Value =
+        reading_revision::with_pending(|| ok(&engine, "pipeline.status", json!({})));
+    assert!(status.get("reparse_changed").is_none());
+}
+
+#[test]
 fn acc_413_background_status_checks_before_showing_exact_counts() {
     let env = Env::new();
     let engine = env.engine();
