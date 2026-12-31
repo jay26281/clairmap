@@ -428,7 +428,7 @@ fn ci_list_test_args(rest: &[String]) -> Result<()> {
 /// （测试里嵌入文档的 crate 由该任务另外跑它们的测试），不需要构建核心。
 fn quick_checks(root: &Path) -> Result<()> {
     cargo(root, &["fmt", "--all", "--", "--check"])?;
-    builtin_status::check_inputs(root)?;
+    builtin_status::run(root, &["--check".to_owned()])?;
     schema::run(root, true)?;
     ontology::run(root)?;
     reqs::run(root)?;

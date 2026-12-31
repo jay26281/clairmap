@@ -11,38 +11,17 @@ use clairmap_contracts::rulepack::RelaxLevel;
 use clairmap_rules::builtin;
 use clairmap_rules::engine::{RulesetInput, compile_with_contextual_passwords};
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
-use sha2::{Digest, Sha256};
 
 const OUTPUT: &str = "crates/clairmap-core/src/modules/extract/builtin-status.txt";
 
 fn input_digest() -> String {
-    let mut hash = Sha256::new();
-    // 装配的语义输入也参与校验；内嵌材料本身始终逐字节核对。
-    for revision in [
-        clairmap_rules::ENGINE_VERSION,
-        clairmap_rules::ENGINE_REVISION,
-        clairmap_contracts::ontology::CANON_VERSION,
-        clairmap_contracts::ontology::ONTOLOGY_REVISION,
-    ] {
-        hash.update(revision.to_be_bytes());
-    }
-    let mut feed = |text: &str| {
-        hash.update((text.len() as u64).to_be_bytes());
-        hash.update(text.as_bytes());
-    };
-    for (name, text) in builtin::packs().iter().chain(builtin::dictionaries()) {
-        feed(name);
-        feed(text);
-    }
-    feed(builtin::registry());
-    feed(builtin::vocabulary());
-    hash.finalize()
+    builtin::status_input_digest()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 
-pub(crate) fn check_inputs(root: &Path) -> Result<()> {
+fn check_inputs(root: &Path) -> Result<()> {
     let current = fs::read_to_string(root.join(OUTPUT)).context("读取随程序分发的内置规则摘要")?;
     if current.lines().next() != Some(input_digest().as_str()) {
         bail!("内置规则、词典或词表已变，请运行 cargo xtask builtin-status 重新生成摘要");

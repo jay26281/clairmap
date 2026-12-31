@@ -333,7 +333,7 @@ fn shuffle(order: &mut [usize], state: &mut u64) {
 
 #[test]
 fn slow_ci_ext_002_status_matches_full_assembly_after_200_shuffled_changes() {
-    const NAMES: [&str; 20] = [
+    const NAMES: [&str; 24] = [
         "切换规则包",
         "替换规则内容",
         "损坏规则包",
@@ -354,6 +354,10 @@ fn slow_ci_ext_002_status_matches_full_assembly_after_200_shuffled_changes() {
         "补口令",
         "抽取失败",
         "旧模型判断与写库回滚",
+        "开关内置规则包",
+        "开关单条内置规则",
+        "只改词典签名登记",
+        "只改词典类别登记",
     ];
     let seed = std::env::var("CLAIRMAP_TEST_STATUS_SEED")
         .ok()
@@ -371,11 +375,15 @@ fn slow_ci_ext_002_status_matches_full_assembly_after_200_shuffled_changes() {
     let backup = Backup::capture(&fixture);
     let mut window = fixture.env.engine().with_via(Via::Gui);
     let mut options = RulesetOptions::default();
-    for block in 0..10 {
-        let mut order = std::array::from_fn::<_, 20, _>(|i| i);
+    for block in 0..200_usize.div_ceil(NAMES.len()) {
+        let mut order = std::array::from_fn::<_, { NAMES.len() }, _>(|i| i);
         shuffle(&mut order, &mut state);
-        for (offset, action) in order.into_iter().enumerate() {
-            let step = block * 20 + offset + 1;
+        for (offset, action) in order
+            .into_iter()
+            .take(200 - block * NAMES.len())
+            .enumerate()
+        {
+            let step = block * NAMES.len() + offset + 1;
             let context = format!("种子 {seed:x} 第 {step} 步 {}", NAMES[action]);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if matches!(action, 12 | 13) {
@@ -530,6 +538,29 @@ fn slow_ci_ext_002_status_matches_full_assembly_after_200_shuffled_changes() {
                             );
                             assert!(result.is_err(), "{context}");
                         }
+                        20 | 21 => {
+                            let target = if action == 20 {
+                                "clairmap.finance"
+                            } else {
+                                "clairmap.network/net.ipv4-public"
+                            };
+                            let command_name = if block % 2 == 0 {
+                                "rule.disable"
+                            } else {
+                                "rule.enable"
+                            };
+                            command(&fixture.engine, command_name, json!({"target":target}));
+                        }
+                        22 | 23 => {
+                            let update = if action == 22 {
+                                // xtask-allow(R1): 只改测试词典的签名登记
+                                "UPDATE ext_dictionary SET signed=1-signed WHERE dict_id='example.status'"
+                            } else {
+                                // xtask-allow(R1): 只改测试词典的类别登记
+                                "UPDATE ext_dictionary SET kind=CASE kind WHEN 'keywords' THEN 'region' ELSE 'keywords' END WHERE dict_id='example.status'"
+                            };
+                            write(global, |tx| tx.execute(update, &[]));
+                        }
                         _ => unreachable!(),
                     }
                 }
@@ -545,6 +576,63 @@ fn slow_ci_ext_002_status_matches_full_assembly_after_200_shuffled_changes() {
         }
     }
     println!("抽取状态对照通过，种子 {seed:x}，200 步，两个项目");
+}
+
+#[test]
+fn ext_002_status_propagates_legacy_revision_read_failure() {
+    let fixture = imported_fixture();
+    let runtime = fixture.engine.runtime().expect("运行时");
+    let session = fixture.session();
+    install_model_terms(&session);
+    set_dictionary(&session.db, false, SOURCE_DICT);
+    let counts = [("0".repeat(64), 1)];
+    let current = "1".repeat(64);
+    let stale_reasons = || {
+        session
+            .db
+            .read(|project| {
+                Ok(runtime
+                    .global
+                    .read(|global| extract::stale_reasons(project, global, &counts, &current)))
+            })
+            .expect("读项目库")
+    };
+    assert!(stale_reasons().expect("旧指纹没有证明").is_some());
+    write(&session.db, |tx| {
+        tx.execute(
+            // xtask-allow(R1): 只损坏旧指纹核对用的词典登记者
+            "UPDATE ext_project_dict SET updated_by=CAST(x'80' AS TEXT) WHERE dict_id='example.status'",
+            &[],
+        )
+    });
+    assert!(stale_reasons().is_err());
+}
+
+#[test]
+fn llm_006_status_reports_unreadable_global_configuration() {
+    let fixture = imported_fixture();
+    command(
+        &fixture.engine,
+        "llm.config-add",
+        json!({
+            "name":"fixture", "protocol":"openai", "base_url":"http://127.0.0.1:1/v1",
+            "model":"fixture", "kind":"local"
+        }),
+    );
+    let runtime = fixture.engine.runtime().expect("运行时");
+    write(&runtime.global, |tx| {
+        tx.execute(
+            // xtask-allow(R1): 模拟全局模型配置行读不出来
+            "UPDATE llm_config SET protocol=CAST(x'80' AS TEXT) WHERE name_key='fixture'",
+            &[],
+        )
+    });
+    let error = fixture
+        .engine
+        .run_command("extract.status", json!({}))
+        .err()
+        .expect("全局库错误");
+    assert!(error.message.contains("全局库"));
 }
 
 #[test]

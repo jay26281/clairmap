@@ -79,6 +79,7 @@ pub(crate) fn stale_reasons(
     current: &str,
 ) -> Result<Option<StaleReasons>, SqlError> {
     count_stale_reasons(view, global, counts, current, || {
+        super::rule_version::rule_input_digest(global, view)?;
         rule_summary::current(global, view, RulesetOptions::default())
             .map(|summary| summary.fingerprint)
     })
@@ -201,6 +202,8 @@ fn status_with_rules(
             &fingerprint,
             || {
                 let options = RulesetOptions::default();
+                // 旧证明缺失时仍核对登记行可读；装配结果按实际内容复用。
+                super::rule_version::rule_input_digest(global, view)?;
                 let summary = if cfg!(test) && compare_full {
                     RuleSummary::assemble(global, view, options)?
                 } else {

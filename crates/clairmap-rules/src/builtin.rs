@@ -116,6 +116,44 @@ pub fn vocabulary() -> &'static str {
     include_str!("../data/vocab.toml")
 }
 
+/// 随发行版内置的状态摘要所用的装配版本和材料。
+pub fn status_input_digest() -> [u8; 32] {
+    use crate::engine::fingerprint::{
+        ARBITRATION_SUPPORT_REV, CONTEXTUAL_PASSWORDS_DOMAIN, RELAX_DOMAIN, STRUCT_DIGEST_REV,
+    };
+    use clairmap_contracts::ontology::{CANON_VERSION, ONTOLOGY_REVISION};
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    for revision in [
+        crate::ENGINE_VERSION,
+        crate::ENGINE_REVISION,
+        CANON_VERSION,
+        ONTOLOGY_REVISION,
+    ] {
+        hash.update(revision.to_be_bytes());
+    }
+    let mut feed = |text: &str| {
+        hash.update((text.len() as u64).to_be_bytes());
+        hash.update(text.as_bytes());
+    };
+    for marker in [
+        ARBITRATION_SUPPORT_REV,
+        STRUCT_DIGEST_REV,
+        RELAX_DOMAIN,
+        CONTEXTUAL_PASSWORDS_DOMAIN,
+    ] {
+        feed(marker);
+    }
+    for (name, text) in packs().iter().chain(dictionaries()) {
+        feed(name);
+        feed(text);
+    }
+    feed(registry());
+    feed(vocabulary());
+    hash.finalize().into()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
 
-use clairmap_rules::builtin;
 use sha2::{Digest, Sha256};
 
 use super::ruleset::{
@@ -11,6 +10,12 @@ use super::ruleset::{
 };
 use super::store::{DictTable, visit_dictionaries};
 use crate::infra::db::{Query, SqlError, hex_lower};
+
+#[cfg(test)]
+thread_local! {
+    // 摘要读取失败一次。完整装配仍能读取同一个快照。
+    static FAIL_SNAPSHOT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Clone)]
 pub(super) struct RuleSummary {
@@ -37,25 +42,8 @@ fn feed(hash: &mut Sha256, value: &str) {
     hash.update(value.as_bytes());
 }
 
-/// 同 cargo xtask builtin-status 的生成器。命中时既核对内置字节，也保留原放宽级别。
 fn builtin_input_digest() -> String {
-    let mut hash = Sha256::new();
-    // 装配的语义输入也参与校验；内嵌材料本身始终逐字节核对。
-    for revision in [
-        clairmap_rules::ENGINE_VERSION,
-        clairmap_rules::ENGINE_REVISION,
-        clairmap_contracts::ontology::CANON_VERSION,
-        clairmap_contracts::ontology::ONTOLOGY_REVISION,
-    ] {
-        hash.update(revision.to_be_bytes());
-    }
-    for (name, text) in builtin::packs().iter().chain(builtin::dictionaries()) {
-        feed(&mut hash, name);
-        feed(&mut hash, text);
-    }
-    feed(&mut hash, builtin::registry());
-    feed(&mut hash, builtin::vocabulary());
-    hex_lower(&hash.finalize())
+    hex_lower(&clairmap_rules::builtin::status_input_digest())
 }
 
 fn builtin_summary(options: RulesetOptions) -> Option<RuleSummary> {
@@ -121,6 +109,10 @@ fn snapshot_key(
     project: &Query<'_>,
     options: RulesetOptions,
 ) -> Result<(CacheKey, bool), SqlError> {
+    #[cfg(test)]
+    if FAIL_SNAPSHOT_READ.with(|flag| flag.replace(false)) {
+        return Err(SqlError::row_shape(0));
+    }
     let mut inputs = Inputs {
         hash: Sha256::new(),
         customized: false,
@@ -166,9 +158,7 @@ pub(super) fn current(
     // 进程内跨窗口复用，最多十六项。只有摘要和固定长度的键；失配时重算，尾项淘汰。
     const LIMIT: usize = 16;
     static CACHE: Mutex<VecDeque<(CacheKey, RuleSummary)>> = Mutex::new(VecDeque::new());
-    let Ok((key, customized)) = snapshot_key(global, project, options) else {
-        return RuleSummary::assemble(global, project, options);
-    };
+    let (key, customized) = snapshot_key(global, project, options)?;
     if !customized && let Some(summary) = builtin_summary(options) {
         return Ok(summary);
     }
@@ -196,6 +186,28 @@ pub(super) fn current(
 mod tests {
     use super::*;
     use crate::modules::ingest::test_support::TestProject;
+
+    #[test]
+    fn ext_002_status_propagates_digest_read_failure() {
+        let p = TestProject::new();
+        p.session
+            .db
+            .read(|project| {
+                Ok(p.runtime.global.read(|global| {
+                    let options = RulesetOptions::default();
+                    FAIL_SNAPSHOT_READ.with(|flag| flag.set(true));
+                    assert!(current(global, project, options).is_err());
+                    let restored = current(global, project, options)?;
+                    assert_eq!(
+                        restored.fingerprint,
+                        RuleSummary::assemble(global, project, options)?.fingerprint
+                    );
+                    Ok(())
+                }))
+            })
+            .expect("读项目库")
+            .expect("读全局库");
+    }
 
     #[test]
     fn ext_002_installed_builtin_summary_is_bound_to_its_contents() {
