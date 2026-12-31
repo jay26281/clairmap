@@ -132,6 +132,7 @@ mod tests {
 
     fn judge(value: &str, line: &str) -> NoiseVerdict {
         TIME_LIKE_PORT.judge(&NoiseContext {
+            occurrence: None,
             entity_type: EntityType::Service,
             value,
             line,

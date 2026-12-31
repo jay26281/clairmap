@@ -495,7 +495,7 @@ fn ext_004_long_password_line_with_many_valid_assignments() {
 fn ext_008_bare_password_retains_both_original_segments() {
     let (ruleset, report) = compiled();
     assert!(report.errors.is_empty());
-    let first = "password=Oak72";
+    let first = "DB_PASSWORD=Oak72";
     let second = "”West8 next=yes";
     let boundary = first.len() as u32;
     let result = common::run(
@@ -515,7 +515,7 @@ fn ext_008_bare_password_retains_both_original_segments() {
     let row = credentials[0];
     assert_eq!(row.raw, "Oak72\t”West8");
     assert_eq!(row.normalized.as_deref(), Some("Oak72”West8"));
-    assert_eq!((row.span.start, row.span.end), (9, boundary));
+    assert_eq!((row.span.start, row.span.end), (12, boundary));
     assert_eq!(row.parts.len(), 1);
     assert_eq!(row.parts[0].block_id, "blk_password_right");
     assert_eq!((row.parts[0].span.start, row.parts[0].span.end), (0, 8));
@@ -557,21 +557,165 @@ fn ext_008_url_query_keeps_the_token_even_with_a_long_path() {
 }
 
 #[test]
-fn ext_004_password_dense_line_doubles_in_both_block_kinds() {
+fn ext_008_bare_assignment_keeps_only_unclaimed_literals() {
+    let (ruleset, report) = compiled();
+    assert!(report.errors.is_empty());
+    let cases = [
+        ("password=Oak72,****", "Oak72", false),
+        ("DB_PASSWORD=Oak72,****", "Oak72", true),
+        ("“DB_PASSWORD=Oak72”", "Oak72", true),
+        ("‘DB_PASSWORD=Oak72’", "Oak72", true),
+        ("「DB_PASSWORD=Oak72」", "Oak72", true),
+        ("db.test.pass=731945", "731945", true),
+        ("db.max.pass=731945", "731945", true),
+        ("DB_PASSWORD=${Oak!72", "${Oak!72", true),
+        ("DB_PASSWORD=Blue_Key7 Blue_Key7()", "Blue_Key7", true),
+    ];
+    for (text, raw, bare) in cases {
+        let result = common::run(
+            &ruleset,
+            &[common::InputBlock::paragraph("blk_password", text)],
+        );
+        assert!(
+            result.mentions.iter().any(|row| {
+                row.entity_type == EntityType::Credential
+                    && row.raw == raw
+                    && row.rule.ends_with("/cred.assignment-password-unquoted") == bare
+            }),
+            "指定写法缺少预期候选：{text}"
+        );
+        if !bare {
+            assert!(
+                !result
+                    .mentions
+                    .iter()
+                    .any(|row| row.rule.ends_with("/cred.assignment-password-unquoted"))
+            );
+        }
+    }
+    let result = common::run(
+        &ruleset,
+        &[common::InputBlock::paragraph(
+            "blk_rejected_old",
+            "login_failed password=Elm!30&next=1",
+        )],
+    );
+    assert!(
+        !result
+            .mentions
+            .iter()
+            .any(|row| row.rule.ends_with("/cred.assignment-password-unquoted"))
+    );
+    let source = common::InputBlock::paragraph("blk_shell", "echo 'DB_PASSWORD=Oak72|West8'").kind(
+        clairmap_contracts::ir::BlockKind::Code {
+            language: Some("shell".into()),
+        },
+    );
+    let result = common::run(&ruleset, &[source]);
+    assert!(result.mentions.iter().any(|row| row.raw == "Oak72|West8"));
+
+    for (language, text, expected) in [
+        ("rust", r#"format!("?APP_PASSWORD={}", fixture);"#, None),
+        (
+            "powershell",
+            "$data = @\"\nAPP_PASSWORD: $FirstPassphrase\n\"@",
+            None,
+        ),
+        (
+            "powershell",
+            "Write-Output 'APP_PASSWORD=$pring2028'",
+            Some("$pring2028"),
+        ),
+    ] {
+        let input = common::InputBlock::paragraph("blk_binding", text).kind(
+            clairmap_contracts::ir::BlockKind::Code {
+                language: Some(language.into()),
+            },
+        );
+        let result = common::run(&ruleset, &[input]);
+        let mut bare = result
+            .mentions
+            .iter()
+            .filter(|row| row.rule.ends_with("/cred.assignment-password-unquoted"));
+        assert_eq!(bare.next().map(|row| row.raw.as_str()), expected, "{text}");
+        assert!(bare.next().is_none());
+    }
+
+    for (text, value, example) in [
+        ("示例：DB_PASSWORD=Oak72", "Oak72", true),
+        ("INFO example: DB_PASSWORD=Oak72", "Oak72", false),
+        ("team=example DB_PASSWORD=Oak72", "Oak72", false),
+        ("DB_PASSWORD=${Oak!72", "${Oak!72", false),
+        ("DB_PASSWORD=$(Oak!72", "$(Oak!72", false),
+        ("DB_PASSWORD=your_password", "your_password", true),
+    ] {
+        let result = common::run(
+            &ruleset,
+            &[common::InputBlock::paragraph("blk_example", text)],
+        );
+        assert!(
+            result.mentions.iter().any(|row| {
+                row.raw == value
+                    && row.example == example
+                    && row.rule.ends_with("/cred.assignment-password-unquoted")
+            }),
+            "{text}"
+        );
+    }
+
+    let left = "DB_PASSWORD=Elm72";
+    let right = "pwd=Lake83";
+    let at = left.len() as u32;
+    let result = common::run(
+        &ruleset,
+        &[
+            common::InputBlock::paragraph("left", left).source_span(0, at),
+            common::InputBlock::paragraph("right", right).source_span(at, at + right.len() as u32),
+        ],
+    );
+    let values = result
+        .mentions
+        .iter()
+        .filter(|row| row.entity_type == EntityType::Credential)
+        .map(|row| row.raw.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(values, ["Elm72", "Lake83"].into());
+}
+
+#[test]
+fn ext_004_password_line_cost_scales_with_input() {
     use std::time::{Duration, Instant};
 
     let (ruleset, report) = compiled();
     assert!(report.errors.is_empty());
-    for language in [None, Some("python")] {
+    for (label, half_blank, sample, url, language, ratio) in [
+        ("段落密排", false, "DB_PASS: 7 ", "", None, 3.5),
+        ("代码密排", false, "DB_PASS: 7 ", "", Some("python"), 3.5),
+        ("前半为空白", true, "DB_PASS: 7 ", "", None, 2.5),
+        (
+            "行首网址和百分号",
+            false,
+            "password=Fict%2172 ",
+            "https://fixture.example.test/ ",
+            None,
+            2.5,
+        ),
+    ] {
         let measure = |mib: usize| {
-            let sample = "DB_PASS: 7 ";
-            let text = sample.repeat((mib << 20) / sample.len());
+            let mut text = url.to_owned();
+            let bytes = mib << 20;
+            if half_blank {
+                text.push_str(&" ".repeat(bytes / 2));
+            }
+            let count = (bytes - text.len()) / sample.len();
+            text.push_str(&sample.repeat(count));
             let mut block = common::InputBlock::paragraph("blk_password_dense", &text);
             if let Some(language) = language {
                 block.kind = clairmap_contracts::ir::BlockKind::Code {
                     language: Some(language.to_owned()),
                 };
             }
+            let cpu_start = thread_cpu_ticks();
             let start = Instant::now();
             let result = common::run_budget(
                 &ruleset,
@@ -582,6 +726,7 @@ fn ext_004_password_dense_line_doubles_in_both_block_kinds() {
                 },
             );
             let elapsed = start.elapsed();
+            let cpu = cpu_start.zip(thread_cpu_ticks()).map(|(a, b)| b - a);
             assert!(!result.truncated);
             assert_eq!(
                 result
@@ -589,16 +734,45 @@ fn ext_004_password_dense_line_doubles_in_both_block_kinds() {
                     .iter()
                     .filter(|row| row.entity_type == EntityType::Credential)
                     .count(),
-                text.len() / sample.len()
+                count
             );
-            elapsed
+            (elapsed, cpu)
         };
-        let one = measure(1);
-        let two = measure(2);
-        println!("{language:?} 1 MiB {one:?}，2 MiB {two:?}");
-        assert!(
-            two.as_secs_f64() / one.as_secs_f64() < 3.5,
-            "倍长后用时异常"
-        );
+        // 两个硬门槛取三组交错测量的中位数。Linux 上优先按抽取线程的 CPU 时间测量。
+        let repeats = if ratio == 2.5 { 3 } else { 1 };
+        let mut ratios = Vec::with_capacity(repeats);
+        for repeat in 0..repeats {
+            let (one, two) = if repeat % 2 == 0 {
+                (measure(1), measure(2))
+            } else {
+                let two = measure(2);
+                (measure(1), two)
+            };
+            let scale = match (one.1, two.1) {
+                (Some(a), Some(b)) if a > 0 => b as f64 / a as f64,
+                _ => two.0.as_secs_f64() / one.0.as_secs_f64(),
+            };
+            println!(
+                "{label} 1 MiB {:?}（CPU {:?}），2 MiB {:?}（CPU {:?}），倍数 {scale:.3}",
+                one.0, one.1, two.0, two.1
+            );
+            ratios.push(scale);
+        }
+        ratios.sort_by(f64::total_cmp);
+        assert!(ratios[ratios.len() / 2] <= ratio, "{label} 倍长后用时异常");
     }
+}
+
+#[cfg(target_os = "linux")]
+fn thread_cpu_ticks() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+    // 线程名可能有空格或括号。其后的字段从 state 开始，utime、stime 是第 14、15 项。
+    let (_, fields) = stat.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace().skip(11);
+    Some(fields.next()?.parse::<u64>().ok()? + fields.next()?.parse::<u64>().ok()?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thread_cpu_ticks() -> Option<u64> {
+    None
 }

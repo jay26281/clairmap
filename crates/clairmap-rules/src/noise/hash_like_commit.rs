@@ -9,7 +9,7 @@
 use clairmap_contracts::ontology::EntityType;
 
 use super::tables::{GIT_WORDS, GIT_WORDS_CJK, PASSWORD_WORDS};
-use super::util::{any_occurrence, has_word, head, is_hex, is_uuid, tail};
+use super::util::{has_word, head, is_hex, is_uuid, tail};
 use super::{NoiseContext, NoiseFilter, NoiseVerdict, suppress};
 
 pub(crate) static HASH_LIKE_COMMIT: HashLikeCommit = HashLikeCommit;
@@ -38,7 +38,7 @@ impl NoiseFilter for HashLikeCommit {
         let cjk_git = !has_word(ctx.line, PASSWORD_WORDS)
             && GIT_WORDS_CJK.iter().any(|word| ctx.line.contains(word));
         let git_context = cjk_git
-            || any_occurrence(ctx.line, value, |at| {
+            || ctx.any_occurrence(value, |at| {
                 has_word(tail(at.before, BEFORE), GIT_WORDS)
                     || has_word(head(at.after, AFTER), GIT_WORDS)
             });
@@ -71,6 +71,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, line: &str) -> NoiseVerdict {
         HASH_LIKE_COMMIT.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line,

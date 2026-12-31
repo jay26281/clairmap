@@ -1209,6 +1209,7 @@ fn noise_verdict(ruleset: &Ruleset, entity_type: &str, value: &str, block: &Debu
         .find('\n')
         .map_or(block.text.len(), |end| at + end);
     let context = NoiseContext {
+        occurrence: None,
         entity_type,
         value,
         line: &block.text[line_start..line_end],

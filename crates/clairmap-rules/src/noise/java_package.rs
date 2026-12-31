@@ -75,10 +75,10 @@ impl NoiseFilter for JavaPackage {
             return NoiseVerdict::Keep;
         }
         // 网址、协议相对地址与邮箱里的主机是真正的主机。
-        if any_occurrence(ctx.line, ctx.value, |at| is_url_context(at.before)) {
+        if ctx.any_occurrence(ctx.value, |at| is_url_context(at.before)) {
             return NoiseVerdict::Keep;
         }
-        if any_occurrence(ctx.line, ctx.value, |at| inside_placeholder(at.before)) {
+        if ctx.any_occurrence(ctx.value, |at| inside_placeholder(at.before)) {
             return suppress(NAME);
         }
         if statement_or_logger(ctx) || method_call(ctx, &labels) {
@@ -239,7 +239,7 @@ fn method_call(ctx: &NoiseContext<'_>, labels: &[&str]) -> bool {
     if host_like && !((class_like(labels[0]) && labels.len() >= 2) || code_root) {
         return false;
     }
-    any_occurrence(ctx.line, ctx.value, |at| at.after.starts_with('('))
+    ctx.any_occurrence(ctx.value, |at| at.after.starts_with('('))
 }
 
 /// 资源路径与配置键的写法：各段都是小写、末段既不是已知顶级域也不是内网后缀，后面紧跟着 `/` 与路径（`deployment.apps/gateway`、
@@ -254,7 +254,7 @@ fn path_or_key_form(ctx: &NoiseContext<'_>, labels: &[&str]) -> bool {
     {
         return false;
     }
-    any_occurrence(ctx.line, ctx.value, |at| {
+    ctx.any_occurrence(ctx.value, |at| {
         at.after.starts_with('/') && !at.after.starts_with("//") && at.after.len() > 1
             || at
                 .after
@@ -270,7 +270,7 @@ fn bracketed_category(ctx: &NoiseContext<'_>, labels: &[&str]) -> bool {
     if known_tld(last) || host_like_last(labels) {
         return false;
     }
-    any_occurrence(ctx.line, ctx.value, |at| {
+    ctx.any_occurrence(ctx.value, |at| {
         at.before.ends_with('[') && at.after.starts_with(']')
     })
 }
@@ -405,6 +405,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, line: &str) -> NoiseVerdict {
         JAVA_PACKAGE.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line,
@@ -584,6 +585,7 @@ mod tests {
         };
         assert_eq!(
             JAVA_PACKAGE.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::AppId,
                 value: "cn.pengyu.app",
                 line: "cn.pengyu.app",
@@ -614,6 +616,7 @@ mod tests {
         };
         let in_code = |value: &str, line: &str| {
             JAVA_PACKAGE.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::Domain,
                 value,
                 line,

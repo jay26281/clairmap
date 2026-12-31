@@ -57,7 +57,13 @@ pub(crate) fn ceil_char_boundary(text: &str, index: usize) -> usize {
 /// 每块只建一次行界和源码中注释、字符串的区间。
 pub(super) struct LineIndex {
     newlines: Vec<usize>,
-    protected: Vec<std::ops::Range<usize>>,
+    protected: Vec<(std::ops::Range<usize>, CodeRegion)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CodeRegion {
+    Comment,
+    Quoted(u8),
 }
 
 impl LineIndex {
@@ -85,15 +91,18 @@ impl LineIndex {
         let mut at = 0;
         while at < bytes.len() {
             let tail = &bytes[at..];
-            let end = if tail.starts_with(b"//") || hash_comment && tail[0] == b'#' {
-                tail.iter()
+            let (end, region) = if tail.starts_with(b"//") || hash_comment && tail[0] == b'#' {
+                let end = tail
+                    .iter()
                     .position(|&b| b == b'\n')
-                    .map_or(bytes.len(), |len| at + len)
+                    .map_or(bytes.len(), |len| at + len);
+                (end, CodeRegion::Comment)
             } else if tail.starts_with(b"/*") {
-                tail[2..]
+                let end = tail[2..]
                     .windows(2)
                     .position(|w| w == b"*/")
-                    .map_or(bytes.len(), |len| at + len + 4)
+                    .map_or(bytes.len(), |len| at + len + 4);
+                (end, CodeRegion::Comment)
             } else if matches!(tail[0], b'"' | b'\'' | b'`')
                 && !(language == "rust"
                     && tail[0] == b'\''
@@ -114,12 +123,12 @@ impl LineIndex {
                         break;
                     }
                 }
-                end
+                (end, CodeRegion::Quoted(quote))
             } else {
                 at += 1;
                 continue;
             };
-            protected.push(at..end);
+            protected.push((at..end, region));
             at = end;
         }
         Self {
@@ -137,11 +146,46 @@ impl LineIndex {
         (start, end)
     }
 
-    pub(super) fn protected(&self, at: usize) -> bool {
-        let index = self.protected.partition_point(|range| range.end <= at);
+    pub(super) fn code_region(&self, at: usize) -> Option<CodeRegion> {
+        let index = self.protected.partition_point(|(range, _)| range.end <= at);
         self.protected
             .get(index)
-            .is_some_and(|range| range.contains(&at))
+            .and_then(|(range, region)| range.contains(&at).then_some(*region))
+    }
+}
+
+/// 查同一行里最后一个 URL 协议分隔符，以及其后是否还在用户信息段。
+pub(super) struct UrlIndex {
+    authorities: Vec<usize>,
+    breaks: Vec<usize>,
+}
+
+impl UrlIndex {
+    pub(super) fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        Self {
+            authorities: bytes
+                .windows(3)
+                .enumerate()
+                .filter_map(|(at, w)| (w == b"://").then_some(at + 3))
+                .collect(),
+            breaks: bytes
+                .iter()
+                .enumerate()
+                .filter_map(|(at, &b)| matches!(b, b'/' | b'@').then_some(at))
+                .collect(),
+        }
+    }
+
+    pub(super) fn authority_start(&self, line_start: usize, at: usize) -> Option<usize> {
+        let i = self.authorities.partition_point(|&end| end <= at);
+        let end = *self.authorities.get(i.checked_sub(1)?)?;
+        (end - 3 >= line_start).then_some(end)
+    }
+
+    pub(super) fn has_authority_break(&self, authority: usize, end: usize) -> bool {
+        let i = self.breaks.partition_point(|&at| at < authority);
+        self.breaks.get(i).is_some_and(|&at| at < end)
     }
 }
 

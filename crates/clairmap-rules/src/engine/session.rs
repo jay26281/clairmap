@@ -53,6 +53,8 @@ pub(crate) struct FedBlock {
     pub(super) apk_role: Option<(EntityType, &'static str)>,
     pub text: String,
     pub(super) lines: OnceLock<super::util::LineIndex>,
+    pub(super) urls: OnceLock<super::util::UrlIndex>,
+    pub(super) trimmed: OnceLock<(usize, usize)>,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
     pub(super) source_line: Option<u32>,
@@ -67,6 +69,15 @@ impl FedBlock {
     pub(super) fn lines(&self) -> &super::util::LineIndex {
         self.lines
             .get_or_init(|| super::util::LineIndex::new(&self.text, &self.kind))
+    }
+
+    pub(super) fn trimmed(&self) -> &str {
+        let &(start, end) = self.trimmed.get_or_init(|| {
+            let after_start = self.text.trim_start();
+            let start = self.text.len() - after_start.len();
+            (start, start + after_start.trim_end().len())
+        });
+        &self.text[start..end]
     }
 
     pub(super) fn line_range(&self, at: usize) -> (usize, usize) {
@@ -183,6 +194,7 @@ pub struct ExtractSession<'r> {
     id_order: VecDeque<u32>,
     open: Option<Unit>,
     pub(crate) mentions: Vec<CandidateMention>,
+    pub(crate) supplemental: Vec<CandidateMention>,
     pub(crate) index: HashMap<MentionKey, usize>,
     pub(crate) stats: ExtractStats,
     pub(crate) stopped: Stop,
@@ -231,6 +243,7 @@ impl<'r> ExtractSession<'r> {
             id_order: VecDeque::new(),
             open: None,
             mentions: Vec::new(),
+            supplemental: Vec::new(),
             index: HashMap::new(),
             stats: ExtractStats::default(),
             stopped: Stop::Running,
@@ -327,6 +340,8 @@ impl<'r> ExtractSession<'r> {
             apk_role: self.apk_metadata.then(|| apk_role(block)).flatten(),
             text: block.text.to_string(),
             lines: OnceLock::new(),
+            urls: OnceLock::new(),
+            trimmed: OnceLock::new(),
             source_span: block.locator.source_span,
             source_line: block.locator.line_start,
             password_continuation: false,
@@ -524,6 +539,10 @@ impl<'r> ExtractSession<'r> {
         }
         self.resolve_pending_keys();
         super::xref::finish_accounts(&mut self.mentions, self.truncated);
+        let remaining = self.max_mentions.saturating_sub(self.mentions.len());
+        self.truncated |= self.supplemental.len() > remaining;
+        self.mentions
+            .extend(self.supplemental.into_iter().take(remaining));
         Ok((
             Extraction {
                 mentions: self.mentions,
@@ -573,12 +592,15 @@ impl<'r> ExtractSession<'r> {
         self.stats.dropped_invalid += run.stats.dropped_invalid;
         let UnitRun {
             drafts,
+            supplemental,
             tag_hits,
             truncated,
             ..
         } = run;
         self.record_tags(tag_hits);
+        let first = self.mentions.len();
         self.finalize_drafts(drafts, &range, &neighbors)?;
+        self.finish_supplemental(supplemental, first)?;
         if truncated {
             self.truncated = true;
             self.stopped = Stop::Truncated;

@@ -1,45 +1,16 @@
-//! 通用口令赋值的名字、值与边界判断，供正文与结构键值共用。
+//! 新裸值规则的赋值边界和局部检查。
 
 use clairmap_contracts::ir::BlockKind;
-use regex_automata::Match;
 
+use super::super::util::CodeRegion;
 use super::floor_char_boundary;
 
 pub(in crate::engine) const UNQUOTED: &str =
     "clairmap.credential/cred.assignment-password-unquoted";
-const ENGLISH: &str = "clairmap.credential/cred.password-en";
-const SET: &str = "clairmap.credential/cred.set-password";
-const QUOTED: &str = "clairmap.credential/cred.assignment-password";
-const QUOTED_SINGLE: &str = "clairmap.credential/cred.password-quoted-single";
-
 const VALUE_LIMIT: usize = 256;
 pub(in crate::engine) const CONTEXT_LIMIT: usize = 128;
 // 与 URL 查询规则允许的原文长度一致。只在键紧接查询参数分隔符时查找。
 const URL_CONTEXT_LIMIT: usize = 4096;
-
-pub(in crate::engine) fn legacy_regex(rule: &str) -> bool {
-    matches!(rule, ENGLISH | SET)
-}
-
-pub(in crate::engine) fn key_value_rule(rule: &str) -> bool {
-    matches!(
-        rule,
-        "clairmap.credential/cred.config-password" | "clairmap.credential/cred.config-pass"
-    )
-}
-
-pub(in crate::engine) fn assignment_rule(rule: &str) -> bool {
-    legacy_regex(rule) || key_value_rule(rule) || matches!(rule, UNQUOTED | QUOTED | QUOTED_SINGLE)
-}
-
-pub(in crate::engine) fn explicit_assignment(rule: &str, key: Option<&str>, before: &str) -> bool {
-    if key_value_rule(rule) {
-        return key.is_some();
-    }
-    assignment_rule(rule)
-        && lhs(before.trim_end_matches(['"', '\'']))
-            .is_some_and(|(prefix, _, _)| !url_query(prefix))
-}
 
 fn key_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-')
@@ -70,59 +41,44 @@ fn closing_wrapper(prefix: &str) -> Option<char> {
         '(' => Some(')'),
         '[' => Some(']'),
         '{' => Some('}'),
+        '“' => Some('”'),
+        '‘' => Some('’'),
+        '「' => Some('」'),
         _ => None,
     }
 }
 
-/// 旧匹配所用的原区间优先。只处理明确的括注或 shell 命令边界。
-pub(super) fn regex_value(rule: &str, text: &str, value: Match, kind: &BlockKind) -> Option<Match> {
-    let start = value.start();
+/// 值完全落在下一块的赋值沿用匹配器的块起点约束，不借用下一块的独立值。
+pub(super) fn value_end_for_match(
+    text: &str,
+    start: usize,
+    kind: &BlockKind,
+    region: Option<CodeRegion>,
+) -> Option<usize> {
     let left = super::super::util::ceil_char_boundary(text, start.saturating_sub(CONTEXT_LIMIT));
-    let before = &text[left..start];
-    let before = before.rsplit(['\r', '\n']).next().unwrap_or(before);
-    let Some((prefix, key, operator)) = lhs(before) else {
-        return (rule != UNQUOTED).then_some(value);
-    };
-    let shell = shell(kind);
-    let wrapper = closing_wrapper(prefix);
-    let query = prefix.ends_with(['?', '&']) && {
-        let left =
+    let before = text[left..start].rsplit(['\r', '\n']).next()?;
+    let (prefix, key, operator) = lhs(before)?;
+    if prefix.ends_with(['?', '&']) {
+        let url_left =
             super::super::util::ceil_char_boundary(text, start.saturating_sub(URL_CONTEXT_LIMIT));
-        lhs(&text[left..start]).is_some_and(|(head, _, _)| url_query(head))
-    };
-    if rule != UNQUOTED {
-        let raw = &text[value.range()];
-        if raw.starts_with(['"', '\'']) || query {
-            return Some(value);
+        if lhs(&text[url_left..start]).is_some_and(|(head, _, _)| url_query(head)) {
+            return None;
         }
-        let mut end = raw.len();
-        if let Some(closer) = wrapper {
-            end = raw.strip_suffix(closer).map_or(end, str::len);
-        }
-        if let Some(at) = raw.find('（').filter(|&at| {
-            let close_limit =
-                floor_char_boundary(text, (start + at + CONTEXT_LIMIT).min(text.len()));
-            text[start + at..close_limit]
-                .split(['\r', '\n'])
-                .next()
-                .is_some_and(|tail| tail.contains('）'))
-        }) {
-            end = end.min(at);
-        }
-        if shell
-            && let Some(at) = raw
-                .char_indices()
-                .find_map(|(at, _)| shell_operator(&raw[at..]).then_some(at))
-        {
-            end = end.min(at);
-        }
-        return (end > 0).then(|| Match::new(value.pattern(), start..start + end));
     }
-    if query || operator == ':' && before.ends_with(':') && text[start..].starts_with(':') {
-        return None;
-    }
+    let wrapper = closing_wrapper(prefix);
+    let shell = shell(kind) && region.is_none() && !matches!(wrapper, Some('”' | '’' | '」'));
     let right = floor_char_boundary(text, start.saturating_add(VALUE_LIMIT + CONTEXT_LIMIT));
     let tail = &text[start..right];
+    if operator == ':' && tail.starts_with(':') {
+        return None;
+    }
+    if template_suffix(tail).is_some_and(|after| {
+        after.is_empty()
+            || after
+                .starts_with(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '，' | '；'))
+    }) {
+        return None;
+    }
     let end = value_end_with_wrapper(
         tail,
         shell,
@@ -132,8 +88,24 @@ pub(super) fn regex_value(rule: &str, text: &str, value: Match, kind: &BlockKind
     if end == 0 || end > VALUE_LIMIT || (end == tail.len() && right < text.len()) {
         return None;
     }
-    literal(key, tail, end, prefix, operator, kind)
-        .then(|| Match::new(value.pattern(), start..start + end))
+    if matches!(region, Some(CodeRegion::Quoted(b'"' | b'`')))
+        && interpolation(&tail[..end], prefix, kind)
+    {
+        return None;
+    }
+    // SQL 的 N'…' 等字面量前缀在注释示例里也不单独出值。
+    let context = if region.is_some()
+        && !matches!(kind, BlockKind::Code { language: Some(language) } if language == "sql")
+    {
+        &BlockKind::Paragraph
+    } else {
+        kind
+    };
+    literal(key, tail, end, prefix, operator, context).then_some(start + end)
+}
+
+pub(super) fn starts_assignment(text: &str) -> bool {
+    next_field(text.trim_start_matches([' ', '\t']), false)
 }
 
 fn url_query(prefix: &str) -> bool {
@@ -188,6 +160,11 @@ fn value_end_with_wrapper(
                     || next.starts_with(['\r', '\n', '#', '"', '\'', '`'])
                     || next.starts_with("//")
                     || next_field(next, ch == ';')
+                    || next.starts_with("****")
+                        && next
+                            .trim_start_matches('*')
+                            .starts_with(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+                    || next.starts_with("****") && next.bytes().all(|b| b == b'*')
             }
             '&' => {
                 after.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
@@ -238,7 +215,7 @@ fn type_syntax(raw: &str) -> bool {
 }
 
 fn count_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
+    let lower = key.rsplit('.').next().unwrap_or(key).to_ascii_lowercase();
     let Some(stem) = lower.strip_suffix("pass") else {
         return false;
     };
@@ -275,13 +252,29 @@ fn chinese_explanation(raw: &str) -> bool {
 }
 
 /// 已有占位词仍走示例通道，只有没有秘密字面值的模板和掩码退出。
-pub(in crate::engine) fn template(raw: &str) -> bool {
-    let raw = raw.trim_matches(['"', '\'']);
-    !raw.is_empty() && raw.bytes().all(|b| b == b'*')
-        || raw.starts_with('<') && raw.ends_with('>')
-        || ["${", "{{", "$(", "{%", "%{", "%(", "@{"]
-            .iter()
-            .any(|marker| raw.starts_with(marker))
+fn template(raw: &str) -> bool {
+    raw.bytes().all(|b| b == b'*') || template_suffix(raw) == Some("")
+}
+
+fn template_suffix(text: &str) -> Option<&str> {
+    [
+        ("${", "}"),
+        ("{{", "}}"),
+        ("$(", ")"),
+        ("{%", "%}"),
+        ("%{", "}"),
+        ("%(", ")"),
+        ("@{", "}"),
+        ("<", ">"),
+    ]
+    .iter()
+    .find_map(|(open, close)| {
+        let (name, after) = text.strip_prefix(open)?.split_once(close)?;
+        name.trim_matches([' ', '\t'])
+            .split('.')
+            .all(identifier)
+            .then_some(after)
+    })
 }
 
 pub(in crate::engine) fn short_number_noise(key: &str, raw: &str, suffix: &str) -> bool {
@@ -315,21 +308,6 @@ pub(in crate::engine) fn short_number_noise(key: &str, raw: &str, suffix: &str) 
                 .is_some_and(|field| field.eq_ignore_ascii_case("fail="))
 }
 
-pub(in crate::engine) fn numeric_noise(
-    rule: &str,
-    key: Option<&str>,
-    before: &str,
-    value: &str,
-    after: &str,
-) -> bool {
-    let label = if key_value_rule(rule) {
-        key
-    } else {
-        lhs(before.trim_end_matches(['"', '\''])).map(|(_, key, _)| key)
-    };
-    label.is_some_and(|key| short_number_noise(key, value, after))
-}
-
 fn reference(raw: &str) -> bool {
     let identifier_or_position = |value: &str| {
         identifier(value)
@@ -349,7 +327,7 @@ fn reference(raw: &str) -> bool {
         path.contains('/') && path.trim_end_matches('/').split('/').all(path_component)
     });
 
-    ["${", "{{", "./", "../", "\\\\", "vault:"]
+    ["./", "../", "\\\\", "vault:"]
         .iter()
         .any(|marker| raw.starts_with(marker))
         || ["!vault", "!ref", "!secret"]
@@ -464,13 +442,7 @@ fn code_expression(
             .any(|op| following.starts_with(op))
 }
 
-fn code_value_reference(
-    key: &str,
-    raw: &str,
-    prefix: &str,
-    suffix: &str,
-    kind: &BlockKind,
-) -> bool {
+fn interpolation(raw: &str, prefix: &str, kind: &BlockKind) -> bool {
     let language = match kind {
         BlockKind::Code {
             language: Some(language),
@@ -488,17 +460,19 @@ fn code_value_reference(
             .strip_prefix('{')
             .and_then(|raw| raw.strip_suffix('}'))
             .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
-    let member_assignment = key.split_once('.').is_some_and(|(receiver, key)| {
+    (shell(kind) || language == "powershell") && variable
+        || language == "rust" && format_argument && prefix.contains("format!")
+}
+
+fn member_assignment(key: &str, raw: &str, suffix: &str) -> bool {
+    key.split_once('.').is_some_and(|(receiver, key)| {
         matches!(receiver, "this" | "self") && key.split('.').all(identifier)
     }) && suffix.trim_start_matches([' ', '\t']).starts_with(';')
         && identifier(raw)
         && raw.bytes().any(|b| b.is_ascii_uppercase())
         && raw
             .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-    (shell(kind) || language == "powershell") && variable
-        || language == "rust" && format_argument && prefix.contains("format!")
-        || member_assignment
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn literal(
@@ -534,7 +508,8 @@ fn literal(
         || short_number_noise(key, raw, suffix)
         || super::key_last_segment(key).eq_ignore_ascii_case("oldpwd")
         || super::key_last_segment(key).eq_ignore_ascii_case("pwd") && raw.starts_with(['/', '~'])
-        || code_value_reference(key, raw, prefix, suffix, kind)
+        || interpolation(raw, prefix, kind)
+        || member_assignment(key, raw, suffix)
         || code_expression(key, raw, prefix, operator, suffix, kind)
     {
         return false;
@@ -577,43 +552,8 @@ fn literal(
             && following.starts_with(['}', ')', ']']))
 }
 
-/// 旧口令只在可识别的源码内且捕获本身有语法证据时降噪。
-pub(in crate::engine) fn legacy_code(
-    rule: &str,
-    raw: &str,
-    before: &str,
-    after: &str,
-    kind: &BlockKind,
-) -> bool {
-    if !legacy_regex(rule)
-        || raw.starts_with(['"', '\''])
-        || !matches!(kind, BlockKind::Code { language: Some(lang) }
-            if matches!(lang.as_str(), "rust" | "c" | "cpp" | "csharp" | "go" | "java" | "kotlin" | "python" | "javascript" | "typescript" | "swift" | "powershell"))
-    {
-        return false;
-    }
-    let Some((prefix, key, operator)) = lhs(before) else {
-        return false;
-    };
-    code_expression(key, raw, prefix, operator, after, kind)
-        && (operator == ':'
-            && (prefix.contains(['(', '{', ','])
-                || prefix.trim_start().starts_with("pub ")
-                || raw.contains(['<', '['])
-                || matches!(raw, "str" | "String" | "bool" | "int"))
-            || raw.contains("::")
-            || raw.starts_with(['&', '*'])
-            || raw.contains('(')
-            || ["const ", "let ", "var "]
-                .iter()
-                .any(|word| prefix.trim_start().starts_with(word)))
-}
-
-/// 提示词本身带冒号，而且和前一个字段的等号分开。
-pub(in crate::engine) fn explicit_example(rule: &str, before: &str) -> bool {
-    if !assignment_rule(rule) {
-        return false;
-    }
+/// 只认赋值紧邻的独立示例标签。
+pub(in crate::engine) fn explicit_example(before: &str) -> bool {
     let left =
         super::super::util::ceil_char_boundary(before, before.len().saturating_sub(CONTEXT_LIMIT));
     let Some((prefix, _, _)) = lhs(before[left..].trim_end_matches(['"', '\''])) else {
@@ -628,10 +568,10 @@ pub(in crate::engine) fn explicit_example(rule: &str, before: &str) -> bool {
     let label = label.to_ascii_lowercase();
     ["示例", "例如", "example"].iter().any(|word| {
         label.strip_suffix(word).is_some_and(|head| {
+            let head = head.trim_end();
             head.is_empty()
-                || head.ends_with(|ch: char| {
-                    ch.is_whitespace() || matches!(ch, '。' | '，' | '；' | ';' | ',')
-                }) && !head.trim_end().ends_with('=')
+                || matches!(head, "#" | "//" | "-" | "*" | ">")
+                || head.ends_with(['。', '，', '；', ';', ','])
         })
     })
 }
@@ -674,9 +614,8 @@ mod tests {
         {
             let text = format!("{before}{after}");
             let start = before.len();
-            let candidate = Match::new(regex_automata::PatternID::ZERO, start..start + 1);
             assert_eq!(
-                regex_value(UNQUOTED, &text, candidate, &rust).is_some(),
+                value_end_for_match(&text, start, &rust, None).is_some(),
                 expected,
                 "第 {} 例",
                 index + 1

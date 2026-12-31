@@ -15,7 +15,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use clairmap_contracts::common::Span;
@@ -28,9 +28,7 @@ use super::matching::password_assignment as assignment;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
 use super::support;
-use super::util::{
-    ceil_char_boundary, floor_char_boundary, hidden_reason_name, key_last_segment, key_prefix,
-};
+use super::util::{hidden_reason_name, key_last_segment, key_prefix};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
 use crate::canon::{self, CanonError, Scope};
 use crate::ids::mention_id;
@@ -141,21 +139,34 @@ pub(crate) fn is_mask_char(c: char) -> bool {
 
 /// 口令在 URL 里（同一行前面有 `://`，紧挨着的是查询参数 `password=`、`pwd=` 或用户信息的 `user:`）且带
 /// `%XX` 转义时，返回按 URL 编码解码后的原值；解不成合法 UTF-8 或没有转义时返回 `None`。
-pub(crate) fn url_component_secret(before: &str, value: &str) -> Option<String> {
-    if !value.contains('%') || !before.contains("://") {
+fn url_component_secret(
+    block: &FedBlock,
+    line_start: usize,
+    at: usize,
+    value: &str,
+) -> Option<String> {
+    if !value.contains('%') {
         return None;
     }
-    let lower = before.to_ascii_lowercase();
-    let query = ["password=", "passwd=", "pwd=", "pass="].iter().any(|key| {
-        lower
-            .strip_suffix(key)
-            .is_some_and(|head| head.ends_with(['?', '&', ';']))
-    });
-    let userinfo = before.ends_with(':') && !before.rsplit("://").next()?.contains(['/', '@']);
-    if !query && !userinfo {
-        return None;
-    }
-    decode_percent(value)
+    let before = block.text.get(line_start..at)?;
+    let index = block
+        .urls
+        .get_or_init(|| super::util::UrlIndex::new(&block.text));
+    let authority = index.authority_start(line_start, at)?;
+    let query = [b"password=".as_slice(), b"passwd=", b"pwd=", b"pass="]
+        .iter()
+        .any(|key| {
+            let Some((delimiter, field)) = before
+                .as_bytes()
+                .get(before.len().saturating_sub(key.len() + 1)..)
+                .and_then(<[u8]>::split_first)
+            else {
+                return false;
+            };
+            matches!(*delimiter, b'?' | b'&' | b';') && field.eq_ignore_ascii_case(key)
+        });
+    let userinfo = before.ends_with(':') && !index.has_authority_break(authority, at);
+    (query || userinfo).then(|| decode_percent(value)).flatten()
 }
 
 fn decode_percent(value: &str) -> Option<String> {
@@ -888,62 +899,26 @@ impl ExtractSession<'_> {
         }
         drafts.extend(bound);
 
-        // 候选通过所有收尾检查并实际留下后，才撤掉同一起点的短候选。
-        let reference = |draft: &Draft| {
-            draft
-                .rule
-                .map(|index| self.rs.rules[index].reference.as_str())
-        };
-        let mut new_at = HashMap::new();
-        for (index, draft) in drafts.iter().enumerate() {
-            if reference(draft) == Some(assignment::UNQUOTED) {
-                new_at.insert((draft.block, draft.span.start), index);
-            }
-        }
+        // 逐个产出（草稿按值交出去，不再复制属性、原文与附加区间）；父提及没有留下来的嵌套提及也不留。
         let count = drafts.len();
-        let mut upgrades = HashMap::new();
-        let mut redundant = vec![false; count];
-        let mut delayed = vec![false; count];
-        for (index, draft) in drafts.iter().enumerate() {
-            if !reference(draft).is_some_and(assignment::legacy_regex) {
-                continue;
-            }
-            let Some(&new) = new_at.get(&(draft.block, draft.span.start)) else {
-                continue;
-            };
-            let full = &drafts[new];
-            if full.raw.len() > draft.raw.len() && full.raw.starts_with(&draft.raw) {
-                upgrades.insert(index, new);
-                delayed[new] = true;
-            } else {
-                redundant[new] = true;
-            }
-        }
-        let mut drafts: Vec<_> = drafts.into_iter().map(Some).collect();
-        let mut kept = vec![false; count];
+        let mut kept: Vec<bool> = Vec::with_capacity(count);
         let mut deferred = Vec::new();
-        for index in 0..count {
-            if relaxed || index % 256 == 0 {
+        for (index, draft) in drafts.into_iter().enumerate() {
+            if relaxed {
                 self.check_deadline()?;
-            }
-            if redundant[index] || delayed[index] {
-                continue;
-            }
-            let draft = drafts[index].take().expect("草稿按顺序消费");
-            if let Some(&new) = upgrades.get(&index).filter(|&&new| !redundant[new]) {
-                if let Some(full) = drafts[new].take() {
-                    kept[new] = self.emit_draft(full)?;
-                }
-                if kept[new] {
-                    continue;
-                }
             }
             if let Some(&parent) = connection_children.get(&index) {
                 deferred.push((parent, draft));
-            } else if draft.parent.is_none_or(|parent| kept[parent]) {
-                kept[index] = self.emit_draft(draft)?;
+                kept.push(false);
+                continue;
             }
+            if draft.parent.is_some_and(|parent| !kept[parent]) {
+                kept.push(false);
+                continue;
+            }
+            kept.push(self.emit_draft(draft)?);
             if self.stopped != Stop::Running {
+                kept.extend(std::iter::repeat_n(false, count - kept.len()));
                 break;
             }
         }
@@ -972,11 +947,82 @@ impl ExtractSession<'_> {
     }
 
     /// 把一条草稿收尾成候选提及并登记。返回它有没有留下来。
+    /// 裸值候选独立收尾：与旧候选重叠时留旧候选；新匹配只有实际留下后才占用区间。
+    pub(super) fn finish_supplemental(
+        &mut self,
+        drafts: Vec<Draft>,
+        first_legacy: usize,
+    ) -> Result<(), ExtractError> {
+        if drafts.is_empty() {
+            return Ok(());
+        }
+        let mut occupied = BTreeMap::<String, Vec<(u32, u32)>>::new();
+        for mention in &self.mentions[first_legacy..] {
+            occupied
+                .entry(mention.block_id.clone())
+                .or_default()
+                .push((mention.span.start, mention.span.end));
+            for part in &mention.parts {
+                occupied
+                    .entry(part.block_id.clone())
+                    .or_default()
+                    .push((part.span.start, part.span.end));
+            }
+        }
+        for ranges in occupied.values_mut() {
+            ranges.sort_unstable();
+            let mut end = 0;
+            for range in ranges {
+                end = end.max(range.1);
+                range.1 = end;
+            }
+        }
+        let overlaps = |block: &str, span: Span| {
+            occupied.get(block).is_some_and(|ranges| {
+                let i = ranges.partition_point(|range| range.0 < span.end);
+                i > 0 && ranges[i - 1].1 > span.start
+            })
+        };
+        let mut accepted_end = BTreeMap::<String, u32>::new();
+        for (i, draft) in drafts.into_iter().enumerate() {
+            if i % 256 == 0 {
+                self.check_deadline()?;
+            }
+            let block = self.buffer[draft.block].block_id.clone();
+            if overlaps(&block, draft.span)
+                || accepted_end
+                    .get(&block)
+                    .is_some_and(|&end| end > draft.span.start)
+                || draft
+                    .parts
+                    .iter()
+                    .any(|part| overlaps(&part.block_id, part.span))
+            {
+                continue;
+            }
+            let span = draft.span;
+            let parts = draft.parts.clone();
+            if self.emit_draft(draft)? {
+                accepted_end.insert(block, span.end);
+                for part in parts {
+                    accepted_end.insert(part.block_id, part.span.end);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn emit_draft(&mut self, mut draft: Draft) -> Result<bool, ExtractError> {
         if self.stopped != Stop::Running {
             return Ok(false);
         }
-        if self.mentions.len() >= self.max_mentions {
+        let supplemental = draft
+            .rule
+            .is_some_and(|index| self.rs.rules[index].reference == assignment::UNQUOTED);
+        if supplemental && (draft.partial || self.supplemental.len() >= self.max_mentions) {
+            return Ok(false);
+        }
+        if !supplemental && self.mentions.len() >= self.max_mentions {
             self.truncated = true;
             self.stopped = Stop::Truncated;
             return Ok(false);
@@ -985,40 +1031,25 @@ impl ExtractSession<'_> {
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
         let (line_start, line_end) = block.line_range(draft.span.start as usize);
-        let start = (draft.span.start as usize).clamp(line_start, line_end);
-        let end = (draft.span.end as usize).clamp(start, line_end);
-        let reference = draft
-            .rule
-            .map(|index| self.rs.rules[index].reference.as_str());
-        let password_assignment = reference.is_some_and(assignment::assignment_rule);
-        let local_start = ceil_char_boundary(
-            text,
-            line_start.max(start.saturating_sub(assignment::CONTEXT_LIMIT)),
-        );
-        let local_end = floor_char_boundary(
-            text,
-            line_end.min(end.saturating_add(assignment::CONTEXT_LIMIT)),
-        );
-        let before = &text[local_start..start];
-        let after = &text[end..local_end];
-        if password_assignment {
-            let rule = reference.expect("口令赋值规则");
-            let key = if assignment::key_value_rule(rule) {
-                block.key.as_deref()
-            } else {
-                None
-            };
-            if assignment::template(&draft.value)
-                || assignment::numeric_noise(rule, key, before, &draft.value, after)
-                || !block.lines().protected(start)
-                    && !block.lines().protected(local_start)
-                    && assignment::legacy_code(rule, &draft.raw, before, after, &block.kind)
-            {
-                self.stats.suppressed += 1;
-                return Ok(false);
-            }
-        }
-        let prose = if matches!(block.kind, BlockKind::Paragraph)
+        let (line, occurrence) = if supplemental {
+            let start = draft.span.start as usize;
+            let left = super::util::ceil_char_boundary(
+                text,
+                start
+                    .saturating_sub(assignment::CONTEXT_LIMIT)
+                    .max(line_start),
+            );
+            let end = (draft.span.end as usize).min(line_end);
+            let right = super::util::floor_char_boundary(
+                text,
+                end.saturating_add(assignment::CONTEXT_LIMIT).min(line_end),
+            );
+            (&text[left..right], Some((start - left, end - left)))
+        } else {
+            (&text[line_start..line_end], None)
+        };
+        let prose = if !supplemental
+            && matches!(block.kind, BlockKind::Paragraph)
             && draft.role == Role::Main
             && draft.parts.is_empty()
             && draft.span.end as usize <= line_end
@@ -1069,8 +1100,8 @@ impl ExtractSession<'_> {
                     draft.span.start as usize - line_start..draft.span.end as usize - line_start,
                 );
             if hash
-                || if password_assignment && line_end - line_start > 2048 {
-                    code_password_example(before)
+                || if let Some((start, _)) = occurrence {
+                    code_password_example(&line[..start])
                 } else {
                     text.get(line_start..draft.span.start as usize)
                         .is_some_and(code_password_example)
@@ -1081,17 +1112,15 @@ impl ExtractSession<'_> {
             }
         }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
-        let mut example = reference.is_some_and(|rule| assignment::explicit_example(rule, before));
+        let mut example =
+            occurrence.is_some_and(|(start, _)| assignment::explicit_example(&line[..start]));
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
             let context = NoiseContext {
                 entity_type: draft.entity_type,
                 value: &draft.value,
-                line: if password_assignment {
-                    &text[local_start..local_end]
-                } else {
-                    &text[line_start..line_end]
-                },
+                line,
+                occurrence,
                 block_kind: &block.kind,
                 exclusions: self.rs.dicts.exclusions(),
             };
@@ -1133,15 +1162,8 @@ impl ExtractSession<'_> {
             };
             Cow::Owned(decoded)
         } else if draft.entity_type == EntityType::Credential
-            && let Some(decoded) = url_component_secret(
-                if reference == Some(assignment::UNQUOTED) {
-                    before
-                } else {
-                    text.get(line_start..draft.span.start as usize)
-                        .unwrap_or_default()
-                },
-                &draft.value,
-            )
+            && let Some(decoded) =
+                url_component_secret(block, line_start, draft.span.start as usize, &draft.value)
         {
             // URL 里的口令按 URL 编码写（`password=rT3%40…`）：规范值取解码后的原值，区间仍是原文。
             Cow::Owned(decoded)
@@ -1192,9 +1214,11 @@ impl ExtractSession<'_> {
             !matches!(a.name.as_str(), RECORD_GROUP | RECORD_ROLE | RECORD_LABEL)
                 && a.name != super::prose::REUSES
                 && !super::confidence::is_internal(&a.name)
+                && a.name != support::BARE_ASSIGNMENT
         });
         let field_span = draft.parent_id.is_none()
-            && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim());
+            && text.get(draft.span.start as usize..draft.span.end as usize)
+                == Some(block.trimmed());
         let whole_field = field_span && draft.parts.is_empty();
         let bound_port = field_span && draft.role == Role::Bound && draft.parts.len() == 1;
         let field = block.field.as_ref().filter(|_| whole_field || bound_port);
@@ -1290,6 +1314,9 @@ impl ExtractSession<'_> {
             push_attribute(&mut attributes, "origin", "ocr");
         }
         let cap = example.then_some(EXAMPLE_CONFIDENCE_CAP);
+        if supplemental {
+            push_attribute(&mut attributes, support::BARE_ASSIGNMENT, "true");
+        }
         let signals = field
             .filter(|_| whole_field && record.is_some())
             .map(|field| field.signals)
@@ -1361,23 +1388,9 @@ impl ExtractSession<'_> {
             (draft.span.start as usize).saturating_sub(line_start),
             draft.rule.map(|index| &self.rs.rules[index]),
         );
-        if hint.low_entropy
-            && password_assignment
-            && draft.entity_type == EntityType::Credential
-            && matches!(
-                block.kind,
-                BlockKind::Paragraph | BlockKind::Code { .. } | BlockKind::KeyValue { .. }
-            )
-            && draft
-                .value
-                .trim_matches(['"', '\''])
-                .bytes()
-                .all(|b| b.is_ascii_digit())
-            && assignment::explicit_assignment(
-                reference.expect("口令赋值规则"),
-                block.key.as_deref(),
-                before,
-            )
+        if supplemental
+            && matches!(block.kind, BlockKind::Paragraph | BlockKind::Code { .. })
+            && draft.value.bytes().all(|b| b.is_ascii_digit())
         {
             hint.low_entropy = false;
         }
@@ -1392,6 +1405,38 @@ impl ExtractSession<'_> {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
         }
         support::write(&mut attributes, hint);
+        let supplemental_id = supplemental.then(|| {
+            mention_id(
+                &key.block_id,
+                draft.span,
+                &draft_parts(&key.parts),
+                draft.entity_type,
+            )
+        });
+        let parent_id = draft.parent_id.clone();
+        let build = |id, rule| CandidateMention {
+            id,
+            block_id,
+            span: draft.span,
+            parts,
+            entity_type: draft.entity_type,
+            raw: std::mem::take(&mut draft.raw),
+            normalized,
+            canon_v,
+            rule,
+            pack_version,
+            confidence,
+            attributes,
+            description: None,
+            example,
+            partial,
+            unbound: draft.unbound,
+            parent: draft.parent_id.take(),
+        };
+        if let Some(id) = supplemental_id {
+            self.supplemental.push(build(id, rule));
+            return Ok(true);
+        }
         let inserted = self.insert_mention(
             key,
             confidence,
@@ -1399,30 +1444,12 @@ impl ExtractSession<'_> {
             (bind_group.as_deref(), bind_role.as_deref()),
             (
                 hint,
-                draft.parent_id.clone(),
+                parent_id,
                 nested_rel,
                 proxy_url_service.is_some(),
                 description,
             ),
-            move |id, rule| CandidateMention {
-                id,
-                block_id,
-                span: draft.span,
-                parts,
-                entity_type: draft.entity_type,
-                raw: std::mem::take(&mut draft.raw),
-                normalized,
-                canon_v,
-                rule,
-                pack_version,
-                confidence,
-                attributes,
-                description: None,
-                example,
-                partial,
-                unbound: draft.unbound,
-                parent: draft.parent_id.take(),
-            },
+            build,
         );
         if let Some(at) = inserted {
             if pending_key {

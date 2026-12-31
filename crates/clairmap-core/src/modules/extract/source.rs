@@ -482,6 +482,7 @@ fn score_access_column(
         return Ok(false);
     };
     let noise = NoiseContext {
+        occurrence: None,
         entity_type: candidate.entity_type,
         value: &candidate.raw,
         line: &block.text,

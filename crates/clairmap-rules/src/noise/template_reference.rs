@@ -121,6 +121,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str) -> NoiseVerdict {
         TEMPLATE_REFERENCE.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line: value,

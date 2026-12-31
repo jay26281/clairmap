@@ -10,7 +10,7 @@
 use clairmap_contracts::ontology::EntityType;
 
 use super::hash_like_commit::is_secret_type;
-use super::util::{any_occurrence, block_key, ends_with_label, last_key_segment};
+use super::util::{block_key, ends_with_label, last_key_segment};
 use super::{NoiseContext, NoiseFilter, NoiseVerdict};
 
 pub(crate) static OPENAPI_EXAMPLE: OpenapiExample = OpenapiExample;
@@ -42,7 +42,7 @@ impl NoiseFilter for OpenapiExample {
                 .iter()
                 .any(|label| last.eq_ignore_ascii_case(label))
         });
-        let labeled = any_occurrence(ctx.line, ctx.value, |occurrence| {
+        let labeled = ctx.any_occurrence(ctx.value, |occurrence| {
             // `"example": "…"` 的键名带着引号；去掉连接符后比对键名
             let before = occurrence.before.trim_end_matches(['"', '\'']);
             ends_with_label(before, &EXAMPLE_LABELS).is_some()
@@ -70,6 +70,7 @@ mod tests {
 
     fn judge(value: &str, line: &str) -> NoiseVerdict {
         OPENAPI_EXAMPLE.judge(&NoiseContext {
+            occurrence: None,
             entity_type: EntityType::Credential,
             value,
             line,
@@ -80,6 +81,7 @@ mod tests {
 
     fn judge_private_key(value: &str, line: &str) -> NoiseVerdict {
         OPENAPI_EXAMPLE.judge(&NoiseContext {
+            occurrence: None,
             entity_type: EntityType::PrivateKey,
             value,
             line,

@@ -111,6 +111,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str) -> NoiseVerdict {
         SEQUENTIAL_VALUE.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line: value,

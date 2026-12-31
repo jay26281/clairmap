@@ -34,10 +34,10 @@ impl NoiseFilter for Placeholder {
             EntityType::Credential
             | EntityType::AccessKey
             | EntityType::PasswordHash
-            | EntityType::Account => is_placeholder_token(value),
+            | EntityType::Account => is_placeholder_token(value, ctx.occurrence.is_none()),
             EntityType::ConnectionString => connection_placeholder(value),
             EntityType::Webhook => {
-                value.len() <= 8 && is_placeholder_token(value)
+                value.len() <= 8 && is_placeholder_token(value, true)
                     || value.contains("${")
                     || value.contains("{{")
                     || (value.contains('<') && value.contains('>'))
@@ -66,14 +66,16 @@ fn has_variable(value: &str) -> bool {
 }
 
 /// 整个值是占位符。
-fn is_placeholder_token(word: &str) -> bool {
+fn is_placeholder_token(word: &str, legacy_template_prefix: bool) -> bool {
     if word.is_empty() {
         return false;
     }
-    if (word.starts_with('<') && word.ends_with('>'))
-        || ["${", "$(", "{{", "{%", "%{", "%(", "@{", "<%", "%["]
-            .iter()
-            .any(|open| word.starts_with(open))
+    // 裸值规则已核过完整模板，单凭形状相似不再把它标成示例。
+    if legacy_template_prefix
+        && ((word.starts_with('<') && word.ends_with('>'))
+            || ["${", "$(", "{{", "{%", "%{", "%(", "@{", "<%", "%["]
+                .iter()
+                .any(|open| word.starts_with(open)))
     {
         return true;
     }
@@ -146,7 +148,7 @@ fn connection_placeholder(value: &str) -> bool {
 /// 连接串口令位置上的占位词。
 fn pass_placeholder(word: &str) -> bool {
     let lower = word.to_ascii_lowercase();
-    is_placeholder_token(word)
+    is_placeholder_token(word, true)
         || matches!(
             lower.as_str(),
             "pass"
@@ -169,6 +171,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str) -> NoiseVerdict {
         PLACEHOLDER.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line: value,

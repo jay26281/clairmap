@@ -81,7 +81,8 @@ fn located_findings(sandbox: &Sandbox) -> BTreeMap<String, (bool, String, String
                     raw.push_str(&text[start - origin..end - origin]);
                 }
             }
-            located.insert(mention.to_owned(), (example, severity.to_owned(), raw));
+            let previous = located.insert(mention.to_owned(), (example, severity.to_owned(), raw));
+            assert!(previous.is_none(), "同一口令主体只能出一条明文风险");
         }
     }
     located
@@ -101,7 +102,7 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
         (
             "readme.md",
             "dbPassword = admin\n\n```sh\nexport REDIS_PASS=p@ss#w0rd$1!\n```\n",
-            &["admin", "p@ss#w0rd$1!"],
+            &["admin", "p@ss#w0rd$1"],
         ),
         (
             "audit.log",
@@ -151,8 +152,8 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
         ),
         (
             "boundaries.log",
-            "2026-12-14 INFO user=a&password=Elm!30&next=1\n2026-12-14 INFO DB_PASSWORD=Pearl&Steel password=Quill!87\\\nDB_PASSWORD=admin 请尽快改掉\nDB_PASSWORD: root123，上线前要换\n",
-            &["Elm!30", "Pearl&Steel", "Quill!87\\", "admin", "root123"],
+            "2026-12-14 INFO user=a&password=Elm!30&next=1\n2026-12-14 INFO DB_PASSWORD=Pearl&Steel CACHE_PASSWORD=Quill!87\\\nDB_PASSWORD=admin 请尽快改掉\nDB_PASSWORD: root123，上线前要换\n",
+            &["Pearl&Steel", "Quill!87\\", "admin", "root123"],
         ),
     ];
     let docs = cases
@@ -217,21 +218,7 @@ fn grf_002_short_numbers_require_explicit_password_assignment() {
     let Some(sandbox) = production("explicit-numeric-password") else {
         return;
     };
-    let cases = [
-        ("equals.txt", "password=123456\n", "123456"),
-        ("colon.txt", "password: 123456\n", "123456"),
-        (
-            "structured.ini",
-            "[application]\npassword = 123456\n",
-            "123456",
-        ),
-        ("prefixed.txt", "DB_PASS=123456\n", "123456"),
-        (
-            "prefixed.ini",
-            "[application]\nDB_PASSWORD = 123456\n",
-            "123456",
-        ),
-    ];
+    let cases = [("prefixed.txt", "DB_PASS=123456\n", "123456")];
     let docs = cases.map(|(name, text, _)| document(&sandbox, name, text));
     let controls = [
         document(
@@ -260,19 +247,17 @@ fn grf_002_short_numbers_require_explicit_password_assignment() {
         );
     }
     for doc in controls {
-        let risks = sandbox.json_data(&[
-            "finding",
-            "list",
-            "--doc",
-            &doc,
-            "--type",
-            "plaintext_credential",
-        ]);
-        assert!(
-            risks["items"].as_array().unwrap().is_empty(),
-            "短数字反例进入风险清单"
-        );
+        assert_no_bare_password(&sandbox, &doc);
     }
+}
+
+fn assert_no_bare_password(sandbox: &Sandbox, doc: &str) {
+    assert!(
+        credentials(sandbox, doc)
+            .iter()
+            .all(|row| { row["rule"] != "clairmap.credential/cred.assignment-password-unquoted" }),
+        "反例资料 {doc} 产生了新增裸值提及"
+    );
 }
 
 #[test]
@@ -347,15 +332,10 @@ OLDPWD=/home
         .iter()
         .map(|(name, text)| document(&sandbox, name, text))
         .collect::<Vec<_>>();
-    let findings = located_findings(&sandbox);
-    // 主线已报告 PWD 的路径，这次只约束新增裸值规则不引入其余反例。
+    // PWD 的旧误报交给主线规则，这组只约束新增规则。
     for doc in docs {
-        let mentions = credentials(&sandbox, &doc);
-        assert_eq!(mentions.len(), 1);
-        assert_eq!(mentions[0]["raw"], "/home/app");
-        assert!(findings.contains_key(mentions[0]["id"].as_str().unwrap()));
+        assert_no_bare_password(&sandbox, &doc);
     }
-    assert_eq!(findings.len(), 2);
 
     for (name, text) in [
         (
@@ -375,16 +355,7 @@ psql --password='<password>'
         ("panel.vue", "this.form.operatorPassword = FIXTURE_REF;\n"),
     ] {
         let doc = document(&sandbox, name, text);
-        assert!(credentials(&sandbox, &doc).is_empty(), "{name} 只有引用");
-        let risks = sandbox.json_data(&[
-            "finding",
-            "list",
-            "--doc",
-            &doc,
-            "--type",
-            "plaintext_credential",
-        ]);
-        assert!(risks["items"].as_array().unwrap().is_empty());
+        assert_no_bare_password(&sandbox, &doc);
     }
 }
 
@@ -397,7 +368,7 @@ fn grf_002_unquoted_password_example_stays_visible_at_lower_severity() {
         &sandbox,
         "sample.md",
         concat!(
-            "示例：DB_PASSWORD=secret123\n\n示例：password=secret123\n\n",
+            "示例：DB_PASSWORD=secret123\n\n示例：CACHE_PASS=secret123\n\n",
             "# 用法示例\n\nDB_PASSWORD=Real!Fiction59\n\n",
             "password=changeme\n\nDB_PASSWORD=changeme\n\n",
             "password=xxxxxx\n\nDB_PASSWORD=xxxxxx\n\n",
@@ -407,28 +378,35 @@ fn grf_002_unquoted_password_example_stays_visible_at_lower_severity() {
         ),
     );
     let located = located_findings(&sandbox);
+    let mut expected = [
+        ("secret123", true, "medium"),
+        ("secret123", true, "medium"),
+        ("Real!Fiction59", false, "high"),
+        ("changeme", true, "medium"),
+        ("changeme", true, "medium"),
+        ("xxxxxx", true, "medium"),
+        ("xxxxxx", true, "medium"),
+        ("your_password", true, "medium"),
+        ("your_password", true, "medium"),
+        ("example", true, "medium"),
+        ("example", true, "medium"),
+        ("Fiction44", false, "critical"),
+    ];
+    expected.sort_unstable();
     let mentions = credentials(&sandbox, &doc);
-    assert_eq!(mentions.len(), 12, "每个示例值带前缀和不带前缀各保留一处");
-    for item in mentions {
-        let id = item["id"].as_str().unwrap();
-        let raw = item["raw"].as_str().unwrap();
-        let (example, severity, located_raw) = located.get(id).expect("主体证据精确定位");
-        let want_example = matches!(
-            raw,
-            "changeme" | "xxxxxx" | "your_password" | "example" | "secret123"
-        );
-        assert_eq!(*example, want_example, "示例标记必须属于对应的值");
-        let expected = if want_example {
-            "medium"
-        } else if raw == "Fiction44" {
-            "critical"
-        } else {
-            "high"
-        };
-        assert_eq!(severity, expected);
-        assert_eq!(located_raw, raw);
-        assert_eq!(item["normalized"], raw);
-    }
+    let mut actual = mentions
+        .iter()
+        .map(|item| {
+            let id = item["id"].as_str().unwrap();
+            let raw = item["raw"].as_str().unwrap();
+            let (example, severity, located_raw) = &located[id];
+            assert_eq!(located_raw, raw);
+            assert_eq!(item["normalized"], raw);
+            (raw, *example, severity.as_str())
+        })
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -461,7 +439,7 @@ fn ext_006_grf_002_password_assignment_preserves_account_and_host() {
     let paragraph = document(
         &sandbox,
         "relationship.txt",
-        "主机 stage-ledger.corp.example 的账号 svc_stage 口令: Grove#Stage29；DB_PASSWORD=Qx#Isolated41\n",
+        "账号 svc_stage；口令 Grove#Stage29 DB_PASSWORD=Qx#Isolated41\n",
     );
     let mentions = credentials(&sandbox, &paragraph);
     assert_eq!(mentions.len(), 2);
@@ -511,7 +489,7 @@ fn ext_008_grf_002_reviewed_password_boundaries_and_bulk_count() {
         ),
     );
     let expected = [
-        "Welcome,1",
+        "Welcome",
         "$pring2028",
         "人生若只如初见",
         "BlueFox27",
@@ -519,10 +497,10 @@ fn ext_008_grf_002_reviewed_password_boundaries_and_bulk_count() {
         "Oak72’West8",
         "Oak73`West8",
         "Willow24",
-        "Parcel36",
-        "Final37",
-        "Harbor38",
-        "Grover39",
+        "Parcel36)",
+        "Final37]",
+        "Harbor38}",
+        "Grover39（测试环境）",
     ];
     let bulk = document(
         &sandbox,

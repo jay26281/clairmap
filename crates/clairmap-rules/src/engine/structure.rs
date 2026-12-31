@@ -297,6 +297,8 @@ pub(super) fn rule_typed_columns(cells: &[(u32, u32, &str)]) -> BTreeSet<u32> {
             apk_role: None,
             text: (*text).to_owned(),
             lines: Default::default(),
+            urls: Default::default(),
+            trimmed: Default::default(),
             source_span: None,
             source_line: None,
             password_continuation: false,

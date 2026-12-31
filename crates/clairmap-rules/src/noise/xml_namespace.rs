@@ -55,6 +55,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, kind: &BlockKind) -> NoiseVerdict {
         XML_NAMESPACE_URI.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line: value,

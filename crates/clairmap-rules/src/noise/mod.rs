@@ -96,10 +96,28 @@ pub struct NoiseContext<'a> {
     pub value: &'a str,
     /// 候选所在的那一行文本。
     pub line: &'a str,
+    /// 只有新增裸值候选提供其在局部行窗口中的准确区间。
+    pub occurrence: Option<(usize, usize)>,
     /// 候选所在的块类型（键值块与元数据块带着键名）。
     pub block_kind: &'a BlockKind,
     /// 生效的排除表条目（内置、全局与项目的 `kind = exclusion` 词典，按词典 ID 与词条顺序）。
     pub exclusions: &'a [ExclusionEntry],
+}
+
+impl NoiseContext<'_> {
+    pub(crate) fn any_occurrence(
+        &self,
+        value: &str,
+        mut predicate: impl FnMut(util::Occurrence<'_>) -> bool,
+    ) -> bool {
+        match self.occurrence {
+            Some((start, end)) => predicate(util::Occurrence {
+                before: &self.line[..start],
+                after: &self.line[end..],
+            }),
+            None => util::any_occurrence(self.line, value, predicate),
+        }
+    }
 }
 
 thread_local! {
