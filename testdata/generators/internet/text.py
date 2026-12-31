@@ -127,9 +127,10 @@ def _order_readme_md(c, ctx):
           scenario="订单服务仓库根目录的 README，覃宇航 9 月迁移配置中心时在表格里写了“即将失效”的生产旧口令，至今仍有效",
           planted=[P("credential", O["pw"], "环境与数据库表 prod 行", "订单分库 order_rw 口令"),
                    P("credential", "local123", "环境与数据库表 local 行", "本地容器 root 口令"),
+                   P("account", "root", "环境与数据库表 local 行", "本地容器管理员账号"),
                    P("account", O["admin"], "表格 prod 行"), P("ip", "10.81.40.131", "表格 staging 行"),
                    P("email", ctx.person("覃宇航")["email"], "联系")],
-          risks=["plaintext_credential", "password_reuse", "default_or_weak_password"], features=[])
+          risks=["plaintext_credential", "password_reuse", "default_or_weak_password", "privileged_account_exposure"], features=[])
 
 
 def _logging_onboard_rst(c, ctx):
