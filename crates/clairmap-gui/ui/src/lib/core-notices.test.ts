@@ -11,6 +11,9 @@ const PASSING = "图谱已按新资料更新。";
 /** sticky 的核心一次性提示（presentNotice 固定 sticky: true）。 */
 const STICKY = "主密钥在 X，请备份。";
 
+/** 坏配置按开着保护运行的提示（D202）：核心给每条用到库的命令都带上。 */
+let fallback: string | null = null;
+
 /** 为真时下一条 doc.show 挂起，测试放行时才回来。 */
 let held = false;
 let release: () => void = () => {};
@@ -29,7 +32,9 @@ vi.mock("./commands", async (importOriginal) => ({
       ok: true,
       data: null,
       notices: name === "config.get" || name === "doc.locate" ? [STICKY] : [],
-      advice: passing ? [{ code: "graph.projection_updated", message: PASSING }] : [],
+      advice: fallback
+        ? [{ code: "DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE", message: fallback }]
+        : passing ? [{ code: "graph.projection_updated", message: PASSING }] : [],
       suggestions: [],
     };
     if ((name === "doc.show" || name === "doc.locate") && held) {
@@ -60,6 +65,21 @@ describe("核心发来的提示条", () => {
     await state.call("config.get", { key: "x" });
     await state.call("config.get", { key: "x" });
     expect(count(STICKY)).toBe(1);
+  });
+
+  it("sec_007 坏配置的提示只提醒一次：换页还在，关掉了后面的命令不再叫它冒出来，说法变了再提醒", async () => {
+    fallback = "这次先按打开运行";
+    await state.call("project.list", {});
+    await state.call("project.list", {});
+    state.navigate({ page: "search" });
+    expect(count("这次先按打开运行")).toBe(1);
+    state.dismissNotice(state.app.notices.find((entry) => entry.text === "这次先按打开运行")!.id);
+    await state.call("project.list", {});
+    expect(count("这次先按打开运行")).toBe(0);
+    fallback = "现在读得出了";
+    await state.call("project.list", {});
+    expect(count("现在读得出了")).toBe(1);
+    fallback = null;
   });
 
   it("plt_004 切页后收掉非 sticky 的核心提示，界面自己发的提示还在", async () => {

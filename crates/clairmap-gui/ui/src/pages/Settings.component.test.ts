@@ -1,0 +1,184 @@
+// 设置页“性能 → 数据库内存保护”（D202，gui.md 第 6.14 节）。
+// REQ: SEC-007
+import { mount, tick, unmount } from "svelte";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { t } from "../lib/i18n";
+import Settings from "./Settings.svelte";
+
+type Reply = { ok: boolean; data?: unknown; error?: { code: string; message: string; hint?: string } };
+const { app, core, asked } = vi.hoisted(() => ({
+  app: { route: { page: "settings", section: "performance" }, mask: false },
+  asked: [] as { name: string; params: Record<string, unknown>; lane: string }[],
+  core: { config: null as unknown, doctor: null as unknown, set: null as unknown },
+}));
+vi.mock("../lib/state.svelte", () => {
+  const answer = (lane: string) => (name: string, params: Record<string, unknown>) => {
+    asked.push({ name, params, lane });
+    const reply = name === "config.list" ? core.config : name === "doctor" ? core.doctor : name === "config.set" ? core.set : { ok: true };
+    return Promise.resolve(typeof reply === "function" ? reply(params) : reply);
+  };
+  return { app, available: () => true, currentRules: () => ({ names: [], content: [] }), call: answer("user"), callBackground: answer("background"), callUrgent: answer("urgent"), navigate: vi.fn(), pushNotice: vi.fn(), setMask: vi.fn() };
+});
+vi.mock("./Models.svelte", () => ({ default: () => {} }));
+vi.mock("./Rules.svelte", () => ({ default: () => {} }));
+
+const KEY = "performance.database_memory_protection";
+const config = (value: boolean): Reply => ({
+  ok: true,
+  data: { path: "config.toml", exists: true, entries: [{ key: KEY, value, source: "global", is_set: true, value_type: "boolean", description: "" }] },
+});
+const doctor = (protection: object | undefined, findings: object[] = []): Reply => ({
+  ok: true,
+  data: { product: "clairmap", version: "0", platform: "test", findings, summary: { errors: 0, warnings: 0, infos: 0 }, database_memory_protection: protection },
+});
+const state = (configured: boolean | null, active: boolean | null, restart: boolean | null) => ({
+  configured, source: configured === null ? null : "global", active, restart_required: restart,
+});
+
+let root: HTMLElement;
+let view: ReturnType<typeof mount> | undefined;
+beforeEach(() => {
+  asked.length = 0;
+  app.route = { page: "settings", section: "performance" };
+  root = document.createElement("div");
+  document.body.appendChild(root);
+});
+afterEach(async () => {
+  if (view) await unmount(view);
+  view = undefined;
+  root.remove();
+});
+
+function all(node: Node): HTMLElement[] {
+  return Array.from(node.childNodes).flatMap((child) => [...(child instanceof Element ? [child as HTMLElement] : []), ...all(child)]);
+}
+const toggle = () => all(root).find((element) => element.tagName === "INPUT") as HTMLInputElement | undefined;
+const shown = () => all(root).find((element) => element.getAttribute?.("class")?.split(" ").includes("mp-state"))?.textContent?.replace(/\s+/g, "") ?? "";
+async function settle(): Promise<void> {
+  for (let i = 0; i < 12; i += 1) await tick();
+}
+async function open(): Promise<void> {
+  view = mount(Settings, { target: root });
+  await settle();
+}
+async function flip(on: boolean): Promise<void> {
+  const box = toggle()!;
+  box.checked = on;
+  box.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+}
+
+test("没设过：两行都写关，没有重启提示", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  expect(root.textContent).toContain(t("mp.explain"));
+  expect(shown()).toBe("设置关眼下关");
+  expect(toggle()?.checked).toBe(false);
+  expect(root.textContent).not.toContain("高吞吐");
+  expect(all(root).some((element) => element.getAttribute?.("class") === "box notice")).toBe(false);
+});
+
+test("打开：不带 yes，存好后重取设置和自检，写明眼下还是关、重启后生效", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  asked.length = 0;
+  core.set = () => {
+    core.config = config(true);
+    core.doctor = doctor(state(true, false, true));
+    return { ok: true };
+  };
+  await flip(true);
+  expect(asked[0]).toEqual({ name: "config.set", params: { key: KEY, value: "true" }, lane: "user" });
+  expect(asked.slice(1).map((entry) => entry.name).sort()).toEqual(["config.list", "doctor"]);
+  expect(shown()).toBe("设置开眼下关");
+  expect(toggle()?.checked).toBe(true);
+  expect(all(root).filter((element) => element.getAttribute?.("class") === "box notice").map((element) => element.textContent)).toEqual([t("mp.restart")]);
+});
+
+test("改完以后不等自检：自检还在跑，开关就已经是新的值、可以再点", async () => {
+  core.config = config(false);
+  core.doctor = () => new Promise(() => {});
+  await open();
+  expect(shown()).toBe(`设置关眼下${t("mp.checking")}`);
+  core.set = () => {
+    core.config = config(true);
+    return { ok: true };
+  };
+  await flip(true);
+  expect(toggle()?.checked).toBe(true);
+  expect(toggle()?.disabled).toBeFalsy();
+});
+
+test("关回去点了取消：开关和两行状态都没变，说明写出来", async () => {
+  core.config = config(true);
+  core.doctor = doctor(state(true, true, false));
+  await open();
+  core.set = { ok: false, error: { code: "DENIED", message: "已取消，没有做任何改动" } };
+  await flip(false);
+  expect(toggle()?.checked).toBe(true);
+  expect(shown()).toBe("设置开眼下开");
+  expect(root.textContent).toContain("已取消，没有做任何改动");
+});
+
+test("桌面开着、在命令行改了：窗口重新得到焦点就重取，自检走后台那条道", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  asked.length = 0;
+  core.config = config(true);
+  core.doctor = doctor(state(true, false, true));
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(asked.map((entry) => [entry.name, entry.lane]).sort()).toEqual([["config.list", "urgent"], ["doctor", "background"]]);
+  expect(shown()).toBe("设置开眼下关");
+  expect(root.textContent).toContain(t("mp.restart"));
+});
+
+test("重新进入页面时重取，不用上一次的", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  await unmount(view!);
+  asked.length = 0;
+  core.config = config(true);
+  core.doctor = doctor(state(true, false, true));
+  await open();
+  expect(asked.map((entry) => entry.name)).toEqual(expect.arrayContaining(["config.list", "doctor"]));
+  expect(shown()).toBe("设置开眼下关");
+});
+
+test("三种不知道：核心没有这一项、配置读不出来、没查到实际状态", async () => {
+  core.config = { ok: true, data: { path: "", exists: false, entries: [] } };
+  core.doctor = doctor(undefined);
+  await open();
+  expect(toggle()).toBeUndefined();
+  expect(shown()).toBe(`设置${t("mp.pending.core")}眼下没查到`);
+  await unmount(view!);
+
+  const repair = "配置文件读不出来，不知道你有没有打开数据库内存保护，这次先按打开运行，会慢一些。请改好配置文件，再重启。";
+  core.config = { ok: false, error: { code: "USAGE", message: "配置文件第 1 行写错" } };
+  core.doctor = doctor(state(null, true, null), [{ code: "DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE", level: "warning", message: repair }]);
+  await open();
+  expect(toggle()).toBeUndefined();
+  expect(shown()).toBe("设置配置文件读不出来眼下开");
+  expect(root.textContent).toContain(repair);
+  // 自检成功，不清掉设置那一边的错误
+  expect(root.textContent).toContain("配置文件第 1 行写错");
+  await unmount(view!);
+
+  core.config = config(true);
+  core.doctor = doctor({ configured: true, source: "global", active: null, restart_required: null });
+  await open();
+  expect(shown()).toBe("设置开眼下没查到");
+  expect(all(root).some((element) => element.getAttribute?.("class") === "box notice")).toBe(false);
+});
+
+test("别的环境变量写错：照原来的错误写，不说成配置文件读不出来", async () => {
+  core.config = { ok: false, error: { code: "USAGE", message: "环境变量 CLAIRMAP_LOG_LEVEL 的值不对" } };
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  expect(shown()).toBe("设置没查到眼下关");
+  expect(root.textContent).toContain("环境变量 CLAIRMAP_LOG_LEVEL 的值不对");
+});

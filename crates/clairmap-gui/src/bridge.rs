@@ -1124,6 +1124,77 @@ mod tests {
     }
 
     #[test]
+    fn sec_007_gui_asks_only_when_turning_database_memory_protection_off() {
+        let env = Env::new();
+        const KEY: &str = "performance.database_memory_protection";
+        let entry = || {
+            let outcome = env.run("config.get", json!({ "key": KEY }), &Scripted::new(false));
+            outcome.data.expect("配置项")
+        };
+        let changes = || {
+            let outcome = env.run(
+                "log.query",
+                json!({ "global": true, "action": ["config_change"] }),
+                &Scripted::new(false),
+            );
+            outcome.data.expect("日志")["events"]
+                .as_array()
+                .expect("events")
+                .clone()
+        };
+        assert_eq!(entry()["value"], json!(false), "没设过是关");
+
+        // 打开不问。
+        let silent = Scripted::new(false);
+        let outcome = env.run(
+            "config.set",
+            json!({ "key": KEY, "value": "true" }),
+            &silent,
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        assert!(silent.asked.borrow().is_empty(), "打开不弹确认框");
+        assert_eq!(entry()["value"], json!(true));
+        let file = env.dir.path().join("data").join("config.toml");
+        let saved = std::fs::read(&file).expect("配置文件");
+        assert_eq!(changes().len(), 1);
+
+        // 关回去要问；前端带来的 yes 不算数；点了取消什么都没变。
+        for (command, params) in [
+            (
+                "config.set",
+                json!({ "key": KEY, "value": "false", "yes": true }),
+            ),
+            ("config.unset", json!({ "key": KEY, "yes": true })),
+        ] {
+            let refuse = Scripted::new(false);
+            let outcome = env.run(command, params, &refuse);
+            assert!(!outcome.ok, "{command}");
+            assert_eq!(outcome.error.expect("错误").code, ErrorCode::Denied);
+            assert_eq!(refuse.asked.borrow().len(), 1, "{command}");
+            assert!(
+                refuse.asked.borrow()[0].contains("恢复出密钥，就能打开整个数据库"),
+                "确认框里是核心给的文字"
+            );
+            assert_eq!(entry()["value"], json!(true), "{command}");
+            assert_eq!(std::fs::read(&file).expect("配置文件"), saved);
+            assert_eq!(changes().len(), 1, "取消不记配置变更");
+        }
+
+        let accept = Scripted::new(true);
+        let outcome = env.run(
+            "config.set",
+            json!({ "key": KEY, "value": "false" }),
+            &accept,
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(accept.asked.borrow().len(), 1);
+        assert_eq!(entry()["value"], json!(false));
+        let events = changes();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event["via"] == "gui"));
+    }
+
+    #[test]
     fn sec_012_gui_mask_mode_switch_is_an_audited_config_change() {
         let env = Env::new();
         let dialogs = Scripted::new(false);
