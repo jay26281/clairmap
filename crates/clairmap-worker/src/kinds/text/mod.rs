@@ -209,9 +209,6 @@ where
                         break;
                     }
                 }
-                if !emitter.stopped() && !plan.references.is_empty() {
-                    emitter.refs(sink, plan.references)?;
-                }
                 if plan.invalid_encoding {
                     quality.push(QualityFlag::PartialFailure);
                 }

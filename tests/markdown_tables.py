@@ -127,6 +127,7 @@ class Case:
             for item in self.run("mention", "list", "--doc", doc, "--limit", "1000")["items"]
             if item["type"] == "credential" and item["raw"] in expected
         }
+        assert len(mentions) == len(expected), "口令提及次数不符"
         assert {item["raw"] for item in mentions.values()} == set(expected), "缺少预期口令提及"
         visited = set()
         for item in self.run("finding", "list", "--doc", doc, "--limit", "1000")["items"]:
@@ -279,36 +280,31 @@ def review_case(cli, root, name):
         return case, case.ingest(src)
 
     if name == "r1":
-        query = "./reset?password=Vk8Rn27x;lang=zh"
-        absolute = "https://tester:FixtureLink9Xz@host.test/"
-        jdbc = "jdbc:postgresql://host.test/demo?password=FixtureQuery9&mode=demo"
-        targets = [query, absolute, jdbc, "#reset?token=FixtureCell9", "https://img.test/i.png"]
-        case, doc = fixture("分类 | 内容\n- | -\n"
-                            f"入口 | [重置]({query}) [控制台]({absolute})\n"
-                            f"连接 | [连接串]({jdbc})\n"
-                            f"索引 | [锚]({targets[3]}) ![图]({targets[4]})\n"
-                            "\n表下正文。\n")
-        case.risk_cells(doc, {"Vk8Rn27x": (None, None, 3), "FixtureLink9Xz": (None, None, 3),
-                              "FixtureQuery9": (None, None, 4)}, paragraph=True)
-        blocks = case.run("doc", "show", doc, "--content")["content"]["blocks"]
-        paragraphs = [block for block in blocks if block["kind"]["type"] == "paragraph"]
-        assert [block["text"].rstrip("\n") for block in paragraphs] == targets + ["表下正文。"]
-        assert [block["locator"]["line_start"] for block in paragraphs] == [3, 3, 4, 5, 5, 7]
-        assert [block["text"] for block in blocks if block["kind"]["type"] == "table_cell"] == [
-            "分类", "内容", "入口", "重置 控制台", "连接", "连接串", "索引", "锚 图"]
+        body = ("分类 | 内容\n- | -\n"
+                "入口 | [控制台](<https://ops:Vk8)Rn27x@host.test/>)\n"
+                "入口 | [VPN](https://gw.test/)password=Kb7mQ92x;\n"
+                "入口 | [飞书](https://relay.test/get?app_secret=Dk7mP9s2Va3qT4r8Bw5nH6z1Yu2cX7f9)\n"
+                "图片 | //cdn/p-old 和 ![//cdn/p](//cdn/p)\n")
+        case, doc = fixture(body)
+        detail = case.run("doc", "show", doc, "--content")
+        assert detail["parse"]["markdown_tables"]["fallback"] == "table_has_links"
+        assert [block["text"] for block in detail["content"]["blocks"]] == [body]
+        assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
+        assert "表里有链接" in case.run("doc", "show", doc, as_json=False)
+        mentions, _, _ = case.answers(doc, locate=False)
+        expected = {"Vk8)Rn27x", "Kb7mQ92x", "Dk7mP9s2Va3qT4r8Bw5nH6z1Yu2cX7f9"}
+        assert {value for kind, value in mentions if kind == "credential"} == expected
     elif name == "r2":
-        case, doc = fixture("账号 | [**密码**](https://docs.test/field) | 主机\n- | - | -\n"
-                            "[svc_inv](https://docs.test/u) | [Bk7R5z8m](https://docs.test/p) | "
-                            "[edge-01](https://docs.test/h)\n")
-        case.risk_cells(doc, {"Bk7R5z8m": (1, 1, 3)})
-        mentions, relations, _ = case.answers(doc, locate=True)
-        assert {("account", "svc_inv"), ("host", "edge-01"), ("credential", "Bk7R5z8m")} <= set(mentions)
-        assert any({source, target} == {"svc_inv", "edge-01"} for _, source, target in relations)
-        industry = Case(cli, root / "manufacturing")
-        doc = industry.ingest(FIXTURES / "manufacturing.md")
-        mentions, relations, _ = industry.answers(doc, locate=False)
-        assert ("host", "press-edge-01") in mentions
-        assert any({source, target} == {"svc_line_a", "press-edge-01"} for _, source, target in relations)
+        body = ("账号 | 密码\n- | -\nsvc_prior | prior-noted\n\n"
+                '账号 | [密码](https://docs.test/field "字段说明")\n- | -\n'
+                "[svc_inv][name] | [Bk7R5z8m](https://docs.test/p)\n\n"
+                "[name]: https://docs.test/u\n")
+        case, doc = fixture(body)
+        detail = case.run("doc", "show", doc, "--content")
+        assert detail["parse"]["markdown_tables"]["fallback"] == "table_has_links"
+        assert [block["text"] for block in detail["content"]["blocks"]] == [
+            section + "\n" for section in body.rstrip("\n").split("\n\n")]
+        assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
     elif name == "r3":
         for i, blank in enumerate(("", "  ")):
             name = f"r3-{i}"
@@ -331,21 +327,6 @@ def review_case(cli, root, name):
 def review_cases(cli, root):
     for name in ("r1", "r2", "r3", "r4"):
         review_case(cli, root, name)
-
-    raw_links = [
-        "[空白](./reset?password=FixtureSpace9; file)",
-        "[括号](./reset?password=FixtureParen9;(file))",
-        '[标题](./reset?password=FixtureTitle9; "名称")',
-    ]
-    src = root / "unsupported.md"
-    src.write_text("分类 | 内容\n- | -\n" + "".join(f"入口 | {raw}\n" for raw in raw_links), encoding="utf-8")
-    case = Case(cli, root / "unsupported")
-    doc = case.ingest(src)
-    detail = case.run("doc", "show", doc, "--content")
-    assert [block["text"] for block in detail["content"]["blocks"] if block["kind"].get("row", 0)
-            and block["kind"].get("column") == 1] == raw_links
-    assert all(block["kind"]["type"] != "paragraph" for block in detail["content"]["blocks"])
-    case.risk_cells(doc, {"FixtureSpace9": (1, 1, 3), "FixtureParen9": (2, 1, 4), "FixtureTitle9": (3, 1, 5)})
 
     src = root / "wide.md"
     last_password = "Fixture" + "Wide9Xx"

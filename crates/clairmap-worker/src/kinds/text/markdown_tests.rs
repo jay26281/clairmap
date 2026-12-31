@@ -148,11 +148,11 @@ fn prs_003_markdown_containers_and_incomplete_paste() {
 }
 
 #[test]
-fn prs_003_markdown_inline_links_and_gbk() {
+fn prs_003_markdown_inline_values_and_gbk() {
     // 文件按 GBK 写入。四个中文词分别是账号、密码、主机、名字。
     let input = b"  \xD5\xCB\xBA\xC5 | \xC3\xDC\xC2\xEB | \xD6\xF7\xBB\xFA\r\n\
   :- | :-: | -:\r\n\
-  CORP\\admin | p\\*ss | [\xC3\xFB\xD7\xD6](https://example.test)\r\n\
+  CORP\\admin | p\\*ss | \xC3\xFB\xD7\xD6\r\n\
   Abc\\_123 | a\\#1 | line<br />break\r\n\
   a\\|b | p*as_s`w | `\\x&amp;\\|`";
     let out = super::tests::run_fake_full(input, &task_for(input, Some("md")), 13);
@@ -174,19 +174,18 @@ fn prs_003_markdown_inline_links_and_gbk() {
     ] {
         assert!(visible.contains(&(row, column, value)));
     }
-    assert_eq!(out.refs.len(), 1);
-    assert_eq!(out.refs[0].target, "https://example.test");
+    assert!(out.refs.is_empty());
     let decoded = concat!(
         "  账号 | 密码 | 主机\r\n",
         ":- | :-: | -:\r\n",
-        "CORP\\admin | p\\*ss | [名字](https://example.test)\r\n",
+        "CORP\\admin | p\\*ss | 名字\r\n",
         "Abc\\_123 | a\\#1 | line<br />break\r\n",
         "a\\|b | p*as_s`w | `\\x&amp;\\|`"
     );
     for (row, column, original) in [
         (0, 0, "账号"),
         (1, 1, "p\\*ss"),
-        (1, 2, "[名字](https://example.test)"),
+        (1, 2, "名字"),
         (2, 2, "line<br />break"),
         (3, 0, "a\\|b"),
     ] {
@@ -361,49 +360,82 @@ fn sbx_005_markdown_linear_quotes() {
 fn prs_003_markdown_industry_examples_keep_their_own_table() {
     let chat = include_str!("../../../../../testdata/eval/markdown-tables/chat-note.md");
     let handover = include_str!("../../../../../testdata/eval/markdown-tables/manufacturing.md");
-    for input in [chat, handover] {
-        let run = blocks(input.as_bytes(), "md", 41);
-        assert_eq!(tables(&run), 1);
-        assert_eq!(cells(&run).len(), 10);
+    let run = blocks(chat.as_bytes(), "md", 41);
+    assert_eq!(tables(&run), 1);
+    assert_eq!(cells(&run).len(), 10);
+    assert_link_fallback(handover);
+}
+
+fn assert_link_fallback(input: &str) {
+    use clairmap_contracts::parse_cmd::MarkdownTableFallback::TableHasLinks;
+
+    let run = |hint| {
+        super::tests::run_fake_full(
+            input.as_bytes(),
+            &task_for(input.as_bytes(), Some(hint)),
+            65_536,
+        )
+    };
+    let md = run("md");
+    let plain = run("txt");
+    let notice = md.head.unwrap().format.markdown_tables.unwrap();
+    assert_eq!(notice.fallback, Some(TableHasLinks));
+    assert_eq!(tables(&md.blocks), 0);
+    assert!(md.blocks == plain.blocks, "回退的每一块须与原文字读法相同");
+    assert!(md.refs == plain.refs, "外部引用须与原文字读法相同");
+    assert_eq!(md.done.stats, plain.done.stats);
+    assert_eq!(md.done.quality, plain.done.quality);
+}
+
+#[test]
+fn prs_005_markdown_link_markers_make_the_entire_document_plain() {
+    for value in [
+        "[name](./target)",
+        "[https://h.test](https://h.test)",
+        "![//h/p](//h/p)",
+        "[![docs](https://h.test/i)](https://h.test/p)",
+        "[name][id]",
+        "[id]",
+        "[name](<https://h.test/a(b)>)",
+        "<https://h.test/a>",
+        "<name@host.test>",
+        "<mailto:person@host.test>",
+        r#"<img src="./picture">"#,
+        r#"[name](https://h.test/a "说明")"#,
+        "[name](<https://ops:Example)Only9@host.test/>)",
+        "[name](unfinished",
+        "name](",
+        "`x](`",
+        "[name](https://h.test/)password=FixtureOnly9;",
+        "[飞书](https://relay.test/get?app_secret=FixtureOnly9)",
+    ] {
+        let before = "前文\n\nA | B\n- | -\none | two\n\n";
+        assert_link_fallback(&format!("{before}{value} | B\n- | -\nx | y\n\n后文\n"));
+        assert_link_fallback(&format!("{before}A | B\n- | -\n{value} | y\n\n后文\n"));
     }
 }
 
 #[test]
-fn prs_005_markdown_inline_links_keep_target_source_spans_and_code_literals() {
-    let input = b"A | B\n- | -\nx | before [one](https://example.test/a) [two](//example.test/b) [mail](MAILTO:alice@example.test) [file](./file.md) [part](#part) [https://same.test](https://same.test) `&lt;`\n*alpha* | _bravo_";
-    let run = super::tests::run_fake_full(input, &task_for(input, Some("md")), 12);
-    assert!(cells(&run.blocks).contains(&(
-        1,
-        1,
-        "before one two mail file part https://same.test `&lt;`"
-    )));
-    assert!(cells(&run.blocks).contains(&(2, 0, "alpha")));
-    assert!(cells(&run.blocks).contains(&(2, 1, "bravo")));
-    let targets: Vec<_> = run
-        .blocks
-        .iter()
-        .filter(|b| matches!(b.kind, BlockKind::Paragraph))
-        .map(|block| {
-            let span = block.locator.source_span.unwrap();
-            assert_eq!(
-                &input[span.start as usize..span.end as usize],
-                block.text.as_bytes()
-            );
-            assert_eq!(block.locator.line_start, Some(3));
-            block.text.as_str()
-        })
-        .collect();
+fn prs_003_markdown_bare_urls_and_links_outside_the_table_keep_cells() {
+    let input =
+        "[outside](https://example.test)\n\nA | B\n- | -\nhttps://h.test/ | line<br />break\n";
+    let run = super::tests::run_fake_full(
+        input.as_bytes(),
+        &task_for(input.as_bytes(), Some("md")),
+        41,
+    );
+    assert!(run.head.unwrap().format.markdown_tables.is_none());
     assert_eq!(
-        targets,
+        cells(&run.blocks),
         [
-            "https://example.test/a",
-            "//example.test/b",
-            "MAILTO:alice@example.test",
-            "./file.md",
-            "#part"
+            (0, 0, "A"),
+            (0, 1, "B"),
+            (1, 0, "https://h.test/"),
+            (1, 1, "line\nbreak")
         ]
     );
-    assert_eq!(run.refs.len(), 3);
+    assert!(run.refs.is_empty());
+    assert_eq!(run.blocks[0].text, "[outside](https://example.test)\n");
 }
 
 #[test]
@@ -489,30 +521,6 @@ fn prs_007_markdown_fallback_keeps_counting_bad_rows() {
 }
 
 #[test]
-fn prs_005_markdown_credential_links_keep_original_spelling() {
-    let input = b"A | B\n- | -\nx | [one](https://user:Example9@host.test/) [two](https://host.test/?token=Fixture42) [three](https://docs.test/)";
-    let run = super::tests::run_fake_full(input, &task_for(input, Some("md")), 12);
-    let value = cells(&run.blocks)
-        .into_iter()
-        .find(|(r, c, _)| (*r, *c) == (1, 1))
-        .unwrap()
-        .2;
-    assert_eq!(value, "one two three");
-    for (index, target) in [
-        "https://user:Example9@host.test/",
-        "https://host.test/?token=Fixture42",
-        "https://docs.test/",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_eq!(run.blocks[5 + index].text, target);
-        assert_eq!(run.refs[index].block, Some((5 + index) as u32));
-    }
-    assert_eq!(run.refs.len(), 3);
-}
-
-#[test]
 fn sbx_005_markdown_linear_standalone_carriage_returns() {
     use std::time::{Duration, Instant};
 
@@ -540,74 +548,11 @@ fn sbx_005_markdown_linear_standalone_carriage_returns() {
 }
 
 #[test]
-fn prs_003_markdown_unsupported_link_targets_stay_in_the_cell() {
-    let raw = r#"[space](./a?password=FixtureSpace9; file) [paren](./a?password=FixtureParen9;(file)) [title](./a?password=FixtureTitle9; "名称")"#;
-    let input = format!("A | B\n- | -\nx | {raw}");
-    let run = super::tests::run_fake_full(
-        input.as_bytes(),
-        &task_for(input.as_bytes(), Some("md")),
-        31,
-    );
-    assert!(cells(&run.blocks).contains(&(1, 1, raw)));
-    assert!(run.refs.is_empty());
-    assert_eq!(run.blocks.len(), 5);
-}
-
-#[test]
-fn sbx_005_markdown_linear_link_rows_and_block_budget() {
-    use std::time::{Duration, Instant};
-    let measure = |rows, cols, structured| {
-        let input = format!(
-            "{}B | C\n{}- | -\n{}",
-            "A | ".repeat(cols - 2),
-            "- | ".repeat(cols - 2),
-            format!("{}[label](./fixture) | noun\n", "a | ".repeat(cols - 2)).repeat(rows)
-        );
-        let mut task = task_for(input.as_bytes(), Some("md"));
-        task.limits.max_blocks = 20_000;
-        let begin = Instant::now();
-        let result = super::tests::run_fake_full(input.as_bytes(), &task, 65_536);
-        let elapsed = begin.elapsed();
-        assert!(!result.done.quality.contains(&QualityFlag::Truncated));
-        assert_eq!(result.done.stats.omitted_bytes, 0);
-        assert_eq!(result.done.stats.omitted_blocks, 0);
-        assert_eq!(tables(&result.blocks), usize::from(structured));
-        let notice = result.head.unwrap().format.markdown_tables;
-        if structured {
-            assert!(notice.is_none());
-            assert_eq!(cells(&result.blocks).len(), cols * (rows + 1));
-            assert_eq!(
-                result
-                    .blocks
-                    .iter()
-                    .filter(|block| block.text == "./fixture")
-                    .count(),
-                rows
-            );
-        } else {
-            assert_eq!(
-                notice.unwrap().fallback,
-                Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::BlockLimit)
-            );
-        }
-        elapsed
-    };
-    let sizes = [1500, 3000, 6000];
-    let mut samples = [[Duration::ZERO; 3]; 3];
-    for trial in 0..3 {
-        let round = sizes.map(|rows| measure(rows, 2, true));
-        println!("链接行第 {} 遍（1500、3000、6000）：{round:?}", trial + 1);
-        for (series, sample) in samples.iter_mut().zip(round) {
-            series[trial] = sample;
-        }
+fn sbx_005_markdown_forty_thousand_images_fall_back_without_refs() {
+    let mut input = String::from("分类 | 内容\n- | -\n图片 | ");
+    use std::fmt::Write;
+    for index in 0..40_000 {
+        write!(input, "![//h{index:05}/p](//h{index:05}/p) ").unwrap();
     }
-    let medians = samples.map(|mut series| {
-        series.sort_unstable();
-        series[1]
-    });
-    println!("链接行中位数（1500、3000、6000）：{medians:?}");
-    for pair in medians.windows(2) {
-        assert!(pair[1] <= pair[0] * 3 + Duration::from_millis(20));
-    }
-    measure(3000, 6, false);
+    assert_link_fallback(&input);
 }

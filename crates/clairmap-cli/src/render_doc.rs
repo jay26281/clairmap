@@ -337,6 +337,9 @@ pub(crate) fn parse_summary(parse: &DocDetailParse) -> String {
                 Some(MarkdownTableFallback::PlanningBudget) => out.push_str(
                     "  表格读法：超过结构化读取的预算，这份照文字读。可以另存成 CSV，分成几份导入。\n",
                 ),
+                Some(MarkdownTableFallback::TableHasLinks) => out.push_str(
+                    "  表格读法：表里有链接，这份照文字读。\n",
+                ),
                 None => {}
             }
             if notice.skipped_line_count != 0 {

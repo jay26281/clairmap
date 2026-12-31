@@ -5,9 +5,9 @@ use std::{collections::HashMap, iter::Peekable, ops::Range};
 
 use clairmap_contracts::{
     common::Span,
-    ir::{BlockKind, ExternalRefKind, Locator, MAX_GRAPH_DOCUMENT_BLOCKS, TextEncoding},
+    ir::{BlockKind, Locator, MAX_GRAPH_DOCUMENT_BLOCKS, TextEncoding},
     parse_cmd::{MarkdownTableFallback, MarkdownTableNotice},
-    worker::{Task, WireExternalRef},
+    worker::Task,
 };
 
 use super::{
@@ -77,11 +77,8 @@ pub(super) fn read(
 
 pub(super) struct Plan {
     pub(super) blocks: Vec<BlockSpec>,
-    pub(super) references: Vec<WireExternalRef>,
     pub(super) notice: MarkdownTableNotice,
     pub(super) invalid_encoding: bool,
-    link_paragraphs: Vec<(BlockSpec, Option<ExternalRefKind>)>,
-    pending_ref_count: usize,
     saw_table: bool,
     limit: Option<MarkdownTableFallback>,
     max_blocks: usize,
@@ -93,11 +90,8 @@ impl Plan {
     fn new(task: &Task) -> Self {
         Self {
             blocks: Vec::new(),
-            references: Vec::new(),
             notice: MarkdownTableNotice::default(),
             invalid_encoding: false,
-            link_paragraphs: Vec::new(),
-            pending_ref_count: 0,
             saw_table: false,
             limit: None,
             max_blocks: task.limits.max_blocks.min(MAX_GRAPH_DOCUMENT_BLOCKS as u32) as usize,
@@ -116,7 +110,7 @@ impl Plan {
         if self.limit.is_some() {
             return false;
         }
-        if self.blocks.len() + self.link_paragraphs.len() >= self.max_blocks {
+        if self.blocks.len() >= self.max_blocks {
             self.limit = Some(MarkdownTableFallback::BlockLimit);
             return false;
         }
@@ -170,13 +164,9 @@ impl Plan {
                 self.limit = Some(MarkdownTableFallback::PlanningBudget);
                 return;
             }
-            let (value, links) = inline_text(raw);
+            let value = inline_text(raw);
             let start = line.body_at + cell.start;
             let end = line.body_at + cell.end;
-            self.add_links(links, start, line.number, !value.trim().is_empty(), task);
-            if self.limit.is_some() {
-                return;
-            }
             if value.trim().is_empty() {
                 continue;
             }
@@ -211,80 +201,9 @@ impl Plan {
         }
     }
 
-    fn add_links(
-        &mut self,
-        links: Vec<InlineLink<'_>>,
-        cell_start: usize,
-        line: u32,
-        has_cell: bool,
-        task: &Task,
-    ) {
-        // 表内链接的读法集中在这里。目标段和格共用同一预算。
-        if links.is_empty() {
-            return;
-        }
-        for link in links {
-            let kind = super::html::classify_remote(link.target, link.kind);
-            if kind.is_some() {
-                if self.references.len() + self.pending_ref_count
-                    >= task.limits.max_external_refs as usize
-                    || link.target.len() > task.limits.max_string as usize
-                {
-                    self.limit = Some(MarkdownTableFallback::PlanningBudget);
-                    return;
-                }
-                self.estimated_bytes = self.estimated_bytes.saturating_add(
-                    128 + link.target.bytes().map(plain::json_cost).sum::<usize>() as u64,
-                );
-            }
-            if !link.separate {
-                if let Some(kind) = kind {
-                    self.references.push(WireExternalRef {
-                        kind,
-                        target: link.target.to_owned(),
-                        block: has_cell.then_some(self.blocks.len() as u32),
-                    });
-                }
-                continue;
-            }
-            if !fits_block(link.target, task) {
-                self.limit = Some(MarkdownTableFallback::PlanningBudget);
-                return;
-            }
-            if !self.reserve_block(link.target) {
-                return;
-            }
-            let start = cell_start + link.offset;
-            // 用目标自己的字节区间。原段落的定位和同定位序号保持原样。
-            let block = BlockSpec::new(
-                BlockKind::Paragraph,
-                link.target.to_owned(),
-                Locator {
-                    line_start: Some(line),
-                    line_end: Some(line),
-                    source_span: Some(Span {
-                        start: start as u32,
-                        end: (start + link.target.len()) as u32,
-                    }),
-                    ..Locator::default()
-                },
-            );
-            self.pending_ref_count += usize::from(kind.is_some());
-            self.link_paragraphs.push((block, kind));
-        }
-    }
-
-    fn finish_links(&mut self) {
-        self.pending_ref_count = 0;
-        for (block, kind) in self.link_paragraphs.drain(..) {
-            if let Some(kind) = kind {
-                self.references.push(WireExternalRef {
-                    kind,
-                    target: block.text.clone(),
-                    block: Some(self.blocks.len() as u32),
-                });
-            }
-            self.blocks.push(block);
+    fn check_table_links(&mut self, row: &str) {
+        if self.limit != Some(MarkdownTableFallback::TableHasLinks) && may_contain_link(row) {
+            self.limit = Some(MarkdownTableFallback::TableHasLinks);
         }
     }
 
@@ -315,12 +234,14 @@ impl Plan {
             if let TableStart::TooWide(width) = start {
                 self.saw_table = true;
                 self.limit.get_or_insert(MarkdownTableFallback::ColumnLimit);
+                self.check_table_links(header.body);
                 lines.next();
                 while let Some(line) = lines.peek().filter(|line| line.scope == header.scope) {
                     let actual = cell_ranges(line.body).take(width + 1).count();
                     if actual == 0 {
                         break;
                     }
+                    self.check_table_links(line.body);
                     if actual > width {
                         self.report_line(line.number);
                     }
@@ -342,6 +263,7 @@ impl Plan {
                 continue;
             };
             self.saw_table = true;
+            self.check_table_links(header.body);
             self.add_plain(text, plain_at..header.at, plain_line, task)?;
             let parent = BlockNo(self.blocks.len() as u32);
             self.push(BlockSpec::new(
@@ -402,6 +324,7 @@ impl Plan {
             lines.next();
             *plain_at = line.end;
             *plain_line = line.number + 1;
+            self.check_table_links(line.body);
             match cells {
                 Cells::TooWide => {
                     self.report_line(line.number);
@@ -420,10 +343,7 @@ impl Plan {
                 }
             }
         }
-        // 抽取按连续的子格读同一个父表。目标段和多列行紧随其后，各自保留原位置。
-        if self.limit.is_none() {
-            self.finish_links();
-        }
+        // 抽取按连续的子格读同一个父表，多列行另以原位置发出。
         for (range, line) in extras {
             self.add_plain(text, range, line, task)?;
         }
@@ -761,31 +681,36 @@ fn fits_block(text: &str, task: &Task) -> bool {
             <= (task.limits.max_frame as usize).min(crate::emit::BATCH_TARGET)
 }
 
-struct InlineLink<'a> {
-    target: &'a str,
-    offset: usize,
-    kind: ExternalRefKind,
-    separate: bool,
+/// 只用标记决定是否走原来的文字读法。即使在代码内或链接残缺也保守回退。
+fn may_contain_link(row: &str) -> bool {
+    row.contains('[')
+        || row.contains("](")
+        || row.split('<').skip(1).any(|rest| {
+            let prefix = rest.split(['>', ' ', '\t']).next().unwrap_or_default();
+            prefix.contains([':', '@'])
+                || prefix.starts_with("//")
+                || prefix.eq_ignore_ascii_case("a")
+                || prefix.eq_ignore_ascii_case("img")
+        })
 }
 
-fn inline_text(raw: &str) -> (String, Vec<InlineLink<'_>>) {
+fn inline_text(raw: &str) -> String {
     if let Some(code) = whole_marker(raw, b'`', usize::MAX) {
         let code = if code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty() {
             &code[1..code.len() - 1]
         } else {
             code
         };
-        return (visible(code, true), Vec::new());
+        return visible(code, true);
     }
     let text = whole_marker(raw, b'*', 3)
         .or_else(|| whole_marker(raw, b'_', 3))
         .unwrap_or(raw);
-    if !text.contains(['[', '`']) {
-        return (visible(text, false), Vec::new());
+    if !text.contains('`') {
+        return visible(text, false);
     }
     let code = inline_code_ends(text);
     let mut result = String::with_capacity(text.len());
-    let mut refs = Vec::new();
     let mut cursor = 0;
     let mut pending = 0;
     let bytes = text.as_bytes();
@@ -797,33 +722,12 @@ fn inline_text(raw: &str) -> (String, Vec<InlineLink<'_>>) {
             result.push_str(&visible(&text[cursor..end], true));
             cursor = end;
             pending = cursor;
-        } else if matches!(bytes[cursor], b'[' | b'!')
-            && let Some(link) = inline_link(&text[cursor..])
-        {
-            result.push_str(&visible(&text[pending..cursor], false));
-            let label = whole_marker(link.label, b'*', 3)
-                .or_else(|| whole_marker(link.label, b'_', 3))
-                .unwrap_or(link.label);
-            let label = visible(label, false);
-            let base = (raw.len() - text.len()) / 2 + cursor;
-            for (target, kind) in link.targets.into_iter().flatten() {
-                let address = &text[cursor + target.start..cursor + target.end];
-                refs.push(InlineLink {
-                    target: address,
-                    offset: base + target.start,
-                    kind,
-                    separate: label != address,
-                });
-            }
-            result.push_str(&label);
-            cursor += link.end;
-            pending = cursor;
         } else {
             cursor += 1;
         }
     }
     result.push_str(&visible(&text[pending..], false));
-    (result, refs)
+    result
 }
 
 /// 从右向左为每一段反引号找相同长度的下一段，避免在不闭合的标记上反复扫尾部。
@@ -877,71 +781,6 @@ fn whole_marker(text: &str, mark: u8, max: usize) -> Option<&str> {
         escaped = mark != b'`' && byte == b'\\' && !escaped;
     }
     (!escaped && run != count).then_some(inner)
-}
-
-struct LinkSyntax<'a> {
-    end: usize,
-    label: &'a str,
-    targets: [Option<(Range<usize>, ExternalRefKind)>; 2],
-}
-
-fn inline_link(text: &str) -> Option<LinkSyntax<'_>> {
-    // 文档的徽章常用一张图片作链接文字。两处地址各保留自己的原位置。
-    if text.starts_with("[![") {
-        let (label, image, inner_end) = simple_link(&text[1..], 2)?;
-        let (target, end) = link_destination(text, inner_end + 1)?;
-        return Some(LinkSyntax {
-            end,
-            label,
-            targets: [
-                Some((
-                    image.start + 1..image.end + 1,
-                    ExternalRefKind::ExternalImage,
-                )),
-                Some((target, ExternalRefKind::Hyperlink)),
-            ],
-        });
-    }
-    let (label_start, kind) = if text.starts_with("![") {
-        (2, ExternalRefKind::ExternalImage)
-    } else if text.starts_with('[') {
-        (1, ExternalRefKind::Hyperlink)
-    } else {
-        return None;
-    };
-    let (label, target, end) = simple_link(text, label_start)?;
-    Some(LinkSyntax {
-        end,
-        label,
-        targets: [Some((target, kind)), None],
-    })
-}
-
-fn simple_link(text: &str, label_start: usize) -> Option<(&str, Range<usize>, usize)> {
-    let contents = &text[label_start..];
-    let close = contents.find(['[', ']', '`', '\r', '\n'])?;
-    let label = &contents[..close];
-    if label.is_empty() && label_start == 1 {
-        return None;
-    }
-    let (target, end) = link_destination(text, label_start + close)?;
-    Some((label, target, end))
-}
-
-fn link_destination(text: &str, close: usize) -> Option<(Range<usize>, usize)> {
-    let rest = text[close..].strip_prefix("](")?;
-    let end = rest.find(|ch: char| matches!(ch, ')' | '(' | '[') || ch.is_whitespace())?;
-    let raw = &rest[..end];
-    if raw.is_empty() || !rest[end..].starts_with(')') || raw.ends_with('\\') {
-        return None;
-    }
-    let start = close + 2;
-    let span = if raw.starts_with('<') && raw.ends_with('>') {
-        start + 1..start + end - 1
-    } else {
-        start..start + end
-    };
-    (!span.is_empty()).then_some((span, start + end + 1))
 }
 
 fn visible(mut text: &str, code: bool) -> String {

@@ -1962,7 +1962,8 @@
       "enum": [
         "block_limit",
         "column_limit",
-        "planning_budget"
+        "planning_budget",
+        "table_has_links"
       ],
       "type": "string"
     },
