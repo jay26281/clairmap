@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import { batchLabelTime, coreSource, facetsRefetchIsBackground, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
-import { activeFromFindings, needsRestart, throughputSetting } from "./throughput";
 
 describe("资料导航的筛选", () => {
   it("多选的分面加入或去掉取值，去空后不留空数组", () => {
@@ -82,31 +81,6 @@ describe("导航与分类的数据来源", () => {
     const result = (await source.classify({ documents: ["a", "b"], sensitivity: "important" })).data!;
     expect(result).toEqual({ documents: 2, category_changed: 0, sensitivity_changed: 2, tags_added: 0, tags_removed: 0 });
     expect((await source.classes()).data!.categories).toHaveLength(12);
-  });
-});
-
-describe("高吞吐模式", () => {
-  const entry = (value: unknown) => ({ key: "performance.high_throughput", value, source: "global", is_set: true, value_type: "boolean" as const, description: "" });
-
-  it("核心没有这个键时不出现开关", () => {
-    expect(throughputSetting([])).toBeNull();
-    expect(throughputSetting(undefined)).toBeNull();
-    expect(throughputSetting([entry(true)])).toEqual({ configured: true, source: "global" });
-    expect(throughputSetting([entry(false)])?.configured).toBe(false);
-  });
-
-  it("本进程的实际状态看自检的 HIGH_THROUGHPUT_ON；没跑自检时未知", () => {
-    expect(activeFromFindings(undefined)).toBeNull();
-    expect(activeFromFindings([{ code: "HIGH_THROUGHPUT_ON" }])).toBe(true);
-    expect(activeFromFindings([{ code: "SANDBOX_DEGRADED" }])).toBe(false);
-  });
-
-  it("设置值与本进程不一致时提示重启；状态未知不下结论", () => {
-    expect(needsRestart({ configured: true }, false)).toBe(true);
-    expect(needsRestart({ configured: false }, true)).toBe(true);
-    expect(needsRestart({ configured: true }, true)).toBe(false);
-    expect(needsRestart({ configured: true }, null)).toBe(false);
-    expect(needsRestart(null, true)).toBe(false);
   });
 });
 

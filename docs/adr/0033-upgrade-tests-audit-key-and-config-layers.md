@@ -194,3 +194,7 @@ Windows 上沙箱挡不住解析进程读写这类卷（Server 2016 与 Windows 
 - 高吞吐模式的开关 `performance.high_throughput` 与 `sandbox.min_level` 同样只认全局配置文件：不走环境变量层与项目层，没有命令参数，是 D40 一般规则的又一个例外。
 - 发现环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT` 时不认它的值、按全局配置文件执行并提醒；`doctor` 报 `HIGH_THROUGHPUT_ENV`（警告）。
 - 设为 `true` 要人确认，规则同上一条的 L0。依据：决策记录 D178、ADR-0029 的修订（2026-12-13）。
+
+## 修订（D202：数据库内存保护）
+
+命令和界面用正向设置 `performance.database_memory_protection`，文件只认老键 `performance.high_throughput`，默认关闭。两个命令键名均不进项目层和环境变量层。打开无需确认，关回去才须人工确认。读不出配置时按开启处理并提示。完整规则见 [command-api.md 第 11 节](../specs/command-api.md#11-配置命令arc-013sec-012)。

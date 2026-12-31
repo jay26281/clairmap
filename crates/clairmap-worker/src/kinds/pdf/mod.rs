@@ -645,7 +645,7 @@ fn emit_encryption<Sink: IrSink>(
     blocks: &mut BlockEmitter<'_, Sink>,
     sink: &mut Sink,
     encryption: Option<&engine::Encryption>,
-    user_password: Option<&str>,
+    user_password_state: Option<&str>,
 ) -> Result<(), ConnError> {
     let mut out = Out {
         blocks,
@@ -660,8 +660,8 @@ fn emit_encryption<Sink: IrSink>(
             out.metadata("pdf.encryption.revision", revision.to_string())?;
         }
     }
-    if let Some(user_password) = user_password {
-        out.metadata("pdf.encryption.user_password", user_password)?;
+    if let Some(state) = user_password_state {
+        out.metadata("pdf.encryption.user_password_state", state)?;
     }
     Ok(())
 }
@@ -675,12 +675,17 @@ fn emit_metadata<Sink: IrSink>(
     out.metadata("pdf.version", doc.version())?;
     if let Some(encryption) = doc.encryption() {
         // 只设了属主口令（用户口令为空）的直接打开；用候选口令打开的记 `candidate`（口令本身不记）。
-        let user_password = if doc.password_index().is_some() {
+        let user_password_state = if doc.password_index().is_some() {
             "candidate"
         } else {
             "empty"
         };
-        emit_encryption(out.blocks, out.sink, Some(encryption), Some(user_password))?;
+        emit_encryption(
+            out.blocks,
+            out.sink,
+            Some(encryption),
+            Some(user_password_state),
+        )?;
     }
     for (key, value) in doc.info() {
         let Some(name) = meta::info_name(key) else {

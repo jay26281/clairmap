@@ -205,9 +205,7 @@ fn sec_005_open_sequence_settings_are_in_effect_on_both_connections() {
     // WAL
     assert_eq!(db.writer_pragma_for_tests("journal_mode"), "wal");
     assert_eq!(db.reader_pragma_for_tests("journal_mode"), "wal");
-    // 内存安全（锁页并在释放前清零）
-    assert_eq!(db.writer_pragma_for_tests("cipher_memory_security"), "1");
-    assert_eq!(db.reader_pragma_for_tests("cipher_memory_security"), "1");
+    // 进程级保护由独立进程的 SEC-007 测试覆盖两种实际读回值。
     // 每次写入都落盘
     assert_eq!(db.writer_pragma_for_tests("synchronous"), "2");
     // 外键约束开启（只有 L 类表允许外键）

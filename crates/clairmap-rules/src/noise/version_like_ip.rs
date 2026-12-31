@@ -168,7 +168,7 @@ fn image_tag(before: &str) -> bool {
         .char_indices()
         .rev()
         .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@')))
-        .map_or(0, |(at, _)| at + 1);
+        .map_or(0, |(at, c)| at + c.len_utf8());
     let token = &rest[token_start..];
     token.contains('/') && !token.starts_with('/')
 }
@@ -350,6 +350,38 @@ mod tests {
             block_kind: &BlockKind::Paragraph,
             exclusions: &[],
         })
+    }
+
+    /// 半角冒号前面是汉字：从冒号往回找镜像名时，切口要落在字符边界上。
+    #[test]
+    fn version_like_ip_cuts_on_char_boundary() {
+        // REQ: EXT-008
+        for line in [
+            "管理地址:10.2.3.4",
+            "ＩＰ:10.2.3.4",
+            "地址😀:10.2.3.4",
+            "地址a/b:10.2.3.4，网关",
+        ] {
+            let expected = if line.contains('/') {
+                NoiseVerdict::Suppress
+            } else {
+                NoiseVerdict::Keep
+            };
+            assert_eq!(judge(EntityType::Ip, "10.2.3.4", line), expected, "{line}");
+        }
+        assert_eq!(
+            judge(EntityType::Cidr, "10.2.3.0/24", "管理网段:10.2.3.0/24"),
+            NoiseVerdict::Keep
+        );
+        assert_eq!(
+            judge(
+                EntityType::Ip,
+                "2.3.1.4",
+                "镜像：registry.pengyu.example/order/gateway:2.3.1.4"
+            ),
+            NoiseVerdict::Suppress,
+            "镜像名前面是全角冒号"
+        );
     }
 
     #[test]
