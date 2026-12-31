@@ -158,6 +158,53 @@ test("正在保存时窗口得到焦点：存完补查一次，不留旧的值",
   await settle();
   expect(shown()).toBe("设置关眼下关");
   expect(notices()).toEqual([]);
+  expect(toggle()?.disabled).toBeFalsy();
+});
+
+/** 之后的每次查询都先挂着，由测试决定何时、回什么。 */
+function hold(): { config: ((reply: Reply) => void)[]; doctor: ((reply: Reply) => void)[] } {
+  const waiting = { config: [] as ((reply: Reply) => void)[], doctor: [] as ((reply: Reply) => void)[] };
+  core.config = () => new Promise<Reply>((resolve) => waiting.config.push(resolve));
+  core.doctor = () => new Promise<Reply>((resolve) => waiting.doctor.push(resolve));
+  return waiting;
+}
+
+test("存完以后别处又改了、窗口没有得到焦点：两份回复对不上，自己再查一次", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  const waiting = hold();
+  core.set = { ok: true };
+  await flip(true);
+  waiting.config[0]!(config(true));
+  await settle();
+  expect(toggle()?.checked).toBe(true);
+  expect(toggle()?.disabled).toBeFalsy();
+  waiting.doctor[0]!(doctor(state(false, false, false)));
+  await settle();
+  expect([waiting.config.length, waiting.doctor.length]).toEqual([2, 2]);
+  waiting.config[1]!(config(false));
+  waiting.doctor[1]!(doctor(state(false, false, false)));
+  await settle();
+  expect(shown()).toBe("设置关眼下关");
+  expect([waiting.config.length, waiting.doctor.length]).toEqual([2, 2]);
+});
+
+test("两次刷新撞在一起、回复又对不上：只补查一次", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  const waiting = hold();
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  // 第一份作废，合成第二份；第二份对不上，补第三份，再对不上也不补了。
+  for (let i = 0; i < 6; i += 1) {
+    waiting.config[i]?.(config(true));
+    waiting.doctor[i]?.(doctor(state(false, false, false)));
+    await settle();
+  }
+  expect([waiting.config.length, waiting.doctor.length]).toEqual([3, 3]);
 });
 
 test("设置和自检对不上：不推断要重启，再查一次，只补一次", async () => {

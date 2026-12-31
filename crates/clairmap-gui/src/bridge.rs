@@ -798,26 +798,31 @@ pub(crate) fn with_background_yield(
     engine.with_pipeline_yield(flag)
 }
 
-/// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview-offline`；
-/// 用环境变量或参数指到别的数据目录时，用 `webview-offline-` 加数据目录路径的 FNV-1a 散列（12 位十六进制，跨版本稳定、
-/// 不在目录名里露出路径），让不同数据目录的实例各用各的 WebView 进程与数据，互不挂到一起。
+/// WebView 用户数据目录在应用本地数据目录下的子目录名：`webview-offline-` 加启动参数的散列（8 位十六进制）；
+/// 用环境变量或参数指到别的数据目录时，再加数据目录路径的散列（12 位），让不同数据目录的实例各用各的 WebView 进程与数据，
+/// 互不挂到一起。散列是 FNV-1a，跨版本稳定，目录名里不露出路径。
 ///
-/// 名字里的 `offline` 对应 [`crate::security::BROWSER_ARGS`]：WebView2 不许启动参数不同的两个程序同时用一个目录，后开的
-/// 那个建不出窗口、直接退出。以前的版本用 `webview`、没有这组参数，沿用旧名字的话，旧窗口还开着时新版就打不开。
-/// 以后再改启动参数，这里要一起换名字。窗口是无痕模式，旧目录里没有要迁移的东西。
+/// 带上启动参数（[`crate::security::BROWSER_ARGS`]）是因为 WebView2 不许参数不同的两个程序同时用一个目录，后开的那个
+/// 建不出窗口、直接退出：参数一改，名字跟着变，旧版窗口还开着时新版照样打得开。以前的版本用 `webview`。
+/// 窗口是无痕模式，旧目录里没有要迁移的东西。
 pub(crate) fn webview_subdir(locations: Option<&clairmap_core::Locations>) -> String {
+    webview_subdir_for(crate::security::BROWSER_ARGS, locations)
+}
+
+fn webview_subdir_for(args: &str, locations: Option<&clairmap_core::Locations>) -> String {
     use clairmap_contracts::system::PathSource;
+    let hash = |text: &str| {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    };
+    let base = format!("webview-offline-{:08x}", hash(args) & 0xffff_ffff);
     match locations {
         Some(locations) if locations.data_dir.source != PathSource::Default => {
-            let text = locations.data_dir.path.to_string_lossy();
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for byte in text.as_bytes() {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            format!("webview-offline-{:012x}", hash & 0xffff_ffff_ffff)
+            let dir = hash(&locations.data_dir.path.to_string_lossy());
+            format!("{base}-{:012x}", dir & 0xffff_ffff_ffff)
         }
-        _ => "webview-offline".to_string(),
+        _ => base,
     }
 }
 
@@ -1593,11 +1598,20 @@ mod tests {
             },
         };
         // 默认数据目录用固定的名字，取不到位置时也一样；不能和以前的版本同名（那时没有这组启动参数）。
+        let base = super::webview_subdir(None);
         assert_eq!(
             super::webview_subdir(Some(&at("d1", PathSource::Default))),
-            "webview-offline"
+            base
         );
-        assert_eq!(super::webview_subdir(None), "webview-offline");
+        assert!(base.starts_with("webview-offline-"), "{base}");
+        // 启动参数一变，目录名就跟着变：参数不同的新旧两版不能同时用一个目录。
+        let changed = format!("{} --more", crate::security::BROWSER_ARGS);
+        for locations in [None, Some(&at("D:/cases/a", PathSource::Argument))] {
+            assert_ne!(
+                super::webview_subdir_for(&changed, locations),
+                super::webview_subdir(locations)
+            );
+        }
         // 指到别的数据目录：每个目录各自一份，同一目录每次相同，目录名里没有路径。
         let one = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Environment)));
         let same = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Argument)));
@@ -1605,7 +1619,7 @@ mod tests {
         assert_eq!(one, same);
         assert_ne!(one, other);
         assert!(
-            one.starts_with("webview-offline-") && one.len() == "webview-offline-".len() + 12,
+            one.starts_with(&format!("{base}-")) && one.len() == base.len() + 13,
             "{one}"
         );
         assert!(!one.contains("cases"));

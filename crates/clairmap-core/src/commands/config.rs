@@ -368,6 +368,12 @@ fn list(engine: &Engine) -> Result<ConfigList, CommandError> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试：写之前把保护那一项弄丢，看核对拦不拦得住。
+    pub(super) static DROP_PROTECTION_BEFORE_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// 先按读取的规则核对将要写入的内容：写出一份自己读不回来的文件，下次启动就不知道该开还是该关。
 /// `protection` 是改完以后应有的数据库内存保护设置（没设过是 `None`），对不上就不写。
 fn prepare(
@@ -545,6 +551,10 @@ fn change(
         old_protection
     };
     let path = resolved.file.path.clone();
+    #[cfg(test)]
+    if DROP_PROTECTION_BEFORE_WRITE.get() {
+        table.remove("performance");
+    }
     let prepared = prepare(path.clone(), &table, expected_protection)?;
     let after = config::resolve_file(prepared, engine.env(), None)
         .map_err(|error| command_error(&error))?;

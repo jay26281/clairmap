@@ -5,7 +5,7 @@
 //! 主窗口的 WebView：
 //!
 //! - **无痕模式**：不落缓存、表单记录与站点数据；预览过的明文不会留在 WebView 的磁盘数据里（SEC-006）；
-//! - **用户数据目录**放在只有当前用户能访问的私有目录里（`<本机应用数据>/clairmap.gui/webview`）；
+//! - **用户数据目录**放在只有当前用户能访问的私有目录里（`<本机应用数据>/clairmap.gui/webview-offline-<散列>`）；
 //! - **导航规则**（[`crate::security::navigation_allowed`]）之外的地址一律拦下，新窗口与下载一律拒绝（PRV-002）；
 //! - 不装浏览器扩展。
 //!
@@ -412,7 +412,7 @@ async fn pick_paths(window: WebviewWindow, kind: String) -> Vec<String> {
     task.await.unwrap_or_default()
 }
 
-/// WebView 的用户数据目录：`<本机应用数据>/clairmap.gui/webview-offline`，上一级建成只有当前用户能访问的私有目录。
+/// WebView 的用户数据目录：`<本机应用数据>/clairmap.gui/webview-offline-<启动参数的散列>`，上一级建成只有当前用户能访问的私有目录。
 /// 数据目录不是默认位置时（`CLAIRMAP_DATA_DIR` 或参数），按数据目录分开（[`bridge::webview_subdir`]），
 /// 不同数据目录的实例不会挂到同一个 WebView 浏览器进程上。
 /// 建不成私有目录（如所在卷不能限制访问）时照常使用：窗口是无痕模式，内容不落盘。

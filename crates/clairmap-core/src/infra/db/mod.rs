@@ -572,6 +572,8 @@ pub(crate) fn default_backup_dir(db_path: &Path) -> PathBuf {
         .map_or_else(|| PathBuf::from("backups"), |parent| parent.join("backups"))
 }
 
+#[cfg(test)]
+pub(crate) use open::REAL_CHOICE_VAR;
 pub(crate) use open::{
     memory_protection_active, memory_protection_fell_back, memory_protection_requested,
     prepare_memory_protection, probe_memory_protection,

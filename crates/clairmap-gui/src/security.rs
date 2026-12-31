@@ -153,10 +153,8 @@ mod tests {
                 "--autoplay-policy=no-user-gesture-required",
                 "--disable-component-update",
                 "--disable-background-networking",
-            ],
-            "改了启动参数，要同时给 bridge::webview_subdir 换一个没用过的目录名：参数不同的新旧两版不能同时用一个目录"
+            ]
         );
-        assert_eq!(crate::bridge::webview_subdir(None), "webview-offline");
         // 参数真的交给了主窗口，而且只有这一处建窗口（tauri.conf.json 里不另建）。
         let app = read("src/app.rs");
         assert_eq!(app.matches("WebviewWindowBuilder::new(").count(), 1);
@@ -165,6 +163,14 @@ mod tests {
                 .count(),
             1
         );
+        // 按启动参数取名的目录也真的交给了它，不然会落到框架的缺省目录。
+        for call in [
+            "base.join(bridge::webview_subdir(",
+            "let Some(dir) = webview_data_dir(app)",
+            "builder.data_directory(dir)",
+        ] {
+            assert_eq!(app.matches(call).count(), 1, "{call}");
+        }
         let config: Value =
             serde_json::from_str(&read("tauri.conf.json")).expect("tauri.conf.json");
         assert!(

@@ -139,25 +139,23 @@
   const protectionUnreadable = $derived(doctor?.findings.find((finding) => finding.code === MEMORY_PROTECTION_UNREADABLE) ?? null);
   let protectionBusy = $state(false);
   let protectionError = $state<Failure | null>(null);
-  /** 正在保存时窗口得到过焦点：存完补查一次。 */
-  let focusedWhileSaving = false;
+  let protectionRound = 0;
 
-  /** `again`：两份回复对不上（查的当口又改过）时再查一次，只补一次。 */
-  async function refreshProtection(again = true): Promise<void> {
-    await Promise.all([loadConfig(), runDoctor(true)]);
-    if (again && !protectionBusy && outOfStep(protectionValue, protection)) {
-      await refreshProtection(false);
+  /**
+   * 重取设置和自检。`configLoadedNow` 在设置回来时调用，不等自检。
+   * `again`：两份回复对不上（查的当口又改过）时再查一次，只补一次；几轮撞在一起时只有最后一轮补。
+   */
+  async function refreshProtection(configLoadedNow: () => void = () => {}, again = true): Promise<void> {
+    const round = ++protectionRound;
+    await Promise.all([loadConfig().then(configLoadedNow), runDoctor(true)]);
+    if (again && round === protectionRound && !protectionBusy && outOfStep(protectionValue, protection)) {
+      await refreshProtection(undefined, false);
     }
   }
 
-  // 桌面开着、另在命令行或文件里改了设置：回到窗口时重取，不等用户换页。
+  // 桌面开着、另在命令行或文件里改了设置：回到窗口时重取，不等用户换页。正在保存时也一样，路上的旧回复会作废。
   function onWindowFocus(): void {
-    if (section !== "performance") {
-      return;
-    }
-    if (protectionBusy) {
-      focusedWhileSaving = true;
-    } else {
+    if (section === "performance") {
       void refreshProtection();
     }
   }
@@ -173,13 +171,7 @@
     protectionBusy = true;
     const outcome = await call<ConfigChange>("config.set", { key: MEMORY_PROTECTION_KEY, value: on ? "true" : "false" });
     protectionError = outcome.ok ? null : (outcome.error ?? null);
-    void runDoctor(true);
-    await loadConfig();
-    protectionBusy = false;
-    if (focusedWhileSaving) {
-      focusedWhileSaving = false;
-      void refreshProtection();
-    }
+    void refreshProtection(() => (protectionBusy = false));
   }
 
   void loadConfig();

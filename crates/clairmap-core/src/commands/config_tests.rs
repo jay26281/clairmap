@@ -2339,6 +2339,26 @@ fn sec_007_oversized_rewrite_does_not_change_the_file_or_audit() {
     assert!(!error.hint.unwrap_or_default().contains("移走"));
 }
 
+/// 走真的修改入口：要写的内容和应有的保护设置对不上时，文件一个字节不变，审计也不多一条。
+#[test]
+fn sec_007_a_mismatched_rewrite_stops_before_the_audit_and_the_file() {
+    let env = Env::new();
+    let engine = env.engine();
+    assert!(set(&engine, config::DATABASE_MEMORY_PROTECTION_KEY, "true").changed);
+    let before = fs::read(config_file(&env)).unwrap();
+    super::config::DROP_PROTECTION_BEFORE_WRITE.set(true);
+    let error = fail(
+        &engine,
+        "config.set",
+        json!({ "key": "log.level", "value": "debug" }),
+    );
+    super::config::DROP_PROTECTION_BEFORE_WRITE.set(false);
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(fs::read(config_file(&env)).unwrap(), before);
+    assert_eq!(events(&engine, "config_change").len(), 1);
+    assert!(leftovers(&env).is_empty());
+}
+
 /// 读不出来的配置：每种都不能当成“没设过”。
 const BAD_FILES: &[(&str, &str)] = &[
     ("syntax", "[performance\n"),
@@ -2454,6 +2474,7 @@ fn run_child(test: &str, vars: &[(&str, &std::ffi::OsStr)]) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .envs(vars.iter().copied())
+        .env(crate::infra::db::REAL_CHOICE_VAR, "1")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2462,6 +2483,19 @@ fn run_child(test: &str, vars: &[(&str, &std::ffi::OsStr)]) {
         "{vars:?}\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// 同一个进程里的用例互不影响：哪条先用坏配置开了库，后面的命令也不带提示，保护照默认关着。
+#[test]
+fn sec_007_a_bad_config_in_one_test_does_not_leak_into_the_others() {
+    let bad = Env::new();
+    fs::create_dir_all(bad.data_dir()).unwrap();
+    fs::write(config_file(&bad), "[performance").unwrap();
+    let engine = bad.engine();
+    engine.run_command("project.list", json!({})).unwrap();
+    assert!(engine.take_advice().is_empty());
+    assert!(!crate::infra::db::memory_protection_fell_back());
+    assert_eq!(crate::infra::db::memory_protection_requested(), Some(false));
 }
 
 const CHILD_DONE: &str = "独立进程的用例跑完了";

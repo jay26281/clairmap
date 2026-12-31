@@ -451,7 +451,16 @@ pub(crate) fn prepare_memory_protection(data_dir: &Path) {
     select_memory_protection(Some(data_dir));
 }
 
+/// 测试进程里几千条用例共用一个进程，谁先开库说不准：某条用例写的坏配置要是定了值，别的用例就都带上“配置读不出来”的
+/// 提示。所以同一进程里的用例一律按默认（关）跑，要按配置定值的另起进程，并设这个变量。
+#[cfg(test)]
+pub(crate) const REAL_CHOICE_VAR: &str = "CLAIRMAP_TEST_MEMORY_PROTECTION_FROM_CONFIG";
+
 fn select_memory_protection(data_dir: Option<&Path>) -> MemoryProtection {
+    #[cfg(test)]
+    if std::env::var_os(REAL_CHOICE_VAR).is_none() {
+        return *MEMORY_PROTECTION.get_or_init(|| MemoryProtection::Off);
+    }
     *MEMORY_PROTECTION.get_or_init(|| match data_dir.map(crate::config::load) {
         Some(Ok(file)) => {
             if file.config.performance.database_memory_protection() == Some(true) {
@@ -822,6 +831,7 @@ mod memory_protection_tests {
                 "--nocapture",
             ])
             .env(CHILD, value)
+            .env(REAL_CHOICE_VAR, "1")
             .output()
             .unwrap();
         assert!(
