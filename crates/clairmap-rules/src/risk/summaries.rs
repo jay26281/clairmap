@@ -82,15 +82,22 @@ fn keep_strongest<'a>(values: &mut Values<'a>, key: ValueKey<'a>, mention: Menti
 struct Counts<'a> {
     present: Values<'a>,
     low: BTreeSet<ValueKey<'a>>,
+    confirmed: BTreeSet<ValueKey<'a>>,
     rule_support: bool,
 }
 
 impl<'a> Counts<'a> {
     fn insert(&mut self, index: &Index<'a>, category: C, mention: Mention<'a>) {
         let key = (category, index.canonical(entity_key(mention)));
-        if mention.confidence >= 0.50 {
+        let confirmed = index
+            .entity(entity_key(mention))
+            .is_some_and(|entity| entity.confirmed);
+        if mention.confidence >= 0.50 || confirmed {
             keep_strongest(&mut self.present, key, mention);
             self.rule_support |= mention.source != Source::Model;
+            if confirmed {
+                self.confirmed.insert(key);
+            }
         } else {
             self.low.insert(key);
         }
@@ -98,8 +105,8 @@ impl<'a> Counts<'a> {
 
     fn high_confidence(&self) -> usize {
         self.present
-            .values()
-            .filter(|m| m.confidence >= 0.80)
+            .iter()
+            .filter(|(key, mention)| mention.confidence >= 0.80 || self.confirmed.contains(key))
             .count()
     }
 
@@ -114,6 +121,7 @@ impl<'a> Counts<'a> {
         for (&key, &mention) in &other.present {
             keep_strongest(&mut self.present, key, mention);
         }
+        self.confirmed.extend(other.confirmed.iter().copied());
         self.rule_support |= other.rule_support;
     }
 
@@ -172,7 +180,13 @@ fn same_record_identities(index: &Index<'_>, document: &str) -> usize {
             let roles = record
                 .iter()
                 .copied()
-                .filter(|m| index.qualified(m) && m.confidence >= 0.50)
+                .filter(|m| {
+                    index.qualified(m)
+                        && (m.confidence >= 0.50
+                            || index
+                                .entity(entity_key(m))
+                                .is_some_and(|entity| entity.confirmed))
+                })
                 .fold(0, |roles, m| {
                     roles
                         | match m.kind {
@@ -247,7 +261,16 @@ pub fn pii_profiles(facts: super::Facts<'_>) -> BTreeMap<String, (PiiSummary, Pi
             let members = counts
                 .present
                 .iter()
-                .map(|(&(category, id), m)| (id.to_owned(), category, m.confidence >= 0.80))
+                .map(|(&(category, id), m)| {
+                    (
+                        id.to_owned(),
+                        category,
+                        m.confidence >= 0.80
+                            || index
+                                .entity(entity_key(m))
+                                .is_some_and(|entity| entity.confirmed),
+                    )
+                })
                 .collect();
             Some((
                 doc.into(),
@@ -491,11 +514,13 @@ pub fn counted_values(facts: super::Facts<'_>) -> BTreeMap<String, Vec<CountedVa
         .filter_map(|(&doc, mentions)| {
             let mut values: BTreeMap<ValueKey<'_>, BTreeMap<&str, &str>> = BTreeMap::new();
             let mut samples = Values::new();
-            for m in mentions
-                .iter()
-                .copied()
-                .filter(|m| index.qualified(m) && m.confidence >= 0.50)
-            {
+            for m in mentions.iter().copied().filter(|m| {
+                index.qualified(m)
+                    && (m.confidence >= 0.50
+                        || index
+                            .entity(entity_key(m))
+                            .is_some_and(|entity| entity.confirmed))
+            }) {
                 let category = m
                     .basis_entity
                     .and_then(|_| pii(&index, m))

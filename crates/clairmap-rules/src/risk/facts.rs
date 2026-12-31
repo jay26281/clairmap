@@ -19,6 +19,7 @@ pub struct EntityFact<'a> {
     pub value: Option<&'a str>,
     pub attributes: &'a [AttributePair],
     pub rejected: bool,
+    pub confirmed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

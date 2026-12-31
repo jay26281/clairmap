@@ -285,8 +285,8 @@ fn arbitrate(
     replay: &Replay,
     doc: &str,
 ) -> Result<extract::ArbitrationSnapshot, EntityDecisionError> {
-    resolve::with_manual_selections(view, ids, replay, doc, |locks| {
-        extract::arbitrate_document(view, doc, ids, locks)
+    resolve::with_manual_selections(view, ids, replay, doc, |locks, decisions| {
+        extract::arbitrate_document(view, doc, ids, locks, decisions)
     })??
     .ok_or(EntityDecisionError::Budget)
 }

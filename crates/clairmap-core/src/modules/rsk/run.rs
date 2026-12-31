@@ -8,7 +8,7 @@ use std::{
 
 use clairmap_contracts::{
     audit::AuditAction,
-    finding::{AnchorKind, FindingRun, FindingState, FindingType, RiskRunMode},
+    finding::{AnchorKind, FindingRun, FindingState, FindingType, RiskChange, RiskRunMode},
     ontology::{EntityType, Source},
 };
 use clairmap_rules::risk::{
@@ -74,6 +74,106 @@ struct ApplyOutcome {
     written: BTreeSet<String>,
     #[cfg(test)]
     materialized: BTreeSet<String>,
+}
+
+fn severity_label(severity: clairmap_contracts::common::Severity) -> &'static str {
+    match severity {
+        clairmap_contracts::common::Severity::Critical => "严重",
+        clairmap_contracts::common::Severity::High => "高",
+        clairmap_contracts::common::Severity::Medium => "中",
+        clairmap_contracts::common::Severity::Low => "低",
+        clairmap_contracts::common::Severity::Info => "提示",
+    }
+}
+
+fn finding_label(
+    finding: &store::Finding,
+) -> Result<(String, String, clairmap_contracts::common::Severity), SqlError> {
+    let payload = finding.payload()?;
+    Ok((
+        payload.title,
+        format!(
+            "{} {:.2}",
+            severity_label(payload.severity.level),
+            payload.score.score
+        ),
+        payload.severity.level,
+    ))
+}
+
+fn collect_risk_changes(
+    view: &Query<'_>,
+    before: &BTreeMap<String, (String, String, clairmap_contracts::common::Severity)>,
+    tracked: &BTreeSet<String>,
+) -> Result<Vec<RiskChange>, SqlError> {
+    struct OrderedChange {
+        change: RiskChange,
+        category: u8,
+        severity: clairmap_contracts::common::Severity,
+    }
+    let mut changes = Vec::new();
+    for id in tracked {
+        let Some(current) = store::finding(view, id)? else {
+            continue;
+        };
+        if let Some((old_title, old_label, old_severity)) = before.get(id) {
+            let (title, new_label, new_severity) = if current.active {
+                finding_label(&current)?
+            } else {
+                (old_title.clone(), "已消失".to_owned(), *old_severity)
+            };
+            if old_title == &title && old_label == &new_label {
+                continue;
+            }
+            let category = if !current.active {
+                0
+            } else if old_severity > &new_severity {
+                1
+            } else {
+                2
+            };
+            changes.push(OrderedChange {
+                change: RiskChange {
+                    id: id.clone(),
+                    title,
+                    from: old_label.clone(),
+                    to: new_label,
+                },
+                category,
+                severity: *old_severity,
+            });
+        } else if current.active {
+            let (title, label, severity) = finding_label(&current)?;
+            changes.push(OrderedChange {
+                change: RiskChange {
+                    id: id.clone(),
+                    title,
+                    from: "新增".to_owned(),
+                    to: label,
+                },
+                category: 2,
+                severity,
+            });
+        }
+    }
+    changes.sort_by(|a, b| {
+        a.category
+            .cmp(&b.category)
+            .then_with(|| b.severity.cmp(&a.severity))
+            .then_with(|| a.change.id.cmp(&b.change.id))
+    });
+    Ok(changes.into_iter().map(|item| item.change).collect())
+}
+
+fn project_pii_finding_id(ids: &HmacIds) -> Result<String, Error> {
+    let sign = |label: &str, input: &[&[u8]]| ids.labelled(label, input);
+    stable_finding_id(
+        &sign,
+        FindingType::BulkPiiExposure,
+        AnchorKind::Project,
+        "pii",
+    )
+    .map_err(|_| Error::Integrity)
 }
 
 pub(crate) struct RunOutcome {
@@ -669,6 +769,8 @@ fn empty() -> FindingRun {
         interrupted: false,
         budget_reached: false,
         yielded: false,
+        risk_changes: Vec::new(),
+        risk_changes_total: 0,
         count_only: Vec::new(),
         rules_changed: None,
         reextract_first: None,
@@ -857,6 +959,8 @@ fn process(
     let mut batches = Vec::new();
     let mut upstream_waits = Vec::new();
     let mut wrote = false;
+    let mut risk_before = BTreeMap::new();
+    let mut risk_tracked = BTreeSet::new();
     'process_loop: loop {
         splitting.set(!wrote && !batches.is_empty());
         if stopped(result) {
@@ -961,6 +1065,26 @@ fn process(
                 continue;
             }
         };
+        let project_pii_id = project_pii_finding_id(ids)?;
+        let mut tracked_ids = prepared.prior_findings.to_vec();
+        tracked_ids.extend(
+            prepared
+                .detection
+                .findings
+                .iter()
+                .map(|finding| finding.id.clone()),
+        );
+        tracked_ids.push(project_pii_id);
+        for id in tracked_ids {
+            if !risk_tracked.insert(id.clone()) {
+                continue;
+            }
+            if let Some(row) = session.db.read(|view| store::finding(view, &id))?
+                && row.active
+            {
+                risk_before.insert(id, finding_label(&row)?);
+            }
+        }
         // 写事务里还要核一次指纹。先在外面算好，词典刚改过也不会占着写锁装新规则。
         let current = global
             .read(|global| Ok(session.db.read(|view| RiskRules::fingerprint(global, view))))??;
@@ -1078,6 +1202,11 @@ fn process(
             }
         }
     }
+    let changes = session
+        .db
+        .read(|view| collect_risk_changes(view, &risk_before, &risk_tracked))?;
+    result.risk_changes_total = changes.len() as u64;
+    result.risk_changes = changes.into_iter().take(20).collect();
     // 拆到一半被叫停、一批都没写成时，下片先检查一个待办，避免反复拆开同一批。
     checkpoint.single_next = !wrote && !batches.is_empty();
     let save_checkpoint = pipeline && deferred && checkpoint != saved;

@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use clairmap_core::test_support::{LoopbackModel, ModelFixtureResponse};
 use common::{Sandbox, path_arg};
 use serde_json::Value;
 
@@ -248,6 +249,185 @@ fn recompute_findings(sandbox: &Sandbox, all: bool) -> Value {
     let run = sandbox.json_data(&args);
     assert_eq!(run["caught_up"], true, "{run}");
     run
+}
+
+fn hit_judge_answer() -> ModelFixtureResponse {
+    let body = r#"{"choices":[{"delta":{"content":"{\"j\":\"t\"}"},"finish_reason":"stop"}]}"#;
+    ModelFixtureResponse::Raw(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+             data: {body}\n\ndata: [DONE]\n\n"
+        )
+        .into_bytes(),
+    )
+}
+
+fn active_high_findings(sandbox: &Sandbox, document: &str) -> Vec<(String, String, String)> {
+    let list = sandbox.json_data(&["finding", "list", "--doc", document]);
+    list["items"]
+        .as_array()
+        .expect("资料发现列表")
+        .iter()
+        .filter(|item| item["state"] != "gone")
+        .filter(|item| item["severity"] == "high" || item["severity"] == "critical")
+        .map(|item| {
+            (
+                item["id"].as_str().expect("发现 ID").to_owned(),
+                item["type"].as_str().expect("发现类型").to_owned(),
+                item["severity"].as_str().expect("发现严重度").to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn assert_corpus_review_state(
+    sandbox: &Sandbox,
+    document: &str,
+    account_ids: &[String],
+    confirmed: bool,
+    baseline_high: &[(String, String, String)],
+) {
+    let accounts = sandbox.json_data(&["entity", "list", "--doc", document, "--type", "account"]);
+    let current_ids = accounts["items"]
+        .as_array()
+        .expect("账号实体列表")
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(str::to_owned))
+        .collect::<BTreeSet<_>>();
+    assert!(!current_ids.is_empty(), "资料中至少保留一个账号实体");
+    assert!(
+        account_ids.iter().all(|id| current_ids.contains(id)),
+        "账号实体不能在复核或重抽后消失：原有 {account_ids:?}，现在 {current_ids:?}"
+    );
+    if confirmed {
+        assert!(account_ids.iter().any(|id| {
+            sandbox.json_data(&["entity", "show", id])["entity"]["state"] == "confirmed"
+        }));
+    }
+
+    let current_high = active_high_findings(sandbox, document);
+    assert!(
+        baseline_high.len() >= 3,
+        "样本应有至少三条严重风险：{baseline_high:?}"
+    );
+    assert!(
+        baseline_high.iter().all(|(id, kind, severity)| {
+            current_high
+                .iter()
+                .any(|(current_id, current_kind, current_severity)| {
+                    current_id == id && current_kind == kind && current_severity == severity
+                })
+        }),
+        "复核或重抽不能让严重风险消失或降级：原有 {baseline_high:?}，现在 {current_high:?}"
+    );
+    assert!(
+        current_high.len() <= baseline_high.len(),
+        "复核或重抽不能新增高危风险：原有 {baseline_high:?}，现在 {current_high:?}"
+    );
+}
+
+#[test]
+fn grf_002_corpus_near_password_accounts_survive_fake_review_and_reextract() {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+        return;
+    };
+    let worker = PathBuf::from(worker);
+    let samples = [
+        "运维手册/产线环网交换机巡检手册.rst",
+        "信息管理部/生产与业务系统账号台账（2026Q3）.xlsx",
+    ];
+    for sample in samples {
+        for confirmed in [false, true] {
+            let model = LoopbackModel::start(|_, _| hit_judge_answer());
+            let sandbox = Sandbox::with_worker("corpus-near-password", &worker);
+            sandbox.init();
+            let endpoint = model.base_url();
+            sandbox.json_data(&[
+                "llm",
+                "config-add",
+                "judge",
+                "--protocol",
+                "openai",
+                "--base-url",
+                &endpoint,
+                "--model",
+                "fake-4b",
+                "--tier",
+                "2A",
+            ]);
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../testdata/corpus/manufacturing")
+                .join(sample);
+            let imported =
+                sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(&source)]);
+            assert_eq!(imported["parse"]["done"], 1, "{sample}");
+            let document = imported["items"][0]["document_id"]
+                .as_str()
+                .expect("资料 ID")
+                .to_owned();
+            sandbox.json_data(&["llm", "run", "--document", &document, "--task", "hit_judge"]);
+            sandbox.json_data(&["extract", "run", "--doc", &document]);
+            sandbox.json_data(&["pipeline", "run", "--segment", "graph"]);
+            recompute_findings(&sandbox, true);
+
+            let accounts =
+                sandbox.json_data(&["entity", "list", "--doc", &document, "--type", "account"]);
+            let account_ids = accounts["items"]
+                .as_array()
+                .expect("账号实体列表")
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert!(!account_ids.is_empty(), "{sample} 应抽出账号");
+            let baseline_high = active_high_findings(&sandbox, &document);
+            assert_corpus_review_state(&sandbox, &document, &account_ids, false, &baseline_high);
+            if confirmed {
+                sandbox.json_data(&["entity", "confirm", &account_ids[0]]);
+                sandbox.json_data(&["pipeline", "run", "--segment", "graph"]);
+                recompute_findings(&sandbox, true);
+                assert_corpus_review_state(&sandbox, &document, &account_ids, true, &baseline_high);
+            }
+
+            sandbox.json_data(&["extract", "run", "--doc", &document]);
+            sandbox.json_data(&["pipeline", "run", "--segment", "graph"]);
+            recompute_findings(&sandbox, true);
+            assert_corpus_review_state(
+                &sandbox,
+                &document,
+                &account_ids,
+                confirmed,
+                &baseline_high,
+            );
+
+            sandbox.json_data(&[
+                "llm",
+                "config-add",
+                "judge",
+                "--replace",
+                "--protocol",
+                "openai",
+                "--base-url",
+                &endpoint,
+                "--model",
+                "fake-4b-revision-2",
+                "--tier",
+                "2A",
+            ]);
+            sandbox.json_data(&["extract", "run", "--doc", &document]);
+            sandbox.json_data(&["llm", "run", "--document", &document, "--task", "hit_judge"]);
+            sandbox.json_data(&["extract", "run", "--doc", &document]);
+            sandbox.json_data(&["pipeline", "run", "--segment", "graph"]);
+            recompute_findings(&sandbox, true);
+            assert_corpus_review_state(
+                &sandbox,
+                &document,
+                &account_ids,
+                confirmed,
+                &baseline_high,
+            );
+        }
+    }
 }
 
 fn import_account(sandbox: &Sandbox, name: &str, user: &str, password: &str) -> String {

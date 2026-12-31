@@ -927,6 +927,12 @@ structure!(FindingRun {
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
+    /// 本轮重算中发生的发现变化，最多列 20 条，详情可用其中的 ID 查看。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub risk_changes: Vec<RiskChange>,
+    /// 本轮发现变化总数，超过列出上限时仍保留总数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub risk_changes_total: u64,
     /// 换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub count_only: Vec<String>,
@@ -946,6 +952,19 @@ structure!(FindingRun {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_pending: bool,
 });
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RiskChange {
+    pub id: String,
+    pub title: String,
+    pub from: String,
+    pub to: String,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::contract;

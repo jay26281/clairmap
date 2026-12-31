@@ -8,6 +8,7 @@ use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::EntityType;
 
 use super::*;
+use crate::infra::ids::HmacIds;
 use crate::modules::parse;
 
 const MARKER: &str = "测试样本·虚拟数据";
@@ -107,6 +108,64 @@ fn llm_006_hints_on_the_same_line_are_still_sent() {
     let (_, _, sent) = judge("说明\n示例 13927645801 占位\n正文", r#"{"j":"f"}"#);
     assert_eq!(sent.len(), 1);
     assert_eq!(context(&sent[0].1), "示例 【13927645801】 占位");
+}
+
+#[test]
+fn ext_012_true_password_sharing_an_account_value_is_still_judged() {
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(&engine, "账号 admin123，口令同账号");
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let sent: Vec<_> = server
+        .seen()
+        .iter()
+        .map(|request| (request.system(), request.user()))
+        .collect();
+    assert!(
+        sent.iter().any(|(_, user)| user.contains("值：admin123")),
+        "真口令没有送审：{sent:?}"
+    );
+    assert!(
+        mentions.items.iter().any(|mention| {
+            mention.entity_type == EntityType::Credential && mention.raw == "admin123"
+        }),
+        "真口令提及没有保留"
+    );
+    assert!(
+        report.results[0]
+            .candidates
+            .iter()
+            .any(|candidate| candidate.label == "true"),
+        "真口令没有被判真"
+    );
+}
+
+#[test]
+fn ext_012_direct_password_forms_survive_account_host_and_url_shapes() {
+    for value in [
+        "deploy@db-prod.example.com",
+        "db-prod.example.com",
+        "https://intranet.example/login",
+        "/admin/login",
+    ] {
+        let text = format!("password = {value}\n口令 {value}");
+        let flow = run_route_flow(&text, false);
+        assert!(
+            flow.winners
+                .iter()
+                .any(|(kind, raw)| *kind == EntityType::Credential && raw == value),
+            "直接口令写法没有胜出：{value}，{:?}",
+            flow.winners
+        );
+    }
 }
 
 #[test]
@@ -1341,7 +1400,9 @@ fn llm_006_table_cells_and_key_values_go_through_the_whole_flow() {
         add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
         let doc = note_with_text(&engine, "结构夹具");
         seed_text(&engine, &doc, blocks);
-        let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+        let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+        let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+        let _: Value = ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
         let score = || {
             let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
             let row = list
@@ -1373,5 +1434,923 @@ fn llm_006_table_cells_and_key_values_go_through_the_whole_flow() {
         assert_eq!(score(), judged);
         assert!(run().results.is_empty());
         assert_eq!(server.seen().len(), seen.len());
+    }
+}
+
+struct RouteFlow {
+    sent: Vec<String>,
+    mentions: Vec<(String, EntityType, String)>,
+    winners: Vec<(EntityType, String)>,
+    relaxed_candidates: usize,
+}
+
+fn run_route_flow(text: &str, relaxed: bool) -> RouteFlow {
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::llm::run::{self, Models};
+    use crate::modules::project;
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use std::time::Duration;
+
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text": "路由夹具", "no_parse": true}),
+    )["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_owned();
+    let runtime = engine.runtime().expect("运行时");
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .expect("项目会话");
+    crate::modules::graph::stage_paragraphs(&session, &doc, 0, false, &[text]);
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Document(doc.clone()),
+        threads: 1,
+        doc_timeout: Duration::from_secs(30),
+        max_mentions: 30_000,
+        interrupt: None,
+        yara_max_mb: 32,
+        sandbox: None,
+    };
+    extract::run_extract_configured(
+        &session,
+        &runtime.global,
+        &request,
+        None,
+        Some(&crate::modules::graph::invalidate_document),
+        RulesetOptions {
+            relax_level: if relaxed {
+                RelaxLevel::L1
+            } else {
+                RelaxLevel::L0
+            },
+            ..Default::default()
+        },
+    )
+    .expect("抽取");
+    let relaxed_candidates = session
+        .db
+        .read(|view| {
+            let head = crate::modules::parse::current_ir(view, &doc)?.expect("当前 IR");
+            Ok(
+                extract::relaxed_samples(view, &doc, head.generation, RelaxLevel::L1)?
+                    .map_or(0, |(_, rows)| rows.len()),
+            )
+        })
+        .expect("放宽候选");
+    let mut models = Models::load(&runtime.global).expect("模型配置");
+    if relaxed {
+        models.admit_relaxation_for_test();
+    }
+    let params = serde_json::from_value(json!({
+        "document": doc,
+        "task": "hit_judge",
+        "config": "judge"
+    }))
+    .expect("命中判断参数");
+    let report = run::run(&session, &models, &params, &|_| {}).expect("命中判断");
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].job.state, "done");
+
+    let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let mentions = list
+        .items
+        .iter()
+        .map(|row| (row.id.clone(), row.entity_type, row.raw.clone()))
+        .collect::<Vec<_>>();
+    let ids = HmacIds::new(session.keys.id_key());
+    let winner_ids = session
+        .db
+        .read(|view| {
+            extract::arbitrate_document(view, &doc, &ids, &Default::default(), &Default::default())
+        })
+        .expect("仲裁")
+        .expect("完整仲裁");
+    let winners = winner_ids
+        .winners
+        .iter()
+        .filter_map(|id| {
+            mentions
+                .iter()
+                .find(|(mention_id, _, _)| mention_id == id)
+                .map(|(_, kind, raw)| (*kind, raw.clone()))
+        })
+        .collect();
+    RouteFlow {
+        sent: server.seen().iter().map(|request| request.user()).collect(),
+        mentions,
+        winners,
+        relaxed_candidates,
+    }
+}
+
+fn assert_route_shape(
+    route: &str,
+    text: &str,
+    flow: &RouteFlow,
+    send_credential: bool,
+    winner: &[EntityType],
+) {
+    let credential_sent = flow
+        .sent
+        .iter()
+        .any(|user| user.contains("类型：credential\n") && user.contains("值：admin123"));
+    assert_eq!(
+        credential_sent, send_credential,
+        "{route} 路 {text} 的送审结果"
+    );
+    let winner_types = flow
+        .winners
+        .iter()
+        .filter_map(|(kind, raw)| (raw == "admin123").then_some(*kind))
+        .collect::<Vec<_>>();
+    assert_eq!(winner_types, winner, "{route} 路 {text} 的胜者与风险输入");
+    if !send_credential {
+        assert!(
+            flow.mentions
+                .iter()
+                .all(|(_, kind, raw)| *kind != EntityType::Credential || raw != "admin123"),
+            "{route} 路 {text} 不应留下被压住的假口令"
+        );
+    }
+}
+
+#[test]
+fn ext_012_strict_route_filters_every_account_password_shape() {
+    let cases = [
+        (
+            "账号 admin123\n口令见密码库",
+            true,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号：admin123\n密码：admin123",
+            true,
+            [EntityType::Account, EntityType::Credential].as_slice(),
+        ),
+        (
+            "账号 admin123，口令同账号",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+        (
+            "口令和账号分开发送，账号 admin123",
+            true,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号密码均为 admin123",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+    ];
+    for (text, send, winners) in cases {
+        let flow = run_route_flow(text, false);
+        assert_route_shape("严格", text, &flow, send, winners);
+    }
+}
+
+#[test]
+fn ext_012_relaxed_route_filters_every_account_password_shape() {
+    let cases = [
+        (
+            "账号 admin123\n口令见密码库",
+            true,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号：admin123\n密码：admin123",
+            true,
+            [EntityType::Account, EntityType::Credential].as_slice(),
+        ),
+        (
+            "账号 admin123，口令同账号",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+        (
+            "口令和账号分开发送，账号 admin123",
+            true,
+            [EntityType::Account].as_slice(),
+        ),
+        (
+            "账号密码均为 admin123",
+            true,
+            [EntityType::Credential].as_slice(),
+        ),
+    ];
+    let mut saw_relaxed_candidate = false;
+    for (text, send, winners) in cases {
+        let flow = run_route_flow(text, true);
+        saw_relaxed_candidate |= flow.relaxed_candidates > 0;
+        assert_route_shape("放宽", text, &flow, send, winners);
+    }
+    assert!(saw_relaxed_candidate, "放宽路测试必须实际处理放宽候选");
+}
+
+#[test]
+fn ext_012_model_account_and_true_near_password_keep_the_account() {
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::llm::run::{self, Models};
+    use crate::modules::project;
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use std::time::Duration;
+
+    let server = FakeServer::start(|request, _| {
+        if request.user().contains("结构：") {
+            openai_stream(r#"{"j":"t"}"#)
+        } else {
+            openai_stream(r#"{"entities":[{"type":"account","text":"admin123"}]}"#)
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(&engine, "账号 admin123\n口令见密码库");
+    let runtime = engine.runtime().expect("运行时");
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .expect("项目会话");
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Document(doc.clone()),
+        threads: 1,
+        doc_timeout: Duration::from_secs(30),
+        max_mentions: 1000,
+        interrupt: None,
+        yara_max_mb: 32,
+        sandbox: None,
+    };
+    extract::run_extract_configured(
+        &session,
+        &runtime.global,
+        &request,
+        None,
+        None,
+        RulesetOptions {
+            relax_level: RelaxLevel::L1,
+            ..Default::default()
+        },
+    )
+    .expect("抽取");
+    let rule_account: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let rule_account = rule_account
+        .items
+        .iter()
+        .find(|row| row.entity_type == EntityType::Account && row.raw == "admin123")
+        .expect("规则账号");
+    let block_id = rule_account.block_id.clone().expect("账号块");
+    let span = rule_account.span.expect("账号坐标");
+    let generation = session
+        .db
+        .read(|view| crate::modules::parse::current_ir(view, &doc))
+        .expect("当前 IR")
+        .expect("解析结果")
+        .generation;
+    session
+        .db
+        .write(
+            crate::infra::db::OpSpec::new(
+                clairmap_contracts::audit::AuditAction::LlmCall,
+                session.via,
+            ),
+            |tx| {
+                extract::replace_source_mentions(
+                    tx,
+                    extract::SourceReplacement {
+                        document_id: &doc,
+                        parse_generation: generation,
+                        partition: extract::ModelPartition::Note,
+                        mentions: &[extract::SourceMention {
+                            block_seq: 0,
+                            block_id,
+                            span,
+                            kind: EntityType::Person,
+                            column: None,
+                            template: "note_extract.entities".into(),
+                            template_version: 1,
+                            model: "fake-4b".into(),
+                            tier: "2A".into(),
+                        }],
+                        collect_terms: false,
+                        column_hints: &[],
+                    },
+                    Some(&crate::modules::graph::invalidate_document),
+                )?;
+                // xtask-allow(R1): 测试夹具把模型账号注入同一处，验证近口令送审后由仲裁保留账号。
+                tx.execute(
+                    // xtask-allow(R1): 测试夹具把模型账号注入同一处，验证近口令送审后由仲裁保留账号。
+                    "UPDATE ext_mention SET entity_type='account' WHERE document_id=?1 AND extractor_id='clairmap.llm' AND deleted=0",
+                    &[doc.as_str().into()],
+                )?;
+                // xtask-allow(R1): 测试夹具退役同处规则账号，隔离模型账号路径。
+                tx.execute(
+                    // xtask-allow(R1): 测试夹具退役同处规则账号，隔离模型账号路径。
+                    "UPDATE ext_mention SET deleted=1 WHERE document_id=?1 AND extractor_id=?2 AND entity_type='account' AND deleted=0",
+                    &[doc.as_str().into(), clairmap_rules::ENGINE_ID.into()],
+                )?;
+                Ok::<_, crate::infra::db::SqlError>(())
+            },
+        )
+        .expect("写入模型账号");
+    let mut models = Models::load(&runtime.global).expect("模型配置");
+    models.admit_relaxation_for_test();
+    let params =
+        serde_json::from_value(json!({"document": doc, "task": "hit_judge", "config": "judge"}))
+            .expect("命中判断参数");
+    run::run(&session, &models, &params, &|_| {}).expect("命中判断");
+    let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    assert!(
+        list.items
+            .iter()
+            .any(|row| row.entity_type == EntityType::Account && row.raw == "admin123")
+    );
+    let ids = HmacIds::new(session.keys.id_key());
+    let snapshot = session
+        .db
+        .read(|view| {
+            extract::arbitrate_document(view, &doc, &ids, &Default::default(), &Default::default())
+        })
+        .expect("仲裁")
+        .expect("完整仲裁");
+    assert!(!snapshot.winners.iter().any(|id| {
+        list.items
+            .iter()
+            .any(|row| row.id == *id && row.entity_type == EntityType::Credential)
+    }));
+    assert!(
+        server
+            .seen()
+            .iter()
+            .any(|request| request.user().contains("类型：credential"))
+    );
+}
+
+#[test]
+fn ext_012_near_password_manual_decisions_survive_real_reextract_and_rejudge() {
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::llm::run::{self, Models};
+    use crate::modules::project;
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use clairmap_contracts::ontology::{CANON_VERSION, EntityType};
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use clairmap_rules::canon::{CanonInput, Scope, canonical};
+    use std::time::Duration;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Decision {
+        None,
+        RejectAccount,
+        RejectPassword,
+        SelectPassword,
+        SelectThenConfirm,
+        RejectMovedSamePlace,
+        RejectOtherAfterMovingSamePlace,
+        RejectSamePlaceAfterMovingOther,
+        RejectMovedOther,
+        MergeLeft,
+        MergeRight,
+    }
+
+    struct SplitAccount {
+        doc: String,
+        username: &'static str,
+        id: String,
+    }
+
+    fn split_accounts(engine: &Engine, ids: &HmacIds, move_same_place: bool) -> [SplitAccount; 2] {
+        let mut accounts = ["admin123", "admin124"].map(|username| {
+            let note: Value = ok(
+                engine,
+                "note.add",
+                json!({"text": format!("拆分账号夹具 {username}"), "no_parse": true}),
+            );
+            let doc = note["document_id"].as_str().expect("账号资料").to_owned();
+            let normalized = canonical(
+                EntityType::Account,
+                &CanonInput {
+                    raw: username,
+                    scope: Scope::UnknownInDocument(&doc),
+                    worker_fingerprint: None,
+                },
+            )
+            .expect("账号规范值");
+            let id = ids
+                .entity_id(EntityType::Account, CANON_VERSION, &normalized)
+                .expect("账号实体编号");
+            SplitAccount { doc, username, id }
+        });
+        // 合并取较小的编号做根。先按编号分角色，再给同处资料加上近口令。
+        accounts.sort_by(|left, right| left.id.cmp(&right.id));
+        if move_same_place {
+            accounts.reverse();
+        }
+        accounts
+    }
+
+    fn run_case(decision: Decision) {
+        let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+        let (env, engine) = env_and_engine();
+        add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+        let runtime = engine.runtime().expect("运行时");
+        let session =
+            project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+                .expect("项目会话");
+        let move_same_place = match decision {
+            Decision::RejectMovedSamePlace | Decision::RejectOtherAfterMovingSamePlace => {
+                Some(true)
+            }
+            Decision::RejectSamePlaceAfterMovingOther | Decision::RejectMovedOther => Some(false),
+            _ => None,
+        };
+        let split_accounts = move_same_place.map(|move_same_place| {
+            split_accounts(
+                &engine,
+                &HmacIds::new(session.keys.id_key()),
+                move_same_place,
+            )
+        });
+        let (doc, username) = match &split_accounts {
+            Some([same_place, _]) => (same_place.doc.clone(), same_place.username),
+            None => (
+                note_with_text(&engine, "账号 admin123，口令现在还是 admin123"),
+                "admin123",
+            ),
+        };
+        crate::test_support::stage_graph_fixture_note(
+            &engine,
+            &doc,
+            &format!("口令说明请参考下方样例，账号 {username}"),
+        );
+        let request = ExtractRequest {
+            trigger: ExtractTrigger::Manual,
+            scope: ExtractScope::Document(doc.clone()),
+            threads: 1,
+            doc_timeout: Duration::from_secs(30),
+            max_mentions: 1000,
+            interrupt: None,
+            yara_max_mb: 32,
+            sandbox: None,
+        };
+        extract::run_extract_configured(
+            &session,
+            &runtime.global,
+            &request,
+            None,
+            Some(&crate::modules::graph::invalidate_document),
+            RulesetOptions {
+                relax_level: RelaxLevel::L1,
+                ..Default::default()
+            },
+        )
+        .expect("抽取");
+        let mut models = Models::load(&runtime.global).expect("模型配置");
+        models.admit_relaxation_for_test();
+        run::run(
+            &session,
+            &models,
+            &serde_json::from_value(json!({
+                "document": doc,
+                "task": "hit_judge",
+                "config": "judge"
+            }))
+            .expect("判断参数"),
+            &|_| {},
+        )
+        .expect("判断");
+        let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+        let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+
+        let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+        let password = mentions
+            .items
+            .iter()
+            .find(|row| row.entity_type == EntityType::Credential && row.raw == username)
+            .unwrap_or_else(|| {
+                panic!(
+                    "近口令提及缺失: {}",
+                    serde_json::to_string(&mentions).unwrap()
+                )
+            })
+            .id
+            .clone();
+        let winner_types = |target_doc: &str, target_mentions: &MentionList| {
+            let _: Value = ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
+            let (_, signer, _) = env.open_parts();
+            let ids = HmacIds::new(session.keys.id_key());
+            session
+                .db
+                .read(|view| {
+                    let replay = crate::modules::resolve::load_replay(
+                        view,
+                        &runtime.default_project_id,
+                        &signer,
+                        &[],
+                    )
+                    .expect("重放决定");
+                    let snapshot = crate::modules::resolve::with_manual_selections(
+                        view,
+                        &ids,
+                        &replay,
+                        target_doc,
+                        |locks, decisions| {
+                            extract::arbitrate_document(view, target_doc, &ids, locks, decisions)
+                        },
+                    )
+                    .expect("带决定仲裁")
+                    .expect("仲裁数据库读取")
+                    .expect("完整仲裁");
+                    Ok::<_, crate::infra::db::SqlError>(
+                        snapshot
+                            .winners
+                            .iter()
+                            .filter_map(|id| {
+                                target_mentions
+                                    .items
+                                    .iter()
+                                    .find(|mention| mention.id == *id)
+                                    .map(|mention| mention.entity_type)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .expect("读取仲裁")
+        };
+        let entity_ids = |kind: &str| -> Vec<String> {
+            let list: Value = ok(&engine, "entity.list", json!({}));
+            list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == kind)
+                .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+
+        match decision {
+            Decision::None => {
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Account]);
+            }
+            Decision::RejectAccount => {
+                let entity = entity_ids("account").into_iter().next().expect("账号实体");
+                let _: Value = ok(&engine, "entity.reject", json!({"id": entity}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+            }
+            Decision::RejectPassword => {
+                let password_mention = mentions
+                    .items
+                    .iter()
+                    .find(|row| row.entity_type == EntityType::Credential)
+                    .expect("近口令提及")
+                    .id
+                    .clone();
+                let selected: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({"mention": password_mention}),
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let entity = entity_ids("credential")
+                    .into_iter()
+                    .next()
+                    .expect("近口令实体");
+                let _: Value = ok(&engine, "entity.confirm", json!({"id": entity}));
+                let operation = selected["operation_id"]
+                    .as_str()
+                    .expect("选定操作")
+                    .to_owned();
+                let _: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({
+                        "mention": password_mention,
+                        "clear": true,
+                        "operation": operation
+                    }),
+                );
+                session
+                    .db
+                    // xtask-allow(R1): 测试夹具调整 extract 提及置信度，验证近口令决定。
+                    .tamper_for_tests(&format!(
+                        // xtask-allow(R1): 测试夹具调整 extract 提及置信度，验证近口令决定。
+                        "UPDATE ext_mention SET confidence=0.99 WHERE document_id='{doc}' AND entity_type='credential';\
+                         UPDATE ext_mention SET confidence=0.10 WHERE document_id='{doc}' AND entity_type='account'"
+                    ))
+                    .expect("提高近口令分数");
+                let _: Value = ok(&engine, "entity.reject", json!({"id": entity}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Account]);
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Account]);
+            }
+            Decision::SelectPassword => {
+                let _: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({"mention": password}),
+                );
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+            }
+            Decision::SelectThenConfirm => {
+                let _: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({"mention": password}),
+                );
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let entity = entity_ids("credential")
+                    .into_iter()
+                    .next()
+                    .expect("口令实体");
+                let _: Value = ok(&engine, "entity.confirm", json!({"id": entity}));
+                let after_confirm: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(
+                    winner_types(&doc, &after_confirm),
+                    vec![EntityType::Credential]
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                run::run(
+                    &session,
+                    &models,
+                    &serde_json::from_value(json!({
+                        "document": doc,
+                        "task": "hit_judge",
+                        "config": "judge"
+                    }))
+                    .expect("重判参数"),
+                    &|_| {},
+                )
+                .expect("重判");
+                let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                assert_eq!(winner_types(&doc, &mentions), vec![EntityType::Credential]);
+            }
+            Decision::RejectMovedSamePlace
+            | Decision::RejectOtherAfterMovingSamePlace
+            | Decision::RejectSamePlaceAfterMovingOther
+            | Decision::RejectMovedOther => {
+                let account_mentions = mentions
+                    .items
+                    .iter()
+                    .filter(|row| row.entity_type == EntityType::Account)
+                    .map(|row| row.id.clone())
+                    .collect::<Vec<_>>();
+                assert!(
+                    !account_mentions.is_empty(),
+                    "账号提及不足：{:?}",
+                    account_mentions
+                );
+                let account = entity_ids("account").into_iter().next().expect("账号实体");
+                let [same_place, other_account] = split_accounts.expect("拆分账号夹具");
+                let other = other_account.doc;
+                crate::test_support::stage_graph_fixture_note(
+                    &engine,
+                    &other,
+                    &format!("账号 {}", other_account.username),
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"doc": other}));
+                let other_mentions: MentionList =
+                    ok(&engine, "mention.list", json!({"doc": other}));
+                let other_mention = other_mentions
+                    .items
+                    .iter()
+                    .find(|row| row.entity_type == EntityType::Account)
+                    .expect("第二个账号提及")
+                    .id
+                    .clone();
+                let other_entity = entity_ids("account")
+                    .into_iter()
+                    .find(|id| id != &account)
+                    .expect("第二个账号实体");
+                assert_eq!(account, same_place.id, "{decision:?}：同处账号编号");
+                assert_eq!(
+                    other_entity, other_account.id,
+                    "{decision:?}：另一处账号编号"
+                );
+                let move_same_place = move_same_place.expect("拆分方向");
+                let retained_id = if move_same_place {
+                    &other_entity
+                } else {
+                    &account
+                };
+                let merged: Value = ok(
+                    &engine,
+                    "entity.merge",
+                    json!({"a":account,"b":other_entity,"current":false}),
+                );
+                let root = merged["canonical_entity_ids"][0]
+                    .as_str()
+                    .expect("合并后账号实体");
+                assert_eq!(root, retained_id, "{decision:?}：合并根应是留下方的编号");
+                let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                let _: Value = ok(&engine, "pipeline.run", json!({}));
+                let reject_same_place = matches!(
+                    decision,
+                    Decision::RejectMovedSamePlace | Decision::RejectSamePlaceAfterMovingOther
+                );
+                let same_place_mention = mentions
+                    .items
+                    .iter()
+                    .find(|row| row.id == account_mentions[0])
+                    .expect("同处账号提及");
+                let moved = if move_same_place {
+                    account_mentions[0].clone()
+                } else {
+                    other_mention.clone()
+                };
+                let split: Value = ok(
+                    &engine,
+                    "entity.split",
+                    json!({"id":root,"mention":[moved]}),
+                );
+                let sides = split["canonical_entity_ids"]
+                    .as_array()
+                    .expect("拆分后的当前实体")
+                    .iter()
+                    .map(|id| id.as_str().expect("实体编号").to_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(sides.len(), 2, "拆分应有两边：{split}");
+                assert!(sides.contains(retained_id), "{decision:?}：拆分保留原编号");
+                let target_normalized = if reject_same_place {
+                    same_place_mention
+                        .normalized
+                        .as_deref()
+                        .expect("同处账号规范值")
+                        .to_owned()
+                } else {
+                    other_mentions
+                        .items
+                        .iter()
+                        .find(|row| row.id == other_mention)
+                        .and_then(|row| row.normalized.as_deref())
+                        .expect("另一处账号规范值")
+                        .to_owned()
+                };
+                let target_doc = if reject_same_place { &doc } else { &other };
+                let moved_target = move_same_place == reject_same_place;
+                let listed: Value = ok(
+                    &engine,
+                    "entity.list",
+                    json!({"type":["account"], "doc": target_doc}),
+                );
+                let rejected_item = listed["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|item| {
+                        item["id"]
+                            .as_str()
+                            .is_some_and(|id| sides.iter().any(|side| side == id))
+                    })
+                    .find(|item| {
+                        if moved_target {
+                            item["identity_kind"] == "manual_partition"
+                        } else {
+                            item["normalized"] == target_normalized
+                        }
+                    })
+                    .expect("拆分后清单里的对应实体");
+                let rejected = rejected_item["id"]
+                    .as_str()
+                    .expect("拆分后实体编号")
+                    .to_owned();
+                let _: Value = ok(
+                    &engine,
+                    "entity.reject",
+                    json!({"id": rejected, "current": true}),
+                );
+                let expected = if reject_same_place {
+                    vec![EntityType::Credential]
+                } else {
+                    vec![EntityType::Account]
+                };
+                assert_eq!(
+                    winner_types(&doc, &mentions),
+                    expected,
+                    "{decision:?}：当场"
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+                let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                let winners = winner_types(&doc, &mentions);
+                assert_eq!(winners, expected, "{decision:?}：重抽后");
+            }
+            Decision::MergeLeft | Decision::MergeRight => {
+                let ids = HmacIds::new(session.keys.id_key());
+                let left_mention = mentions
+                    .items
+                    .iter()
+                    .find(|row| row.entity_type == EntityType::Credential)
+                    .expect("第一边近口令提及");
+                let _: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({"mention": left_mention.id}),
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                let left = ids
+                    .entity_id(
+                        EntityType::Credential,
+                        1,
+                        left_mention.normalized.as_deref().expect("第一边规范值"),
+                    )
+                    .expect("第一边口令实体");
+                let other_value: Value = ok(
+                    &engine,
+                    "note.add",
+                    json!({"text":"第二份近口令夹具", "no_parse":true}),
+                );
+                let other = other_value["document_id"]
+                    .as_str()
+                    .expect("第二份资料")
+                    .to_owned();
+                crate::test_support::stage_graph_fixture_note(
+                    &engine,
+                    &other,
+                    "口令说明请参考下方样例，账号 admin124",
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"doc": other}));
+                run::run(
+                    &session,
+                    &models,
+                    &serde_json::from_value(json!({
+                        "document": other,
+                        "task": "hit_judge",
+                        "config": "judge"
+                    }))
+                    .expect("第二份判断参数"),
+                    &|_| {},
+                )
+                .expect("第二份判断");
+                let _: Value = ok(&engine, "extract.run", json!({"doc": other}));
+                let second: MentionList = ok(&engine, "mention.list", json!({"doc": other}));
+                let right_mention = second
+                    .items
+                    .iter()
+                    .find(|row| row.entity_type == EntityType::Credential)
+                    .expect("第二边近口令提及");
+                let _: Value = ok(
+                    &engine,
+                    "entity.select-mention",
+                    json!({"mention": right_mention.id}),
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                let _: Value = ok(&engine, "pipeline.run", json!({}));
+                let right = ids
+                    .entity_id(
+                        EntityType::Credential,
+                        1,
+                        right_mention.normalized.as_deref().expect("第二边规范值"),
+                    )
+                    .expect("第二边口令实体");
+                let merged: Value = ok(
+                    &engine,
+                    "entity.merge",
+                    json!({"a": left, "b": right, "current": false}),
+                );
+                assert_eq!(merged["canonical_entity_ids"].as_array().unwrap().len(), 1);
+                let first_now: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                let second_now: MentionList = ok(&engine, "mention.list", json!({"doc": other}));
+                assert_eq!(winner_types(&doc, &first_now), vec![EntityType::Credential]);
+                assert_eq!(
+                    winner_types(&other, &second_now),
+                    vec![EntityType::Credential]
+                );
+                let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+                let first: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+                let second: MentionList = ok(&engine, "mention.list", json!({"doc": other}));
+                assert_eq!(winner_types(&doc, &first), vec![EntityType::Credential]);
+                assert_eq!(winner_types(&other, &second), vec![EntityType::Credential]);
+                let _ = decision;
+            }
+        }
+    }
+
+    for decision in [
+        Decision::None,
+        Decision::RejectAccount,
+        Decision::RejectPassword,
+        Decision::SelectPassword,
+        Decision::SelectThenConfirm,
+        Decision::RejectMovedSamePlace,
+        Decision::RejectOtherAfterMovingSamePlace,
+        Decision::RejectSamePlaceAfterMovingOther,
+        Decision::RejectMovedOther,
+        Decision::MergeLeft,
+        Decision::MergeRight,
+    ] {
+        run_case(decision);
     }
 }

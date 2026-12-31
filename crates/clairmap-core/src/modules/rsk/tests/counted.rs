@@ -1,8 +1,14 @@
 //! 汇总类发现按实际计入的值判断新增，列出的样例只用来看。
 
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use super::{command, reparse::*};
+use crate::infra::db::OpSpec;
+use clairmap_contracts::audit::AuditAction;
 
 /// 一段一个口令，编号从 `from` 起。
 fn lines(from: u32, count: u32) -> Vec<String> {
@@ -1096,4 +1102,543 @@ fn grf_008_document_without_counted_values_is_checked_against_old_results_once()
     parse(&w, &doc, 3, "又多一个", &lines(950, 7));
     w.settle();
     assert_eq!(w.state(&id), recurred(1));
+}
+
+fn receipt_change(run: &serde_json::Value, id: &str, title: &str, from: &str, to: &str) {
+    let changes = run["risk_changes"].as_array().expect("风险变化名单");
+    let item = changes
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("回执缺少 {id}：{run}"));
+    assert!(
+        item["title"]
+            .as_str()
+            .is_some_and(|value| value.starts_with(title)),
+        "发现标题：期望以 {title} 开头，实际 {}",
+        item["title"]
+    );
+    assert_eq!(item["from"], from, "变化前");
+    assert_eq!(item["to"], to, "变化后");
+    assert_eq!(run["risk_changes_total"], changes.len(), "回执总数");
+}
+
+fn receipt_change_by_title(run: &serde_json::Value, title: &str, from: &str, to: &str) {
+    let changes = run["risk_changes"].as_array().expect("风险变化名单");
+    let item = changes
+        .iter()
+        .find(|item| {
+            item["title"]
+                .as_str()
+                .is_some_and(|value| value.starts_with(title))
+        })
+        .unwrap_or_else(|| panic!("回执缺少标题 {title}：{run}"));
+    let id = item["id"].as_str().expect("变化发现 ID");
+    assert!(id.starts_with("fnd_"), "变化发现编号：{id}");
+    receipt_change(run, id, title, from, to);
+}
+
+fn project_finding_id(world: &World) -> String {
+    command(
+        &world.engine,
+        "finding.list",
+        json!({"type":["bulk_pii_exposure"]}),
+    )["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["subject"]["kind"] == "project")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn receipt_phone_values(from: u32, count: u32) -> Vec<String> {
+    (from..from + count)
+        .map(|n| format!("手机：139{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+        .collect()
+}
+
+fn tamper_finding_to_low(world: &World, id: &str) {
+    world
+        .session
+        .db
+        .tamper_for_tests(&format!(
+            "UPDATE rsk_finding SET payload=json_set(payload,'$.severity.level','info','$.score.score',0.1) WHERE id='{id}';\
+             UPDATE rsk_finding_body SET payload=json_set(payload,'$.severity.level','info','$.score.score',0.1) WHERE finding_id='{id}' AND deleted=0"
+        ))
+        .unwrap();
+}
+
+fn tamper_finding_to_critical(world: &World, id: &str) {
+    world
+        .session
+        .db
+        .tamper_for_tests(&format!(
+            "UPDATE rsk_finding SET payload=json_set(payload,'$.severity.level','critical','$.score.score',9.9) WHERE id='{id}';\
+             UPDATE rsk_finding_body SET payload=json_set(payload,'$.severity.level','critical','$.score.score',9.9) WHERE finding_id='{id}' AND deleted=0"
+        ))
+        .unwrap();
+}
+
+fn enqueue_all(world: &World, docs: &[String]) {
+    world
+        .session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, world.session.via).target(&world.session.id),
+            |tx| {
+                for doc in docs {
+                    super::super::store::enqueue_plan(tx, doc, "all")?;
+                }
+                Ok::<_, crate::infra::db::SqlError>(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn grf_008_finding_run_receipts_cover_document_changes() {
+    let severe = vec![
+        "username=admin".to_owned(),
+        "password=Synthetic-Receipt-1-u73!".to_owned(),
+    ];
+
+    let changed = World::new();
+    let doc = changed.add("普通发现等级变化");
+    parse(&changed, &doc, 1, "正文", &severe);
+    changed.publish();
+    command(&changed.engine, "finding.run", json!({}));
+    let id = changed.id(&doc, "privileged_account_exposure");
+    tamper_finding_to_low(&changed, &id);
+    parse(&changed, &doc, 2, "同一处重算", &severe);
+    changed.publish();
+    let changed_run = command(&changed.engine, "finding.run", json!({}));
+    receipt_change_by_title(&changed_run, "高权限账号暴露", "提示 0.10", "低 1.40");
+
+    let gone = World::new();
+    let doc = gone.add("普通发现消失");
+    parse(&gone, &doc, 1, "正文", &severe);
+    gone.settle();
+    parse(&gone, &doc, 2, "资料已清空", &[]);
+    gone.publish();
+    let gone_run = command(&gone.engine, "finding.run", json!({}));
+    receipt_change_by_title(&gone_run, "高权限账号暴露", "低 1.40", "已消失");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_cover_project_pii_changes() {
+    let first = receipt_phone_values(0, 70);
+    let second = receipt_phone_values(70, 70);
+
+    let changed = World::new();
+    let docs = [
+        changed.add("项目个人信息等级变化甲"),
+        changed.add("项目个人信息等级变化乙"),
+    ];
+    parse(&changed, &docs[0], 1, "甲", &first);
+    parse(&changed, &docs[1], 1, "乙", &second);
+    changed.settle();
+    let _ = project_finding_id(&changed);
+    let mut more = first.clone();
+    more.extend(receipt_phone_values(200, 70));
+    parse(&changed, &docs[0], 2, "甲增加三人", &more);
+    changed.publish();
+    let changed_run = command(&changed.engine, "finding.run", json!({}));
+    receipt_change_by_title(&changed_run, "大量个人信息暴露", "低 1.80", "中 3.50");
+
+    let gone = World::new();
+    let docs = [
+        gone.add("项目个人信息消失甲"),
+        gone.add("项目个人信息消失乙"),
+    ];
+    parse(&gone, &docs[0], 1, "甲", &first);
+    parse(&gone, &docs[1], 1, "乙", &second);
+    gone.settle();
+    let _ = project_finding_id(&gone);
+    parse(&gone, &docs[0], 2, "甲清空", &[]);
+    parse(&gone, &docs[1], 2, "乙清空", &[]);
+    gone.publish();
+    let gone_run = command(&gone.engine, "finding.run", json!({}));
+    receipt_change_by_title(&gone_run, "大量个人信息暴露", "低 1.80", "已消失");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_report_document_reappearance_as_new() {
+    let severe = vec![
+        "username=admin".to_owned(),
+        "password=Synthetic-Receipt-1-u73!".to_owned(),
+    ];
+    let world = World::new();
+    let doc = world.add("普通发现重新出现");
+    parse(&world, &doc, 1, "正文", &severe);
+    world.settle();
+    parse(&world, &doc, 2, "资料已清空", &[]);
+    world.publish();
+    command(&world.engine, "finding.run", json!({}));
+    parse(&world, &doc, 3, "资料恢复", &severe);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    receipt_change_by_title(&run, "高权限账号暴露", "新增", "低 1.40");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_report_project_pii_reappearance_as_new() {
+    let first = receipt_phone_values(0, 70);
+    let second = receipt_phone_values(70, 70);
+    let world = World::new();
+    let docs = [
+        world.add("项目个人信息重新出现甲"),
+        world.add("项目个人信息重新出现乙"),
+    ];
+    parse(&world, &docs[0], 1, "甲", &first);
+    parse(&world, &docs[1], 1, "乙", &second);
+    world.settle();
+    let _ = project_finding_id(&world);
+    parse(&world, &docs[0], 2, "甲清空", &[]);
+    parse(&world, &docs[1], 2, "乙清空", &[]);
+    world.publish();
+    command(&world.engine, "finding.run", json!({}));
+    parse(&world, &docs[0], 3, "甲恢复", &first);
+    parse(&world, &docs[1], 3, "乙恢复", &second);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    receipt_change_by_title(&run, "大量个人信息暴露", "新增", "低 1.80");
+}
+
+#[test]
+fn grf_008_finding_run_receipts_sort_gone_and_limit_the_full_change_set() {
+    let world = World::new();
+    let docs = (0..20)
+        .map(|index| world.add(&format!("回执排序资料 {index}")))
+        .collect::<Vec<_>>();
+    let phones = (0..1050)
+        .map(|index| format!("手机：139{:08}", 20_000_000 + index))
+        .collect::<Vec<_>>();
+    for (index, doc) in docs.iter().enumerate() {
+        parse(&world, doc, 1, &format!("正文 {index}"), &phones[..70]);
+    }
+    world.settle();
+    let ids = docs
+        .iter()
+        .map(|doc| world.id(doc, "bulk_pii_exposure"))
+        .collect::<Vec<_>>();
+    let high = (5..docs.len()).min_by_key(|&index| &ids[index]).unwrap();
+    parse(&world, &docs[high], 2, "本轮高等级资料", &phones);
+    world.settle();
+
+    for (index, id) in ids.iter().enumerate() {
+        if index < 5 {
+            tamper_finding_to_critical(&world, id);
+        } else {
+            tamper_finding_to_low(&world, id);
+        }
+    }
+    for (index, doc) in docs.iter().enumerate().filter(|(index, _)| *index < 5) {
+        parse(&world, doc, 2, &format!("清空 {index}"), &[]);
+    }
+    world.publish();
+    enqueue_all(&world, &docs);
+    // 新增与消失的资料数相等，项目级汇总标题也保持一致。
+    let new_docs = (0..5)
+        .map(|index| {
+            let doc = world.add(&format!("回执排序新增 {index}"));
+            parse(
+                &world,
+                &doc,
+                1,
+                &format!("新增中等级 {index}"),
+                &phones[..140],
+            );
+            doc
+        })
+        .collect::<Vec<_>>();
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    let mut new_ids = new_docs
+        .iter()
+        .map(|doc| world.id(doc, "bulk_pii_exposure"))
+        .collect::<Vec<_>>();
+    new_ids.sort_unstable();
+    assert_eq!(run["risk_changes_total"], 25, "完整变化名单：{run}");
+    let changes = run["risk_changes"].as_array().expect("回执名单");
+    let actual = changes
+        .iter()
+        .map(|row| {
+            [
+                row["id"].as_str().unwrap(),
+                row["from"].as_str().unwrap(),
+                row["to"].as_str().unwrap(),
+            ]
+        })
+        .collect::<Vec<_>>();
+
+    let mut gone = ids[..5]
+        .iter()
+        .map(|id| [id.as_str(), "严重 9.90", "已消失"])
+        .collect::<Vec<_>>();
+    gone.sort_unstable();
+    let mut upgrades = ids[5..]
+        .iter()
+        .map(|id| {
+            [
+                id.as_str(),
+                "提示 0.10",
+                if id == &ids[high] {
+                    "高 5.30"
+                } else {
+                    "低 1.80"
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    upgrades.sort_unstable();
+    gone.extend(new_ids.iter().map(|id| [id.as_str(), "新增", "中 3.50"]));
+    gone.extend(upgrades.into_iter().take(10));
+    assert_eq!(actual, gone);
+}
+
+#[test]
+fn grf_008_finding_run_receipts_accumulate_changes_across_segments() {
+    let values = lines(500, 6);
+    let world = World::new();
+    let docs: Vec<_> = (0..4)
+        .map(|index| world.add(&format!("回执分段资料 {index}")))
+        .collect();
+    for (index, doc) in docs.iter().enumerate() {
+        parse(&world, doc, 1, &format!("正文 {index}"), &values);
+    }
+    world.settle();
+    for doc in &docs {
+        let id = world.id(doc, "bulk_credential_exposure");
+        tamper_finding_to_low(&world, &id);
+        parse(&world, doc, 2, "重算", &values);
+    }
+    world.publish();
+    let snapshot = |world: &World| {
+        let list = command(
+            &world.engine,
+            "finding.list",
+            json!({"include_gone":true,"limit":1000}),
+        );
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let id = item["id"].as_str().unwrap().to_owned();
+                if item["state"] == "gone" {
+                    (id, None)
+                } else {
+                    let severity = match item["severity"].as_str().unwrap() {
+                        "critical" => "严重",
+                        "high" => "高",
+                        "medium" => "中",
+                        "low" => "低",
+                        "info" => "提示",
+                        other => panic!("未知严重度 {other}"),
+                    };
+                    (
+                        id,
+                        Some((
+                            item["title"].as_str().unwrap().to_owned(),
+                            format!("{severity} {:.2}", item["score"].as_f64().unwrap()),
+                        )),
+                    )
+                }
+            })
+            .collect::<std::collections::BTreeMap<String, Option<(String, String)>>>()
+    };
+    let changes =
+        |before: &std::collections::BTreeMap<String, Option<(String, String)>>,
+         after: &std::collections::BTreeMap<String, Option<(String, String)>>| {
+            let ids = before
+                .keys()
+                .chain(after.keys())
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>();
+            ids.into_iter()
+                .filter_map(|id| match (before.get(&id), after.get(&id)) {
+                    (None, Some(Some((title, label)))) => {
+                        Some((id, (title.clone(), "新增".to_owned(), label.clone())))
+                    }
+                    (Some(Some((title, label))), Some(None)) => {
+                        Some((id, (title.clone(), label.clone(), "已消失".to_owned())))
+                    }
+                    (Some(Some((old_title, old_label))), Some(Some((new_title, new_label))))
+                        if old_title != new_title || old_label != new_label =>
+                    {
+                        Some((
+                            id,
+                            (new_title.clone(), old_label.clone(), new_label.clone()),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<String, (String, String, String)>>()
+        };
+    let receipt = |run: &Value| {
+        let rows = run["risk_changes"].as_array().cloned().unwrap_or_default();
+        rows.iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_owned(),
+                    (
+                        item["title"].as_str().unwrap().to_owned(),
+                        item["from"].as_str().unwrap().to_owned(),
+                        item["to"].as_str().unwrap().to_owned(),
+                    ),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before_first = snapshot(&world);
+    let first_segments = Arc::new(AtomicUsize::new(0));
+    let first_segments_for_hook = Arc::clone(&first_segments);
+    let first = super::super::run::with_test_segment_written(
+        move |_| {
+            first_segments_for_hook.fetch_add(1, Ordering::Relaxed);
+        },
+        || {
+            super::super::run::with_test_evidence_segment_limit(0, || {
+                super::super::run::with_test_segment_stop_after(1, || {
+                    command(&world.engine, "finding.run", json!({"all":true}))
+                })
+            })
+        },
+    );
+    let after_first = snapshot(&world);
+    let expected_first = changes(&before_first, &after_first);
+    let actual_first = receipt(&first);
+    assert!(
+        first["interrupted"].as_bool().unwrap_or(false)
+            || first["yielded"].as_bool().unwrap_or(false)
+            || first["budget_reached"].as_bool().unwrap_or(false),
+        "中断轮次必须标记未完成：{first}"
+    );
+    assert!(
+        !expected_first.is_empty(),
+        "中断轮次必须提交并产生变化：{first}"
+    );
+    assert_eq!(
+        first["risk_changes_total"].as_u64(),
+        Some(expected_first.len() as u64),
+        "中断轮次总数不符：前={before_first:?} 后={after_first:?} 回执={first}"
+    );
+    assert_eq!(actual_first, expected_first, "中断轮次回执不符：{first}");
+    let before_second = after_first.clone();
+    let second_segments = Arc::new(AtomicUsize::new(0));
+    let second_segments_for_hook = Arc::clone(&second_segments);
+    let second = super::super::run::with_test_segment_written(
+        move |_| {
+            second_segments_for_hook.fetch_add(1, Ordering::Relaxed);
+        },
+        || {
+            super::super::run::with_test_evidence_segment_limit(0, || {
+                command(&world.engine, "finding.run", json!({"all":true}))
+            })
+        },
+    );
+    let after_second = snapshot(&world);
+    let expected_second = changes(&before_second, &after_second);
+    let actual_second = receipt(&second);
+    assert!(
+        !expected_second.is_empty(),
+        "续算轮次必须产生变化：{second}"
+    );
+    assert_eq!(
+        second["risk_changes_total"].as_u64(),
+        Some(expected_second.len() as u64),
+        "续算轮次总数不符：前={before_second:?} 后={after_second:?} 回执={second}"
+    );
+    assert_eq!(actual_second, expected_second, "续算轮次回执不符：{second}");
+    assert!(
+        first_segments.load(Ordering::Relaxed) >= 1,
+        "中断轮次必须至少提交一段：{first}"
+    );
+    assert!(
+        second_segments.load(Ordering::Relaxed) >= 1,
+        "续算轮次必须至少提交一段：{second}"
+    );
+
+    let baseline = World::new();
+    let baseline_docs: Vec<_> = (0..4)
+        .map(|index| baseline.add(&format!("回执分段资料 {index}")))
+        .collect();
+    for (index, doc) in baseline_docs.iter().enumerate() {
+        parse(&baseline, doc, 1, &format!("正文 {index}"), &values);
+    }
+    baseline.settle();
+    for doc in &baseline_docs {
+        let id = baseline.id(doc, "bulk_credential_exposure");
+        tamper_finding_to_low(&baseline, &id);
+        parse(&baseline, doc, 2, "重算", &values);
+    }
+    baseline.publish();
+    command(&baseline.engine, "finding.run", json!({"all":true}));
+    let mut final_interrupted = snapshot(&world)
+        .values()
+        .filter_map(|item| item.as_ref())
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut final_baseline = snapshot(&baseline)
+        .values()
+        .filter_map(|item| item.as_ref())
+        .cloned()
+        .collect::<Vec<_>>();
+    final_interrupted.sort();
+    final_baseline.sort();
+    assert_eq!(
+        final_interrupted, final_baseline,
+        "中断再续最终清单必须等于一次跑完"
+    );
+}
+
+#[test]
+fn grf_008_risk_receipt_orders_upgrades_by_the_previous_level() {
+    let world = World::new();
+    let docs = [world.add("回执升档甲"), world.add("回执升档乙")];
+    let phones = [receipt_phone_values(0, 70), receipt_phone_values(70, 70)];
+    for (index, doc) in docs.iter().enumerate() {
+        parse(&world, doc, 1, &format!("升档资料 {index}"), &phones[index]);
+    }
+    world.settle();
+    let ids = docs
+        .each_ref()
+        .map(|doc| world.id(doc, "bulk_pii_exposure"));
+    let (small, large) = if ids[0] < ids[1] { (0, 1) } else { (1, 0) };
+    parse(&world, &docs[small], 2, "乙清空", &[]);
+    world.settle();
+
+    let mut more = phones[large].clone();
+    more.extend(receipt_phone_values(140, 70));
+    parse(&world, &docs[small], 3, "乙恢复", &phones[small]);
+    parse(&world, &docs[large], 2, "甲增加", &more);
+    world.publish();
+    let run = command(&world.engine, "finding.run", json!({"all":true}));
+    let changes = run["risk_changes"].as_array().unwrap();
+    let document_changes = changes
+        .iter()
+        .filter(|row| ids.iter().any(|id| row["id"] == *id))
+        .collect::<Vec<_>>();
+    assert_eq!(document_changes.len(), 2);
+    let added = document_changes
+        .iter()
+        .find(|row| row["id"] == ids[small])
+        .unwrap();
+    let upgraded = document_changes
+        .iter()
+        .find(|row| row["id"] == ids[large])
+        .unwrap();
+    assert_eq!(added["from"], "新增");
+    assert!(added["to"].as_str().unwrap().starts_with("低 "));
+    assert!(upgraded["from"].as_str().unwrap().starts_with("低 "));
+    assert!(upgraded["to"].as_str().unwrap().starts_with("中 "));
+    assert_eq!(
+        document_changes
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [&ids[small], &ids[large]]
+    );
 }

@@ -3197,7 +3197,13 @@ mod tests {
             session
                 .db
                 .read(|view| {
-                    super::super::arbitrate_document(view, DOC_A, &ids, &Default::default())
+                    super::super::arbitrate_document(
+                        view,
+                        DOC_A,
+                        &ids,
+                        &Default::default(),
+                        &Default::default(),
+                    )
                 })
                 .expect("仲裁")
         };
