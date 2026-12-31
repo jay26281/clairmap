@@ -120,7 +120,7 @@ pub mod codes {
     /// 某项必备能力拿不到，每项一条（错误）。
     pub const SANDBOX_REQUIRED_MISSING: &str = "SANDBOX_REQUIRED_MISSING";
     /// 存在不生效的环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL`（警告）。
-    pub const HIGH_THROUGHPUT_ON: &str = "HIGH_THROUGHPUT_ON";
+    pub use clairmap_contracts::system::DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE;
     pub const HIGH_THROUGHPUT_ENV: &str = "HIGH_THROUGHPUT_ENV";
     pub const SANDBOX_MIN_LEVEL_ENV: &str = "SANDBOX_MIN_LEVEL_ENV";
     /// worker 可执行文件或 `runtime` 子目录缺失（错误）。
@@ -203,7 +203,7 @@ pub mod codes {
         SANDBOX_BELOW_L2,
         SANDBOX_REQUIRED_MISSING,
         SANDBOX_MIN_LEVEL_ENV,
-        HIGH_THROUGHPUT_ON,
+        DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE,
         HIGH_THROUGHPUT_ENV,
         SANDBOX_WORKER_MISSING,
         SANDBOX_RUNTIME_ACL,
@@ -512,33 +512,99 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
         ocr: ocr_report,
         ocr_cache,
         high_throughput: None,
+        database_memory_protection: None,
     }
 }
 
-pub(crate) fn add_high_throughput(report: &mut DoctorReport, data_dir: &Path) {
-    use clairmap_contracts::system::DoctorHighThroughput;
-    let explicit = crate::config::load(data_dir).ok().and_then(|file| {
-        file.table
-            .get("performance")?
-            .get("high_throughput")?
-            .as_bool()
-    });
-    let active = crate::infra::db::high_throughput_active();
-    report.high_throughput = Some(DoctorHighThroughput {
-        configured: explicit.unwrap_or(false),
-        source: if explicit.is_some() {
-            MinLevelSource::File
-        } else {
-            MinLevelSource::Default
+const MEMORY_PROTECTION_FALLBACK: &str = "配置文件读不出来，不知道你有没有打开数据库内存保护，这次先按打开运行，会慢一些。请改好配置文件，再重启。";
+const MEMORY_PROTECTION_UNREADABLE: &str =
+    "现在的配置文件读不出来。重启时要是还读不出，会按打开数据库内存保护运行。";
+const MEMORY_PROTECTION_REPAIRED: &str =
+    "这次启动时配置文件读不出来，先按打开数据库内存保护运行。现在读得出了，重启后按你的设置来。";
+
+pub(crate) fn memory_protection_fallback_advice(
+    data_dir: &Path,
+) -> Option<clairmap_contracts::cli::CommandAdvice> {
+    use crate::infra::db;
+    if !db::memory_protection_fell_back() || db::memory_protection_active() != Some(true) {
+        return None;
+    }
+    let message = if crate::config::load(data_dir).is_ok() {
+        MEMORY_PROTECTION_REPAIRED
+    } else {
+        MEMORY_PROTECTION_FALLBACK
+    };
+    Some(clairmap_contracts::cli::CommandAdvice::new(
+        codes::DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE,
+        message,
+    ))
+}
+
+/// 设置值与本进程的实际状态，以及配置读不出来时该说的那一句。
+pub(crate) fn memory_protection_status(
+    data_dir: &Path,
+) -> (
+    clairmap_contracts::system::DoctorDatabaseMemoryProtection,
+    Option<&'static str>,
+) {
+    use clairmap_contracts::system::{
+        DoctorDatabaseMemoryProtection, DoctorMemoryProtectionSource,
+    };
+
+    use crate::infra::db;
+
+    if db::memory_protection_active().is_none() {
+        db::probe_memory_protection(data_dir);
+    }
+    let active = db::memory_protection_active();
+    let (configured, source) = match crate::config::load(data_dir) {
+        Ok(file) => match file.config.performance.database_memory_protection() {
+            Some(on) => (Some(on), Some(DoctorMemoryProtectionSource::Global)),
+            None => (Some(false), Some(DoctorMemoryProtectionSource::Default)),
         },
-        active,
+        Err(_) => (None, None),
+    };
+    // 只有重启会改变所选的策略时才说要重启：选了关而读回开的，重启也一样。
+    let restart_required = configured.zip(active).map(|(configured, active)| {
+        configured != active && db::memory_protection_requested() != Some(configured)
     });
-    if active {
+    let fell_back = db::memory_protection_fell_back() && active == Some(true);
+    let message = match (fell_back, configured.is_some()) {
+        (true, false) => Some(MEMORY_PROTECTION_FALLBACK),
+        (true, true) => Some(MEMORY_PROTECTION_REPAIRED),
+        (false, false) => Some(MEMORY_PROTECTION_UNREADABLE),
+        (false, true) => None,
+    };
+    (
+        DoctorDatabaseMemoryProtection {
+            configured,
+            source,
+            active,
+            restart_required,
+        },
+        message,
+    )
+}
+
+pub(crate) fn add_memory_protection(report: &mut DoctorReport, data_dir: &Path) {
+    use clairmap_contracts::system::{DoctorHighThroughput, DoctorMemoryProtectionSource};
+
+    let (state, message) = memory_protection_status(data_dir);
+    report.database_memory_protection = Some(state);
+    report.high_throughput = state.active.map(|active| DoctorHighThroughput {
+        configured: state.configured == Some(false),
+        source: match state.source {
+            Some(DoctorMemoryProtectionSource::Global) => MinLevelSource::File,
+            _ => MinLevelSource::Default,
+        },
+        active: !active,
+    });
+    if let Some(message) = message {
         report.findings.push(DoctorFinding {
-            code: codes::HIGH_THROUGHPUT_ON.to_string(),
+            code: codes::DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE.to_string(),
             level: FindingLevel::Warning,
-            message: crate::config::HIGH_THROUGHPUT_MESSAGE.to_string(),
-            fix: Some("clairmap config unset performance.high_throughput".to_string()),
+            message: message.to_string(),
+            fix: None,
             path: None,
         });
     }
@@ -563,15 +629,12 @@ pub(crate) fn add_env_findings(report: &mut DoctorReport, names: &[String]) {
             path: None,
         });
     }
-    if names
-        .iter()
-        .any(|name| classify_env_var(name) == EnvVarStatus::HighThroughputIgnored)
-    {
+    if let Some(message) = crate::config::ignored_memory_protection_env(names) {
         report.findings.push(DoctorFinding {
             code: codes::HIGH_THROUGHPUT_ENV.to_string(),
             level: FindingLevel::Warning,
-            message: crate::config::HIGH_THROUGHPUT_ENV_MESSAGE.to_string(),
-            fix: Some("删除环境变量 CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT".to_string()),
+            message,
+            fix: Some("删除提示中列出的环境变量".to_string()),
             path: None,
         });
     }

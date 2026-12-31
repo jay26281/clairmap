@@ -105,7 +105,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 
 ## 4. 交互规则
 
-- 没有 TTY 或指定 `--yes` 时，不出现任何交互提示；需要确认的破坏性操作在非交互模式下必须带 `--yes`，否则以 `USAGE` 失败。
+- 普通的破坏性操作在非交互模式下必须带 `--yes`，否则以 `USAGE` 失败。须由人亲自确认的操作走下文单独的规则。
 - **破坏性命令的确认**（SEC-011、PRJ-006）：副作用为破坏性的命令（含 `project delete` 及 10b 计划的资料删除、移动）在 CLI 里按下面的规则执行（`clairmap-cli/src/confirm.rs`），规则对所有破坏性命令一视同仁：
   1. 带了 `--yes`：直接执行，不询问；
   2. 没有 `--yes`、stdin 与 stderr 都是终端：先取引擎给出的确认内容，把其中的文本（将要销毁什么、规模、能否恢复）显示在 stderr，要求键入 `yes`（不区分大小写，或“是”）才执行；其他任何输入——含 `y`、直接回车、输入流结束——都取消，错误码 `DENIED`（退出码 5），什么都没有做。确认后执行的是确认内容里的参数（`project` 已固定为解析出的完整项目 ID），所以用户同意的对象与实际删除的对象是同一个，不会被思考期间别的进程做的改名或新建改变；
@@ -113,8 +113,8 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
   4. 确认文本取不到时（对象不存在、命令一定会被拒绝，如删除默认项目）直接报那个错误，不再询问。
 
   引擎层（`commands::run`）对所有经注册表执行的破坏性命令统一检查参数 `yes` 为真，所以 MCP、GUI、本地 API 即使绕过 CLI 也必须显式传 `yes`；它们自己负责在传 `yes` 之前向用户展示 `Engine::confirmation` 给出的文本并取得同意。
-- **适配层不得代为确认的命令**：命令定义带“需要人确认”的标记，由引擎检查。引擎入口 `run_command_confirmed_by_human` 只供“人确认过”的入口调用（CLI 在交互终端里取得确认后、GUI 在确认框里取得确认后）；经其他入口（普通的 `run_command`、MCP、本地 API 等）执行这类命令一律 `DENIED`。CLI 上 `--yes` 不能代答，非交互时以 `USAGE` 失败。首个使用者是把 `sandbox.min_level` 设为 L0；第二个是把 `performance.high_throughput` 设为 `true`（高吞吐模式，D178）。
-- **GUI 的确认**（ADR-0040）：确认框由 Rust 一侧弹系统对话框，展示 `Engine::confirmation` 给出的文本；前端传来的 `yes` 一律丢掉，页面里的脚本代答不了。只有明确点了“确认执行”才算同意，随后用核心给出的确认参数执行（对象固定为确认时解析出的那个）；关掉对话框、按 Esc 都是取消，返回 `DENIED`（“已取消，没有做任何改动”）。
+- **适配层不得代为确认的命令**：命令定义带“需要人确认”的标记，由引擎检查。CLI 或 GUI 经 `Engine::human_confirmation` 取说明和参数，取得人工确认后调用 `run_command_confirmed_by_human`。CLI 上 stdin 与 stderr 都须是终端，`--yes` 不能代答，非交互时以 `USAGE` 失败。MCP、本地 API 等非人工入口以 `DENIED` 拒绝。此规则用于把 `sandbox.min_level` 设为 L0，以及用 `config set` 或 `config unset` 把已开启的数据库内存保护关回去（D202，第 11.2 节）。
+- **GUI 的确认**（ADR-0040）：确认框由 Rust 一侧弹系统对话框，展示核心给出的文本，前端传来的 `yes` 一律丢掉。只有明确点了“确认执行”才算同意，随后用核心给出的确认参数执行。关掉对话框、按 Esc 都是取消，返回 `DENIED`（“已取消，没有做任何改动”）。
 - **`note add` 的交互输入**：没有给 `--text`、`--from-clipboard` 且 stdin 与 stderr **都是**终端时逐行输入（与破坏性命令的确认同一个“交互终端”定义：提示写在 stderr，看不到提示就不让盲等）；`2>err.log` 之类让 stderr 不再是终端时不进入交互输入，得到 `USAGE` 与 `--text -` 的提示。输入**读取失败**（Unix 终端里不是 UTF-8 的输入、Windows 控制台里不成对的代理项）与输入结束不同：中止并以 `USAGE` 失败，提示改用 `--text -`，已输入的内容不保存；破坏性命令的确认提示读取失败按取消处理（`DENIED`）。
 - 秘密值（API Key、文档口令）不接受经命令行参数传入，只能交互输入、从 stdin 读取或指定环境变量名（LLM-001）。笔记正文不属于“秘密值”，所以 `note add --text <正文>` 仍可用，但它会进 shell 历史与进程列表：帮助文字写明，示例一律用 stdin 或剪贴板（第 12.4 节）。
 - `--help` 包含示例；所有命令支持 `--json`。
@@ -173,7 +173,7 @@ MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` �
   - 拼错命令或参数：给出最接近的候选；
   - 缺少参数：给出该命令的用法与示例；
   - 取值无效：列出可选值。
-- 命令完成后，在 stderr 给出下一步建议（`--quiet` 时不显示），如建完项目后提示导入。**M1 切片 2 起实现**：建议由命令定义的 `next_steps`（`fn(&Value) -> Vec<String>`，输入是该命令的输出 JSON）声明，各适配层共同呈现（ARC-007，CLI 写 stderr），不在 CLI 里按命令名硬编码。**建议里只插值批次 ID 与文档 ID，不插值任何名称**：路径、文件名、来源都是不可信文本（第 12.5 节），测试用含转义序列的文件名夹具确认建议里没有它们。目前有：`project create` 建议 `clairmap import <路径>`；`import` 有失败条目时建议 `clairmap batch show <批次ID> --status failed`，有重复时建议 `--status duplicate`，有因为没有 `--recursive` 而没有进入的子目录时建议加 `--recursive`（按 `counts.dirs_not_recursive` 判断，不扫描已列出的条目，所以 `--max-items 0` 时也准确），**这个批次有出处记录时**才建议 `clairmap doc list --batch <批次ID>`（新增了内容，或策略是 `append` 且有重复项而追加了出处；`remind` 的全重复批次、只有跳过与失败项的批次没有出处记录，不建议）；带 `--batch` 的空列表写“这个批次没有出处记录……”，不带 `--batch` 的仍是“没有文档”；`note add` 内容重复时建议 `clairmap doc provenance <文档ID>`。全局选项 `--quiet`（`GLOBAL_OPTIONS`）关闭进度、下一步建议与非错误提示，**主密钥的一次性提示保留**（第 1 节、第 9.1 节）。PLT-018 的这一项随之完成。
+- 命令完成后，在 stderr 给出下一步建议（`--quiet` 时不显示），如建完项目后提示导入。**M1 切片 2 起实现**：建议由命令定义的 `next_steps`（`fn(&Value) -> Vec<String>`，输入是该命令的输出 JSON）声明，各适配层共同呈现（ARC-007，CLI 写 stderr），不在 CLI 里按命令名硬编码。**建议里只插值批次 ID 与文档 ID，不插值任何名称**：路径、文件名、来源都是不可信文本（第 12.5 节），测试用含转义序列的文件名夹具确认建议里没有它们。目前有：`project create` 建议 `clairmap import <路径>`；`import` 有失败条目时建议 `clairmap batch show <批次ID> --status failed`，有重复时建议 `--status duplicate`，有因为没有 `--recursive` 而没有进入的子目录时建议加 `--recursive`（按 `counts.dirs_not_recursive` 判断，不扫描已列出的条目，所以 `--max-items 0` 时也准确），**这个批次有出处记录时**才建议 `clairmap doc list --batch <批次ID>`（新增了内容，或策略是 `append` 且有重复项而追加了出处；`remind` 的全重复批次、只有跳过与失败项的批次没有出处记录，不建议）；带 `--batch` 的空列表写“这个批次没有出处记录……”，不带 `--batch` 的仍是“没有文档”；`note add` 内容重复时建议 `clairmap doc provenance <文档ID>`。全局选项 `--quiet`（`GLOBAL_OPTIONS`）关闭进度、下一步建议与非错误提示，**主密钥的一次性提示和坏配置导致数据库内存保护回退的提示保留**（第 1、8、9.1 节）。PLT-018 的这一项随之完成。
 - 帮助、提示、错误信息一律用中文；`--json` 模式下错误以信封输出（第 2 节）。
 
 M1 的简要帮助（`clairmap -h`）目标效果：
@@ -246,7 +246,7 @@ $ clairmap project create --short-name 临澜科技
 - 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_DB_INTEGRITY`、`PROJECT_ID_INVALID`（error）；规则包与抽取（切片 8）：`RULE_PACK_INVALID`、`EXTRACT_STALE`（warning）、`RULE_PACK_UNSIGNED`（info）、`EXTRACT_META_NEWER`（error）。
 - 主密钥导入的待补记标记（SEC-014，第 8.1 节）：`KEY_IMPORT_PENDING`（info，有一条待补记的导入记录）、`KEY_IMPORT_PENDING_MISMATCH`（warning，标记属于另一把主密钥或读不出）、`KEY_IMPORT_INTERRUPTED`（warning，有标记而没有 `master.key`）。doctor 只报告，不补记。
 - 配置的环境变量层（ARC-013，第 11.7 节）：`CONFIG_ENV_UNKNOWN`（warning，以 `CLAIRMAP_` 开头、本程序不认识的环境变量，多半是拼错的配置键；只给变量名、不读值）。
-- 高吞吐模式（D178，第 11.2 节）：`HIGH_THROUGHPUT_ON`（warning，全局配置文件打开了高吞吐模式，说明固定为“高吞吐模式：开（数据库内存保护已关闭）”，修复建议 `clairmap config unset performance.high_throughput`）；`HIGH_THROUGHPUT_ENV`（warning，存在环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT`，不生效）。
+- 数据库内存保护（D202）：文本独立显示一行“数据库内存保护：开／关／没查到”，按实际状态择一，即使没有发现项也显示。常态开关不计入发现项。配置读不出或曾因此回退时按下文报告 `DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE`；`HIGH_THROUGHPUT_ENV` 仍用于被忽略的环境变量。`HIGH_THROUGHPUT_ON` 停发，保留原编码的历史含义，状态类命令也不再附带这个码或状态行。
 - 沙箱的发现项（sandbox.md 第 15.2 节；下表与它逐项一致）：
 
 | 编码 | 级别 | 条件 |
@@ -296,6 +296,39 @@ $ clairmap project create --short-name 临澜科技
 | `YARA_ENGINE_UNAVAILABLE` | warning | 生效的规则集里有 YARA 规则，但做 YARA 分类的 worker 种类（`yara`）在沙箱里没有正常启动（切片 8，ADR-0039 D92）：文档不会被分类，抽取照常进行。试启动成功、平台不支持、找不到 worker 都不报。修复建议：重新安装或解压完整的产品包；仍然失败时把本次 doctor 的输出（`--json`）附在问题报告里 |
 
 - 修复建议引用 `clairmap key import`：数据目录有数据却找不到 `master.key`（`MASTER_KEY_LOST`）、主密钥文件损坏而已有数据时，建议用它导入备份的主密钥（导入前会核对它解得开已有数据）。
+
+**数据库内存保护的报告字段（D202）**
+
+新版 `cli.doctor-report` 带 `database_memory_protection` 对象。对象内四个字段都给出，未知用 `null`。整个对象在旧核心的响应里可以缺省。
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `configured` | 布尔或 `null` | 当前文件求出的设置，`true` 开、`false` 关。未显式设置为 `false`；文件读不出或校验失败为 `null`。 |
+| `source` | `"default"`、`"global"` 或 `null` | 源于缺省还是全局文件。文件里明写了老键就是 `global`。`configured` 未知时为 `null`。 |
+| `active` | 布尔或 `null` | 本进程实际读回的状态。尚无有效读回或探针失败时为 `null`，即使设置已知也不代填。 |
+| `restart_required` | 布尔或 `null` | 设置或实际状态未知时为 `null`。设置与实际状态不同时，只有重启会改变本进程所选的策略才为 `true`。已按关来开库却读回开时仍报告实际开，`restart_required` 为 `false`。 |
+
+| 情形 | `configured` | `source` | `active` | `restart_required` |
+|---|---|---|---|---|
+| 未设，正常关闭 | `false` | `"default"` | `false` | `false` |
+| 关着时保存开启，尚未重启 | `true` | `"global"` | `false` | `true` |
+| 当前文件坏，实际开启 | `null` | `null` | `true` | `null` |
+| 当前文件坏，进程先前已关闭 | `null` | `null` | `false` | `null` |
+| 设置已知，探针未成功 | `true` 或 `false` | `"global"` 或 `"default"` | `null` | `null` |
+
+旧的可选 `high_throughput` 对象仍取反。新版未设时，旧 `configured` 为 `true`、`source` 为 `"default"`；文件有效且显式设置时，旧 `configured` 取反、`source` 为 `"file"`；文件读不出时沿用 `false`、`"default"`。旧 `active: true` 仍表示实际关闭保护。实际状态未知时必须省略整个旧对象。实现时更新旧字段的说明，生成 `config.v1` 与 `cli.doctor-report.v1`，不升主版本。新对象外层可缺省，存在时四个字段须齐全。脚本和桌面取正向字段，不靠旧码是否出现来判断。
+
+**坏配置提示的位置**
+
+| 情形 | 提示 |
+|---|---|
+| 开库时配置读不出，已读回开启，文件还读不出 | “配置文件读不出来，不知道你有没有打开数据库内存保护，这次先按打开运行，会慢一些。请改好配置文件，再重启。” |
+| 只是现在的文件读不出，或文件坏但实际状态没查到 | “现在的配置文件读不出来。重启时要是还读不出，会按打开数据库内存保护运行。” |
+| 开库时配置读不出，按开启运行，文件现在读得出 | “这次启动时配置文件读不出来，先按打开数据库内存保护运行。现在读得出了，重启后按你的设置来。” |
+
+- 普通命令只有本次用到库、实际按首开回退继续成功，才按上表第一或第三行提示一次。在本次所有开库之后收提示，含 CLI 的 `config get display.mask_secrets` 补查。CLI 文本放 stderr（重定向和 `--quiet` 仍保留），JSON 只进信封的 `advice`，桌面放本次调用提示区。不开库的命令不提示。MCP 一律不带这条提示。
+- 先正常定值、文件后来才坏，只由 `doctor` 报告。自检将上述适用提示放在一条 `DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE` 警告中，实际状态行单列。配置有效、探针失败时只报开库诊断和“数据库内存保护：没查到”。只读当前文件来判断提示和设置值，不改变已定的策略。
+- 命令若本来就依赖有效配置而失败（如配置命令、导入、随手记、流水线状态、MCP 授权），只交付原配置错误。沙箱可继续报告自己的缺省等级，配置故障的修复提示只说一次。
 
 ### 8.1 主密钥导出与导入（SEC-014，ADR-0033 第 5 节）
 
@@ -497,7 +530,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 ### 11.2 键与值
 
-键是点号连接的路径，如 `display.mask_secrets`。**命令可设置或查询的键从 `config` 契约的 JSON Schema 推出**。测试比对完整键列表，含两个保留键。`mcp.clients` 是按配置名组织的授权表，由用户编辑本机配置文件。
+键是点号连接的路径，如 `display.mask_secrets`。**命令可设置或查询的键从 `config` 契约的 JSON Schema 推出**。唯一的例外是数据库内存保护：`performance.database_memory_protection` 是命令和界面用的别名，由键目录对应到文件里的 `performance.high_throughput`，不进配置文件的 Schema（第 11.2 节）。测试比对完整键列表，含两个保留键。`mcp.clients` 是按配置名组织的授权表，由用户编辑本机配置文件。
 
 当前的键：
 
@@ -523,7 +556,10 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - `extract.max_mentions_per_doc`：整数，缺省 `200000`，范围 1000–5000000；每份文档的候选提及数上限，到了就停、标截断、照常提交；
 - `extract.yara_max_mb`：整数，缺省 `256`，范围 1–4096；做 YARA 分类的文档大小上限（MiB），超过的文档不扫描（切片 8 起）。后三个决定抽取结果（同一项目在各设备上应得到一致的结果，ERS-003），所以可以在项目层设置；
 - `pipeline.llm_auto`（D174）是缺省为 `false` 的布尔值。本机设置开启后，项目层可以关闭。生效规则见第 18.4 节。
-- `performance.high_throughput`（高吞吐模式，D178）：布尔，缺省 `false`。为 `true` 时，下一个进程起本进程的加密库不开启 SQLCipher 的内存保护（`cipher_memory_security`，storage.md 第 2 节）。只认全局配置文件：不走环境变量层（11.7）、不进项目层（11.8）、没有命令参数；写入 `true` 要人确认（第 4 节，`--yes` 不能代答），确认文本固定，说明解密后的内容与密钥可能被系统写进交换文件、休眠文件或崩溃转储，建议开启系统盘加密并关闭休眠；设为 `false` 或 `unset` 不需要确认。打开期间 `doctor`（`HIGH_THROUGHPUT_ON`）、状态类命令与界面持续显示“高吞吐模式：开（数据库内存保护已关闭）”。直接编辑文件不经确认，由持续显示覆盖。
+- 数据库内存保护（D202）缺省关。文件只认老键 `performance.high_throughput`，`true` 关、`false` 开。命令和界面用 `performance.database_memory_protection`，`true` 开、`false` 关。`config list` 只列新名，`config get/set/unset` 收两个名字，按传入名字的方向回显。旧桌面关闭原开关时执行 `unset`，升级后按未设处理。
+- 内部区分没设、明写开、明写关。没设时执行 `set` 关仍要写老键 `true` 并记审计。用任一名字执行 `unset` 都删除同一个设置。没设时，新名查出来是 `false`，老名查出来是 `true`，来源都是缺省，`unset` 之后的回显也一样。没设改成明写关、明写关改成没设，都要写文件、记审计。重复设成同一个状态才不写不记。
+- `set` 和 `unset` 都登记人工确认。这个设置只允许本机 CLI 和桌面写入。按文件修改前后的有效值判断，由开变关才要确认，不看本进程眼下是开是关。例如刚保存了打开、还没重启，眼下其实还是关着的，这时再关回去或删掉设置，照样要确认。仅重定向 stdout 仍可用终端确认，stdin 或 stderr 非终端、`--yes` 或管道输入都不能代答。锁内处理器取得本次人工确认结果，重新读文件再判断。未经确认的开转关立即拒绝，不在锁内等人。取消时文件和配置变更审计均不变。
+- 核心给关回去的固定确认文字：“关闭以后，处理资料会变快，但解密后的内容和打开数据库的密钥，可能被系统写到硬盘上（交换文件、休眠文件、程序崩溃时的记录）。数据库文件照旧加密存放，但拿到这块硬盘的人要是恢复出密钥，就能打开整个数据库。建议打开系统盘加密，并关闭休眠。下一条命令或重启界面后生效。”
 - `mcp.plaintext_confirmed` 为布尔值，缺省 `false`，只从本机配置文件读取。在本机 CLI 启用时须由人按第 6 节确认。
 
 `import.max_files = 0`、`import.max_file_size_mb` 乘 1 MiB 溢出可以写进配置（只按类型校验，不校验取值范围，保持“导入时才拒绝”）：
@@ -543,21 +579,23 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 给出的是一组配置的名字（如 `display`）时，错误信息列出其中的键；拼错的键给出最接近的候选（`display.mask_secret` → `display.mask_secrets`）。
 
+**文件写法和回退。** 升级备份只含库文件。退回上一包并换回兼容库备份时，上一包仍读同一份配置。命令名与文件键分开，避免旧包遇到未知键就拒绝整份文件。
+
+| 文件里的老键 | 新版保护 | 上一包保护 |
+|---|---|---|
+| 未设 | 关 | 开，沿用旧默认 |
+| `true` | 关 | 关 |
+| `false` | 开 | 开 |
+| 类型错误 | 按开启回退并提示，配置命令报错 | 配置无效 |
+
 ### 11.3 校验与文件
 
-- **按 Schema 校验**：读取与写入都把整份文件按 `Config` 契约校验（`serde` 的 `deny_unknown_fields` 与类型；契约的 JSON Schema 由同一个类型生成，二者不会不一致）。
-- **未知键、类型不符、取值越界一律报错**，不静默忽略：手写的文件不合规时 `config get/list/set` 都以 `USAGE` 失败，并给出文件路径与原因（TOML 语法错误带行号）。
-- `set` 不会覆盖一个无效的文件，由用户修正或移走（移走即恢复全部缺省值）。文件不存在是空配置；文件上限 1 MiB。
-- **先审计后出效果**（ADR-0028 第 4 条、LOG-003），`config set` / `unset` 的顺序：
-  1. 取数据目录的生命周期锁（与项目命令同一把，读-改-写与其他进程互相串行，直到文件替换完才放开）；
-  2. 在 `Db::write` 的事务里读出文件、修改、校验，并把新内容写进同目录的临时文件（`sync`），**目标文件此时原样不动**，审计事件随事务一起提交；准备或审计失败，事务回滚、临时文件删除，配置没有任何变化；
-  3. 事件提交**之后**才原子地改名替换，读到的要么是旧文件要么是完整的新文件。
-- 所以不存在“配置已经变了而没有审计”的窗口（遮挡模式的切换同样）。
-- **替换失败**：第 3 步改名失败（文件被占用、权限）时配置没有变化，命令以 `INTERNAL` 失败，并补记一条 `failure` 事件（同一个动作与键，`detail.error_class = "replace_failed"`）。审计里因此是“一条成功事件 + 一条失败事件”，后者说明前者没有生效。
-- 进程恰好在第 2 与第 3 步之间被杀时，留下的是“有事件而没有效果”（对审计是安全的方向），重新运行同一条命令即可。
-- 只写显式设置过的键，按键排序；**整体改写，手写的注释与排版不保留**（文件开头的说明里有提示）。
-- 环境变量层不合规时，`config set` / `unset` 在动文件之前就以 `USAGE` 失败，不会出现“文件已经改了、结果却报错”。
-- 测试通过弄坏审计链头（审计失败）与测试挂钩（观察事件与文件的先后、模拟替换失败）覆盖这些路径。
+- **不存在和读不出**。只有不跟随链接检查并确认 `config.toml` 目录项不存在，才按空配置。悬空链接、不能确定目录项是否存在、读失败都视为配置读不出，开库按开启处理并按第 8 节提示，设置命令拒绝改写。配置段不是表、`performance.high_throughput` 不是布尔、任何地方出现 `nan` 或 `inf`，也都是配置读不出，不能当成没设过。
+- **整份校验**。按 `Config` 契约拒绝未知键、错类型和越界值。所有定义成表的段都检查其值确实为表，包括带默认值的段，如 `performance = []` 不能填默认继续。新名字写进文件是未知键，整份报错，并提示“这一项在配置文件里写作 performance.high_throughput，true 是关、false 是开”。这句话是配置说明的一部分，老键名只在配置说明里出现。配置命令保留原错误类型和修复建议。配置命令和导入的坏文件提示都要说明，移走文件会恢复全部缺省，数据库内存保护也会回到默认的关。
+- **先审计后出效果**（ADR-0028 第 4 条、LOG-003）。`set`／`unset` 取数据目录生命周期锁并读文件，按第 11.2 节核对确认。这把锁一直拿到改名替换完才放开。提前放开的话，另一个进程刚打开的保护会被这一个手里的旧内容盖掉。写入事务提交审计前，检查最终 UTF-8 字节数（含文件头）不超过读取上限 1 MiB，再按同一读取规则解析并校验最终内容。重新求出的显式状态和有效保护值必须都等于本次预期，否则失败，文件和审计都不动。校验通过才同步同目录临时文件并提交审计，准备或审计失败都保留原文件。
+- **提交与回执**。审计提交后才原子改名替换。改名后沿用 `infra/crypto/keystore/files.rs` 的 `sync_parent_dir` 尽力同步父目录，再返回本次提交的内容，不另读文件。Windows 没有目录 fsync，断电后最近的目录项仍可能丢失（crypto.md 第 6.3 节）。同步失败不改变回执。改名本身失败时原文件不变，返回 `INTERNAL` 并补记 `failure`（`error_class = "replace_failed"`）。进程在审计提交后、改名前退出，可能留下一条未发生效果的事件。
+- **改写与直接编辑**。程序只写显式设置，文件里只写老键。读取及无变化操作不改写，实际改写会重新排版，不保留手写注释。直接改配置能改变下次启动时的设置，不经过程序确认和审计，也不拿生命周期锁，可能与程序改写互相覆盖。
+- 环境变量层不合规时，`config set`／`unset` 在动文件前以 `USAGE` 失败。
 
 ### 11.4 保留键
 
@@ -573,12 +611,12 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | 全局文件的其他键 | `config_change` | 无 | `{key}`：**只记键名，不记值** |
 | 项目层的 `display.mask_secrets` | `mask_mode_change` | 项目 ID | `{key, enabled}`：项目层操作后的值（`config-unset` 为 `false`） |
 | 全局文件的 `sandbox.min_level` | `config_change` | 无 | `{key, old, new}`：例外，记键名与设置前后的值（等级不是敏感值；没有设置时记 `unset`），其余键仍只记键名 |
-| 全局文件的 `performance.high_throughput`（D178） | `config_change` | 无 | `{key, old, new}`：同上的例外，打开、关闭都记新旧值（布尔；没有设置时记 `unset`） |
+| 全局文件的数据库内存保护（D202） | `config_change` | 无 | `{key, old, new}`：统一记 `performance.database_memory_protection` 和正向布尔值；没有显式设置时记 `unset`。显式状态没变的不写不记。历史事件保持原值。 |
 | 项目层的其他键 | `config_change` | 项目 ID | `{key}`：只记键名（删除读不回来的行时是库里存的原文键；原文不是合法的标识字符时记 `unrecognized`） |
 
-- 事件都进全局链（项目层的设置存在全局库里）。值可能是路径、文件模式，所以不进审计；`mask_secrets` 的开关状态是该事件要记录的内容，是唯一把值写进 `detail` 的键（布尔值不是敏感内容）。
+- 事件都进全局链（项目层的设置存在全局库里）。一般配置的值可能是路径或文件模式，所以只记键名。表中列出的沙箱等级、数据库内存保护和遮挡状态是例外。
 - 校验失败（键不允许、值不合规、环境变量不合规）发生在写入之前，不记事件；没有变化的设置与删除不写、不记。
-- 全局文件替换失败补记的失败事件见 11.3（`detail` 是 `{key, error_class}`）；项目层的写入与事件同事务提交，没有这一步。
+- 全局文件替换失败补记 `{key, error_class}`，保护设置的 `key` 仍用正向名字。项目层写入与事件同事务提交。
 
 ### 11.6 分层与求值
 
@@ -591,7 +629,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 - **逐键整体覆盖**：一个键在后面的层设置了，就整体取那一层的值；列表也不合并（全局文件 `["a"]`、项目层 `["b"]` → `["b"]`）。
 - 唯一的例外是 `display.mask_secrets`，见 11.8。
-- 所有读取配置的地方都经同一个解析器（`config::resolve`），同时得到每个键的来源层：`config get/list`（不含项目层）、`import` 与 `note add`（含当前作用的项目的项目层）。
+- `config get/list`、`import` 与 `note add` 经 `config::resolve` 读取配置并取得各键来源。数据库首开只读全局文件，经同一套文件校验与设置求值，发生读取错误时按 storage.md 第 2 节回退。
 - `cli.config-entry` 的 `source` 是来源层；`is_set` 只说全局文件里有没有设置，与 `source` 无关（文件里设置了也可能被环境变量覆盖）。
 
 ### 11.7 环境变量层
@@ -600,8 +638,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - **大小写**：与操作系统一致——Windows 上变量名不区分大小写（`CLAIRMAP_Import_On_Duplicate` 同样生效），其他平台区分（只认全部大写的写法）。
 - 测试保证各键的变量名互不相同，也不与 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR` 相撞；保留键不走这一层。
 - **`CLAIRMAP_SANDBOX_MIN_LEVEL` 不生效**：发现时解析照常、按全局配置文件的值执行并提醒；`doctor` 报 `SANDBOX_MIN_LEVEL_ENV`（警告）（ADR-0034 第 3.5 节）。
-- **`CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT` 不生效**（D178）：发现时按全局配置文件的值执行并提醒；`doctor` 报 `HIGH_THROUGHPUT_ENV`（警告）。环境变量可由启动器、脚本或父进程悄悄设置并被子进程继承，不经确认、不记审计，不能用来关掉内存保护。
-- **提醒的呈现**：除 `doctor` 用 `findings` 持续报告外，核心给各适配层的命令结果附上适用的 `HIGH_THROUGHPUT_ON` 和 `HIGH_THROUGHPUT_ENV`，CLI 的 JSON 信封照常经 `advice` 交付。`--json` 时 CLI 不在 stderr 重复这两条。人类输出在状态类命令中显示开关状态；其他命令只在 stderr 是终端且未给 `--quiet` 时于 stderr 开头提示。状态类命令发现无效环境变量时也在 stderr 开头提醒（`--quiet` 时省略）。
+- **数据库内存保护不读环境变量**。`CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT` 与 `CLAIRMAP_PERFORMANCE_DATABASE_MEMORY_PROTECTION` 都不生效。发现时用 `HIGH_THROUGHPUT_ENV` 提示一次，列出实际被忽略的变量名，省略值；`doctor` 在 `findings` 报 warning。普通命令的 JSON 信封用 `advice`；文本在状态命令或 stderr 是终端时提醒，`--quiet` 省略。自检只用 `findings`，不重复写进 `advice` 或 stderr。没有这两个变量就不发此码。
 - `pipeline.llm_auto` 只读取文件中的本机设置与项目设置，环境变量不参与求值。
 - **值的写法与 `config set` 完全相同**（11.2 的表）。
 - **空值**（含只有空白）、不是 Unicode 文本、不符合类型的值都是 `USAGE`：
@@ -615,7 +652,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 - **存储**：全局库的 `prj_config`（项目 ID、键、值文本；R 类，删除置墓碑，再设置时复活），随项目销毁一并物理删除。项目属性本来就以全局库为准（ADR-0027 第 10 条）。
 - **允许的键**包括 `display.mask_secrets`、`import` 下的 `exclude`、`allow_extensions`、`deny_extensions`、`on_duplicate`、`skip_hidden`、`max_file_size_mb`，`parse.confirm_minutes`、`parse.on_long_tree`，决定抽取结果的 `extract.doc_timeout_secs`、`extract.max_mentions_per_doc`、`extract.yara_max_mb`（切片 8），以及 `pipeline.llm_auto`（D174）。
-- 其余的键（沙箱、日志、OCR、线程数（含 `extract.threads`）、文件数上限、高吞吐模式 `performance.high_throughput` 与两个目录）是本机的安全与资源设置，在项目层设置被拒绝（`USAGE`），错误信息说明原因：项目以后会共享给别的设备，不能让随项目来的配置放宽本机的设置。
+- 其余的键（沙箱、日志、OCR、线程数（含 `extract.threads`）、文件数上限、数据库内存保护（两个命令名都算）与两个目录）是本机的安全与资源设置，在项目层设置被拒绝（`USAGE`），错误信息说明原因：项目以后会共享给别的设备，不能让随项目来的配置放宽本机的设置。
 - **写入口自己校验**：项目层唯一的写入口（`modules::project::set_config`）设置时自己检查键在白名单里、值符合类型，不靠命令层把关；以后的内部调用方（如同步落地远端的行）同样写不进放宽本机设置的键。
 - 全局库里存的值读不回来（不认识的键、不允许的键、不符合类型，多半由更新版本的程序写入，或以后移出白名单的键）时，用到它的命令（导入、随手记）以 `USAGE` 失败，建议 `project config-unset` 或升级；`project show` 照常列出原文。
   - `project config-unset <键>` 对**库里确实存着的行**一律放行，不管键认不认识、允不允许：读不回来的行只能靠删除清掉。库里没有这一行时，不认识或不允许的键仍是 `USAGE`。
@@ -657,6 +694,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset`、`--mask` | `cli.doc-detail` | — |
 | `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset`、`--mask` | `cli.doc-provenance` | — |
 | `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project`、`--until`、`--read-as`（D201）、`--invalidate-registered`、`--registered-confirmation <代号>`、`--list-registered` | `cli.parse-run` | `parse`（第 12.7 节） |
+| `doc reparse-changed` | 项目 | 只读 | `--project`、`--limit`、`--after` | `cli.doc-reparse-changed` | — |
 | `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project`；`--category`、`--tag`（可重复）（ING-017） | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
 | `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document`、`--until` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
@@ -862,6 +900,12 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **带数据的失败**：`parse run` / `doc reparse` 在沙箱不可用（或中途停止）时以 `SANDBOX_UNAVAILABLE`（退出码 7）结束、遇到消费运行互斥或资料已有解析任务被认领时以 `CONFLICT`（4）结束，**信封仍是 `ok = false` 而 `data` 是完整的 `cli.parse-run`**（`parse_unavailable` / `conflict` 为真，`taken` 等计数为 0），与 `import` 的 `PARTIAL` 同一形态（第 2 节）；文本输出：stderr 是错误说明与下一步建议（`doctor` 或 `parse status`），stdout 是结果数据的摘要，写“解析没有开始：…”并说明任务留在队列里（沙箱拒绝且原因是产品位置在挡不住的卷上时列出位置名），不写“解析完成”。其余错误按第 3 节与第 12.6 节。
 - **进度**：通用进度事件（阶段 `Parsing { total, remaining_secs }`，已处理数与**已知总数**——开始时是队列里的任务数，运行期间新入队的子文件累计上去、只增不减——以及按本机速度估算的剩余时间），不含名称与路径；文本输出是“正在解析：已处理 A / 已知 B 个文档，预计还要 T”（估不出剩余时间时不给）。CLI 把 `parse run`、`doc reparse` 与 `note add`（提交之后接着解析）都当长操作：stderr 是终端且没有 `--quiet` 时刷单行进度，第一个事件到来时提示一次“解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析”（`import` 的开始提示仍是导入的那一句）；`--quiet` 不过滤引擎的一次性提示队列（第 5.4、14.6 节的解析提示照常写 stderr）。
 - **审计**：每次消费运行（含 `import` / `note add` 之后的自动消费）记 `parse` 长操作的 begin 与 done（或 failure）两条事件（`op_id`、`trigger`、计数与枚举，不含资料内容，log-events.md 第 3 节、sandbox.md 第 14.5 节）；消费运行之前的重新入队各记一条单事务的 `parse` 事件（`detail = {requeued}`），`doc reparse` 修改读法并复用原队列任务时仍记单事务的 `parse` 事件。资料任务已认领造成的拒绝记一条 `failure`（`error_class = op_conflict`）。`parse clear-cache` 记一条单事务的 `ocr_cache_clear`（`detail = {removed}`）。`parse status` 只读。没有写命令跳过审计的路径（LOG-003）。
+
+**本版读法更新。** `clairmap doc reparse-changed` 列出有新版读法的资料、原因、是否涉及人工决定。旧结果能确认仍整份按文字读的 Markdown 或随手记不在名单内。判不准时保留候选。按资料编号排列，`--limit` 缺省 50、上限 1000。有下一页时用返回的 `next_cursor` 作为 `--after`，即使这一份做完了也能从它之后接着翻。一份一份运行 `clairmap doc reparse <资料编号>`。涉及人工决定时沿用单份确认。做一份，就照提示补登一份，再做下一份。流水线额外查询读法份数失败时，`reparse_changed.unavailable` 为真，省略份数，失效回执和其他结果照常返回。
+
+`pipeline status` 和 `pipeline run` 可返回 `reparse_changed` 摘要。检查期间 `checking` 为真，省略 `counts`，可用 `list_command` 获取准数。读法号独立于块 ID。升级提示说明怎样从升级前的备份退回。
+
+等待口令期间，重抽使用最后读成功的结果。旧项目曾抽过等口令的半份时，`reextract.parse_generation_changed` 标出其中需要重抽的份数，运行 `extract run --stale` 后会重新发布抽取、图谱和风险结果。
 
 ### 12.8 口令本命令（PRS-007、SEC-012、LOG-004、LLM-001，ADR-0036 D63 第 4 点、D68 第 1 点）
 

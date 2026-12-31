@@ -4543,40 +4543,12 @@ button.cand-main:not(:disabled):hover {
   border-bottom: 1px solid var(--line-1);
 }
 
-/* —— 高吞吐模式（D178）：设置页的状态与顶栏的持续标识 —— */
-.ht-state {
+/* —— 数据库内存保护（D202）：设置页的两行状态 —— */
+.mp-state {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 4px 12px;
   margin: 8px 0;
-}
-
-.ht-badge-wrap {
-  position: relative;
-}
-
-.ht-badge {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--warn);
-  border-radius: 13px;
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 12px;
-}
-
-.ht-pop {
-  position: absolute;
-  top: 32px;
-  right: 0;
-  z-index: 30;
-  width: 260px;
-  padding: 10px 12px;
-  border: 1px solid var(--line-2);
-  border-radius: 8px;
-  background: var(--bg-0);
-  box-shadow: var(--shadow);
-  font-size: 13px;
 }
 
 .nav-skipped {

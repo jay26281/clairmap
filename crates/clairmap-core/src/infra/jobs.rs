@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::config::SandboxLevel;
+use clairmap_contracts::parse_cmd::MarkdownTableNotice;
 use clairmap_contracts::worker::{AttemptResult, DoneWarnings, Missing, Reason};
 
 use crate::infra::db::{AuditDetail, Param, Query, SqlError, Tx, enum_text, parse_enum};
@@ -1001,6 +1002,42 @@ fn end_attempt(
     )
 }
 
+/// 在发布解析结果的事务内记录读法提示。只更新已经成功的同一次尝试。
+pub(crate) fn save_markdown_table_notice(
+    tx: &mut Tx<'_>,
+    attempt_id: &str,
+    notice: &MarkdownTableNotice,
+) -> Result<(), SqlError> {
+    let notice = serde_json::to_string(notice).map_err(|_| SqlError::row_shape(0))?;
+    tx.execute(
+        "UPDATE job_attempt \
+         SET warnings = json_set(coalesce(warnings, '{}'), '$.markdown_tables', json(?2)) \
+         WHERE attempt_id = ?1 AND result = 'done'",
+        &[Param::from(attempt_id), Param::from(notice.as_str())],
+    )?;
+    Ok(())
+}
+
+/// 生效的解析代次用自己的任务 ID 读取提示。
+pub(crate) fn markdown_table_notice(
+    view: &Query<'_>,
+    task_id: &str,
+) -> Result<Option<MarkdownTableNotice>, SqlError> {
+    let notice = view
+        .query_opt(
+            "SELECT json_extract(warnings, '$.markdown_tables') FROM job_attempt \
+             WHERE task_id = ?1 AND result = 'done' ORDER BY ordinal DESC LIMIT 1",
+            &[Param::from(task_id)],
+            |row| row.get_opt_text(0),
+        )?
+        .flatten();
+    notice
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| SqlError::row_shape(0))
+}
+
 // ---------------------------------------------------------------------------------------------
 // 启动恢复与汇总
 // ---------------------------------------------------------------------------------------------
@@ -1223,7 +1260,10 @@ pub(crate) fn tasks_done_by(view: &Query<'_>, op_id: &str) -> Result<Vec<String>
 /// 其余 `failed` 计入 `failed`。手动重试（切片 4）会把尝试次数清零，那之后的历史按尝试记录重算，可能把清零前的尝试也算进去。
 pub(crate) fn run_counts(view: &Query<'_>, op_id: &str) -> Result<RunCounts, SqlError> {
     let rows = view.query_all(
-        "SELECT a.task_id, a.result, a.reason, a.truncated, a.warnings, a.sandbox_level, a.missing, \
+        "SELECT a.task_id, a.result, a.reason, a.truncated, \
+                CASE WHEN instr(a.warnings, '\"markdown_tables\"') > 0 AND json_valid(a.warnings) \
+                     THEN json_remove(a.warnings, '$.markdown_tables') ELSE a.warnings END, \
+                a.sandbox_level, a.missing, \
                 (SELECT count(*) FROM job_attempt b \
                  WHERE b.task_id = a.task_id AND b.ended_hlc IS NOT NULL \
                    AND b.result NOT IN ('interrupted', 'redirected') AND b.ordinal <= a.ordinal) \

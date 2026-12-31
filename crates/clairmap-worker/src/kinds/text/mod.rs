@@ -58,6 +58,7 @@ pub(crate) mod html;
 pub(crate) mod identify;
 pub(crate) mod keys;
 pub(crate) mod magic;
+mod markdown;
 pub(crate) mod parsers;
 pub(crate) mod plain;
 pub(crate) mod provision;
@@ -167,13 +168,27 @@ where
             stats: DoneStats::default(),
         });
     };
-    send_head(&head_of(
-        task,
-        parser.info(),
-        &detected,
-        encoding,
-        extension_mismatch,
-    ))?;
+    let mut head = head_of(task, parser.info(), &detected, encoding, extension_mismatch);
+    let plan = if parser == parsers::TextParser::Text && detected == dispatch::detected::MD {
+        let encoding = encoding.unwrap_or(clairmap_contracts::ir::TextEncoding::Utf8);
+        match markdown::read(&mut source, encoding, task)? {
+            markdown::Reading::Planned(plan) => {
+                head.format.markdown_tables =
+                    (!plan.notice.is_empty()).then(|| plan.notice.clone());
+                Some(plan)
+            }
+            markdown::Reading::Plain(notice) => {
+                head.format.markdown_tables = (!notice.is_empty()).then_some(notice);
+                if source.pos() != 0 {
+                    source = open()?;
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+    send_head(&head)?;
 
     let mut quality = Vec::new();
     // 解析器自己截掉的字节数与截断文本数（`outcome.stats`，发射器不知道）
@@ -186,6 +201,18 @@ where
             parser_omitted = parser_omitted.saturating_add(outcome.stats.omitted_bytes);
             parser_truncated = parser_truncated.saturating_add(outcome.stats.truncated_texts);
             quality.extend(outcome.quality);
+        }
+        parsers::TextParser::Text if plan.is_some() => {
+            if let Some(plan) = plan {
+                for block in plan.blocks {
+                    if emitter.emit(sink, block)?.is_none() {
+                        break;
+                    }
+                }
+                if plan.invalid_encoding {
+                    quality.push(QualityFlag::PartialFailure);
+                }
+            }
         }
         parsers::TextParser::Text => {
             let outcome = plain::parse(
@@ -379,6 +406,7 @@ pub(crate) fn head_of(
             detected: detected.to_string(),
             extension_mismatch,
             encoding,
+            markdown_tables: None,
         },
         parser,
     }
@@ -1287,3 +1315,6 @@ mod tests {
         out.extend_from_slice(payload);
     }
 }
+
+#[cfg(test)]
+mod markdown_tests;

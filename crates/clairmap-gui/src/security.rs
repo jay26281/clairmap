@@ -10,6 +10,8 @@
 //! 3. **前端不用任何“把字符串当 HTML”的接口**：一律按文本节点渲染（Svelte 的插值本身就转义），本模块的测试扫描前端源码，
 //!    出现 `{@html`、`innerHTML` 之类即失败。
 //!
+//! 网页组件（WebView2）自己也不许外连（PLT-013）：启动参数见 [`BROWSER_ARGS`]。
+//!
 //! 权限清单（`capabilities/main.json`）只给主窗口“监听事件”一项，不授予任何插件权限与远程来源。
 
 /// 本程序自带页面的来源：Windows 上是 `http://tauri.localhost`（WebView2 的自定义协议映射，不经网络），
@@ -19,6 +21,17 @@ const APP_ORIGINS: &[&str] = &[
     "http://tauri.localhost",
     "https://tauri.localhost",
 ];
+
+/// 建主窗口时给网页组件（WebView2）的启动参数。
+///
+/// - `--disable-component-update`、`--disable-background-networking`：不查组件更新，不做后台联网。不给这两个，
+///   每次开窗它都会自己连微软（PLT-013：除了用户配置的模型和同步，不发起任何外联）；
+/// - 其余是框架缺省给的。自己给了参数，框架的缺省就整个不用了（wry `src/webview2/mod.rs` 的
+///   `additional_browser_args.unwrap_or_else`），所以照抄在这里。升级 wry 时要重新核对，测试按锁定的版本把关。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --autoplay-policy=no-user-gesture-required \
+     --disable-component-update --disable-background-networking";
 
 /// 主框架能不能导航到 `url`（规范化之后的完整地址）：只有本程序自带的页面与空白页可以。
 ///
@@ -46,7 +59,7 @@ mod tests {
     use clairmap_core::commands;
     use serde_json::Value;
 
-    use super::navigation_allowed;
+    use super::{BROWSER_ARGS, navigation_allowed};
 
     fn crate_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -126,6 +139,55 @@ mod tests {
             "",
         ] {
             assert!(!navigation_allowed(refused), "{refused}");
+        }
+    }
+
+    /// 网页组件自己不查更新、不做后台联网，框架缺省给的参数也没有被顶掉。
+    #[test]
+    fn plt_013_the_web_component_does_not_connect_out_on_its_own() {
+        let args: Vec<&str> = BROWSER_ARGS.split_whitespace().collect();
+        assert_eq!(
+            args,
+            [
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+                "--autoplay-policy=no-user-gesture-required",
+                "--disable-component-update",
+                "--disable-background-networking",
+            ]
+        );
+        // 参数真的交给了主窗口，而且只有这一处建窗口（tauri.conf.json 里不另建）。
+        let app = read("src/app.rs");
+        assert_eq!(app.matches("WebviewWindowBuilder::new(").count(), 1);
+        assert_eq!(
+            app.matches(".additional_browser_args(security::BROWSER_ARGS)")
+                .count(),
+            1
+        );
+        // 按启动参数取名的目录也真的交给了它，不然会落到框架的缺省目录。
+        for call in [
+            "base.join(bridge::webview_subdir(",
+            "let Some(dir) = webview_data_dir(app)",
+            "builder.data_directory(dir)",
+        ] {
+            assert_eq!(app.matches(call).count(), 1, "{call}");
+        }
+        let config: Value =
+            serde_json::from_str(&read("tauri.conf.json")).expect("tauri.conf.json");
+        assert!(
+            config
+                .pointer("/app/windows")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty),
+            "窗口只在 app.rs 里建"
+        );
+        // 框架的缺省参数只写在它的源码里，没有接口可查。升级以后先重新核对缺省参数、再开窗确认这几个参数还在
+        // （看 msedgewebview2.exe 的命令行），然后改这里的版本。
+        let lock = read("../../Cargo.lock").replace("\r\n", "\n");
+        for (name, version) in [("wry", "0.58.2"), ("tauri-runtime-wry", "2.13.0")] {
+            assert!(
+                lock.contains(&format!("name = \"{name}\"\nversion = \"{version}\"\n")),
+                "{name} 换了版本：重新核对网页组件的缺省启动参数，再改 BROWSER_ARGS 与这里的版本"
+            );
         }
     }
 

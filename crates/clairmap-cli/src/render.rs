@@ -105,6 +105,9 @@ type Renderer = fn(&Value) -> Option<String>;
 
 /// 全部渲染表，一张表一行。
 ///
+#[path = "render_reparse_changed.rs"]
+pub(crate) mod reparse_changed;
+
 /// 第一行是本文件里的旧表；其余是按命令组分的文件各自的表，按文件名的字母顺序。
 /// 新命令登记在它所属命令组的文件里（没有就新建一个，在这里按字母顺序加一行），不往旧表里加：
 /// 旧表的末尾是每条开发线都会去追加的同一个位置。
@@ -829,6 +832,15 @@ fn doctor(report: &DoctorReport) -> String {
     text.push_str(&file_line("主密钥文件", &report.master_key));
     text.push_str(&directory_line("数据目录", &report.data_dir));
     text.push('\n');
+    let protection = match report
+        .database_memory_protection
+        .and_then(|state| state.active)
+    {
+        Some(true) => "开",
+        Some(false) => "关",
+        None => "没查到",
+    };
+    text.push_str(&format!("数据库内存保护：{protection}\n\n"));
     if report.findings.is_empty() {
         text.push_str("未发现问题。\n");
         return text;
@@ -3751,6 +3763,7 @@ mod tests {
             ocr: None,
             ocr_cache: None,
             high_throughput: None,
+            database_memory_protection: None,
         }
     }
 

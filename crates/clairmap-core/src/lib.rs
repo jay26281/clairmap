@@ -295,6 +295,17 @@ impl Engine {
             .push(advice);
     }
 
+    fn remind_memory_protection_fallback(&self) {
+        if self.via != Via::Mcp
+            && infra::db::memory_protection_fell_back()
+            && let Ok(locations) = self.locations()
+            && let Some(advice) =
+                doctor::memory_protection_fallback_advice(&locations.data_dir.path)
+        {
+            self.push_advice(advice);
+        }
+    }
+
     fn push_notices(&self, notices: Vec<String>) {
         self.notices
             .lock()
@@ -429,8 +440,10 @@ impl Engine {
     /// `doctor`：只读自检（PLT-011）。有错误级发现时由命令层转为 `CHECK_FAILED`。
     pub fn doctor(&self) -> Result<DoctorReport, CommandError> {
         let locations = self.locations()?;
+        let data_dir = &locations.data_dir.path;
+        infra::db::prepare_memory_protection(data_dir);
         let mut report = doctor::diagnose_system(&locations, self.via != Via::Gui);
-        doctor::add_high_throughput(&mut report, &locations.data_dir.path);
+        doctor::add_memory_protection(&mut report, data_dir);
         doctor::add_env_findings(&mut report, &self.env.clairmap_names());
         Ok(report)
     }

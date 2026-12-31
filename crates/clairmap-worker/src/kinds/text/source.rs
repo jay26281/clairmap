@@ -523,6 +523,7 @@ pub(crate) mod tests {
                             detected: "text".into(),
                             extension_mismatch: false,
                             encoding: None,
+                            markdown_tables: None,
                         },
                         parser: ParserInfo {
                             id: "clairmap.text".into(),

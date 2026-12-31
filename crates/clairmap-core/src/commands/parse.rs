@@ -272,6 +272,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state()
         .sample(sample_doc)
         .next_steps(parse_next_steps),
+        super::reparse_changed::spec(),
     ]
 }
 
@@ -1746,6 +1747,9 @@ mod doc_tests {
     use crate::infra::sandbox::{AttemptExit, AttemptOutcome, ExitKind, StagedBlocks, StagedIr};
     use crate::runtime::test_support::Env;
 
+    #[path = "reparse_changed_tests.rs"]
+    mod reparse_changed_tests;
+
     const OP_ID: &str = "0190bbbb-0000-7000-8000-000000000001";
 
     fn ok<T: serde::de::DeserializeOwned>(engine: &Engine, name: &str, params: Value) -> T {
@@ -1888,6 +1892,7 @@ mod doc_tests {
     fn ir(blocks: Vec<AcceptedBlock>) -> StagedIr<'static> {
         StagedIr {
             head: AcceptedHead {
+                markdown_tables: None,
                 sha256: "00".repeat(32),
                 size: 100,
                 detected: "text".into(),

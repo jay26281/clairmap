@@ -389,7 +389,8 @@ pub(crate) fn canonical_url(text: &str) -> Result<String, CanonError> {
 /// MAC 地址：小写、冒号分隔（ontology.md 2.2 的 mac 行）。接受 `:`、`-`、`.` 分隔与 12 位连写。
 pub(crate) fn canonical_mac(text: &str) -> Result<String, CanonError> {
     let text = fold(trim_ascii_ws(text));
-    if text.is_empty() {
+    // 下面按字节切片：混着汉字、恰好凑够 12 或 4 字节的，会切在字符中间。
+    if text.is_empty() || !text.is_ascii() {
         return Err(CanonError::Invalid);
     }
     let groups: Vec<&str> = if text.contains(':') {

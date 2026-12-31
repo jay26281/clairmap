@@ -17,6 +17,7 @@ doc.list
 doc.locate
 doc.provenance
 doc.reparse
+doc.reparse-changed
 doc.show
 doctor
 entity.alias-add

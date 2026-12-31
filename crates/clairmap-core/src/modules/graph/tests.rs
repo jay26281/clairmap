@@ -178,6 +178,7 @@ pub(crate) fn stage_sourced_blocks(
     ));
     let mut ir = StagedIr {
         head: AcceptedHead {
+            markdown_tables: None,
             sha256: sha.clone(),
             size: body.len() as u64,
             detected: "text".into(),

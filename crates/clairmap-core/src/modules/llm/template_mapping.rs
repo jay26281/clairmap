@@ -311,7 +311,7 @@ pub(crate) fn record_column_revocation(
     header: &str,
 ) -> Result<(), SqlError> {
     let view = tx.query_view();
-    let Some(ir) = parse::current_ir(&view, document)? else {
+    let Some(ir) = parse::extraction_ir(&view, document)? else {
         return Ok(());
     };
     if parse::location_block(&view, document, ir.generation, header)?.is_some_and(|block| {
@@ -383,10 +383,13 @@ fn load_confirmation(
     document: &str,
     candidate: &str,
 ) -> Result<Result<ConfirmationMapping, LlmError>, SqlError> {
+    if !parse::latest_result_is_current(view, document)? {
+        return Ok(Err(unavailable()));
+    }
     let Some(input) = super::lifecycle::Input::current(view, document)? else {
         return Ok(Err(unavailable()));
     };
-    let Some(head) = parse::current_ir(view, document)? else {
+    let Some(head) = parse::extraction_ir(view, document)? else {
         return Ok(Err(unavailable()));
     };
     let Some(job) = store::latest_job_for(view, document, LlmTask::HeaderMap, None, true)? else {
@@ -403,9 +406,7 @@ fn load_confirmation(
     else {
         return Ok(Err(unavailable()));
     };
-    let Some(blocks) = parse::current_text_blocks(view, document, BLOCK_LIMIT)? else {
-        return Ok(Err(unavailable()));
-    };
+    let blocks = parse::text_blocks_at(view, document, input.generation, BLOCK_LIMIT)?;
     if head.blocks != blocks.len() as u64 {
         return Ok(Err(unavailable()));
     }
@@ -719,11 +720,12 @@ pub(crate) fn seed_confirmable_header(
             ],
         )?;
         let view = tx.query_view();
-        let generation = parse::current_ir(&view, document)?
+        let generation = parse::extraction_ir(&view, document)?
             .ok_or_else(|| SqlError::row_shape(0))?
             .generation;
-        let block_id = parse::current_text_blocks(&view, document, BLOCK_LIMIT)?
-            .and_then(|blocks| blocks.into_iter().nth(1))
+        let block_id = parse::text_blocks_at(&view, document, generation, BLOCK_LIMIT)?
+            .into_iter()
+            .nth(1)
             .ok_or_else(|| SqlError::row_shape(0))?
             .block_id;
         store::insert_job(tx, &job_id, LlmTask::HeaderMap, document, 1, None)?;

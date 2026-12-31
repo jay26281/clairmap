@@ -9,6 +9,7 @@ mod manual;
 mod publish;
 mod read;
 mod registered;
+mod reparse;
 mod replay;
 #[cfg(test)]
 mod same_payload_tests;
@@ -52,6 +53,7 @@ pub(crate) use registered::{
     Current, Impact, Loose, Losses, People, Redo, Standing, described, recoveries, reparse_affects,
     retired_recoveries, stranded,
 };
+pub(crate) use reparse::ReparsePeople;
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]
 pub(crate) use same_payload_tests::people_restored_after_column_revoke;

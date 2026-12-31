@@ -1,15 +1,16 @@
 //! 同一只读快照中逐页对照排序短键与旧逐边核验。
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clairmap_contracts::entity::EntitySort;
+use clairmap_contracts::entity::{EntitySort, EntitySummary};
 use clairmap_contracts::extract_cmd::ConfidenceBand;
-use clairmap_contracts::ontology::Status;
+use clairmap_contracts::ontology::{OntologyPhase, Status};
 use clairmap_contracts::worker::Reason;
 
 use super::*;
-use crate::infra::db::Db;
+use crate::infra::db::{Db, Query, parse_enum};
 use crate::infra::ids::HmacIds;
 use crate::modules::project::{self, ProjectSession};
 use crate::modules::resolve::{
@@ -355,6 +356,80 @@ fn ers_002_rank_writer_child() {
     );
 }
 
+/// 直接按库中发布的基础边算未校正的排序键，不走分页 SQL 或提示判断。
+fn published_rank_degrees(view: &Query<'_>) -> Result<HashMap<String, u64>, SqlError> {
+    let rows = view.query_all(
+        // xtask-allow(R1): 测试直接读夹具的端点，独立核对排序提示。
+        "SELECT a.id,b.id,a.entity_type,b.entity_type,r.relation_type,r.identity_attributes_json
+         FROM grf_relation r JOIN ers_entity a ON a.id=r.from_entity_id
+         JOIN ers_entity b ON b.id=r.to_entity_id
+         WHERE r.deleted=0 AND r.state<>'rejected' AND a.id<>b.id
+           AND a.deleted=0 AND a.state<>'rejected' AND a.id=a.canonical_id
+           AND b.deleted=0 AND b.state<>'rejected' AND b.id=b.canonical_id",
+        &[],
+        |row| {
+            let a: EntityType =
+                parse_enum(row.get_str(2)?).ok_or_else(|| SqlError::row_shape(2))?;
+            let b: EntityType =
+                parse_enum(row.get_str(3)?).ok_or_else(|| SqlError::row_shape(3))?;
+            let ty: RelationType =
+                parse_enum(row.get_str(4)?).ok_or_else(|| SqlError::row_shape(4))?;
+            if a.phase() != OntologyPhase::M1
+                || b.phase() != OntologyPhase::M1
+                || ty.phase() != OntologyPhase::M1
+            {
+                return Ok(None);
+            }
+            let mut from = row.get_text(0)?;
+            let mut to = row.get_text(1)?;
+            if ty.is_symmetric() && from > to {
+                std::mem::swap(&mut from, &mut to);
+            }
+            Ok(Some((from, to, ty, row.get_text(5)?)))
+        },
+    )?;
+    let groups: HashSet<_> = rows.into_iter().flatten().collect();
+    let mut counts = HashMap::new();
+    for (from, to, _, _) in groups {
+        *counts.entry(from).or_default() += 1;
+        *counts.entry(to).or_default() += 1;
+    }
+    Ok(counts)
+}
+
+fn expected_page_warning(
+    snap: &resolve::Snapshot<'_, '_>,
+    items: &[EntitySummary],
+    sort: EntitySort,
+    pending: bool,
+    published_degrees: &HashMap<String, u64>,
+) -> resolve::ReadResult<bool> {
+    // 只有当前发布可用时才需要比较未校正的排序键。校正失败也会留下未追平的投影状态。
+    if pending || snap.projection().state != ProjectionState::Current {
+        return Ok(true);
+    }
+    for item in items {
+        let differs = match sort {
+            EntitySort::DegreeAsc | EntitySort::DegreeDesc => {
+                item.degree != Some(published_degrees.get(&item.id).copied().unwrap_or(0))
+            }
+            EntitySort::EvidenceAsc | EntitySort::EvidenceDesc => {
+                let count = snap.view.query_i64(
+                    // xtask-allow(R1): 测试按原始支持行计数，独立核对排序提示。
+                    "SELECT count(*) FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0",
+                    &[item.id.as_str().into()],
+                )?;
+                item.evidence_count != count as u64
+            }
+            _ => false,
+        };
+        if differs {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usize, usize) {
     global_db
         .read(|global| {
@@ -380,6 +455,10 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                     ..Default::default()
                 };
                 let keyword = (step % 5 == 3).then_some("198.51");
+                let pending = super::super::maintenance::pipeline_due(project)?
+                    || super::super::xref::unfinished_after_scoring_change(project)?
+                    || extract::rule_extractions_waiting(project)?;
+                let published_degrees = published_rank_degrees(project)?;
                 for sort in [EntitySort::DegreeAsc, EntitySort::DegreeDesc, other] {
                     let walk = |reference: bool| -> resolve::ReadResult<_> {
                         let mut position = Position::default();
@@ -402,13 +481,23 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                                         )?;
                                         Ok((page, false))
                                     } else {
-                                        ranked_entity_page(
+                                        let (page, warning) = ranked_entity_page(
                                             snap, &filter, ranking, &position, 2, true,
-                                        )
+                                        )?;
+                                        let expected = expected_page_warning(
+                                            snap, &page.items, sort, pending, &published_degrees,
+                                        )?;
+                                        assert_eq!(
+                                            warning,
+                                            expected,
+                                            "{context} {sort:?} 第 {} 页：次序提示与读到的事实不同",
+                                            pages.len() + 1,
+                                        );
+                                        Ok((page, warning))
                                     }
                                 })?;
                             let next = page.next.clone();
-                            pages.push((page.items, warning));
+                            pages.push((page.items, page.next, warning));
                             let Some(next) = next else { break };
                             assert!(
                                 next != position && pages.len() < 50,
@@ -420,13 +509,13 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                     };
                     let new = walk(false).expect(context);
                     let old = walk(true).expect(context);
-                    for (index, (items, warning)) in new.iter().enumerate() {
+                    for (index, (items, next, warning)) in new.iter().enumerate() {
                         assert!(
-                            *warning || old.get(index).is_some_and(|(reference, _)| items == reference),
-                            "{context} {sort:?} 第 {} 页：条目或次序不同却未提示（交付 {} 条，主线 {} 条）",
+                            *warning || old.get(index).is_some_and(|(reference, old_next, _)| items == reference && next == old_next),
+                            "{context} {sort:?} 第 {} 页：条目、次序或续页位置不同却未提示（交付 {} 条，主线 {} 条）",
                             index + 1,
                             items.len(),
-                            old.get(index).map_or(0, |(reference, _)| reference.len())
+                            old.get(index).map_or(0, |(reference, _, _)| reference.len())
                         );
                         if *warning {
                             provisional += 1;
@@ -434,8 +523,8 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                             exact += 1;
                         }
                     }
-                    let by_id = |pages: Vec<(Vec<clairmap_contracts::entity::EntitySummary>, bool)>| {
-                        let mut items: Vec<_> = pages.into_iter().flat_map(|(items, _)| items).collect();
+                    let by_id = |pages: Vec<(Vec<EntitySummary>, Option<Position>, bool)>| {
+                        let mut items: Vec<_> = pages.into_iter().flat_map(|(items, _, _)| items).collect();
                         items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
                         items
                     };

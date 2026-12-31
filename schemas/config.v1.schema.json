@@ -285,9 +285,11 @@
       "description": "只从本机配置文件读取的性能设置。",
       "properties": {
         "high_throughput": {
-          "default": false,
-          "description": "高吞吐模式。设为真后，下一个进程不主动开启 SQLCipher 内存保护（D178）。",
-          "type": "boolean"
+          "description": "文件沿用老键：显式为假时开启数据库内存保护，为真或未设置时关闭（D202）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -452,9 +454,7 @@
     },
     "performance": {
       "$ref": "#/$defs/PerformanceConfig",
-      "default": {
-        "high_throughput": false
-      },
+      "default": {},
       "description": "本机性能设置（D178）。"
     },
     "pipeline": {

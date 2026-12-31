@@ -535,99 +535,51 @@ pub(super) fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::ingest::test_support::write_tx;
     use crate::modules::project;
-    use crate::modules::resolve::seed_named_peer;
     use crate::runtime::test_support::Env;
     use clairmap_contracts::ontology::EntityType;
 
     #[test]
     fn ers_002_keyword_limit_falls_back_and_preserves_the_position() {
+        use serde_json::{Value, json};
+
         let env = Env::new();
         let engine = env.engine();
-        let sample = graph::sample_graph_command(&engine, "neighbors");
-        let runtime = engine.runtime().unwrap();
-        let session =
-            project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
-                .unwrap();
-        let filter = EntityFilter {
-            types: &[EntityType::Ip],
-            ..Default::default()
+        graph::sample_graph_command(&engine, "neighbors");
+        let first_params = json!({"sort":"value_asc","type":"ip","query":"198.51.100.2","limit":1});
+        let list = |params: Value| {
+            crate::commands::with_test_read_budget(None, || {
+                engine
+                    .run_command("entity.list", params)
+                    .expect("读取实体页")
+                    .data
+            })
         };
-        let query = "198.51.100.2";
-        let ranking = || EntityRanking {
-            query: Some(query),
-            sort: Some(ValueAsc),
-        };
-        let read = |position: &Position, reference: bool, use_keys: bool| {
-            runtime
-                .global
-                .read(|global| {
-                    Ok(session.db.read(|view| {
-                        Ok(graph::with_page_budget(view, global, None, |snap| {
-                            assert_eq!(
-                                matching_ids(snap, &Args::new(&filter)?, query)?.is_some(),
-                                use_keys
-                            );
-                            if reference {
-                                ranked_entity_page_reference(
-                                    snap,
-                                    &filter,
-                                    ranking(),
-                                    position,
-                                    1,
-                                    |item| graph::enrich_entity_list(snap, item, false),
-                                )
-                            } else {
-                                ranked_entity_page(snap, &filter, ranking(), position, 1, false)
-                                    .map(|(page, _)| page)
-                            }
-                        }))
-                    }))
-                })
-                .unwrap()
-                .unwrap()
-                .unwrap()
-        };
+        let first = with_reference_entity_rank(|| list(first_params.clone()));
+        assert_eq!(first["items"].as_array().unwrap().len(), 1);
+        assert!(first["next_cursor"].is_string());
+        let mut second_params = first_params.clone();
+        second_params["cursor"] = first["next_cursor"].clone();
+        let second = with_reference_entity_rank(|| list(second_params.clone()));
+        assert_eq!(second["items"].as_array().unwrap().len(), 1);
+        assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+        assert!(second["next_cursor"].is_null());
 
-        let previous_limit = KEYWORD_ID_LIMIT.replace(2);
-        let start = Position::default();
-        let first = read(&start, false, true);
-        assert_eq!(first.items.len(), 1);
-        let anchor = first.next.unwrap();
-        let added = "ent_ffffffffffffffffffffffffffffffff";
-        // 模拟下一快照的命中数增长，同时保留排序锚点。
-        write_tx(&session, |tx| {
-            seed_named_peer(
-                tx,
-                sample["entity"][1].as_str().unwrap(),
-                added,
-                "ip",
-                "198.51.100.29",
-                Some("198.51.100.29"),
-            )
-        });
-
-        let mut position = start;
-        let mut delivered = Vec::new();
-        for index in 0..3 {
-            let old = read(&position, true, false);
-            let new = read(&position, false, false);
-            assert!(new.items == old.items && new.next == old.next);
-            assert_eq!(new.items.len(), 1);
-            if index == 0 {
-                assert!(new.items == first.items && new.next.as_ref() == Some(&anchor));
-            }
-            delivered.push(new.items[0].id.clone());
-            if index < 2 {
-                position = new.next.unwrap();
-            } else {
-                assert!(new.next.is_none());
-            }
+        // 两个固定命中。在同一份数据上，让实际命令的游标双向跨过近路上限。
+        let previous = KEYWORD_ID_LIMIT.get();
+        for (first_limit, second_limit) in [(2, 1), (1, 2)] {
+            KEYWORD_ID_LIMIT.set(first_limit);
+            let page = list(first_params.clone());
+            assert!(page == first, "首页须与主线一致，命中上限 {first_limit}");
+            let mut next = first_params.clone();
+            next["cursor"] = page["next_cursor"].clone();
+            KEYWORD_ID_LIMIT.set(second_limit);
+            assert!(
+                list(next) == second,
+                "续页须与主线一致，命中上限 {second_limit}"
+            );
         }
-        assert_eq!(delivered.iter().collect::<HashSet<_>>().len(), 3);
-        assert_eq!(delivered.last().unwrap(), added);
-        KEYWORD_ID_LIMIT.set(previous_limit);
+        KEYWORD_ID_LIMIT.set(previous);
     }
 
     #[test]

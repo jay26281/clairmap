@@ -22,6 +22,7 @@
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract, startParse } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
+  import ReadingUpdateHintBox from "./ReadingUpdateHintBox.svelte";
   import ReextractBox from "./ReextractBox.svelte";
   import SafeText from "./SafeText.svelte";
   import NotReadList from "./NotReadList.svelte";
@@ -186,6 +187,7 @@
 <div class="muted small">{t("pipeline.pause.session")}</div>
 {#if notReadText(status?.not_read) !== ""}<div class="box warn" role="status">{notReadText(status?.not_read)}<NotReadList hint={status?.not_read} /></div>{/if}
 <UnpublishedBox hint={status?.unpublished} />
+<ReadingUpdateHintBox />
 <ReextractBox />
 <OcrSkippedBox hint={status?.ocr_skipped} />
 <PartlyReadBox hint={status?.partly_read} />

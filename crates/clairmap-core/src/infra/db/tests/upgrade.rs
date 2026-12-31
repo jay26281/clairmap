@@ -768,6 +768,31 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_restored,
     },
     FreezePoint {
+        // 读法号：`prs` 加了第 5 步。
+        name: "reading_revision",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_restored,
+    },
+    FreezePoint {
         // 实体和关系各加一条分页覆盖索引。
         name: "entity_page_keys",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
@@ -792,7 +817,64 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: RESTORED_SEED,
         check: check_entity_page_keys,
     },
+    FreezePoint {
+        // 读法号与实体、关系分页索引在同一个版本生效。
+        name: "reading_revision_entity_page_keys",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_entity_page_keys,
+    },
 ];
+
+#[test]
+fn nfr_006_upgrade_keeps_old_reading_revision_null() {
+    run_point_with(
+        "read_as",
+        Some(|upgraded| {
+            upgraded
+                .session
+                .db
+                .read(|view| {
+                    assert!(view.query_i64("SELECT count(*) FROM prs_result", &[])? > 0);
+                    assert_eq!(
+                        view.query_i64(
+                            "SELECT count(*) FROM prs_result WHERE reading_revision IS NOT NULL",
+                            &[],
+                        )?,
+                        0
+                    );
+                    assert_eq!(view.query_i64(
+            "SELECT count(*) FROM pragma_table_info('prs_result') WHERE name IN ('changed_consent','changed_registrations')",
+            &[],
+        )?, 0);
+        assert_eq!(view.query_i64(
+            "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='prs_result' AND name IN ('prs_current_reading_revision','prs_changed_consent','prs_changed_registrations')",
+            &[],
+        )?, 1);
+        Ok(())
+                })
+                .expect("升级只增加可空列");
+        }),
+    );
+}
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
 ///
@@ -1393,6 +1475,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0x0996_8e2a_aadc_3bc0,
     ),
     (
+        "reading_revision",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
         "entity_page_keys",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
@@ -1402,6 +1506,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ing", 6),
             ("nte", 2),
             ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
+        "reading_revision_entity_page_keys",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
             ("ext", 3),
             ("llm", 3),
             ("sch", 2),
@@ -2923,6 +3049,10 @@ fn nfr_006_freeze_points_are_well_formed_and_in_order() {
             "graph_xref" => vec![point("navigation_classify_risk")],
             "risk_2" => vec![point("navigation_classify_risk")],
             "graph_xref_risk_totals" => vec![point("graph_xref"), point("risk_3")],
+            "entity_page_keys" => vec![point("counted_values")],
+            "reading_revision_entity_page_keys" => {
+                vec![point("reading_revision"), point("entity_page_keys")]
+            }
             _ => vec![&pair[0]],
         };
         for parent in parents {
@@ -4313,6 +4443,11 @@ fn nfr_006_upgrade_from_model_dictionary_sources_keeps_project_data() {
 }
 
 #[test]
+fn nfr_006_upgrade_from_reading_revision_keeps_project_data() {
+    run_point("reading_revision");
+}
+
+#[test]
 fn nfr_006_upgrade_from_counted_values_keeps_project_data() {
     run_point_with("counted_values", Some(check_entity_page_keys));
 }
@@ -4320,6 +4455,11 @@ fn nfr_006_upgrade_from_counted_values_keeps_project_data() {
 #[test]
 fn nfr_006_upgrade_from_entity_page_keys_keeps_project_data() {
     run_point("entity_page_keys");
+}
+
+#[test]
+fn nfr_006_upgrade_from_reading_revision_entity_page_keys_keeps_project_data() {
+    run_point("reading_revision_entity_page_keys");
 }
 
 fn check_entity_page_keys(upgraded: &Upgraded) {

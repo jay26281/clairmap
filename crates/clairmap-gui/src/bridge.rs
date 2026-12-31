@@ -798,22 +798,31 @@ pub(crate) fn with_background_yield(
     engine.with_pipeline_yield(flag)
 }
 
-/// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview`（与以前相同，已有的不迁移）；
-/// 用环境变量或参数指到别的数据目录时，用 `webview-` 加数据目录路径的 FNV-1a 散列（12 位十六进制，跨版本稳定、
-/// 不在目录名里露出路径），让不同数据目录的实例各用各的 WebView 进程与数据，互不挂到一起。
+/// WebView 用户数据目录在应用本地数据目录下的子目录名：`webview-offline-` 加启动参数的散列（8 位十六进制）；
+/// 用环境变量或参数指到别的数据目录时，再加数据目录路径的散列（12 位），让不同数据目录的实例各用各的 WebView 进程与数据，
+/// 互不挂到一起。散列是 FNV-1a，跨版本稳定，目录名里不露出路径。
+///
+/// 带上启动参数（[`crate::security::BROWSER_ARGS`]）是因为 WebView2 不许参数不同的两个程序同时用一个目录，后开的那个
+/// 建不出窗口、直接退出：参数一改，名字跟着变，旧版窗口还开着时新版照样打得开。以前的版本用 `webview`。
+/// 窗口是无痕模式，旧目录里没有要迁移的东西。
 pub(crate) fn webview_subdir(locations: Option<&clairmap_core::Locations>) -> String {
+    webview_subdir_for(crate::security::BROWSER_ARGS, locations)
+}
+
+fn webview_subdir_for(args: &str, locations: Option<&clairmap_core::Locations>) -> String {
     use clairmap_contracts::system::PathSource;
+    let hash = |text: &str| {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    };
+    let base = format!("webview-offline-{:08x}", hash(args) & 0xffff_ffff);
     match locations {
         Some(locations) if locations.data_dir.source != PathSource::Default => {
-            let text = locations.data_dir.path.to_string_lossy();
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for byte in text.as_bytes() {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            format!("webview-{:012x}", hash & 0xffff_ffff_ffff)
+            let dir = hash(&locations.data_dir.path.to_string_lossy());
+            format!("{base}-{:012x}", dir & 0xffff_ffff_ffff)
         }
-        _ => "webview".to_string(),
+        _ => base,
     }
 }
 
@@ -1121,6 +1130,77 @@ mod tests {
         assert!(outcome.ok, "{outcome:?}");
         assert_eq!(accept.asked.borrow().len(), 1);
         assert_eq!(level(&env), json!("L0"));
+    }
+
+    #[test]
+    fn sec_007_gui_asks_only_when_turning_database_memory_protection_off() {
+        let env = Env::new();
+        const KEY: &str = "performance.database_memory_protection";
+        let entry = || {
+            let outcome = env.run("config.get", json!({ "key": KEY }), &Scripted::new(false));
+            outcome.data.expect("配置项")
+        };
+        let changes = || {
+            let outcome = env.run(
+                "log.query",
+                json!({ "global": true, "action": ["config_change"] }),
+                &Scripted::new(false),
+            );
+            outcome.data.expect("日志")["events"]
+                .as_array()
+                .expect("events")
+                .clone()
+        };
+        assert_eq!(entry()["value"], json!(false), "没设过是关");
+
+        // 打开不问。
+        let silent = Scripted::new(false);
+        let outcome = env.run(
+            "config.set",
+            json!({ "key": KEY, "value": "true" }),
+            &silent,
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        assert!(silent.asked.borrow().is_empty(), "打开不弹确认框");
+        assert_eq!(entry()["value"], json!(true));
+        let file = env.dir.path().join("data").join("config.toml");
+        let saved = std::fs::read(&file).expect("配置文件");
+        assert_eq!(changes().len(), 1);
+
+        // 关回去要问；前端带来的 yes 不算数；点了取消什么都没变。
+        for (command, params) in [
+            (
+                "config.set",
+                json!({ "key": KEY, "value": "false", "yes": true }),
+            ),
+            ("config.unset", json!({ "key": KEY, "yes": true })),
+        ] {
+            let refuse = Scripted::new(false);
+            let outcome = env.run(command, params, &refuse);
+            assert!(!outcome.ok, "{command}");
+            assert_eq!(outcome.error.expect("错误").code, ErrorCode::Denied);
+            assert_eq!(refuse.asked.borrow().len(), 1, "{command}");
+            assert!(
+                refuse.asked.borrow()[0].contains("恢复出密钥，就能打开整个数据库"),
+                "确认框里是核心给的文字"
+            );
+            assert_eq!(entry()["value"], json!(true), "{command}");
+            assert_eq!(std::fs::read(&file).expect("配置文件"), saved);
+            assert_eq!(changes().len(), 1, "取消不记配置变更");
+        }
+
+        let accept = Scripted::new(true);
+        let outcome = env.run(
+            "config.set",
+            json!({ "key": KEY, "value": "false" }),
+            &accept,
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(accept.asked.borrow().len(), 1);
+        assert_eq!(entry()["value"], json!(false));
+        let events = changes();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event["via"] == "gui"));
     }
 
     #[test]
@@ -1517,12 +1597,21 @@ mod tests {
                 source,
             },
         };
-        // 默认数据目录与以前相同，取不到位置时也一样。
+        // 默认数据目录用固定的名字，取不到位置时也一样；不能和以前的版本同名（那时没有这组启动参数）。
+        let base = super::webview_subdir(None);
         assert_eq!(
             super::webview_subdir(Some(&at("d1", PathSource::Default))),
-            "webview"
+            base
         );
-        assert_eq!(super::webview_subdir(None), "webview");
+        assert!(base.starts_with("webview-offline-"), "{base}");
+        // 启动参数一变，目录名就跟着变：参数不同的新旧两版不能同时用一个目录。
+        let changed = format!("{} --more", crate::security::BROWSER_ARGS);
+        for locations in [None, Some(&at("D:/cases/a", PathSource::Argument))] {
+            assert_ne!(
+                super::webview_subdir_for(&changed, locations),
+                super::webview_subdir(locations)
+            );
+        }
         // 指到别的数据目录：每个目录各自一份，同一目录每次相同，目录名里没有路径。
         let one = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Environment)));
         let same = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Argument)));
@@ -1530,7 +1619,7 @@ mod tests {
         assert_eq!(one, same);
         assert_ne!(one, other);
         assert!(
-            one.starts_with("webview-") && one.len() == "webview-".len() + 12,
+            one.starts_with(&format!("{base}-")) && one.len() == base.len() + 13,
             "{one}"
         );
         assert!(!one.contains("cases"));

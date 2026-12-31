@@ -220,6 +220,9 @@ pub struct PipelineStatus {
     /// 规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract: Option<ReextractHint>,
+    /// 本版读法更新的名单摘要；明细由 doc reparse-changed 提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparse_changed: Option<crate::reparse_changed::ReparseChangedSummary>,
     /// 图谱没能更新、所以没有算风险或风险停在上一次的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
@@ -246,8 +249,11 @@ fn is_zero(value: &u64) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReextractHint {
-    /// 规则或词表在抽取之后变过，重抽才能发布最新结果的资料数。
+    /// 规则、词表或解析输入已过期，重抽才能发布最新结果的资料数。
     pub rules_changed: u64,
+    /// 其中旧程序误用了等口令的解析代的资料数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub parse_generation_changed: u64,
     /// 规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。
     pub missing_model_terms: u64,
     /// 在那些资料抽取之后变过的词典、规则包与规则。程序自带的规则随升级变化时可为空。
@@ -289,7 +295,10 @@ impl ReextractHint {
         if self.reextracting != 0 {
             out.push_str(&format!("正在重抽，还差 {} 份资料。", self.reextracting));
         }
-        if self.rules_changed != 0 {
+        let rules_changed = self
+            .rules_changed
+            .saturating_sub(self.parse_generation_changed);
+        if rules_changed != 0 {
             let sources: Vec<_> = self
                 .changed
                 .iter()
@@ -304,14 +313,17 @@ impl ReextractHint {
             if self.changed.len() > Self::MAX_NAMES {
                 sources.push_str(&format!("等 {} 项", self.changed.len()));
             }
-            out.push_str(&format!(
-                "{sources}变过，{} 份资料要重抽",
-                self.rules_changed
-            ));
+            out.push_str(&format!("{sources}变过，{} 份资料要重抽", rules_changed));
             if self.waiting_risk != 0 {
                 out.push_str(&format!("，{} 份资料的风险在等它们", self.waiting_risk));
             }
             out.push('。');
+        }
+        if self.parse_generation_changed != 0 {
+            out.push_str(&format!(
+                "有 {} 份资料要用最后读成功的结果重抽。",
+                self.parse_generation_changed
+            ));
         }
         if self.dictionary_unreadable {
             out.push_str("模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。");
@@ -751,6 +763,9 @@ pub struct PipelineRun {
     /// 同 `pipeline status` 的 `reextract`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract: Option<ReextractHint>,
+    /// 同 `pipeline status` 的读法更新摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparse_changed: Option<crate::reparse_changed::ReparseChangedSummary>,
     /// 同 `pipeline status` 的 `unpublished`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
@@ -1125,6 +1140,7 @@ mod tests {
             }],
             caught_up: true,
             reextract: None,
+            reparse_changed: None,
             unpublished: None,
             ocr_skipped: None,
             partly_read: None,

@@ -356,7 +356,7 @@ pub(crate) fn graph_mentions(
     doc: &str,
     limit: u32,
 ) -> Result<Vec<GraphMention>, SqlError> {
-    let Some(head) = crate::modules::parse::current_ir(view, doc)? else {
+    let Some(head) = crate::modules::parse::extraction_ir(view, doc)? else {
         return Ok(Vec::new());
     };
     let revisions = super::commit::revisions(view, doc)?;
@@ -392,7 +392,7 @@ pub(crate) fn same_text_mentions(
         current: Vec::new(),
         former: 0,
     };
-    let Some(head) = crate::modules::parse::current_ir(view, doc)? else {
+    let Some(head) = crate::modules::parse::extraction_ir(view, doc)? else {
         return Ok(out);
     };
     let revisions = super::commit::revisions(view, doc)?;
@@ -618,7 +618,7 @@ pub(crate) fn evidence_mentions(
         };
         let superseded = if model && !row.retired {
             if !heads.contains_key(&row.document_id) {
-                let generation = crate::modules::parse::current_ir(view, &row.document_id)?
+                let generation = crate::modules::parse::extraction_ir(view, &row.document_id)?
                     .map(|head| head.generation);
                 let revisions = super::commit::revisions(view, &row.document_id)?;
                 heads.insert(row.document_id.clone(), (generation, revisions));

@@ -1,8 +1,9 @@
 // 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
+import { MEMORY_PROTECTION_ENV, MEMORY_PROTECTION_UNREADABLE } from "./memory-protection";
 import { importDoneText } from "./batch-counts";
-import { heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
+import { hasLoss, heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
   COMMANDS,
   run,
@@ -128,7 +129,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | "reading-updates" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm" | "finding";
@@ -393,9 +394,25 @@ export function lastDocsRoute(): Route {
   return last ? { page: "docs", filters: { ...last.filters }, ...(last.view ? { view: last.view } : {}), ...(last.doc ? { doc: last.doc } : {}) } : { page: "docs", filters: {} };
 }
 
+// 确认单份重读后回到原名单，保留所在页。
+let readingNavigation = $state<{ project: string | null; activity: boolean; confirming: boolean } | null>(null);
+
+export function readingUpdatesOpen(): boolean {
+  return app.overlay === "reading-updates" || (
+    app.overlay === "registered" && readingNavigation?.project === app.currentId && readingNavigation.confirming
+  );
+}
+
 export function openOverlay(overlay: Overlay): void {
   if (!overlayAllowed(overlay)) {
     return;
+  }
+  if (overlay === "reading-updates") {
+    readingNavigation = { project: app.currentId, activity: app.overlay === "activity", confirming: false };
+  } else if (overlay === "registered" && app.overlay === "reading-updates" && readingNavigation) {
+    readingNavigation.confirming = true;
+  } else if (overlay !== "registered" || app.overlay !== "registered") {
+    readingNavigation = null;
   }
   app.overlay = overlay;
 }
@@ -423,7 +440,14 @@ export function openClassify(documents: string[]): void {
 }
 
 export function closeOverlay(): void {
-  app.overlay = null;
+  if (readingNavigation?.project === app.currentId && app.overlay === "registered" && readingNavigation.confirming) {
+    readingNavigation.confirming = false;
+    app.overlay = "reading-updates";
+    return;
+  }
+  app.overlay = app.overlay === "reading-updates" && readingNavigation?.project === app.currentId
+    && readingNavigation.activity ? "activity" : null;
+  readingNavigation = null;
 }
 
 export function setSidebarCollapsed(collapsed: boolean): void {
@@ -484,21 +508,22 @@ function channelError<T>(): Outcome<T> {
 }
 
 /** 核心的一次性提示进提示栏：认得的换成界面的写法（lib/notices.ts）。 */
-/** 高吞吐模式（D178）：本进程实际关闭了内存保护时为真；没见到状态时为 null。顶栏据此持续显示标识。 */
-export const throughput = $state({ active: null as boolean | null });
-
 /** 切换项目时加一（UI-BATCH-2）：切换前发出、切换后才回来的调用，不往新项目推核心提示。 */
 let projectEpoch = 0;
 
+/** 上一次提醒过的坏配置说明（D202）。换了说法（文件改好了、等重启）再提醒一次。 */
+let protectionNotice = "";
+
 function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projectId: string | null = app.currentId): void {
-  // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
+  // 环境变量不生效的提醒随每条命令带回：只在设置的“性能”分区里显示（取自自检），不进提示区。
   const advice = (outcome.advice ?? []).filter((entry) => {
-    if (entry.code === "HIGH_THROUGHPUT_ON") {
-      throughput.active = true;
-      return false;
+    if (entry.code === MEMORY_PROTECTION_UNREADABLE) {
+      // 坏配置按开着保护运行的提示，核心给每条用到库的命令都带上：同一句只提醒一次，关掉了不再冒出来。设置页里一直写着。
+      const seen = protectionNotice === entry.message;
+      protectionNotice = entry.message;
+      return !seen;
     }
-    // 环境变量不生效的提醒也随每条命令带回：只在设置的“性能”分区里显示（取自自检），不进提示区。
-    return entry.code !== "HIGH_THROUGHPUT_ENV";
+    return entry.code !== MEMORY_PROTECTION_ENV;
   });
   // 先放带代码的提示，再放普通文字提示；下一步建议只放界面有按钮的（只有说明的不打扰）
   const shown: PresentedNotice[] = [
@@ -534,6 +559,16 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
 /** 人工处理过的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
 export const registeredView = $state({ projectId: null as string | null, loss: null as RegisteredLoss | null, seen: false });
 
+function registeredNotice(loss: RegisteredLoss): string {
+  const selections = loss.selections?.length ?? 0;
+  if (selections === 0) {
+    return t("registered.notice", { count: loss.total });
+  }
+  return loss.total > 0
+    ? t("registered.notice.both", { count: loss.total, selections })
+    : t("registered.notice.selections", { selections });
+}
+
 /**
  * 任何命令（含后台推进）的结果里带了 `registered_loss`：失效了的给一条不自动消失的提示，点开看怎么重新登记；
  * 用户自己点出来的命令留下了资料时，直接打开名单等他确认。
@@ -545,8 +580,8 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
     return;
   }
   if (epoch !== projectEpoch) {
-    if (loss.total > 0) {
-      pushNotice(staleProjectText(projectId, t("registered.notice", { count: loss.total })), { key: `registered:${projectId ?? ""}` });
+    if (hasLoss(loss)) {
+      pushNotice(staleProjectText(projectId, registeredNotice(loss)), { key: `registered:${projectId ?? ""}` });
     }
     return;
   }
@@ -556,14 +591,15 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
   registeredView.loss = { ...merged, held: heldAfter(before?.held, loss.held, name === "doc.reparse") };
   registeredView.projectId = projectId;
   registeredView.seen = false;
-  if (loss.total === 0 && loss.kept) {
+  if (loss.kept && !hasLoss(loss)) {
     // 后台每推进一轮都可能有一条：同一项目只留最新的，过一会儿自己消失。
     pushNotice(t("registered.kept", { count: loss.kept }), { sticky: false, key: `registered-kept:${projectId ?? ""}`, projectId });
   }
   if (loss.held && !background) {
     openOverlay("registered");
-  } else if (loss.total > 0) {
-    pushNotice(t("registered.notice", { count: registeredView.loss.total }), {
+  }
+  if (hasLoss(loss)) {
+    pushNotice(registeredNotice(registeredView.loss), {
       key: `registered:${projectId ?? ""}`,
       projectId,
       action: { label: t("registered.view"), run: () => openOverlay("registered") },
@@ -1180,7 +1216,7 @@ async function stillListed(id: string): Promise<boolean> {
 }
 
 /** 项目库没升级好之前打不开的浮层：都要读写当前项目，这时只会报忙或版本不匹配。 */
-const PROJECT_OVERLAYS: readonly Overlay[] = ["import", "note", "palette", "classify"];
+const PROJECT_OVERLAYS: readonly Overlay[] = ["import", "note", "palette", "classify", "reading-updates"];
 
 /** 这个浮层现在能不能开；不能时说明原因。核版本只要一小会儿，不拦。 */
 function overlayAllowed(overlay: Overlay): boolean {

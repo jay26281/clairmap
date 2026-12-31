@@ -214,6 +214,7 @@ fn commit_ir(session: &ProjectSession, document_id: &str, generation: u32, texts
     let blocks = blocks(document_id, texts);
     let mut ir = StagedIr {
         head: AcceptedHead {
+            markdown_tables: None,
             sha256: sha_of(document_id),
             size: 4096,
             detected: "text".to_string(),

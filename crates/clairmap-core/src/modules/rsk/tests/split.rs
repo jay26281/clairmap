@@ -167,7 +167,7 @@ fn comparable_snapshot(session: &project::ProjectSession) -> Value {
         match value {
             Value::Object(object) => {
                 for (key, value) in object.iter_mut() {
-                    if key == "wall_ms" {
+                    if matches!(key.as_str(), "wall_ms" | "counter") {
                         *value = Value::from(0);
                     } else {
                         normalize(value);

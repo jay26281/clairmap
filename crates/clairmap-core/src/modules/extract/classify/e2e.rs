@@ -266,6 +266,7 @@ fn commit_ir(
     };
     let mut ir = StagedIr {
         head: AcceptedHead {
+            markdown_tables: None,
             sha256: sha256.to_string(),
             size,
             detected: "text".to_string(),
