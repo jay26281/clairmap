@@ -38,6 +38,7 @@ pub(crate) mod client;
 pub(crate) mod derive;
 pub(crate) mod error;
 mod files;
+pub(crate) use files::sync_parent_dir;
 pub(crate) mod master;
 pub(crate) mod project;
 mod time;

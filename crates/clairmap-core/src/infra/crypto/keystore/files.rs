@@ -325,7 +325,7 @@ pub(super) fn remove_stale_temp_files(dir: &Path, older_than: Duration) {
 }
 
 /// 发布之后把目录项同步到磁盘（Unix）：否则断电可能丢失刚发布的名字而文件数据已落盘。Windows 不支持同步目录。
-fn sync_parent_dir(path: &Path) {
+pub(crate) fn sync_parent_dir(path: &Path) {
     #[cfg(unix)]
     if let Some(parent) = path.parent()
         && let Ok(dir) = File::open(parent)

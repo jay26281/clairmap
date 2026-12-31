@@ -82,6 +82,8 @@ pub(crate) use self::key_dir::KeyDirScope;
 mod key_transfer;
 pub(crate) mod unrestricted;
 #[cfg(test)]
+pub(crate) use self::key_transfer::first_open_for_tests as first_key_import_open_for_tests;
+#[cfg(test)]
 pub(crate) use self::key_transfer::test_hooks as key_transfer_hooks;
 pub(crate) use self::key_transfer::{
     WriteCommandScope, export as export_master_key, import as import_master_key,

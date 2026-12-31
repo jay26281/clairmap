@@ -816,7 +816,7 @@ fn config_failure(error: &ConfigError) -> CommandError {
             .with_hint("检查数据目录的权限与磁盘空间"),
         ConfigError::BadFile { .. } => CommandError::new(ErrorCode::Usage, error.to_string())
             .with_hint(
-                "按提示修正配置文件 config.toml，或把它移走后重新运行（移走即恢复全部缺省值）",
+                "按提示修正配置文件 config.toml，或把它移走后重新运行（移走会恢复全部缺省值，数据库内存保护也会回到默认的关）",
             ),
         _ => super::config::command_error(error),
     }

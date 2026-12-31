@@ -502,6 +502,48 @@ impl CommandSpec {
         P: DeserializeOwned + 'static,
         O: Serialize + 'static,
     {
+        Self::engine_with_context(
+            name,
+            summary,
+            validate,
+            conditions,
+            move |engine, params, _, sink| run(engine, params, sink),
+        )
+    }
+
+    /// 配置写入在持锁后还须核对本次实际取得的人工确认。
+    fn engine_with_consent<P, O>(
+        name: &'static str,
+        summary: &'static str,
+        run: impl Fn(&Engine, P, Consent) -> Result<Reply<O>, CommandError> + Send + Sync + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        O: Serialize + 'static,
+    {
+        Self::engine_with_context(
+            name,
+            summary,
+            |_| Ok(()),
+            &[],
+            move |engine, params, consent, _| run(engine, params, consent),
+        )
+    }
+
+    fn engine_with_context<P, O>(
+        name: &'static str,
+        summary: &'static str,
+        validate: fn(&P) -> Result<(), CommandError>,
+        conditions: &'static [WriteWhen<P>],
+        run: impl Fn(&Engine, P, Consent, QaSink<'_>) -> Result<Reply<O>, CommandError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        O: Serialize + 'static,
+    {
         let handler =
             move |spec: &CommandSpec, engine: &Engine, params: Value, consent, sink: QaSink<'_>| {
                 let params = match params {
@@ -535,7 +577,7 @@ impl CommandSpec {
                     effect => effect,
                 };
                 run_prepared(engine, spec, &params, consent, effect, || {
-                    let reply = run(engine, typed, sink)?;
+                    let reply = run(engine, typed, consent, sink)?;
                     let data = match reply.qa_terminal {
                         Some(terminal) => Ok(terminal),
                         None => serde_json::to_value(reply.data),
@@ -1367,22 +1409,17 @@ fn run_stream(
             if let Some(log) = &log {
                 log.begin(engine, spec);
             }
-            let result = (handler.dispatch)(spec, engine, params, consent, sink);
+            let (result, used_db) = crate::infra::db::capture_database_access(|| {
+                (handler.dispatch)(spec, engine, params, consent, sink)
+            });
             if name != "doctor" {
-                if crate::infra::db::high_throughput_active() {
-                    engine.push_advice(CommandAdvice::new(
-                        "HIGH_THROUGHPUT_ON",
-                        crate::config::HIGH_THROUGHPUT_MESSAGE,
-                    ));
+                if used_db && result.as_ref().is_ok_and(|reply| reply.error.is_none()) {
+                    engine.remind_memory_protection_fallback();
                 }
-                if engine.env().clairmap_names().iter().any(|name| {
-                    crate::config::classify_env_var(name)
-                        == crate::config::EnvVarStatus::HighThroughputIgnored
-                }) {
-                    engine.push_advice(CommandAdvice::new(
-                        "HIGH_THROUGHPUT_ENV",
-                        crate::config::HIGH_THROUGHPUT_ENV_MESSAGE,
-                    ));
+                if let Some(message) =
+                    crate::config::ignored_memory_protection_env(&engine.env().clairmap_names())
+                {
+                    engine.push_advice(CommandAdvice::new("HIGH_THROUGHPUT_ENV", message));
                 }
             }
             if let Some(log) = log.or_else(|| runtime_log::for_command(engine, spec)) {

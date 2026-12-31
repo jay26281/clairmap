@@ -87,8 +87,13 @@ fn ext_002_validator_url() {
 fn ext_002_validator_mac() {
     assert_accepts(Validator::Mac, "AA:BB:CC:DD:EE:FF");
     assert_accepts(Validator::Mac, "aabbccddeeff");
+    assert_accepts(Validator::Mac, "ＡＡ：ＢＢ：ＣＣ：ＤＤ：ＥＥ：ＦＦ");
     assert_rejects(Validator::Mac, "AA:BB:CC:DD:EE");
     assert_rejects(Validator::Mac, "GG:BB:CC:DD:EE:FF");
+    // 混着汉字、恰好凑够字节数的：不是 MAC，也不许切在字符中间。
+    for value in ["中123456789", "中a.1234.5678", "12:34:56:78:9a:中"] {
+        assert_rejects(Validator::Mac, value);
+    }
 }
 
 #[test]

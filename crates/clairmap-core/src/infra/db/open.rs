@@ -4,7 +4,7 @@
 //!
 //! 写连接的序列（在首次触页前设置密钥）：
 //!
-//! 1. 读回 `cipher_memory_security`。初始化时缺省执行 `ON` 并要求读回 1。高吞吐模式跳过 `ON`，允许读回 0 或 1（D178）；
+//! 1. 读回 `cipher_memory_security`。缺省跳过 `ON`，接受 0 或 1；明确开启或配置读不出时执行 `ON`，要求读回 1（D202）；
 //! 2. `PRAGMA key = "x'<64 位十六进制>'"`（raw key，不经过口令派生）。十六进制文本与拼好的 SQL 放在 `Zeroizing`
 //!    里，用后清零；不进日志与错误信息；不用 `prepare_cached`，不进语句缓存；
 //! 3. `PRAGMA temp_store = MEMORY`，读回必须为 2（临时表与排序不落盘）；
@@ -28,6 +28,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::Via;
@@ -426,24 +427,84 @@ pub(super) fn open_reader(
     open_with(path, key, flags, Role::Reader, busy_timeout)
 }
 
-/// 在访问文件库前确认 SQLCipher 已装入；编译探针，不执行导出函数。
-static HIGH_THROUGHPUT: OnceLock<bool> = OnceLock::new();
-static PROTECTION_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemoryProtection {
+    Off,
+    On,
+    UnreadableConfig,
+}
 
-/// 所有产品入口都先打开全局库。首个打开者从本机文件定下模式，后续库和连接共用。
+static MEMORY_PROTECTION: OnceLock<MemoryProtection> = OnceLock::new();
+// 0 未读回，1 关闭，2 开启。SQLCipher 的开关一旦打开，就不能在本进程撤掉。
+static PROTECTION_ACTIVE: AtomicU8 = AtomicU8::new(0);
+
 pub(super) fn choose_memory_protection(path: &Path, kind: &DbKind) {
-    HIGH_THROUGHPUT.get_or_init(|| {
-        *kind == DbKind::Global
-            && path
-                .parent()
-                .and_then(|dir| crate::config::load(dir).ok())
-                .is_some_and(|file| file.config.performance.high_throughput)
+    select_memory_protection(if *kind == DbKind::Global {
+        path.parent()
+    } else {
+        None
     });
 }
 
-pub(crate) fn high_throughput_active() -> bool {
-    HIGH_THROUGHPUT.get() == Some(&true)
-        && !PROTECTION_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+/// 首次可能绕过全局库的入口（自检）用已知的数据目录提前定值。
+pub(crate) fn prepare_memory_protection(data_dir: &Path) {
+    select_memory_protection(Some(data_dir));
+}
+
+/// 测试进程里几千条用例共用一个进程，谁先开库说不准：某条用例写的坏配置要是定了值，别的用例就都带上“配置读不出来”的
+/// 提示。所以同一进程里的用例一律按默认（关）跑，要按配置定值的另起进程，并设这个变量。
+#[cfg(test)]
+pub(crate) const REAL_CHOICE_VAR: &str = "CLAIRMAP_TEST_MEMORY_PROTECTION_FROM_CONFIG";
+
+fn select_memory_protection(data_dir: Option<&Path>) -> MemoryProtection {
+    #[cfg(test)]
+    if std::env::var_os(REAL_CHOICE_VAR).is_none() {
+        return *MEMORY_PROTECTION.get_or_init(|| MemoryProtection::Off);
+    }
+    *MEMORY_PROTECTION.get_or_init(|| match data_dir.map(crate::config::load) {
+        Some(Ok(file)) => {
+            if file.config.performance.database_memory_protection() == Some(true) {
+                MemoryProtection::On
+            } else {
+                MemoryProtection::Off
+            }
+        }
+        Some(Err(_)) => MemoryProtection::UnreadableConfig,
+        None => MemoryProtection::On,
+    })
+}
+
+pub(crate) fn memory_protection_requested() -> Option<bool> {
+    MEMORY_PROTECTION
+        .get()
+        .map(|choice| *choice != MemoryProtection::Off)
+}
+
+pub(crate) fn memory_protection_fell_back() -> bool {
+    MEMORY_PROTECTION.get() == Some(&MemoryProtection::UnreadableConfig)
+}
+
+pub(crate) fn memory_protection_active() -> Option<bool> {
+    match PROTECTION_ACTIVE.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn read_memory_protection(conn: &Connection) -> rusqlite::Result<Option<bool>> {
+    let active = match pragma_first(conn, "PRAGMA cipher_memory_security")?.as_str() {
+        "0" => false,
+        "1" => true,
+        _ => return Ok(None),
+    };
+    PROTECTION_ACTIVE.fetch_max(if active { 2 } else { 1 }, Ordering::Relaxed);
+    Ok(Some(active))
+}
+
+pub(crate) fn probe_memory_protection(data_dir: &Path) {
+    prepare_memory_protection(data_dir);
+    let _ = ensure_engine_initialized(data_dir, Role::Reader);
 }
 
 fn probe_engine() -> rusqlite::Result<bool> {
@@ -454,9 +515,12 @@ fn probe_engine() -> rusqlite::Result<bool> {
         return Ok(false);
     }
     conn.prepare("SELECT sqlcipher_export('main')")?;
-    if HIGH_THROUGHPUT.get() != Some(&true) {
+    if select_memory_protection(None) != MemoryProtection::Off {
         pragma_rows(&conn, "PRAGMA cipher_memory_security = ON")?;
     }
+    // 自检没有文件库可开时，也要在分配器工作后实际读回。
+    conn.execute_batch("SELECT 1")?;
+    read_memory_protection(&conn)?;
     Ok(true)
 }
 
@@ -508,6 +572,7 @@ fn open_with(
     configure(&conn, path, key, role, busy_timeout)?;
     // 序列走完之后才装授权回调：打开序列自己的 PRAGMA 不需要特权范围，装上后连接上的每条语句都要授权。
     authorizer::install(&mut conn, role.policy()).map_err(|err| failed(err.into()))?;
+    super::note_database_access();
     Ok(conn)
 }
 
@@ -559,12 +624,11 @@ fn open_keyed(conn: &Connection, key: &[u8; 32], exclusive: bool) -> Result<(), 
     let _ = pragma_rows(conn, "PRAGMA cipher_log_level = NONE");
 
     // 在设置密钥前读回。期望关闭时也接受更安全的结果。
-    let protected = match pragma_first(conn, "PRAGMA cipher_memory_security")?.as_str() {
-        "1" => true,
-        "0" if HIGH_THROUGHPUT.get() == Some(&true) => false,
+    match read_memory_protection(conn)? {
+        Some(true) => (),
+        Some(false) if memory_protection_requested() == Some(false) => (),
         _ => return Err(Failure::Mismatch("cipher_memory_security")),
-    };
-    PROTECTION_ACTIVE.store(protected, std::sync::atomic::Ordering::Relaxed);
+    }
 
     {
         let sql = key_pragma(key);
@@ -759,48 +823,160 @@ mod memory_protection_tests {
 
     const CHILD: &str = "CLAIRMAP_SQLCIPHER_TEST_CHILD";
 
+    fn run_child(name: &str, value: &str) {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("infra::db::open::memory_protection_tests::{name}"),
+                "--nocapture",
+            ])
+            .env(CHILD, value)
+            .env(REAL_CHOICE_VAR, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success()
+                && String::from_utf8_lossy(&result.stdout).contains("内存保护读回已核对"),
+            "独立进程的内存保护断言失败（{name}，{value}）：{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+
     #[test]
-    fn sec_007_high_throughput_has_process_scope() {
+    fn sec_007_memory_protection_has_process_scope() {
         for value in ["false", "true"] {
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "infra::db::open::memory_protection_tests::sec_007_high_throughput_child",
-                ])
-                .env(CHILD, value)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "独立进程的内存保护断言失败（模式 {value}）：{}",
-                String::from_utf8_lossy(&result.stdout)
-            );
+            run_child("sec_007_process_scope_child", value);
         }
     }
 
     #[test]
-    fn sec_007_high_throughput_child() {
+    fn sec_007_the_first_choice_wins_and_unknown_means_on() {
+        for case in [
+            "good-first",
+            "bad-first",
+            "together",
+            "project-first",
+            "on-but-reads-off",
+        ] {
+            run_child("sec_007_first_choice_child", case);
+        }
+    }
+
+    #[test]
+    fn sec_007_first_choice_child() {
+        let Ok(case) = std::env::var(CHILD) else {
+            return;
+        };
+        let good = tempfile::tempdir().unwrap();
+        let bad = tempfile::tempdir().unwrap();
+        std::fs::write(bad.path().join("config.toml"), "[performance").unwrap();
+        let readback = |dir: &Path| {
+            let path = dir.join("other.db");
+            let conn = open_writer(&path, &[0x61; 32], true, Duration::ZERO, false, false).unwrap();
+            pragma_first(&conn, "PRAGMA cipher_memory_security").unwrap()
+        };
+        match case.as_str() {
+            // 先定下的算数，后来读成读坏都不改。
+            "good-first" => {
+                prepare_memory_protection(good.path());
+                prepare_memory_protection(bad.path());
+                assert!(!memory_protection_fell_back());
+                assert_eq!(memory_protection_requested(), Some(false));
+                assert_eq!(readback(good.path()), "0");
+            }
+            "bad-first" => {
+                prepare_memory_protection(bad.path());
+                prepare_memory_protection(good.path());
+                assert!(memory_protection_fell_back());
+                assert_eq!(readback(good.path()), "1");
+            }
+            // 几个线程一起抢：都等到同一个结果才往下走。
+            "together" => {
+                let start = std::sync::Barrier::new(8);
+                let seen: Vec<_> = std::thread::scope(|scope| {
+                    let threads: Vec<_> = (0..8)
+                        .map(|index| {
+                            let dir = if index % 2 == 0 {
+                                good.path()
+                            } else {
+                                bad.path()
+                            };
+                            let start = &start;
+                            scope.spawn(move || {
+                                start.wait();
+                                prepare_memory_protection(dir);
+                                memory_protection_requested()
+                            })
+                        })
+                        .collect();
+                    threads.into_iter().map(|one| one.join().unwrap()).collect()
+                });
+                assert!(seen[0].is_some() && seen.iter().all(|one| *one == seen[0]));
+                let expected = if seen[0] == Some(true) { "1" } else { "0" };
+                assert_eq!(readback(good.path()), expected);
+            }
+            // 项目库先开、不知道数据目录在哪：按开着。
+            "project-first" => {
+                let kind = DbKind::Project {
+                    project_id: "01900000-0000-7000-8000-000000000001".to_string(),
+                };
+                choose_memory_protection(&good.path().join("project.db"), &kind);
+                assert_eq!(readback(good.path()), "1");
+            }
+            // 选了开、实际却读回关：拒绝开库，不能悄悄按关着用。
+            "on-but-reads-off" => {
+                select_memory_protection(None);
+                let conn = Connection::open(good.path().join("off.db")).unwrap();
+                assert_eq!(
+                    pragma_first(&conn, "PRAGMA cipher_memory_security").unwrap(),
+                    "0"
+                );
+                assert!(matches!(
+                    open_keyed(&conn, &[0x61; 32], false),
+                    Err(Failure::Mismatch("cipher_memory_security"))
+                ));
+            }
+            other => panic!("未知情形 {other}"),
+        }
+        println!("内存保护读回已核对");
+    }
+
+    #[test]
+    fn sec_007_process_scope_child() {
         let Ok(value) = std::env::var(CHILD) else {
             return;
         };
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("config.toml");
+        let env = crate::runtime::test_support::Env::new();
+        let dir = env.data_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
         std::fs::write(
             &config,
             format!("[performance]\nhigh_throughput = {value}\n"),
         )
         .unwrap();
-        let path = dir.path().join("global.db");
+        let runtime = env.init();
+        let desired = if value == "true" { "0" } else { "1" };
+        assert_eq!(
+            runtime
+                .global
+                .writer_pragma_for_tests("cipher_memory_security"),
+            desired
+        );
+        assert_eq!(
+            runtime
+                .global
+                .reader_pragma_for_tests("cipher_memory_security"),
+            desired
+        );
+
+        let path = dir.join("protection-test.db");
+        let first = open_writer(&path, &[0x61; 32], true, Duration::ZERO, false, false).unwrap();
         let engine = Connection::open_in_memory().unwrap();
         let mode = |conn: &Connection| pragma_first(conn, "PRAGMA cipher_memory_security").unwrap();
-        assert_eq!(mode(&engine), "0");
-
-        choose_memory_protection(&path, &DbKind::Global);
-        let first = open_writer(&path, &[0x61; 32], true, Duration::ZERO, false, false).unwrap();
-        let desired = if value == "true" { "0" } else { "1" };
         assert_eq!(mode(&first), desired);
-        assert_eq!(mode(&engine), desired, "读回跨连接一致");
-        assert_eq!(high_throughput_active(), value == "true");
+        assert_eq!(mode(&engine), desired, "读回跨库一致");
+        assert_eq!(memory_protection_active(), Some(value == "false"));
         authorizer::migration(|| first.execute_batch("CREATE TABLE sample (v INTEGER)")).unwrap();
         authorizer::internal(|| first.execute("INSERT INTO sample VALUES (1)", [])).unwrap();
 
@@ -810,7 +986,6 @@ mod memory_protection_tests {
             format!("[performance]\nhigh_throughput = {}\n", value != "true"),
         )
         .unwrap();
-        choose_memory_protection(&path, &DbKind::Global);
         let reader = open_reader(&path, &[0x61; 32], Duration::ZERO).unwrap();
         assert_eq!(mode(&reader), desired);
         assert_eq!(pragma_first(&reader, "SELECT v FROM sample").unwrap(), "1");
@@ -854,6 +1029,7 @@ mod memory_protection_tests {
         assert_eq!(mode(&reader), "1", "OFF 无法撤销同一进程里的 ON");
         let protected = open_reader(&path, &[0x61; 32], Duration::ZERO).unwrap();
         assert_eq!(mode(&protected), "1", "期望关闭时接受实际仍开启保护");
-        assert!(!high_throughput_active());
+        assert_eq!(memory_protection_active(), Some(true));
+        println!("内存保护读回已核对");
     }
 }

@@ -648,6 +648,27 @@ fn verify_against_data(locations: &Locations, candidate: &MasterKey) -> Result<b
     Ok(false)
 }
 
+/// 测试：主密钥导入里三处直接只读打开全局库的地方，各自当作进程里第一次开库。
+#[cfg(test)]
+pub(crate) fn first_open_for_tests(locations: &Locations, route: &str) {
+    let master = read_master_key_file(&locations.master_key_path()).expect("读主密钥");
+    let data_dir = &locations.data_dir.path;
+    match route {
+        "usable-global" => assert!(usable_global(data_dir, &master).is_some()),
+        "recorded-import" => {
+            let marker = KeyImportPending {
+                version: 1,
+                key_id: master.key_id().to_string(),
+                imported_at: "2026-01-01T00:00:00.000Z".to_string(),
+                via: None,
+            };
+            assert!(!recorded_on_chain(data_dir, &master, &marker));
+        }
+        "verify-key" => assert!(verify_against_data(locations, &master).expect("核对")),
+        other => panic!("未知入口 {other}"),
+    }
+}
+
 /// 数据目录里的项目目录。测试可以让下一次列目录失败。
 fn list_project_dirs(data_dir: &Path) -> std::io::Result<Vec<String>> {
     #[cfg(test)]
