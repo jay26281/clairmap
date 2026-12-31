@@ -139,3 +139,92 @@ fn llm_006_printed_commands_bring_back_the_mention_after_an_upgrade() {
     );
     assert!(commands(&text).is_empty(), "{text}");
 }
+
+#[test]
+fn llm_006_ext_006_reextract_keeps_cached_relaxed_password_and_account() {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
+        eprintln!("跳过：未设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+        return;
+    };
+    let model = LoopbackModel::start(|_, _| answer());
+    let sandbox = Sandbox::with_worker(
+        "hit-judge-bare-password-upgrade",
+        std::path::Path::new(&worker),
+    );
+    sandbox.init();
+    sandbox.json_data(&[
+        "llm",
+        "config-add",
+        "judge",
+        "--protocol",
+        "openai",
+        "--base-url",
+        &model.base_url(),
+        "--model",
+        "fake",
+        "--tier",
+        "2A",
+    ]);
+    let bare = "clairmap.credential/cred.assignment-password-unquoted";
+    sandbox.json_data(&["rule", "disable", bare]);
+    let fixture = common::write_file(
+        &sandbox.src(),
+        "cached.txt",
+        "账号 svc_stage；口令记录，DB_PASSWORD = Birch#Hill75\n".as_bytes(),
+    );
+    let imported = sandbox.import_ok(&[&fixture], &["--no-ocr", "--until", "graph"]);
+    assert_eq!(imported["parse"]["done"], 1);
+    let doc = imported["items"][0]["document_id"].as_str().unwrap();
+    let report = sandbox.json_data(&[
+        "llm",
+        "run",
+        "--document",
+        doc,
+        "--task",
+        "hit_judge",
+        "--config",
+        "judge",
+    ]);
+    assert_eq!(report["results"][0]["job"]["state"], "done");
+
+    let snapshot = || {
+        sandbox.json_data(&["pipeline", "run", "--segment", "graph"]);
+        let mentions = sandbox.json_data(&["mention", "list", "--doc", doc]);
+        let password: Vec<_> = mentions["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["raw"] == "Birch#Hill75" && row["type"] == "credential")
+            .map(|row| json!([row["id"], row["rule"], row["confidence"], row["span"]]))
+            .collect();
+        let relations = sandbox.json_data(&["relation", "list", "--doc", doc]);
+        let uses_credential: Vec<_> = relations["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["type"] == "uses_credential")
+            .map(|row| {
+                json!([
+                    row["id"],
+                    row["from"],
+                    row["to"],
+                    row["confidence"],
+                    row["evidence_count"]
+                ])
+            })
+            .collect();
+        (password, uses_credential)
+    };
+    let before = snapshot();
+    assert_eq!(before.0.len(), 1);
+    assert_eq!(before.0[0][1], "clairmap.credential/cred.password-near-cn");
+    assert!(before.0[0][2].as_f64().unwrap() > 0.65);
+    assert_eq!(before.1.len(), 1);
+    let asked = model.seen().len();
+    assert!(asked > 0);
+
+    sandbox.json_data(&["rule", "enable", bare]);
+    sandbox.json_data(&["extract", "run", "--doc", doc]);
+    assert_eq!(snapshot(), before);
+    assert_eq!(model.seen().len(), asked);
+}
