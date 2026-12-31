@@ -410,6 +410,10 @@ fn ext_010_password_retry_still_protects_manual_decisions() {
             parse::commit_blocked(tx, &blocked, &attempt, &mut staged)
         })
         .unwrap();
+    let waiting = changed(&engine, json!({"preview":true}));
+    assert_eq!(waiting["registered"][0]["document_id"], doc);
+    assert_eq!(waiting["registered"][0]["state"], "password_required");
+    assert_eq!(waiting["registered"][0]["people"], 1);
     let added = engine
         .run_command_with_password(
             "password.add",

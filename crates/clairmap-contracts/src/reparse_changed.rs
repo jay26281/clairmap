@@ -1,4 +1,4 @@
-//! 升级后重新解析资料的名单、进度和人工登记回执。
+//! 升级后重新解析资料的名单和进度。
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

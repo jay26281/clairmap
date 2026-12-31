@@ -109,6 +109,10 @@ impl Plan {
             }
             let task = latest.get(&id);
             let model_evidence = model_sources.get(&id).copied().unwrap_or_default();
+            let affected = people.affected(&id);
+            if affected {
+                registered.insert(id.clone());
+            }
             let state = match task.map(|task| task.state) {
                 Some(TaskState::Queued | TaskState::Running) => ReparseState::Queued,
                 Some(TaskState::Blocked) => ReparseState::PasswordRequired,
@@ -122,10 +126,7 @@ impl Plan {
                 {
                     ReparseState::ModelUnavailable
                 }
-                _ if people.affected(&id) => {
-                    registered.insert(id.clone());
-                    ReparseState::Registered
-                }
+                _ if affected => ReparseState::Registered,
                 _ => {
                     runnable.insert(id.clone());
                     ReparseState::Eligible
@@ -199,9 +200,12 @@ impl Plan {
             model_followup: self.model_followup.len() as u64,
             ..Default::default()
         };
-        for row in self.rows.values() {
+        for (id, row) in &self.rows {
             for reason in &row.candidate.reasons {
                 *counts.by_reason.entry(*reason).or_default() += 1;
+            }
+            if self.registered.contains(id) {
+                continue;
             }
             match row.state {
                 ReparseState::Queued
@@ -230,14 +234,14 @@ impl Plan {
         let page = |registered| {
             self.rows
                 .iter()
-                .filter(move |(_, row)| (row.state == ReparseState::Registered) == registered)
+                .filter(move |(id, _)| self.registered.contains(*id) == registered)
                 .skip(offset as usize)
                 .take(limit as usize)
         };
         let item = |id: &str, row: &Row| {
             let mut item = document(view, project, id, row.state, row.candidate.reasons.clone())?;
             item.failure_reason.clone_from(&row.failure);
-            if row.state == ReparseState::Registered {
+            if self.registered.contains(id) {
                 item.people = Some(self.people.count_affected(id) as u64);
             }
             Ok(item)
