@@ -4321,29 +4321,52 @@ rule fictional_token { strings: $a = "ACME-FICTIONAL-TOKEN-0001" condition: $a }
     // REQ: EXT-001
     #[test]
     fn ext_001_panic_in_matching_fails_only_that_document() {
-        let project = TestProject::new();
-        let session = &project.session;
-        for (doc, value) in [(DOC_A, "192.0.2.1"), (DOC_B, "198.51.100.1")] {
-            commit_ir(session, doc, 0, blocks(doc, &[value]), Vec::new());
+        // 一个线程崩了、另一个还在等任务时，以前会一直等下去：两个线程也要跑，并限时。
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let watched = std::sync::Arc::clone(&done);
+        thread::spawn(move || {
+            for _ in 0..240 {
+                thread::sleep(Duration::from_millis(500));
+                if watched.load(Ordering::Relaxed) {
+                    return;
+                }
+            }
+            eprintln!("匹配线程 panic 后，抽取两分钟没有返回");
+            std::process::abort();
+        });
+        for threads in [1, 2] {
+            let project = TestProject::new();
+            let session = &project.session;
+            for (doc, value) in [(DOC_A, "192.0.2.1"), (DOC_B, "198.51.100.1")] {
+                commit_ir(session, doc, 0, blocks(doc, &[value]), Vec::new());
+            }
+            let panics = |document_id: &str, block: &BlockInput<'_>| {
+                assert!(document_id != DOC_A, "测试用的 panic");
+                whole_block("test.fake/ip", 0.5)(document_id, block)
+            };
+            let summary = run(
+                session,
+                &FakeBackend::new(1, panics),
+                &ExtractRequest {
+                    threads,
+                    ..request(ExtractScope::Queued)
+                },
+            );
+            assert_eq!(
+                (summary.documents, summary.done, summary.failed),
+                (2, 1, 1),
+                "{threads} 个线程"
+            );
+            assert_eq!(
+                extract_attempts(session, DOC_A),
+                [
+                    ("failed".to_string(), Some("internal".to_string())),
+                    ("failed".to_string(), Some("internal".to_string())),
+                ]
+            );
+            assert_eq!(rows(session, DOC_B).len(), 1, "另一份照常");
         }
-        let panics = |document_id: &str, block: &BlockInput<'_>| {
-            assert!(document_id != DOC_A, "测试用的 panic");
-            whole_block("test.fake/ip", 0.5)(document_id, block)
-        };
-        let summary = run(
-            session,
-            &FakeBackend::new(1, panics),
-            &request(ExtractScope::Queued),
-        );
-        assert_eq!((summary.documents, summary.done, summary.failed), (2, 1, 1));
-        assert_eq!(
-            extract_attempts(session, DOC_A),
-            [
-                ("failed".to_string(), Some("internal".to_string())),
-                ("failed".to_string(), Some("internal".to_string())),
-            ]
-        );
-        assert_eq!(rows(session, DOC_B).len(), 1, "另一份照常");
+        done.store(true, Ordering::Relaxed);
     }
 
     /// 范围：`--all` 为全部有当前 IR 的文档排新代次；`--stale` 只排“上次抽取所用规则集指纹 ≠ 当前指纹”的；
