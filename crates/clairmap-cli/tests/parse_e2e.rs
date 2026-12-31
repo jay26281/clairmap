@@ -390,38 +390,62 @@ fn check_password_status_blocks(
     document: &str,
     positive_kind: &str,
     expected: &[(&str, &str)],
-) {
-    let mentions = sandbox.json_data(&[
-        "mention",
-        "list",
-        "--doc",
-        document,
-        "--entity-type",
-        "credential",
-        "--mask",
-    ]);
-    let items = mentions["items"].as_array().expect("凭据提及列表");
-    assert_eq!(
-        items.len(),
-        1,
-        "只应抽出正文或配置项里的真口令，状态说明不应有凭据提及"
-    );
+) -> String {
     let blocks = content_blocks(sandbox, document);
-    assert!(blocks.iter().any(|block| {
-        block["id"] == items[0]["block_id"] && block["kind"]["type"] == positive_kind
-    }));
-    let metadata: Vec<_> = blocks
+    let status_blocks: Vec<_> = expected
         .iter()
-        .filter(|block| block["kind"]["type"] == "metadata")
-        .collect();
-    for (key, status) in expected {
-        assert!(
-            metadata
+        .map(|(key, status)| {
+            blocks
                 .iter()
-                .any(|block| block["kind"]["name"] == *key && block["text"] == *status),
-            "应保留状态属性 {key}"
+                .find(|block| {
+                    block["kind"]["type"] == "metadata"
+                        && block["kind"]["name"] == *key
+                        && block["text"] == *status
+                })
+                .unwrap_or_else(|| panic!("应保留状态属性 {key}"))
+        })
+        .collect();
+    let mentions = sandbox.json_data(&["mention", "list", "--doc", document, "--mask"]);
+    assert!(mentions["next_cursor"].is_null(), "应读到全部提及");
+    let items = mentions["items"].as_array().expect("提及列表");
+    for item in items {
+        assert!(
+            status_blocks
+                .iter()
+                .all(|block| block["id"] != item["block_id"]),
+            "状态属性块不应成为任何类型提及的主块"
         );
+        let id = item["id"].as_str().expect("提及 ID");
+        let detail = sandbox.json_data(&["mention", "show", id, "--mask"]);
+        for evidence in detail["evidence"].as_array().expect("提及证据") {
+            assert!(
+                status_blocks
+                    .iter()
+                    .all(|block| block["id"] != evidence["block_id"]),
+                "状态属性块不应出现在任何类型提及的证据中"
+            );
+        }
     }
+    let credentials: Vec<_> = items
+        .iter()
+        .filter(|item| item["type"] == "credential")
+        .collect();
+    let [credential] = credentials.as_slice() else {
+        panic!("应有且只有一条真口令提及，实际 {} 条", credentials.len());
+    };
+    assert!(
+        blocks.iter().any(|block| {
+            block["id"] == credential["block_id"]
+                && block["kind"]["type"] == positive_kind
+                && if positive_kind == "key_value" {
+                    block["kind"]["key"] == "rdp.password"
+                } else {
+                    block["text"] == "password = Cinder#624x"
+                }
+        }),
+        "真口令提及应指向夹具里的正文或 rdp.password"
+    );
+    credential["id"].as_str().expect("真口令提及 ID").to_owned()
 }
 
 fn check_pdf_password_state(bytes: &[u8], password: Option<&[u8]>, status: &str) {
@@ -443,16 +467,47 @@ fn check_pdf_password_state(bytes: &[u8], password: Option<&[u8]>, status: &str)
     let document = listed["documents"][0]["document_id"].as_str().unwrap();
     let detail = sandbox.json_data(&["doc", "show", document]);
     assert_eq!(detail["parse"]["parser_id"], "clairmap.pdf");
-    check_password_status_blocks(
+    let credential = check_password_status_blocks(
         &sandbox,
         document,
         "text_line",
         &[("pdf.encryption.user_password_state", status)],
     );
+    sandbox.json_data(&["finding", "run", "--all"]);
+    let findings = sandbox.json_data(&["finding", "list", "--doc", document]);
+    let related: Vec<_> = findings["items"]
+        .as_array()
+        .expect("风险发现列表")
+        .iter()
+        .filter(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some(
+                    "plaintext_credential"
+                        | "sensitive_hidden_content"
+                        | "default_or_weak_password"
+                )
+            )
+        })
+        .collect();
+    let [finding] = related.as_slice() else {
+        panic!("只应有正文真口令带来的一条风险，实际 {} 条", related.len());
+    };
+    assert_eq!(finding["type"], "plaintext_credential");
+    let id = finding["id"].as_str().expect("发现 ID");
+    let shown = sandbox.json_data(&["finding", "show", id]);
+    assert!(
+        shown["evidence"]
+            .as_array()
+            .expect("发现证据")
+            .iter()
+            .any(|evidence| { evidence["reference"]["mention_id"] == credential }),
+        "明文凭据风险应指向正文里的真口令"
+    );
 }
 
 #[test]
-fn prs_006_ext_008_pdf_candidate_state_is_not_a_credential() {
+fn prs_006_ext_008_grf_002_pdf_candidate_state_is_not_a_credential() {
     check_pdf_password_state(
         include_bytes!("fixtures/pdf-password-state/candidate.pdf"),
         Some(b"OpenSyntheticPdf\n"),
@@ -461,7 +516,7 @@ fn prs_006_ext_008_pdf_candidate_state_is_not_a_credential() {
 }
 
 #[test]
-fn prs_006_ext_008_pdf_empty_state_is_not_a_credential() {
+fn prs_006_ext_008_grf_002_pdf_empty_state_is_not_a_credential() {
     check_pdf_password_state(
         include_bytes!("fixtures/pdf-password-state/owner-only.pdf"),
         None,
@@ -502,6 +557,77 @@ fn prs_003_ext_008_rdp_encryption_states_are_not_credentials() {
         .each_ref()
         .map(|key| (key.as_str(), "含加密存储的凭据（未解密）"));
     check_password_status_blocks(&sandbox, document, "key_value", &expected);
+}
+
+#[test]
+fn prs_003_ext_008_long_rdp_fields_keep_the_plaintext_credential() {
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("rdp-long-fields", &worker);
+    sandbox.init();
+    let cases = [
+        (4075, ""),
+        (4076, ""),
+        (4092, ""),
+        (4093, ""),
+        (4075, "界"),
+        (4076, "界"),
+        (4092, "界"),
+        (4093, "界"),
+    ];
+    let mut rejected = Vec::new();
+    for (index, (len, end)) in cases.into_iter().enumerate() {
+        let binary = format!("password{}{end}", "x".repeat(len - 8 - end.len()));
+        let plain = format!("setting_{}{end}", "x".repeat(len - 8 - end.len()));
+        let body = format!("{binary}:b:0000\r\n{plain}:s:retained\r\npassword:s:Cinder#624x\r\n");
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(body.encode_utf16().flat_map(u16::to_le_bytes));
+        let name = format!("boundary-{index}.rdp");
+        let file = write_file(&sandbox.src(), &name, &bytes);
+        let imported = sandbox.import_ok(&[&file], &[]);
+        if count(&imported["parse"], "done") != 1 {
+            rejected.push((len, end));
+            continue;
+        }
+        let listed = sandbox.json_data(&["doc", "list"]);
+        let doc = listed["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|doc| doc["first_file_name"] == name)
+            .unwrap();
+        let id = doc["document_id"].as_str().unwrap();
+        let blocks = content_blocks(&sandbox, id);
+        let binary_key = if len <= 4075 {
+            format!("rdp.{binary}.encryption_state")
+        } else {
+            "rdp.long_field.encryption_state".to_owned()
+        };
+        let plain_key = if len <= 4092 {
+            format!("rdp.{plain}")
+        } else {
+            "rdp.long_field".to_owned()
+        };
+        assert!(blocks.iter().any(|block| {
+            block["kind"]["type"] == "metadata"
+                && block["kind"]["name"] == binary_key
+                && block["locator"]["line_start"] == 1
+        }));
+        assert!(blocks.iter().any(|block| {
+            block["kind"]["type"] == "key_value"
+                && block["kind"]["key"] == plain_key
+                && block["text"] == "retained"
+                && block["locator"]["line_start"] == 2
+        }));
+        check_password_status_blocks(
+            &sandbox,
+            id,
+            "key_value",
+            &[(&binary_key, "含加密存储的凭据（未解密）")],
+        );
+    }
+    assert!(rejected.is_empty(), "长 RDP 字段导致整份拒收：{rejected:?}");
 }
 
 /// 以正文块命中作为 OCR 行进入全文索引的证据。

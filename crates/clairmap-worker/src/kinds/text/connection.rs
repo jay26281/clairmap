@@ -64,7 +64,13 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     }
     let hint = task.format_hint.as_deref().unwrap_or("");
     match choose_format(hint, &decoded.text) {
-        ConnFormat::Rdp => parse_rdp(&decoded.text, emitter, sink, &mut acc)?,
+        ConnFormat::Rdp => parse_rdp(
+            &decoded.text,
+            task.limits.max_string as usize,
+            emitter,
+            sink,
+            &mut acc,
+        )?,
         ConnFormat::Ovpn => parse_ovpn(&decoded.text, emitter, sink, &mut acc)?,
         ConnFormat::WireGuard => parse_wireguard(&decoded.text, emitter, sink, &mut acc)?,
         ConnFormat::SshConfig => parse_ssh_config(&decoded.text, emitter, sink, &mut acc)?,
@@ -212,6 +218,7 @@ fn strip_inline_comment(value: &str) -> &str {
 /// rdp：每行 `名称:类型:值`（UTF-16LE 已由调用方解码）。加密存储的口令只写 metadata。
 fn parse_rdp<Sink: IrSink>(
     text: &str,
+    max_string: usize,
     emitter: &mut BlockEmitter<'_, Sink>,
     sink: &mut Sink,
     acc: &mut Acc,
@@ -241,7 +248,7 @@ fn parse_rdp<Sink: IrSink>(
             emit_metadata(
                 emitter,
                 sink,
-                format!("rdp.{name}.encryption_state"),
+                rdp_key(name, ".encryption_state", max_string),
                 "含加密存储的凭据（未解密）",
                 locator,
                 None,
@@ -251,7 +258,7 @@ fn parse_rdp<Sink: IrSink>(
             emit_key_value(
                 emitter,
                 sink,
-                format!("rdp.{name}"),
+                rdp_key(name, "", max_string),
                 value,
                 locator,
                 None,
@@ -261,6 +268,18 @@ fn parse_rdp<Sink: IrSink>(
     }
     keys::skip_after_line_cap(&lines, text, emitter, acc);
     Ok(())
+}
+
+/// 先给前缀和状态后缀留出字节。长字段改用短键，整条属性及原行位置照常发出。
+fn rdp_key(name: &str, suffix: &str, max_string: usize) -> String {
+    const PREFIX: &str = "rdp.";
+    let max_name = max_string.saturating_sub(PREFIX.len() + suffix.len());
+    let name = if name.len() <= max_name {
+        name
+    } else {
+        "long_field"
+    };
+    format!("{PREFIX}{name}{suffix}")
 }
 
 /// `password 51:b:` 这类：名字以 password 开头、类型是二进制（密文）。
