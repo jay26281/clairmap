@@ -328,7 +328,7 @@
     {#if readingUpdatesOpen()}
       {#key app.currentId}<ReadingUpdateDialog visible={app.overlay === "reading-updates"} />{/key}
     {/if}
-    {#if app.overlay === "registered"}<RegisteredDialog />{/if}
+    {#if app.overlay === "registered"}<RegisteredDialog fromReadingUpdates={readingUpdatesOpen()} />{/if}
 
     <div class="toasts" aria-live="polite">
       {#each app.notices as notice (notice.id)}

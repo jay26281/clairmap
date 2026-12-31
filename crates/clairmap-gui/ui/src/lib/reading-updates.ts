@@ -1,6 +1,7 @@
 // 本版读法更新的只读名单，字段与核心契约一致。
 export interface ReadingUpdateHint {
   checking: boolean;
+  unavailable?: boolean;
   counts?: { documents: number };
 }
 
@@ -22,6 +23,6 @@ export interface ReadingList {
   summary: { documents: number };
   documents: ReadingDocument[];
   registered_guidance?: string;
-  offset: number;
+  next_cursor?: string;
   limit: number;
 }

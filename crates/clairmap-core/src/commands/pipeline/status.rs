@@ -13,6 +13,7 @@ use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::finding::UpstreamFailed;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
+use clairmap_contracts::reparse_changed::ReparseChangedSummary;
 use clairmap_contracts::search::IndexState;
 
 use crate::commands::registered::OcrReady;
@@ -468,9 +469,6 @@ pub(super) fn snapshot(
     let Some(mut result) = result else {
         return Ok((target.project, None));
     };
-    if !archived {
-        attach_reading(engine, &mut db, &target, ocr, &mut result.status)?;
-    }
     let actions = db.live_actions().map_err(db_error)?;
     let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
     for row in &mut result.status.segments {
@@ -500,6 +498,10 @@ pub(super) fn snapshot(
             row.rate_per_min = Some(rate);
             row.eta_secs = Some((60.0 * row.pending as f64 / rate).ceil() as u64);
         }
+    }
+    if !archived {
+        let hint = reading_hint(engine, &mut db, &target, ocr, &result.status);
+        set_reading_hint(&mut result.status, hint);
     }
     result.took = began.elapsed();
     Ok((target.project, Some(result)))
@@ -610,17 +612,40 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
 }
 
 /// 查询和推进收尾共用同一套读法状态。
-pub(super) fn attach_reading(
+pub(super) fn reading_hint(
     engine: &Engine,
     db: &mut crate::infra::db::ReadOnlyDb,
     target: &crate::commands::search::ReadTarget,
     ocr: OcrReady,
+    status: &PipelineStatus,
+) -> Result<Option<ReparseChangedSummary>, CommandError> {
+    use crate::commands::reparse_changed::status::{Mode, read};
+
+    let mode = if engine.via != Via::Cli {
+        Mode::Background
+    } else if status
+        .segments
+        .iter()
+        .any(|row| matches!(row.state, SegmentState::Queued | SegmentState::Running))
+    {
+        Mode::Bounded
+    } else {
+        Mode::Exact
+    };
+    read(db, target, ocr, mode)
+}
+
+pub(super) fn set_reading_hint(
     status: &mut PipelineStatus,
-) -> Result<(), CommandError> {
+    result: Result<Option<ReparseChangedSummary>, CommandError>,
+) {
     status.reparse_changed =
-        crate::commands::reparse_changed::status::read(db, target, ocr, engine.via == Via::Cli)?;
-    if status.reparse_changed.is_some() {
+        result.unwrap_or_else(|_| Some(crate::commands::reparse_changed::status::unavailable()));
+    if status
+        .reparse_changed
+        .as_ref()
+        .is_some_and(|hint| !hint.unavailable)
+    {
         status.caught_up = false;
     }
-    Ok(())
 }

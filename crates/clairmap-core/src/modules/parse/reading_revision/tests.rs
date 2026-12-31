@@ -68,3 +68,11 @@ fn prs_001_markdown_line_fragments_join_only_when_the_spans_touch() {
     assert!(split(Span { start: 17, end: 23 }));
     assert!(!split(Span { start: 19, end: 25 }));
 }
+
+#[test]
+fn prs_001_only_pdf_and_rdp_are_active_in_the_release() {
+    assert_eq!(current("clairmap.pdf"), Some(1));
+    assert_eq!(current("clairmap.connection"), Some(1));
+    assert_eq!(current("clairmap.text"), None);
+    assert_eq!(current("clairmap.doc"), None);
+}

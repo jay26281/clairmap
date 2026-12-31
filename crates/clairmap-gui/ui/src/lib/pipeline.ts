@@ -640,6 +640,9 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
     // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
     return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
   }
+  if (total.readingUpdates?.unavailable) {
+    return { key: "readingUpdates.unavailable", vars: {} };
+  }
   if (total.readingUpdates?.checking) {
     return { key: "readingUpdates.checking", vars: {} };
   }

@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- `doc reparse-changed` 和桌面列出旧读法的加密 PDF、RDP 资料，可逐份重新解析。等待新口令时，重抽仍可使用最后一次读成功的内容。
 - `finding run` 的回执列出这一趟哪些风险没了、变了、新出来，先列没了的和降级的，最多 20 条，另给总数；中途停下的只列到停下为止，接着跑的另列。其余用 `clairmap finding list --include-gone` 看。
 - 风险重算：证据较多的批次按发现分段提交，中段释放写锁并保留待办，最后一段再收尾，准备工作在拿锁前完成，锁内只应用已核对的结果，支持中断续算与中段处置。
 - 私钥现在会进入发现清单。含原值导出会带上私钥原文，要交给别人的资料请选择 `--without-values`；旧项目升级后依次运行 `clairmap extract run --stale`、`clairmap pipeline run`、`clairmap finding run --all` 核一遍风险。

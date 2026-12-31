@@ -3,16 +3,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "limit": {
+    "after": {
       "default": null,
-      "format": "uint32",
-      "minimum": 0,
+      "description": "从这个完整资料编号之后接着列；该资料可以已离开名单。",
       "type": [
-        "integer",
+        "string",
         "null"
       ]
     },
-    "offset": {
+    "limit": {
       "default": null,
       "format": "uint32",
       "minimum": 0,

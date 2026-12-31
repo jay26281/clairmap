@@ -8,6 +8,10 @@ use clairmap_core::text::safe_display;
 use serde_json::Value;
 
 pub(super) fn status(out: &mut String, hint: &ReparseChangedSummary) {
+    if hint.unavailable {
+        let _ = writeln!(out, "暂时查不到还有几份要重新解析");
+        return;
+    }
     if hint.checking {
         let _ = writeln!(out, "正在检查本版读法更新。");
     }
@@ -78,11 +82,11 @@ pub(super) fn render(data: &Value) -> Option<String> {
             let _ = writeln!(out, "    {}", safe_display(detail));
         }
     }
-    if u64::from(result.offset) + u64::from(result.limit) < result.summary.documents {
+    if let Some(cursor) = result.next_cursor {
         let _ = writeln!(
             out,
-            "下一页：clairmap doc reparse-changed --offset {} --limit {} --project {}",
-            result.offset.saturating_add(result.limit),
+            "下一页：clairmap doc reparse-changed --after {} --limit {} --project {}",
+            safe_display(&cursor),
             result.limit,
             safe_display(&result.project)
         );

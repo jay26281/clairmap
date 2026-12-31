@@ -1079,9 +1079,23 @@ thread_local! {
     static TEST_BUDGET_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_SLICE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     static TEST_RISK_BATCH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TEST_FINAL_READING_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_OPENING: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     /// 本线程把状态从头算到尾的次数。
     static TEST_SETTLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn with_final_reading_failure<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_FINAL_READING_FAILURE.set(false);
+        }
+    }
+    TEST_FINAL_READING_FAILURE.set(true);
+    let _reset = Reset;
+    f()
 }
 
 /// 每次运行开头算状态那一步多花这么久。
@@ -1557,16 +1571,24 @@ fn drive(
         .map_err(db_error)?;
     let unsettled = end.is_none();
     let mut end = end.map_or_else(unknown, |end| end.status);
-    if !archived
-        && !unsettled
-        && session
-            .db
-            .read(prs::reading_revision::may_have_older)
-            .map_err(db_error)?
-    {
-        let target = super::search::fixed_read_target(&runtime.locations, &session.id)?;
-        let mut read = target.open()?;
-        status::attach_reading(engine, &mut read, &target, ocr, &mut end)?;
+    if !archived && !unsettled {
+        let hint = (|| {
+            if !session
+                .db
+                .read(prs::reading_revision::may_have_older)
+                .map_err(db_error)?
+            {
+                return Ok(None);
+            }
+            let target = super::search::fixed_read_target(&runtime.locations, &session.id)?;
+            let mut read = target.open()?;
+            #[cfg(test)]
+            if TEST_FINAL_READING_FAILURE.get() {
+                return Err(CommandError::usage("模拟收尾读法查询失败"));
+            }
+            status::reading_hint(engine, &mut read, &target, ocr, &end)
+        })();
+        status::set_reading_hint(&mut end, hint);
     }
     for (row, status) in results.iter_mut().zip(end.segments) {
         if row.state != SegmentState::WaitingLock || status.state == SegmentState::Disabled {

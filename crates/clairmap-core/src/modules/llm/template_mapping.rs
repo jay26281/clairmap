@@ -403,9 +403,7 @@ fn load_confirmation(
     else {
         return Ok(Err(unavailable()));
     };
-    let Some(blocks) = parse::current_text_blocks(view, document, BLOCK_LIMIT)? else {
-        return Ok(Err(unavailable()));
-    };
+    let blocks = parse::text_blocks_at(view, document, input.generation, BLOCK_LIMIT)?;
     if head.blocks != blocks.len() as u64 {
         return Ok(Err(unavailable()));
     }
@@ -722,8 +720,9 @@ pub(crate) fn seed_confirmable_header(
         let generation = parse::extraction_ir(&view, document)?
             .ok_or_else(|| SqlError::row_shape(0))?
             .generation;
-        let block_id = parse::current_text_blocks(&view, document, BLOCK_LIMIT)?
-            .and_then(|blocks| blocks.into_iter().nth(1))
+        let block_id = parse::text_blocks_at(&view, document, generation, BLOCK_LIMIT)?
+            .into_iter()
+            .nth(1)
             .ok_or_else(|| SqlError::row_shape(0))?
             .block_id;
         store::insert_job(tx, &job_id, LlmTask::HeaderMap, document, 1, None)?;

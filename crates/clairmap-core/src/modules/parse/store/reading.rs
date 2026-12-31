@@ -118,7 +118,9 @@ pub(in crate::modules::parse) fn password_metadata(
 
 const PASSWORD_METADATA: &str =
     "b.kind='metadata' AND CASE WHEN ?3 IS NULL THEN b.attrs->>'name'=?2
-    ELSE lower(substr(b.attrs->>'name',1,length(?2)))=?2 AND b.text=?3 END";
+    ELSE lower(substr(b.attrs->>'name',1,length(?2)))=?2
+      AND lower(b.attrs->>'name') NOT GLOB '*.encryption_state'
+      AND b.text=?3 END";
 
 pub(in crate::modules::parse) fn with_ocr(
     view: &Query<'_>,

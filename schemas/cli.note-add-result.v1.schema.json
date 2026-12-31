@@ -2045,6 +2045,10 @@
             "string",
             "null"
           ]
+        },
+        "unavailable": {
+          "description": "附加查询失败时省略数字，已完成的流水线结果照常交回。",
+          "type": "boolean"
         }
       },
       "required": [

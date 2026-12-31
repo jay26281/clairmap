@@ -2028,6 +2028,7 @@ pub(crate) struct TextBlock {
 }
 
 /// 文档当前代次（`current`）的前 `limit` 个块，按块序号；文档还没解析出 `current` 结果（没解析、不支持、被阻塞）时为 `None`。
+#[cfg(test)]
 pub(crate) fn current_text_blocks(
     view: &Query<'_>,
     document_id: &str,
@@ -2047,7 +2048,7 @@ pub(crate) fn current_text_blocks(
     )?))
 }
 
-/// 指定解析代次的同一文本投影，供旧词表升级核对仍可能参与收词的输入。
+/// 指定解析代次的文本投影，用于正文与结果头必须来自同一代的读取。
 pub(crate) fn text_blocks_at(
     view: &Query<'_>,
     document_id: &str,

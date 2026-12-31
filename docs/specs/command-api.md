@@ -694,7 +694,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset`、`--mask` | `cli.doc-detail` | — |
 | `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset`、`--mask` | `cli.doc-provenance` | — |
 | `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project`、`--until`、`--read-as`（D201）、`--invalidate-registered`、`--registered-confirmation <代号>`、`--list-registered` | `cli.parse-run` | `parse`（第 12.7 节） |
-| `doc reparse-changed` | 项目 | 写入（预览只读） | `--project`、`--preview`、`--limit`、`--offset`、`--enqueue-only` | `cli.doc-reparse-changed` | `parse`，接续时各段记各自的动作 |
+| `doc reparse-changed` | 项目 | 只读 | `--project`、`--limit`、`--after` | `cli.doc-reparse-changed` | — |
 | `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project`；`--category`、`--tag`（可重复）（ING-017） | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
 | `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document`、`--until` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
@@ -901,7 +901,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **进度**：通用进度事件（阶段 `Parsing { total, remaining_secs }`，已处理数与**已知总数**——开始时是队列里的任务数，运行期间新入队的子文件累计上去、只增不减——以及按本机速度估算的剩余时间），不含名称与路径；文本输出是“正在解析：已处理 A / 已知 B 个文档，预计还要 T”（估不出剩余时间时不给）。CLI 把 `parse run`、`doc reparse` 与 `note add`（提交之后接着解析）都当长操作：stderr 是终端且没有 `--quiet` 时刷单行进度，第一个事件到来时提示一次“解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析”（`import` 的开始提示仍是导入的那一句）；`--quiet` 不过滤引擎的一次性提示队列（第 5.4、14.6 节的解析提示照常写 stderr）。
 - **审计**：每次消费运行（含 `import` / `note add` 之后的自动消费）记 `parse` 长操作的 begin 与 done（或 failure）两条事件（`op_id`、`trigger`、计数与枚举，不含资料内容，log-events.md 第 3 节、sandbox.md 第 14.5 节）；消费运行之前的重新入队各记一条单事务的 `parse` 事件（`detail = {requeued}`），`doc reparse` 修改读法并复用原队列任务时仍记单事务的 `parse` 事件。资料任务已认领造成的拒绝记一条 `failure`（`error_class = op_conflict`）。`parse clear-cache` 记一条单事务的 `ocr_cache_clear`（`detail = {removed}`）。`parse status` 只读。没有写命令跳过审计的路径（LOG-003）。
 
-**本版读法更新。** `clairmap doc reparse-changed` 列出有新版读法的资料、原因、是否涉及人工决定，支持 `--offset`、`--limit` 翻页。一份一份运行 `clairmap doc reparse <资料编号>`。涉及人工决定时沿用单份确认。做一份，就照提示补登一份，再做下一份。
+**本版读法更新。** `clairmap doc reparse-changed` 列出有新版读法的资料、原因、是否涉及人工决定，按资料编号排列，`--limit` 缺省 50、上限 1000。有下一页时用返回的 `next_cursor` 作为 `--after`，即使这一份做完了也能从它之后接着翻。一份一份运行 `clairmap doc reparse <资料编号>`。涉及人工决定时沿用单份确认。做一份，就照提示补登一份，再做下一份。流水线额外查询读法份数失败时，`reparse_changed.unavailable` 为真，省略份数，失效回执和其他结果照常返回。
 
 `pipeline status` 和 `pipeline run` 可返回 `reparse_changed` 摘要。检查期间 `checking` 为真，省略 `counts`，可用 `list_command` 获取准数。读法号独立于块 ID。升级提示说明怎样从升级前的备份退回。
 

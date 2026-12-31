@@ -51,6 +51,8 @@ fn acc_413_reading_list_paginates_and_leaves_tasks_and_audit_unchanged() {
     let _: Value = ok(&engine, "extract.run", json!({}));
     register(&engine, &registered);
     let before = engine.runtime().unwrap().audit_chain_counts();
+    let tasks = || -> Value { ok(&engine, "parse.status", json!({})) };
+    let before_tasks = tasks();
     let list = changed(&engine);
     assert_eq!(list["summary"]["documents"], 2);
     assert_eq!(
@@ -61,24 +63,28 @@ fn acc_413_reading_list_paginates_and_leaves_tasks_and_audit_unchanged() {
         list["registered_guidance"],
         "做一份，就照提示补登一份，再做下一份。"
     );
-    let page = |offset| -> Value {
+    let page = |after| -> Value {
         reading_revision::with_pending(|| {
             ok(
                 &engine,
                 "doc.reparse-changed",
-                json!({"limit":1,"offset":offset}),
+                json!({"limit":1,"after":after}),
             )
         })
     };
-    let first = page(0);
-    let second = page(1);
+    let first = page(Value::Null);
+    let second = page(first["next_cursor"].clone());
     assert_eq!(first["documents"].as_array().unwrap().len(), 1);
     assert_eq!(second["documents"].as_array().unwrap().len(), 1);
     assert_ne!(
         first["documents"][0]["document_id"],
         second["documents"][0]["document_id"]
     );
-    assert_eq!(page(2)["documents"], json!([]));
+    assert!(second.get("next_cursor").is_none());
+    assert_eq!(
+        page(second["documents"][0]["document_id"].clone())["documents"],
+        json!([])
+    );
     for (doc, affected) in [(registered, true), (ordinary, false)] {
         let item = list["documents"]
             .as_array()
@@ -96,6 +102,7 @@ fn acc_413_reading_list_paginates_and_leaves_tasks_and_audit_unchanged() {
         );
     }
     assert_eq!(engine.runtime().unwrap().audit_chain_counts(), before);
+    assert_eq!(tasks(), before_tasks);
     for flag in ["preview", "enqueue_only", "include_registered"] {
         let mut args = json!({});
         args[flag] = json!(true);
@@ -258,6 +265,15 @@ fn acc_413_unrelated_pdf_and_rdp_values_are_not_old_readings() {
                 name: "RDP.Password 51".into(),
             },
             "普通说明",
+        ),
+        (
+            "开关启用前用新版导入.rdp",
+            "clairmap.connection",
+            "connection",
+            BlockKind::Metadata {
+                name: "rdp.Password 51.encryption_state".into(),
+            },
+            "含加密存储的凭据（未解密）",
         ),
     ] {
         let id = import(&env, &engine, name, &format!("测试资料：{name}"));
@@ -648,4 +664,77 @@ fn acc_413_first_waiting_pdf_is_not_a_reading_change() {
     let status: Value =
         reading_revision::with_pending(|| ok(&engine, "pipeline.status", json!({})));
     assert!(status.get("reparse_changed").is_none());
+}
+
+#[test]
+fn ext_010_final_reading_query_failure_preserves_published_loss() {
+    let env = Env::new();
+    let engine = env.engine();
+    names(&env, &engine, &["沈雨浦"]);
+    let doc = seed(&env, &engine, "待换代.md", "值班人：沈雨浦", true);
+    let other = seed(&env, &engine, "仍待重读.md", TABLE, true);
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    register(&engine, &doc);
+
+    let held = engine
+        .run_command("doc.reparse", json!({"document":doc,"until":"none"}))
+        .unwrap();
+    let code = held.data["registered_loss"]["held"]["items"][0]["confirmation"]
+        .as_str()
+        .unwrap();
+    let _: Value = ok(
+        &engine,
+        "doc.reparse",
+        json!({"document":doc,"until":"none","registered_confirmation":code}),
+    );
+    let task = claim(&engine);
+    assert_eq!(
+        (task.subject_id.as_str(), task.generation),
+        (doc.as_str(), 1)
+    );
+    publish_old(&engine, &task, "新的读法没有识别人名", true);
+    assert_eq!(changed(&engine)["documents"][0]["document_id"], other);
+
+    let run = reading_revision::with_pending(|| {
+        crate::commands::pipeline::with_final_reading_failure(|| {
+            engine
+                .run_command("pipeline.run", json!({}))
+                .expect("已发布的流水线结果须返回")
+        })
+    });
+    assert!(run.error.is_none(), "{:?}", run.error);
+    let graph = run.data["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "graph")
+        .unwrap();
+    assert_eq!(graph["processed"], 1);
+    assert_eq!(graph["failed"], 0);
+    assert_eq!(run.data["registered_loss"]["total"], 1);
+    assert_eq!(
+        run.data["registered_loss"]["entities"][0]["documents"],
+        json!([doc])
+    );
+    assert_eq!(run.data["reparse_changed"]["unavailable"], true);
+}
+
+#[test]
+fn acc_413_idle_cli_finishes_reading_count_even_with_no_inline_budget() {
+    let env = Env::new();
+    let engine = env.engine();
+    seed(&env, &engine, "有表格.md", TABLE, true);
+    let _: Value = ok(&engine, "pipeline.run", json!({}));
+    reading_revision::with_pending(|| {
+        crate::commands::reparse_changed::status::with_zero_budget(|| {
+            for command in ["pipeline.status", "pipeline.run"] {
+                let result: Value = ok(&engine, command, json!({}));
+                assert_eq!(result["reparse_changed"]["checking"], false, "{command}");
+                assert_eq!(
+                    result["reparse_changed"]["counts"]["documents"], 1,
+                    "{command}"
+                );
+            }
+        });
+    });
 }

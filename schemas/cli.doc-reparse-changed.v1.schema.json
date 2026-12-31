@@ -159,10 +159,12 @@
       "minimum": 0,
       "type": "integer"
     },
-    "offset": {
-      "format": "uint32",
-      "minimum": 0,
-      "type": "integer"
+    "next_cursor": {
+      "description": "还有下一页时，传给下一次请求的 after。",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "project": {
       "type": "string"
@@ -182,7 +184,6 @@
     "project",
     "summary",
     "documents",
-    "offset",
     "limit"
   ],
   "title": "ReparseChanged",

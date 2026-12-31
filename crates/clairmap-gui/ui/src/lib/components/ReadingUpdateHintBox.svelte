@@ -6,9 +6,11 @@
   const hint = $derived(currentStatus()?.reparse_changed);
 </script>
 
-{#if hint?.checking || (hint?.counts?.documents ?? 0) > 0}
+{#if hint?.unavailable || hint?.checking || (hint?.counts?.documents ?? 0) > 0}
   <div class="box notice row">
-    {#if hint?.checking}
+    {#if hint?.unavailable}
+      <span>{t("readingUpdates.unavailable")}</span>
+    {:else if hint?.checking}
       <span role="status">{t("readingUpdates.checking")}</span>
     {:else if hint?.counts}
       <span>{t("readingUpdates.count", { count: hint.counts.documents.toLocaleString() })}</span>

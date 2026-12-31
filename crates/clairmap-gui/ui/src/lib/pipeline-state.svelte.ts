@@ -4,6 +4,7 @@
 import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, pushNotice, withProject } from "./state.svelte";
 import { coreSource, hasWork, isRisk, mockSource, overall, type Overall, PIPELINE_COMMANDS, type RiskMark, riskReached, runLoop, SEGMENTS, type Stall, stallOf, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
+import { t } from "./i18n";
 
 let mock: PipelineSource | null = null;
 
@@ -283,6 +284,9 @@ export function startRunner(): () => void {
         });
         if (risky) {
           pipeline.riskRuns += 1;
+        }
+        if (outcome.data?.reparse_changed?.unavailable && app.currentId === project) {
+          pushNotice(t("readingUpdates.unavailable"), { key: "reading-updates-unavailable", sticky: false, projectId: project });
         }
         return outcome;
       },

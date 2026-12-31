@@ -255,9 +255,7 @@ fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>
     let Some(input) = Input::current(view, document_id)? else {
         return Ok(None);
     };
-    let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
-        return Ok(None);
-    };
+    let blocks = parse::text_blocks_at(view, document_id, input.generation, BLOCK_LIMIT)?;
     let Some(head) = parse::extraction_ir(view, document_id)? else {
         return Ok(None);
     };

@@ -36,13 +36,13 @@ const CHANGES: &[Change] = &[
         parser: "clairmap.pdf",
         revision: 1,
         reason: ReparseReason::PdfPasswordState,
-        active: false,
+        active: true,
     },
     Change {
         parser: "clairmap.connection",
         revision: 1,
         reason: ReparseReason::RdpPasswordState,
-        active: false,
+        active: true,
     },
 ];
 

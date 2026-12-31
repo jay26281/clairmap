@@ -52,6 +52,27 @@ fn mention_count(sandbox: &Sandbox, document: &str) -> usize {
         .len()
 }
 
+fn assert_index_reads(sandbox: &Sandbox, document: &str, generation: u64) {
+    let result = sandbox.json_data(&["search", "text", "laboperator", "--doc", document]);
+    assert!(
+        result["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["document_id"] == document
+                && hit["kind"] == "body"
+                && hit["location"]["type"] == "block"
+                && hit["location"]["generation"] == generation
+        }),
+        "全文检索须保留成功代的正文与定位"
+    );
+    let mentions = sandbox.json_data(&["mention", "list", "--doc", document]);
+    assert!(
+        mentions["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["raw"] == "laboperator")
+    );
+}
+
 fn active_risks(sandbox: &Sandbox, document: &str) -> Vec<String> {
     let data = sandbox.json_data(&["finding", "list", "--doc", document]);
     let mut ids: Vec<_> = data["items"]
@@ -127,12 +148,15 @@ fn ext_010_grf_001_waiting_pdf_reextract_publishes_the_last_successful_read() {
     extract_and_assert_graph(&sandbox, &["--stale"]);
     assert_risks_published(&sandbox, &document);
     assert_eq!(active_risks(&sandbox, &document), risks);
+    assert_index_reads(&sandbox, &document, first);
 
     add_password(&sandbox, "parse");
     extract_and_assert_graph(&sandbox, &[]);
     assert_risks_published(&sandbox, &document);
     let detail = sandbox.json_data(&["doc", "show", &document]);
-    assert!(detail["parse"]["generation"].as_u64().unwrap() > first);
+    let latest = detail["parse"]["generation"].as_u64().unwrap();
+    assert!(latest > first);
+    assert_index_reads(&sandbox, &document, latest);
     assert_eq!(detail["parse"]["task_state"], "done");
     assert_eq!(detail["extraction"]["state"], "done");
     assert_eq!(sandbox.json_data(&["extract", "run"])["done"], 0);
@@ -190,6 +214,9 @@ fn ext_010_grf_001_upgrade_recovers_a_pdf_the_old_program_extracted_while_locked
     );
     run(&["pipeline", "run"]);
     run(&["finding", "run"]);
+    let successful = run(&["doc", "show", document])["parse"]["generation"]
+        .as_u64()
+        .unwrap();
     assert!(
         run(&["mention", "list", "--doc", document])["items"]
             .as_array()
@@ -219,6 +246,7 @@ fn ext_010_grf_001_upgrade_recovers_a_pdf_the_old_program_extracted_while_locked
     assert_eq!(status["reextract"]["parse_generation_changed"], 1);
     extract_and_assert_graph(&sandbox, &["--stale"]);
     assert_risks_published(&sandbox, document);
+    assert_index_reads(&sandbox, document, successful);
     assert_eq!(
         sandbox.json_data(&["extract", "status"])["documents_stale"],
         0

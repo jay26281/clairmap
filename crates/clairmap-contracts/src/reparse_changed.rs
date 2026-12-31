@@ -11,7 +11,8 @@ pub const REGISTERED_REPARSE_GUIDANCE: &str = "做一份，就照提示补登一
 pub struct ReparseChangedParams {
     pub project: Option<String>,
     pub limit: Option<u32>,
-    pub offset: Option<u32>,
+    /// 从这个完整资料编号之后接着列；该资料可以已离开名单。
+    pub after: Option<String>,
 }
 
 #[derive(
@@ -63,6 +64,9 @@ pub struct ReparseGroup {
 pub struct ReparseChangedSummary {
     /// 正在检查时省略名单数字，由界面显示“正在检查”。
     pub checking: bool,
+    /// 附加查询失败时省略数字，已完成的流水线结果照常交回。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<ReparseChangedCounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,7 +103,9 @@ pub struct ReparseChanged {
     /// 放在人工决定名单旁，逐份指引用户补登记。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_guidance: Option<String>,
-    pub offset: u32,
+    /// 还有下一页时，传给下一次请求的 after。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub limit: u32,
 }
 

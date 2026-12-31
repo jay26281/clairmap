@@ -2,6 +2,7 @@
 pub(super) mod status;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -21,7 +22,7 @@ use crate::modules::{extract, ingest};
 const ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     ArgSpec::option("limit", "份数", "每页的条数，缺省 50，上限 1000").integer(),
-    ArgSpec::option("offset", "条数", "跳过的条数").integer(),
+    ArgSpec::option("after", "资料编号", "从这个完整资料编号之后接着列"),
 ];
 
 pub(super) fn spec() -> CommandSpec {
@@ -97,7 +98,6 @@ impl Plan {
                 Some(TaskState::Queued | TaskState::Running) => ReparseState::Queued,
                 Some(TaskState::Blocked) => ReparseState::PasswordRequired,
                 Some(TaskState::Held) => ReparseState::Held,
-                Some(TaskState::Failed | TaskState::Unsupported) => ReparseState::Failed,
                 _ if candidate.ocr && ocr == OcrReady::Disabled => ReparseState::OcrDisabled,
                 _ if candidate.ocr && ocr == OcrReady::NoModel => ReparseState::OcrModelMissing,
                 _ if model_evidence.header => ReparseState::ModelHeader,
@@ -106,6 +106,7 @@ impl Plan {
                 {
                     ReparseState::ModelUnavailable
                 }
+                Some(TaskState::Failed | TaskState::Unsupported) => ReparseState::Failed,
                 _ if affected => ReparseState::Registered,
                 _ => ReparseState::Eligible,
             };
@@ -160,7 +161,7 @@ impl Plan {
         &self,
         view: &Query<'_>,
         project: &str,
-        offset: u32,
+        after: Option<&str>,
         limit: u32,
     ) -> Result<ReparseChanged, SqlError> {
         let item = |id: &str, row: &Row| {
@@ -171,19 +172,23 @@ impl Plan {
             }
             Ok(item)
         };
+        let start = after.map_or(Unbounded, Excluded);
+        let mut rows = self.rows.range::<str, _>((start, Unbounded));
+        let documents = rows
+            .by_ref()
+            .take(limit as usize)
+            .map(|(id, row)| item(id, row))
+            .collect::<Result<Vec<_>, SqlError>>()?;
+        let next_cursor = rows
+            .next()
+            .and_then(|_| documents.last().map(|row| row.document_id.clone()));
         Ok(ReparseChanged {
             project: project.to_owned(),
             summary: self.counts(),
-            documents: self
-                .rows
-                .iter()
-                .skip(offset as usize)
-                .take(limit as usize)
-                .map(|(id, row)| item(id, row))
-                .collect::<Result<_, SqlError>>()?,
+            documents,
             registered_guidance: (!self.registered.is_empty())
                 .then(|| REGISTERED_REPARSE_GUIDANCE.to_owned()),
-            offset,
+            next_cursor,
             limit,
         })
     }
@@ -269,6 +274,7 @@ fn summary_before(
     }
     Ok(Some(ReparseChangedSummary {
         checking: false,
+        unavailable: false,
         counts: Some(plan.counts()),
         list_command: None,
     }))
@@ -278,6 +284,17 @@ fn run(
     engine: &Engine,
     params: ReparseChangedParams,
 ) -> Result<Reply<ReparseChanged>, CommandError> {
+    let after = params.after.as_deref();
+    if after.is_some_and(|id| {
+        !id.strip_prefix("doc_").is_some_and(|suffix| {
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    }) {
+        return Err(CommandError::usage("after 必须是完整的资料编号"));
+    }
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let ocr = super::parse::ocr_ready(
         super::parse::ocr_config(engine, &runtime).enabled,
@@ -285,11 +302,10 @@ fn run(
         true,
     );
     let model = runtime.global.read(reparse_models).map_err(read_failure)?;
-    let offset = params.offset.unwrap_or(0);
     let limit = params.limit.unwrap_or(50).clamp(1, 1000);
     session
         .db
-        .read(|view| Plan::read(view, ocr, model)?.output(view, &session.id, offset, limit))
+        .read(|view| Plan::read(view, ocr, model)?.output(view, &session.id, after, limit))
         .map(Reply::ok)
         .map_err(read_failure)
 }

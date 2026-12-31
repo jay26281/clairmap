@@ -19,9 +19,16 @@ struct Key {
     model: ReparseModels,
 }
 
+pub(in crate::commands) enum Mode {
+    Exact,
+    Bounded,
+    Background,
+}
+
 enum Entry {
     Loading(Key),
     Ready(Key, Option<ReparseChangedSummary>),
+    Failed(Key),
 }
 
 static SCANS: LazyLock<Mutex<HashMap<PathBuf, Entry>>> = LazyLock::new(Mutex::default);
@@ -40,6 +47,7 @@ fn checking(project: &str) -> Option<ReparseChangedSummary> {
     with_project(
         Some(ReparseChangedSummary {
             checking: true,
+            unavailable: false,
             counts: None,
             list_command: None,
         }),
@@ -47,14 +55,33 @@ fn checking(project: &str) -> Option<ReparseChangedSummary> {
     )
 }
 
+pub(in crate::commands) fn unavailable() -> ReparseChangedSummary {
+    ReparseChangedSummary {
+        unavailable: true,
+        ..Default::default()
+    }
+}
+
 pub(in crate::commands) fn read(
     db: &mut ReadOnlyDb,
     target: &search::ReadTarget,
     ocr: OcrReady,
-    inline: bool,
+    mode: Mode,
 ) -> Result<Option<ReparseChangedSummary>, CommandError> {
-    // 状态还要查询流水线其余部分。准数可以由预览命令另算。
-    let deadline = Instant::now() + Duration::from_millis(25);
+    if matches!(mode, Mode::Exact) {
+        if !db.read(reading::may_have_older).map_err(read_failure)? {
+            return Ok(None);
+        }
+        let model = target.registry.read(reparse_models).map_err(read_failure)?;
+        return db
+            .read(|view| summary(view, ocr, model))
+            .map(|result| with_project(result, &target.project))
+            .map_err(read_failure);
+    }
+    let budget = Duration::from_millis(25);
+    #[cfg(test)]
+    let budget = TEST_BUDGET.get().unwrap_or(budget);
+    let deadline = Instant::now() + budget;
     let cut = Arc::new(AtomicBool::new(false));
     db.deadline(deadline, Arc::clone(&cut))
         .map_err(read_failure)?;
@@ -63,11 +90,11 @@ pub(in crate::commands) fn read(
     if !cut.load(Ordering::Relaxed) && !possible.map_err(read_failure)? {
         return Ok(None);
     }
-    if inline && cut.load(Ordering::Relaxed) {
+    if matches!(mode, Mode::Bounded) && cut.load(Ordering::Relaxed) {
         return Ok(checking(&target.project));
     }
     let model = target.registry.read(reparse_models).map_err(read_failure)?;
-    if inline {
+    if matches!(mode, Mode::Bounded) {
         db.deadline(deadline, Arc::clone(&cut))
             .map_err(read_failure)?;
         let result = db.read(|view| super::summary_before(view, ocr, model, Some(deadline), &cut));
@@ -89,12 +116,16 @@ pub(in crate::commands) fn read(
     };
     let path = target.dir();
     {
-        let cache = SCANS
+        let mut cache = SCANS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match cache.get(&path) {
             Some(Entry::Ready(stored, result)) if stored == &key => {
                 return Ok(with_project(result.clone(), &target.project));
+            }
+            Some(Entry::Failed(stored)) if stored == &key => {
+                cache.remove(&path);
+                return Ok(Some(unavailable()));
             }
             Some(Entry::Loading(_)) => return Ok(checking(&target.project)),
             _ => {}
@@ -144,7 +175,8 @@ pub(in crate::commands) fn read(
                         cache.insert(cache_path, Entry::Ready(Key { revision, ..key }, result));
                     }
                     Err(_) => {
-                        cache.remove(&cache_path);
+                        // 下一次状态查询能说明失败，之后允许重新查。
+                        cache.insert(cache_path, Entry::Failed(key));
                     }
                 }
             }
@@ -155,4 +187,22 @@ pub(in crate::commands) fn read(
         return Err(CommandError::usage("无法启动读法检查"));
     }
     Ok(checking(&target.project))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(in crate::commands) fn with_zero_budget<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BUDGET.set(None);
+        }
+    }
+    TEST_BUDGET.set(Some(Duration::ZERO));
+    let _reset = Reset;
+    f()
 }

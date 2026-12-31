@@ -13,7 +13,8 @@
   let { visible = true }: { visible?: boolean } = $props();
 
   const LIMIT = 25;
-  let offset = $state(0);
+  let previous = $state<(string | undefined)[]>([]);
+  let cursor = $state<string>();
   let page = $state<ReadingList | null>(null);
   let loading = $state(false);
   let error = $state<Failure>(null);
@@ -29,12 +30,12 @@
     return [count, parse?.done, parse?.pending, parse?.running, parse?.failed].join("/");
   });
 
-  async function load(project: string | null, requested: number): Promise<void> {
+  async function load(project: string | null, requested: string | undefined): Promise<void> {
     const callId = ++request;
     loading = true;
     error = null;
     const result = await callUrgent<ReadingList>("doc.reparse-changed", {
-      ...(project ? { project } : {}), offset: requested, limit: LIMIT,
+      ...(project ? { project } : {}), ...(requested ? { after: requested } : {}), limit: LIMIT,
     });
     if (callId !== request || app.currentId !== project) {
       return;
@@ -45,10 +46,6 @@
       return;
     }
     const listed = result.data;
-    if (requested > 0 && requested >= listed.summary.documents) {
-      offset = Math.floor(Math.max(0, listed.summary.documents - 1) / LIMIT) * LIMIT;
-      return;
-    }
     page = listed;
     // 已排任务以核心当前状态为准。失败可再次点，重读完的由核心从名单移除。
     queued = new Set([...queued].filter((id) => !listed.documents.some(
@@ -56,9 +53,21 @@
     )));
   }
 
+  function nextPage(): void {
+    if (page?.next_cursor) {
+      previous = [...previous, cursor];
+      cursor = page.next_cursor;
+    }
+  }
+
+  function previousPage(): void {
+    cursor = previous.at(-1);
+    previous = previous.slice(0, -1);
+  }
+
   $effect(() => {
     const project = app.currentId;
-    const requested = offset;
+    const requested = cursor;
     invalidation;
     if (visible) {
       untrack(() => void load(project, requested));
@@ -84,7 +93,7 @@
       pushNotice(t("docs.reparse.queued"), { sticky: false, projectId: project });
       void refreshPipeline(true);
       if (visible) {
-        void load(project, offset);
+        void load(project, cursor);
       }
     } else if (!lossOf(result.data)?.held) {
       error = result.error ?? null;
@@ -103,10 +112,11 @@
         <ul class="reading-list">
           {#each page.documents as row (row.document_id)}
             {@const busy = saving.has(row.document_id) || queued.has(row.document_id) || row.state === "queued"}
+            {@const canReparse = row.state === "eligible" || row.state === "registered" || row.state === "failed"}
             <li>
               <div class="row">
-                <strong><SafeText value={row.name ?? t("readingUpdates.note")} /></strong>
-                <button type="button" disabled={busy || projectArchived() || !available("doc.reparse")} onclick={() => reparse(row)}>
+                <strong><SafeText value={row.name ?? `${t("readingUpdates.note")} · ${row.document_id}`} /></strong>
+                <button type="button" disabled={busy || !canReparse || projectArchived() || !available("doc.reparse")} onclick={() => reparse(row)}>
                   {t(busy ? "readingUpdates.queued" : "readingUpdates.reparse")}
                 </button>
               </div>
@@ -126,13 +136,13 @@
             </li>
           {/each}
         </ul>
-        {#if page.summary.documents > page.limit}
-          <div class="row">
-            <button type="button" disabled={loading || page.offset === 0} onclick={() => { offset = Math.max(0, page!.offset - LIMIT); }}>{t("readingUpdates.previous")}</button>
-            <span>{t("readingUpdates.page", { first: page.offset + 1, last: page.offset + page.documents.length, total: page.summary.documents })}</span>
-            <button type="button" disabled={loading || page.offset + page.limit >= page.summary.documents} onclick={() => { offset = page!.offset + LIMIT; }}>{t("readingUpdates.next")}</button>
-          </div>
-        {/if}
+      {/if}
+      {#if previous.length > 0 || page.next_cursor}
+        <div class="row">
+          <button type="button" disabled={loading || previous.length === 0} onclick={previousPage}>{t("readingUpdates.previous")}</button>
+          <span>{t("readingUpdates.page", { count: page.documents.length, total: page.summary.documents })}</span>
+          <button type="button" disabled={loading || !page.next_cursor} onclick={nextPage}>{t("readingUpdates.next")}</button>
+        </div>
       {/if}
     {/if}
   </Overlay>

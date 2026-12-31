@@ -54,3 +54,16 @@ test("单份被拒只换它自己那一份；只列名单的查询不弹窗也�
   expect(state.app.overlay).toBeNull();
   expect(listed()).toEqual(["doc_1", "doc_2"]);
 });
+
+test("两份分别要求确认，随后后台发回回执，两份自己的代号都在", async () => {
+  for (const document of ["doc_1", "doc_2"]) {
+    reply({ held: held(document) });
+    await state.call("doc.reparse", { document, until: "none" });
+  }
+  reply({ selections: [{ mention_id: "men_3", document_id: "doc_3" }] });
+  await state.callBackground("pipeline.run", {});
+  expect(state.registeredView.loss?.held?.items.map((item) => [item.document_id, item.confirmation]))
+    .toEqual([["doc_1", "code_doc_1"], ["doc_2", "code_doc_2"]]);
+  expect(state.registeredView.loss?.held?.confirmation).toBeUndefined();
+  expect(state.registeredView.loss?.selections).toHaveLength(1);
+});

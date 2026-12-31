@@ -3,27 +3,31 @@
   // 名单与代号都来自核心；名单在这期间变过，核心不做并给出新名单，这里换成新的再问一次。
   import { onDestroy } from "svelte";
   import { label, t } from "../i18n";
-  import { lossOf, nextCommands, replaceHeld, type HeldDocument, type RegisteredImpact } from "../registered";
+  import { hasLoss, lossOf, nextCommands, replaceHeld, type HeldDocument, type RegisteredImpact, type RegisteredLoss } from "../registered";
   import { app, call, closeOverlay, projectArchived, pushNotice, refreshStats, registerOnly, registeredView, startParse, withProject } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Overlay from "./Overlay.svelte";
   import SafeText from "./SafeText.svelte";
   import type { Failure } from "../graph-source";
 
-  // 看过的不再和以后失效的并在一起。
-  onDestroy(() => {
-    registeredView.seen = true;
-  });
-
+  let { fromReadingUpdates = false }: { fromReadingUpdates?: boolean } = $props();
   let busy = $state(false);
   let error = $state<Failure>(null);
   let open = true;
-  onDestroy(() => {
-    open = false;
-  });
-
   const loss = $derived(registeredView.projectId === app.currentId ? registeredView.loss : null);
   const held = $derived(loss?.held);
+
+  // 只把这一层实际显示过的回执标为已读。
+  let shown: RegisteredLoss | null = null;
+  $effect(() => {
+    shown = hasLoss(loss) ? loss : null;
+  });
+  onDestroy(() => {
+    open = false;
+    if (shown && shown === registeredView.loss && registeredView.projectId === app.currentId) {
+      registeredView.seen = true;
+    }
+  });
 
   /** 一份里至多列几个：名单本身给全，太长的看命令行。 */
   const SHOWN = 50;
@@ -75,7 +79,7 @@
       await refresh(project);
     }
     busy = false;
-    if (open && mine(project) && !registeredView.loss?.held && !registeredView.loss?.total) {
+    if (open && mine(project) && !registeredView.loss?.held && !hasLoss(registeredView.loss)) {
       registeredView.loss = null;
       closeOverlay();
     }
@@ -93,7 +97,11 @@
       if (!mine(project)) {
         return;
       }
-      const next = lossOf(outcome.data)?.held?.items[0];
+      const current = registeredView.loss?.held?.items.find((entry) => entry.document_id === item.document_id);
+      if (!current || current.confirmation !== item.confirmation || current.read_as !== item.read_as) {
+        continue;
+      }
+      const next = lossOf(outcome.data)?.held?.items.find((entry) => entry.document_id === item.document_id);
       // 查成了又没有名单：这份已经不用问了，从名单里拿掉。
       if (next || outcome.ok) {
         replace(item.document_id, next);
@@ -124,6 +132,7 @@
   {#if held}
     <p>{t("registered.held", { documents: held.documents, entities: held.entities })}</p>
     <p>{t("registered.will.possible")}</p>
+    {#if fromReadingUpdates}<p>{t("readingUpdates.guidance")}</p>{/if}
     {#if held.reason === "ocr_unavailable"}<p>{t("registered.no_model")}</p>{/if}
     {#each held.items as item (item.document_id)}
       <div class="box">

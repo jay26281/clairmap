@@ -3,6 +3,7 @@
 // REQ: EXT-010、NTE-003、PLT-019
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectSummary } from "./commands";
+import { lossOf } from "./registered";
 
 const project: ProjectSummary = {
   id: "p-a",
@@ -162,5 +163,18 @@ describe("重新解析的回执", () => {
     await state.callBackground("pipeline.run", {});
     await state.callBackground("pipeline.run", {});
     expect(notices("没能显示出来").length).toBeLessThanOrEqual(2);
+  });
+
+  it("只有候选选定失效也通知，两次后台回执合并后仍可点开", async () => {
+    for (const mention_id of ["men_1", "men_2"]) {
+      next = { ok: true, data: { registered_loss: { total: 0, selections: [{ mention_id, document_id: "doc_1" }] } } };
+      await state.callBackground("pipeline.run", {});
+    }
+    expect(lossOf({ registered_loss: state.registeredView.loss })?.selections?.map((item) => item.mention_id)).toEqual(["men_1", "men_2"]);
+    const alert = notices("2 处候选选定失效");
+    expect(alert).toHaveLength(1);
+    const action = alert[0]?.action;
+    if (action && "run" in action) action.run();
+    expect(state.app.overlay).toBe("registered");
   });
 });
