@@ -237,11 +237,11 @@ fn parse_rdp<Sink: IrSink>(
         }
         let locator = lines.locator(start, end);
         if is_stored_credential(name, kind) {
-            // 只标记，不解密（D66 第 5 点）
+            // 只标记，不解密（D66 第 5 点）。用状态后缀避免固定说明被凭据规则抽取。
             emit_metadata(
                 emitter,
                 sink,
-                format!("rdp.{name}"),
+                format!("rdp.{name}.encryption_state"),
                 "含加密存储的凭据（未解密）",
                 locator,
                 None,
@@ -907,12 +907,43 @@ mod tests {
         assert_eq!(value(&blocks, "rdp.gatewayusagemethod"), Some("1"));
         // 加密存储的口令：只有一条 metadata，没有 key_value
         assert_eq!(
-            metadata(&blocks, "rdp.password 51"),
+            metadata(&blocks, "rdp.password 51.encryption_state"),
             Some("含加密存储的凭据（未解密）")
         );
         assert!(blocks.iter().all(|block| {
             !matches!(&block.kind, BlockKind::KeyValue { key } if key.starts_with("rdp.password"))
         }));
+    }
+
+    #[test]
+    fn ing_010_rdp_encrypted_password_notes_use_status_keys() {
+        let names = [
+            "password",
+            "passwordpasswd",
+            "passwordsecret",
+            "passwordtoken",
+            "passwordsecretkey",
+        ];
+        let plaintext_sample = "Cinder#624x";
+        let mut input =
+            format!("full address:s:host.example:3389\r\npassword:s:{plaintext_sample}\r\n");
+        for name in names {
+            input.push_str(&format!("{name}:b:0000\r\n"));
+        }
+        let (blocks, acc) = run(input.as_bytes(), Some(TextEncoding::Utf8), Some("rdp"));
+        assert!(!acc.quality.contains(&QualityFlag::PartialFailure));
+        assert!(value(&blocks, "rdp.password") == Some(plaintext_sample));
+        for name in names {
+            assert_eq!(
+                metadata(&blocks, &format!("rdp.{name}")),
+                None,
+                "加密状态说明使用了可匹配凭据的键 rdp.{name}"
+            );
+            assert_eq!(
+                metadata(&blocks, &format!("rdp.{name}.encryption_state")),
+                Some("含加密存储的凭据（未解密）")
+            );
+        }
     }
 
     // REQ: PRS-003
