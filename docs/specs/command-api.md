@@ -1680,7 +1680,8 @@ clairmap finding run --all
 - `finding show` 的 CLI 人读输出在处置历史中显示已有的原因代码和期限。
 - **`cli.finding-marks`**：每个请求的 ID 一项：最高严重度、按严重度的计数（不含 `gone`、`false_positive`）。未知 ID 返回空计数，不报错。
 - 原值按 D156 显示，不提供 `--mask`、`--reveal`。CLI 列表为排版把超过 48 个字符的值截短并标“…”，`finding show` 给完整值。来自资料的文字（值、文件名、外部引用目标、账号名）在 Schema 里标 `x-untrusted`，文本输出经 `safe_display`。
-- 读命令固定只读，不记审计；归档项目可浏览；不触发计算、回填或迁移（物理迁移尚未应用时返回 `CONFLICT`，同第 15.4 节）。
+- 读命令固定只读，不记审计；归档项目可浏览；不推进风险流水线、回填或迁移（物理迁移尚未应用时返回 `CONFLICT`，同第 15.4 节）。
+- 命令行与桌面的发现清单和详情在文件名后显示“共 N 处”。位置没有核全时也列出已知的单处资料，处数显示“至少 N 处”。`clairmap doc show <资料编号> --places` 列出导入时的位置，包含容器链。`--place-offset` 跳过已经看过的位置，每页最多 1000 处。MCP 沿用既有文件名字段。
 
 ### 19.3 `finding decide`
 
@@ -1689,6 +1690,7 @@ clairmap finding run --all
 - 接受风险的 `--until YYYY-MM-DD` 以操作系统的本地日期为准。期限当天整天有效，到本地次日零点才到期。过去的日期返回 `USAGE`。
 - 不是破坏性命令（保留历史），不接受 `--yes`、不弹确认。归档项目 `DENIED`。
 - 输出 `cli.finding-decide-result`：每个 ID 的 `operation_id`、规范发现 ID、处置后的显示状态；不回显备注。
+- 标“已从资料里删掉”时，回执提醒同一份内容在导入时还有哪些位置。决定照常记录，导入位置仅用于核对。
 - 审计 `finding_decision`：项目链，`target` 为发现 ID（批量时为项目 ID），`detail = {op, disposition, reason, count, operation_ids}`，不记备注。
 
 ### 19.4 `finding export`
@@ -1696,8 +1698,10 @@ clairmap finding run --all
 - 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
 - 内容按同一个读快照生成，与筛选条件一致。`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
 - 两种行粒度都导出 `disposition`（最新人工处置代码）、`until`（接受风险的期限）和 `acceptance_expired`（是否已到期）。CSV 在原有列之后按此顺序追加，JSON 添加同名字段。没有处置或期限时，相应的 CSV 单元格为空，JSON 省略相应字段。接受风险到期后仍导出原处置和期限。
-- 证据行在 CSV 最后追加布尔列 `unavailable`，JSON 行添加同名字段，与原有的 `evidence.unavailable` 一致。证据位置不可用时，CSV 的 `block_id`、`span_start` 和 `span_end` 留空，`hidden` 仍表示原隐藏原因。导出保留原证据引用用于追溯。
-- 无值证据的 CSV 从 22 列增至 23 列，按列名读取的原列名称与位置保持一致。要求固定列数、把末列当作 `acceptance_expired` 或把空区间直接转成整数的脚本须更新。历史坐标从 `reference` 读出，导航以 `unavailable` 为准。
+- 证据行的 `unavailable` 与原有的 `evidence.unavailable` 一致。证据位置不可用时，CSV 的 `block_id`、`span_start` 和 `span_end` 留空，`hidden` 仍表示原隐藏原因。导出保留原证据引用用于追溯。
+- 两种行粒度均追加 `place_count` 和 `places`，原列顺序和行数沿用原规则。发现行汇集涉及的资料，证据行只列该证据资料。CSV 把每处写在同一单元格中的独立一行，JSON 用字符串数组。位置是导入时记录的路径，容器与成员用“ › ”连接。
+- `place_count` 是完整处数。CSV 的 `places` 最多 32767 个 UTF-16 代码单元、253 个换行，JSON 最多列出 10000 处。超过时末行或末项给出余下处数和查看命令。CSV 路径清理后同名时用序号区分。
+- 截断证据的发现仅在仍有效且已存资料份数与记录吻合时视为核全。出处回溯达到工作量上限时保留直接核到的位置。清单、详情、两种粒度的每条受影响的导出行和处置回执均提示位置没有核全，建议在同一项目用 `clairmap search text --stdin` 按原值搜索；`place_count` 在 CSV 留空、在 JSON 为 `null`。
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。

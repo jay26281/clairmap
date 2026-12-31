@@ -1,3 +1,5 @@
+use std::collections::{BTreeSet, HashMap};
+
 use clairmap_contracts::finding::*;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +25,11 @@ pub(in crate::modules::rsk) struct Finding {
 impl Finding {
     pub fn payload(&self) -> Result<Payload, SqlError> {
         decode(&self.raw)
+    }
+
+    pub fn with_payload(self) -> Result<(Self, Payload), SqlError> {
+        let payload = self.payload()?;
+        Ok((self, payload))
     }
 }
 
@@ -60,6 +67,18 @@ pub(in crate::modules::rsk) fn finding(
     view.query_opt(
         &format!("SELECT {FIELDS} FROM rsk_finding f WHERE f.id=?1"),
         &[id.into()],
+        parse_row,
+    )
+}
+
+pub(in crate::modules::rsk) fn findings(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Vec<Finding>, SqlError> {
+    let ids = encode(&ids)?;
+    view.query_all(
+        &format!("SELECT {FIELDS} FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value"),
+        &[ids.as_str().into()],
         parse_row,
     )
 }
@@ -316,6 +335,33 @@ pub(in crate::modules::rsk) fn evidence(
             Ok((row.get_text(0)?, evidence, row.get_i64(2)?))
         },
     )
+}
+
+/// 批量取证据的资料编号。主体、汇总证据与影响范围沿用调用者读出的发现内容。
+pub(in crate::modules::rsk) fn evidence_documents(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<HashMap<String, BTreeSet<String>>, SqlError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut documents = HashMap::<_, BTreeSet<_>>::with_capacity(ids.len());
+    let ids = encode(&ids)?;
+    view.for_each(
+        "SELECT DISTINCT f.id,e.document_id
+         FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value
+         CROSS JOIN rsk_finding_evidence e ON e.finding_id=f.id
+         WHERE e.document_id IS NOT NULL AND (e.deleted=0 OR f.active=0)",
+        &[ids.as_str().into()],
+        |row| {
+            documents
+                .entry(row.get_text(0)?)
+                .or_default()
+                .insert(row.get_text(1)?);
+            Ok(true)
+        },
+    )?;
+    Ok(documents)
 }
 
 pub(in crate::modules::rsk) fn since(

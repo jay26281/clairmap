@@ -229,6 +229,7 @@ export interface NoteOrigin {
 
 export interface DocDetail {
   document: DocumentSummary;
+  import_places?: { place_count: number; places: string[]; places_incomplete?: boolean };
   /** 能不能指定按表格读，以及已存的选择（D201）；核心没给时不显示入口。 */
   read_as?: {
     eligible: boolean;

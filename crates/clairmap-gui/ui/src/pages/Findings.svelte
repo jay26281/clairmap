@@ -4,6 +4,7 @@
   // 主体值按原值显示（D156），资料里的文字一律经 SafeText；证据跳原文先经 doc locate 核对（旧锚点不可用时只说明，不猜位置）。
   import { onDestroy, untrack } from "svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import FindingPlaces from "../lib/components/FindingPlaces.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -164,6 +165,8 @@
   // —— 列表 ——
   let list = $state<FindingList | null>(null);
   let listMark = $state<number | null>(null);
+  let listPlaceRevision = $state(0);
+  let detailPlaceRevision = $state(0);
   let pageCursor = $state<string | undefined>(undefined);
   let listError = $state<Failure>(null);
   let listLoading = $state(false);
@@ -216,6 +219,7 @@
     list = next.list;
     if (outcome.ok) {
       listMark = reading.mark;
+      listPlaceRevision++;
     }
     pageCursor = next.cursor;
     listError = next.error;
@@ -386,6 +390,7 @@
     moreLoading = false;
     if (shown) {
       evidencePages = pages;
+      detailPlaceRevision++;
     }
     wantedPages = evidencePages;
     // 重读同一条失败时留着读到过的详情，只报错
@@ -719,6 +724,7 @@
   let deciding = $state(false);
   /** 处置的报错也各归各的：单条的换详情就清，批量的名单清空就清。 */
   let decideErrors = $state<Record<DraftKind, Failure>>({ single: null, batch: null });
+  let placeWarning = $state<{ project: typeof app.currentId; receipt: FindingDecideResult } | null>(null);
   function formParams(ids: string[], kind: DraftKind): Record<string, unknown> | null {
     return decideParams(ids, drafts[kind].action, drafts[kind]);
   }
@@ -732,6 +738,7 @@
     const action = drafts[kind].action;
     const sent = $state.snapshot(drafts[kind]);
     const target = selected;
+    const project = app.currentId;
     const params = formParams(ids, kind);
     if (!params) {
       decideErrors[kind] = { code: "USAGE", message: t("findings.decide.invalid") };
@@ -754,6 +761,9 @@
     }
     // 等回执时用户可能已换详情、改了草稿、另勾了几条：只收走这次提交的，后写的、后勾的不动
     const count = outcome.data?.items.length ?? ids.length;
+    if (outcome.data && (outcome.data.remaining_places?.length || outcome.data.place_check_incomplete)) {
+      placeWarning = { project, receipt: outcome.data };
+    }
     // 处置之前发出的详情读取不能再接着用
     flying = null;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
@@ -943,6 +953,21 @@
     <span class="tag warn-tag" title={t("findings.tag.new_evidence.title", { count: item.new_evidence_since_decision })}>{t("findings.tag.new_evidence", { count: item.new_evidence_since_decision })}</span>
   {/if}
   {#if item.acceptance_expired}<span class="tag warn-tag">{t("findings.tag.expired")}</span>{/if}
+  {#if item.places_incomplete}<span class="tag warn-tag">{t("findings.places.incomplete")}</span>{/if}
+{/snippet}
+
+{#snippet decisionPlaceWarning()}
+  {#if placeWarning && placeWarning.project === app.currentId}
+    <div class="box warn" role="status">
+      <div class="row">
+        <span>{t(placeWarning.receipt.place_check_incomplete ? "findings.places.check_failed" : "findings.places.removed")}</span>
+        <button type="button" class="icon-button" aria-label={t("overlay.close")} onclick={() => (placeWarning = null)}><Icon name="close" size={12} /></button>
+      </div>
+      {#each placeWarning.receipt.remaining_places ?? [] as warning (warning.document.document_id)}
+        <FindingPlaces document={warning.document} initial={warning.places} incomplete={placeWarning.receipt.place_check_incomplete} />
+      {/each}
+    </div>
+  {/if}
 {/snippet}
 
 <!-- pickable：主列表的行可勾进批量名单；详情里“其他发现”的行不画复选框（#281）。 -->
@@ -972,6 +997,9 @@
       </span>
     </button>
   </div>
+  {#each item.document_places ?? [] as document (document.document_id)}
+    <FindingPlaces {document} revision={pickable ? listPlaceRevision : detailPlaceRevision} incomplete={item.places_incomplete} />
+  {/each}
 {/snippet}
 
 {#snippet decideForm(ids: string[], kind: DraftKind)}
@@ -1319,6 +1347,7 @@
           </div>
           <label class="inline"><input type="checkbox" checked={exportForm.withValues} onchange={(event) => changeExportForm({ withValues: event.currentTarget.checked })} /> {t("findings.export.values")}</label>
           {#if !exportForm.withValues}<div class="muted small">{t("findings.export.values.off")}</div>{/if}
+          <div class="muted small">{t("findings.export.places")}</div>
           <div class="row">
             <button type="button" class="primary" disabled={exporting} onclick={runExport}>{exporting ? t("findings.export.busy") : t("findings.export.run")}</button>
             <button type="button" class="link" onclick={toggleExport}>{t("findings.export.cancel")}</button>
@@ -1332,6 +1361,7 @@
     {/if}
     {@render coverageBox()}
     <ErrorBox error={listError} />
+    {#if !stacked}{@render decisionPlaceWarning()}{/if}
 
     {#if picked.length > 0}
       <div class="box batch-bar">
@@ -1402,6 +1432,7 @@
       </div>
       <div class="dbody graph-detail finding-detail">
         <ErrorBox error={detailError} />
+        {#if stacked}{@render decisionPlaceWarning()}{/if}
         {#if detail && summary}
           {@const fd = detail.finding}
           <!-- 换详情的读取期间 detail 还是上一条：只读内容照常显示，处置表单与证据入口不画（#284） -->
@@ -1463,6 +1494,10 @@
               {/if}
             </div>
           {/if}
+
+          {#each summary.document_places ?? [] as document (document.document_id)}
+            <FindingPlaces {document} revision={detailPlaceRevision} incomplete={summary.places_incomplete} />
+          {/each}
 
           <div class="section-title">{t("findings.detail.impact")}</div>
           {#each impactGroups as [role, entries] (role)}

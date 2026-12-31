@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::{audit::AuditAction, common::Hlc, finding::*};
 
-use super::{Error, store};
+use super::{Error, read::FindingPlaces, store};
 use crate::{
     infra::{
         crypto::keystore::{ClientIdentity, verify_signature},
@@ -263,7 +263,49 @@ pub(crate) fn decide(
     signer: &ClientIdentity,
     params: FindingDecideParams,
 ) -> Result<FindingDecideResult, Error> {
-    decide_with_clock(session, signer, params, now_unix_ms)
+    let removed = params.action == FindingDecisionAction::Fixed
+        && params.reason == Some(DispositionReason::Removed);
+    let mut result = decide_with_clock(session, signer, params, now_unix_ms)?;
+    if removed {
+        // 人工决定已经写入。提示只反映当前保留的导入出处，读取失败也照常返回决定。
+        let warnings = session.db.read(|view| {
+            let ids: Vec<_> = result.items.iter().map(|item| item.id.as_str()).collect();
+            let findings = store::findings(view, &ids)?
+                .into_iter()
+                .map(store::Finding::with_payload)
+                .collect::<Result<Vec<_>, _>>()?;
+            let index = FindingPlaces::load(
+                view,
+                findings.iter().map(|(row, payload)| (row, payload)),
+                &[],
+                true,
+            )?;
+            let mut seen = BTreeSet::new();
+            let mut remaining = 1000;
+            let mut warnings = Vec::new();
+            let mut incomplete = false;
+            for id in ids {
+                let partial = index.incomplete(id);
+                incomplete |= partial;
+                for document in index.multiple(id, &session.id, partial) {
+                    if seen.insert(document.document_id.clone()) {
+                        let places = index.index.paths(&document.document_id, 0, remaining);
+                        remaining -= places.len();
+                        warnings.push(FindingPlaceWarning { document, places });
+                    }
+                }
+            }
+            Ok((warnings, incomplete))
+        });
+        match warnings {
+            Ok((warnings, incomplete)) => {
+                result.remaining_places = warnings;
+                result.place_check_incomplete = incomplete;
+            }
+            Err(_) => result.place_check_incomplete = true,
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn decide_with_clock(
@@ -382,7 +424,11 @@ pub(super) fn decide_with_clock(
                     id: identity.canonical.clone(),
                 })
                 .collect();
-            Ok(FindingDecideResult { items })
+            Ok(FindingDecideResult {
+                items,
+                remaining_places: Vec::new(),
+                place_check_incomplete: false,
+            })
         })
         .map_err(Into::into)
 }

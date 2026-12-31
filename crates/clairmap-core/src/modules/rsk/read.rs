@@ -1,6 +1,6 @@
 //! 风险读命令共用同一资料与结论快照，显示时按引用读取原值。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use clairmap_contracts::{
@@ -78,6 +78,106 @@ pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub fingerprint: &'a str,
     pub signer: &'a ClientIdentity,
     today: String,
+}
+
+#[derive(Default)]
+pub(super) struct FindingPlaces {
+    documents: HashMap<String, BTreeSet<String>>,
+    incomplete: BTreeSet<String>,
+    pub(super) index: ingest::ImportPlaceIndex,
+}
+
+impl FindingPlaces {
+    pub(super) fn load<'a>(
+        view: &Query<'_>,
+        rows: impl IntoIterator<Item = (&'a store::Finding, &'a store::Payload)>,
+        extra: &[&str],
+        with_paths: bool,
+    ) -> Result<Self, SqlError> {
+        let mut places = Self::default();
+        places.reload(view, rows, extra, with_paths)?;
+        Ok(places)
+    }
+
+    pub(super) fn reload<'a>(
+        &mut self,
+        view: &Query<'_>,
+        rows: impl IntoIterator<Item = (&'a store::Finding, &'a store::Payload)>,
+        extra: &[&str],
+        with_paths: bool,
+    ) -> Result<(), SqlError> {
+        let rows: Vec<_> = rows.into_iter().collect();
+        let ids: Vec<_> = rows.iter().map(|(row, _)| row.id.as_str()).collect();
+        let mut documents = store::evidence_documents(view, &ids)?;
+        let mut incomplete = BTreeSet::new();
+        for (row, payload) in rows {
+            let supporting = payload
+                .evidence_counts
+                .iter()
+                .map(|count| count.document_id.as_str())
+                .chain(
+                    payload
+                        .impact
+                        .iter()
+                        .filter(|item| item.role == ImpactRole::Document)
+                        .map(|item| item.id.as_str()),
+                );
+            let known = documents.entry(row.id.clone()).or_default();
+            known.extend(supporting.map(str::to_owned));
+            if payload.truncated && (!row.active || known.len() as u64 != payload.document_count) {
+                incomplete.insert(row.id.clone());
+            }
+            if row.anchor.kind == AnchorKind::Document {
+                known.insert(row.anchor.key.clone());
+            }
+        }
+        self.index.reload(
+            view,
+            documents
+                .values()
+                .flatten()
+                .map(String::as_str)
+                .chain(extra.iter().copied()),
+            with_paths,
+        )?;
+        self.documents = documents;
+        self.incomplete = incomplete;
+        Ok(())
+    }
+
+    pub(super) fn incomplete(&self, finding: &str) -> bool {
+        self.incomplete.contains(finding)
+            || self.documents(finding).any(|doc| self.index.count(doc).1)
+    }
+
+    pub(super) fn documents(&self, finding: &str) -> impl Iterator<Item = &str> {
+        self.documents
+            .get(finding)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    pub(super) fn multiple(
+        &self,
+        finding: &str,
+        project: &str,
+        incomplete: bool,
+    ) -> Vec<FindingDocumentPlaces> {
+        self.documents(finding)
+            .filter_map(|document| {
+                let (place_count, limited) = self.index.count(document);
+                (limited || place_count > 1 || incomplete && place_count > 0).then(|| {
+                    FindingDocumentPlaces {
+                        document_id: document.to_owned(),
+                        project_id: project.to_owned(),
+                        filename: self.index.filename(document).to_owned(),
+                        place_count,
+                    }
+                })
+            })
+            .collect()
+    }
 }
 
 impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
@@ -235,6 +335,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         sort: FindingSort,
         limit: u32,
         cursor: Option<&str>,
+        include_places: bool,
     ) -> Result<FindingList, Error> {
         let scope = store::encode(&("finding.list", filter, sort))?;
         let start = self
@@ -245,15 +346,24 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         if next_cursor.is_some() && next_cursor.as_deref() == cursor {
             return Err(Error::ListCursorStalled);
         }
-        let ids = rows
-            .iter()
-            .filter(|row| row.anchor.kind == AnchorKind::Entity)
-            .map(|row| row.anchor.key.as_str())
-            .collect::<Vec<_>>();
-        crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)?;
+        self.prime_finding_labels(rows.iter())?;
+        let rows = rows
+            .into_iter()
+            .map(store::Finding::with_payload)
+            .collect::<Result<Vec<_>, _>>()?;
+        let places = include_places
+            .then(|| {
+                FindingPlaces::load(
+                    self.graph.view,
+                    rows.iter().map(|(row, payload)| (row, payload)),
+                    &[],
+                    false,
+                )
+            })
+            .transpose()?;
         let items = rows
             .iter()
-            .map(|row| self.summary(row, None))
+            .map(|(row, payload)| self.summary(row, payload, None, places.as_ref()))
             .collect::<Result<_, _>>()?;
         let view = self.graph.view;
         let flagged = parse::flagged(view)?;
@@ -304,18 +414,39 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         risk_read::entity_label(self.graph, id).map_err(snapshot_error)
     }
 
+    pub(super) fn prime_finding_labels<'finding>(
+        &self,
+        rows: impl Iterator<Item = &'finding store::Finding>,
+    ) -> Result<(), Error> {
+        let ids: Vec<_> = rows
+            .filter(|row| row.anchor.kind == AnchorKind::Entity)
+            .map(|row| row.anchor.key.as_str())
+            .collect();
+        crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)
+    }
+
     fn summary(
         &self,
         row: &store::Finding,
+        payload: &store::Payload,
         history: Option<&[FindingDecisionHistory]>,
+        places: Option<&FindingPlaces>,
     ) -> Result<FindingItem, Error> {
-        self.summary_with_until(row, history).map(|(item, _)| item)
+        let (mut item, _) =
+            self.summary_with_until(row, payload, history, places.map(|places| &places.index))?;
+        if let Some(places) = places {
+            item.places_incomplete = places.incomplete(&row.id);
+            item.document_places = places.multiple(&row.id, self.project, item.places_incomplete);
+        }
+        Ok(item)
     }
 
     pub(super) fn summary_with_until(
         &self,
         row: &store::Finding,
+        payload: &store::Payload,
         history: Option<&[FindingDecisionHistory]>,
+        places: Option<&ingest::ImportPlaceIndex>,
     ) -> Result<(FindingItem, Option<String>), Error> {
         let owned;
         let latest = match history {
@@ -327,7 +458,6 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             None => None,
         };
         let states = decision::display(self.graph.view, &row.id, row.active, latest, &self.today)?;
-        let payload = row.payload()?;
         let subject = match row.anchor.kind {
             AnchorKind::Entity => {
                 let entity = self.entity_label(&row.anchor.key)?;
@@ -353,7 +483,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             }
             AnchorKind::Document => FindingSubject::Document {
                 document_id: row.anchor.key.clone(),
-                filename: self.filename(&row.anchor.key)?,
+                filename: self.filename(&row.anchor.key, places)?,
             },
             AnchorKind::Mention => FindingSubject::Mention {
                 mention_id: row.anchor.key.clone(),
@@ -370,9 +500,9 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let item = FindingItem {
             id: row.id.clone(),
             finding_type: row.kind,
-            subkind: payload.subkind,
+            subkind: payload.subkind.clone(),
             rule: row.rule.clone(),
-            title: payload.title,
+            title: payload.title.clone(),
             severity: payload.severity.level,
             score: payload.score.score,
             confidence: payload.confidence.score,
@@ -382,6 +512,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             subject,
             evidence_count: payload.evidence_count,
             document_count: payload.document_count,
+            document_places: Vec::new(),
+            places_incomplete: false,
             impact_count: payload.impact_count,
             first_seen: decision::time(row.first)?,
             last_seen: decision::time(row.last)?,
@@ -394,8 +526,16 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok((item, states.until))
     }
 
-    pub(super) fn filename(&self, doc: &str) -> Result<String, Error> {
-        Ok(ingest::pipeline_file_name(self.graph.view, doc)?.unwrap_or_default())
+    fn filename(
+        &self,
+        doc: &str,
+        places: Option<&ingest::ImportPlaceIndex>,
+    ) -> Result<String, Error> {
+        if let Some(places) = places {
+            Ok(places.filename(doc).to_owned())
+        } else {
+            Ok(ingest::pipeline_file_name(self.graph.view, doc)?.unwrap_or_default())
+        }
     }
 
     fn target_label(&self, row: &store::Finding) -> Result<String, Error> {
@@ -542,7 +682,13 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         })
     }
 
-    pub fn show(&self, id: &str, limit: u32, cursor: Option<&str>) -> Result<FindingShow, Error> {
+    pub fn show(
+        &self,
+        id: &str,
+        limit: u32,
+        cursor: Option<&str>,
+        include_places: bool,
+    ) -> Result<FindingShow, Error> {
         let view = self.graph.view;
         let row = store::finding(view, id)?.ok_or(Error::NotFound)?;
         let requested_id = (row.canonical != row.id).then(|| row.id.clone());
@@ -587,9 +733,28 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             })
             .collect::<Result<_, Error>>()?;
         let payload = row.payload()?;
-        let related = store::related(view, &row)?;
+        let related = store::related(view, &row)?
+            .into_iter()
+            .map(store::Finding::with_payload)
+            .collect::<Result<Vec<_>, _>>()?;
+        let places = include_places
+            .then(|| {
+                FindingPlaces::load(
+                    view,
+                    std::iter::once((&row, &payload))
+                        .chain(related.iter().map(|(row, payload)| (row, payload))),
+                    &payload
+                        .impact
+                        .iter()
+                        .filter(|item| item.entity_type.is_none())
+                        .map(|item| item.id.as_str())
+                        .collect::<Vec<_>>(),
+                    false,
+                )
+            })
+            .transpose()?;
         let labels: Vec<_> = std::iter::once(&row)
-            .chain(&related)
+            .chain(related.iter().map(|(row, _)| row))
             .filter(|item| item.anchor.kind == AnchorKind::Entity)
             .map(|item| item.anchor.key.as_str())
             .chain(
@@ -603,23 +768,26 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         crate::modules::resolve::prime_risk_labels(self.graph, &labels).map_err(snapshot_error)?;
         let mut impact = Vec::new();
         let mut non_client_impact = Vec::new();
-        for reference in payload.impact {
+        for reference in &payload.impact {
             let label = if reference.entity_type.is_some() {
                 display_entity_label(self.entity_label(&reference.id)?)
             } else {
-                self.filename(&reference.id)?
+                self.filename(&reference.id, places.as_ref().map(|places| &places.index))?
             };
             let items = if reference.client_asset {
                 &mut impact
             } else {
                 &mut non_client_impact
             };
-            items.push(ImpactItem { reference, label });
+            items.push(ImpactItem {
+                reference: reference.clone(),
+                label,
+            });
         }
-        let summary = self.summary(&row, Some(&decisions))?;
+        let summary = self.summary(&row, &payload, Some(&decisions), places.as_ref())?;
         let related = related
             .iter()
-            .map(|r| self.summary(r, None))
+            .map(|(row, payload)| self.summary(row, payload, None, places.as_ref()))
             .collect::<Result<_, _>>()?;
         Ok(FindingShow {
             finding: FindingDetails {
@@ -771,28 +939,32 @@ fn subject_type(
     })
 }
 
-pub(super) enum SubjectValues {
-    Value(String),
-    Filename(String),
-    None,
-}
-
 impl ReadContext<'_, '_, '_> {
-    pub(super) fn values(&self, row: &store::Finding) -> Result<SubjectValues, Error> {
+    pub(super) fn export_value(
+        &self,
+        row: &store::Finding,
+        subject: &FindingSubject,
+    ) -> Result<String, Error> {
         let view: &Query<'_> = self.graph.view;
-        Ok(match row.anchor.kind {
-            AnchorKind::Entity => SubjectValues::Value(
-                self.entity_label(&row.anchor.key)?
-                    .map_or_else(String::new, |e| e.label),
-            ),
-            AnchorKind::Document => SubjectValues::Filename(self.filename(&row.anchor.key)?),
-            AnchorKind::Mention => SubjectValues::Value(
-                extract::graph_mention(view, &row.anchor.key)?
-                    .filter(|mention| !mention.retired)
-                    .map_or_else(String::new, |mention| mention.raw),
-            ),
-            AnchorKind::Target => SubjectValues::Value(self.target_label(row)?),
-            AnchorKind::Project => SubjectValues::None,
+        Ok(match subject {
+            FindingSubject::Entity {
+                entity_type: EntityType::PrivateKey,
+                ..
+            } => self
+                .entity_label(&row.anchor.key)?
+                .map_or_else(String::new, |e| e.label),
+            FindingSubject::Mention {
+                mention_id,
+                label: None,
+            } => extract::graph_mention(view, mention_id)?
+                .filter(|mention| !mention.retired)
+                .map_or_else(String::new, |mention| mention.raw),
+            FindingSubject::Entity { label, .. }
+            | FindingSubject::Target { label, .. }
+            | FindingSubject::Mention {
+                label: Some(label), ..
+            } => label.clone(),
+            FindingSubject::Document { .. } | FindingSubject::Project => String::new(),
         })
     }
 }
@@ -874,7 +1046,9 @@ mod tests {
                 let mut cursor = None;
                 let mut seen = Vec::new();
                 loop {
-                    let page = ctx.list(&filter, sort, limit, cursor.as_deref()).unwrap();
+                    let page = ctx
+                        .list(&filter, sort, limit, cursor.as_deref(), true)
+                        .unwrap();
                     assert!(!page.items.is_empty());
                     seen.extend(page.items.into_iter().map(|item| item.id));
                     let Some(next) = page.next_cursor else { break };

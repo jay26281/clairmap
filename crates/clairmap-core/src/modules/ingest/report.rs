@@ -29,8 +29,8 @@ use clairmap_contracts::ingest::codes::{self, status};
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchKindFilter, BatchList, BatchListParams, BatchShowParams,
     BatchSummary, DocKindFilter, DocListParams, DocProvenanceParams, DocShowParams, DocSort,
-    DocumentDetail, DocumentList, DocumentProvenance, DocumentSummary, ImportItem, ImportReport,
-    ObjectInfo, PageInfo, ProvenanceEntry,
+    DocumentDetail, DocumentList, DocumentProvenance, DocumentSummary, ImportItem, ImportPlaces,
+    ImportReport, ObjectInfo, PageInfo, ProvenanceEntry,
 };
 
 use super::content::{duplicate_of_row, effective_source, hlc_wall_ms};
@@ -684,6 +684,7 @@ pub(super) fn document_totals(view: &Query<'_>) -> Result<super::DocumentTotals,
 pub(super) fn document_detail(
     session: &ProjectSession,
     params: &DocShowParams,
+    place_offset: Option<u64>,
 ) -> Result<DocumentDetail, IngestError> {
     session.db.read(|view| {
         let row = match resolve_document(view, &params.document) {
@@ -704,6 +705,21 @@ pub(super) fn document_detail(
         // 提示（等待口令、已暂缓）由命令层经 `modules::parse::document_hints` 填（它读任务表，不读 `prs_` 以外的表）。
         let location = super::children::document_location(view, &row.document_id)
             .map_err(children_sql_error)?;
+        let import_places = if let Some(offset) = place_offset {
+            let id = row.document_id.as_str();
+            let index = super::ImportPlaceIndex::load(view, [id], true)?;
+            let (place_count, places_incomplete) = index.count(id);
+            let places = index.paths(id, offset, 1000);
+            let next = offset.saturating_add(places.len() as u64);
+            Some(ImportPlaces {
+                place_count,
+                places_incomplete,
+                places,
+                next_offset: (next < place_count).then_some(next),
+            })
+        } else {
+            None
+        };
         let ids = HmacIds::new(session.keys.id_key());
         let notes = note::document_notes(view, &ids, &row.document_id)?;
         let hints = None;
@@ -716,6 +732,7 @@ pub(super) fn document_detail(
             chain: None,
             content: None,
             location,
+            import_places,
             hints,
             // 抽取一节由命令层经 `modules::extract::document_extraction` 填（s8-a4）。
             extraction: None,

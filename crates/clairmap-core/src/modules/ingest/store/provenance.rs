@@ -392,6 +392,58 @@ pub(crate) fn find_provenance(
 /// 由容器产生出处的两种方式（成员与备用数据流），SQL 片段。写成 `<别名>.{FROM_CONTAINER}` 可带表别名。
 const FROM_CONTAINER: &str = "method IN ('member', 'stream')";
 
+pub(crate) struct PlaceOrigin {
+    pub(crate) filename: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) parent: Option<String>,
+    pub(crate) at_root: bool,
+}
+
+/// 批量取得资料和所有活容器链上的出处。先对容器编号去重，再由调用者组合各层位置。
+pub(crate) fn place_origins(
+    view: &Query<'_>,
+    documents: &[&str],
+    with_paths: bool,
+) -> Result<Vec<(String, PlaceOrigin)>, SqlError> {
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!(
+            "WITH RECURSIVE docs(id) AS (
+                SELECT value FROM json_each(?1)
+                UNION
+                SELECT p.parent_document_id
+                FROM docs d CROSS JOIN ing_provenance p ON p.document_id=d.id
+                WHERE p.deleted=0 AND p.method='member' AND p.parent_document_id IS NOT NULL
+            )
+            SELECT p.document_id, p.file_name,
+                   CASE WHEN ?2 AND p.method='member' THEN coalesce(p.rel_path,p.file_name,'')
+                        WHEN ?2 AND p.method='stream' THEN p.abs_path
+                        WHEN ?2 AND p.method<>'note' THEN coalesce(p.abs_path,p.rel_path,p.file_name) END,
+                   CASE WHEN p.method='member' THEN p.parent_document_id END,
+                   CASE p.method
+                       WHEN 'member' THEN 0
+                       WHEN 'note' THEN 0
+                       WHEN 'stream' THEN p.abs_path IS NOT NULL
+                       ELSE coalesce(p.abs_path,p.rel_path,p.file_name) IS NOT NULL
+                   END
+            FROM docs d CROSS JOIN ing_provenance p ON p.document_id=d.id
+            WHERE p.deleted=0 {FIRST_ORDER}"
+        ),
+        &[ids.as_str().into(), with_paths.into()],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                PlaceOrigin {
+                    filename: row.get_opt_text(1)?,
+                    path: row.get_opt_text(2)?,
+                    parent: row.get_opt_text(3)?,
+                    at_root: row.get_i64(4)? != 0,
+                },
+            ))
+        },
+    )
+}
+
 /// 一份文档最早一条由容器产生的出处（成员出处，或备用数据流出处）：`doc show` 的“所在位置”从这里往上回溯
 /// （ADR-0036 D61 第 7 点）。磁盘上导入的文件与随手记没有，返回 `None`。
 pub(crate) fn earliest_container_provenance(
