@@ -456,7 +456,7 @@ fn render_run(data: &Value) -> Option<String> {
 
 pub(super) fn summary(run: &PipelineRun) -> String {
     let mut out = String::new();
-    if let Some(hint) = &result.reparse_changed {
+    if let Some(hint) = &run.reparse_changed {
         super::reparse_changed::status(&mut out, hint);
     }
     let stuck = failed_upstream(run.segments.iter().map(|row| (row.segment, row.failed)));
