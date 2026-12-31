@@ -503,6 +503,18 @@ fn run(
         .db
         .read(|view| {
             let mut result = output(view)?;
+            let mut pending = BTreeSet::new();
+            for row in &stale {
+                if extract::changed_reading_still_stale(view, row)? {
+                    pending.insert(row.document.clone());
+                }
+            }
+            for gone in ingest::gone_among(view, pending.iter())? {
+                pending.remove(&gone);
+            }
+            let people = ReparsePeople::read(view, &pending)?;
+            result.registered_reextract_pending =
+                pending.iter().filter(|id| people.affected(id)).count() as u64;
             let (parsed, documents) = jobs::changed_finished(view, since)?;
             result.reparsed = parsed;
             result.reextracted = extract::changed_reading_publications(view, &documents, since)?;
@@ -527,7 +539,6 @@ fn run(
             Ok(result)
         })
         .map_err(extract_failure)?;
-    result.registered_reextract_pending = registered_reextract_pending;
     result.registered_loss = followed.run.registered_loss;
     if let Some(error) = followed.parse_error {
         return Ok(Reply::failed(

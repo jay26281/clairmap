@@ -23,11 +23,24 @@ pub(in crate::modules::parse) fn has_older(
     revision: i64,
     detected: Option<&str>,
 ) -> Result<bool, SqlError> {
+    let (name, value) = match detected {
+        Some("pdf") => (Some("pdf.encryption.user_password"), None),
+        Some("connection") => (Some("rdp.password"), Some("含加密存储的凭据（未解密）")),
+        _ => (None, None),
+    };
+    // Markdown 的分隔线跨块也可以命中。两个字符各在同一资料出现即可通过这层粗筛。
     Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE state='current' AND parser_id=?1
-         AND coalesce(reading_revision,0)<?2 AND (?3 IS NULL OR detected=?3)
-         AND coalesce(quality,'') NOT LIKE '%\"password_required\"%')",
-        &[parser.into(), revision.into(), detected.into()],
+        &format!("SELECT EXISTS(SELECT 1 FROM prs_result r WHERE state='current' AND parser_id=?1
+           AND coalesce(reading_revision,0)<?4 AND (?5 IS NULL OR detected=?5)
+           AND coalesce(quality,'') NOT LIKE '%\"password_required\"%'
+           AND (?2 IS NULL OR EXISTS(SELECT 1 FROM prs_block b
+                  WHERE b.document_id=r.document_id AND b.generation=r.generation AND {PASSWORD_METADATA}))
+           AND (?5 IS NOT 'md' OR (
+               EXISTS(SELECT 1 FROM prs_block b WHERE b.document_id=r.document_id
+                      AND b.generation=r.generation AND b.line_start IS NOT NULL AND instr(b.text,'|')>0)
+               AND EXISTS(SELECT 1 FROM prs_block b WHERE b.document_id=r.document_id
+                      AND b.generation=r.generation AND b.line_start IS NOT NULL AND instr(b.text,'-')>0))))"),
+        &[parser.into(), name.into(), value.into(), revision.into(), detected.into()],
     )? != 0)
 }
 
@@ -104,16 +117,21 @@ pub(in crate::modules::parse) fn password_metadata(
     let keys = serde_json::to_string(pairs).map_err(|_| SqlError::row_shape(0))?;
     Ok(view
         .query_all(
-            "SELECT DISTINCT b.document_id,b.generation FROM json_each(?1) k
-         CROSS JOIN prs_block b ON b.document_id=k.value->>0 AND b.generation=k.value->>1
-         WHERE b.kind='metadata' AND CASE WHEN ?3 IS NULL THEN b.attrs->>'name'=?2
-           ELSE lower(substr(b.attrs->>'name',1,length(?2)))=?2 AND b.text=?3 END",
+            &format!(
+                "SELECT DISTINCT b.document_id,b.generation FROM json_each(?1) k
+             CROSS JOIN prs_block b ON b.document_id=k.value->>0 AND b.generation=k.value->>1
+             WHERE {PASSWORD_METADATA}"
+            ),
             &[keys.as_str().into(), prefix.into(), value.into()],
             |row| Ok((row.get_text(0)?, super::to_u32(row.get_i64(1)?))),
         )?
         .into_iter()
         .collect())
 }
+
+const PASSWORD_METADATA: &str =
+    "b.kind='metadata' AND CASE WHEN ?3 IS NULL THEN b.attrs->>'name'=?2
+    ELSE lower(substr(b.attrs->>'name',1,length(?2)))=?2 AND b.text=?3 END";
 
 pub(in crate::modules::parse) fn with_ocr(
     view: &Query<'_>,

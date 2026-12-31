@@ -717,7 +717,6 @@
       "description": "同次推进流水线期间，已确认的操作造成的人工决定失效。"
     },
     "registered_reextract_pending": {
-      "default": 0,
       "description": "有人工决定、需要由用户单独发起规则重抽的资料数。",
       "format": "uint64",
       "minimum": 0,

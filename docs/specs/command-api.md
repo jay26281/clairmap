@@ -903,6 +903,8 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 
 **本版读法更新。** `clairmap doc reparse-changed --preview` 给出准数与两组名单。直接运行命令成批处理没有人工登记或决定的资料。有过人工决定的资料一直单列，沿用名单里的 `doc reparse` 命令和现有确认方式。做一份，就照提示补登一份，再做下一份。名单按各自的 `offset`、`limit` 翻页。含人工决定、暂缓、等口令、失败和保护排除的资料均给出原因和下一步。
 
+批量执行留下有过人工决定的规则过期资料。`registered_reextract_pending` 给出仍待用户单独执行 `extract run --stale` 的份数。流水线同时推进先前确认的单份任务时，`registered_loss` 与单份重读的失效回报同形。
+
 批量先重新解析并抽取新代，再放行只需重抽的资料。未重读的资料仍可用 `extract run --stale`。使用原命令或 `pipeline run` 接着做中断后还在队列里的工作。桌面可传 `enqueue_only: true` 交给后台处理。需要在新一代再次运行正文模型的资料和命令放在 `model_followup`。
 
 `pipeline status` 和 `pipeline run` 都可返回 `reparse_changed` 摘要。检查期间 `checking` 为真，省略 `counts`，可用 `preview_command` 获取准数。查完显示两组份数、人数，区分等用户处理、保护排除、排队和运行。读法号独立于块 ID。升级提示说明怎样从升级前的备份退回。

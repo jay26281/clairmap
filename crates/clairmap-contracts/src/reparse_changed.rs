@@ -117,11 +117,15 @@ pub struct ReparseChanged {
     pub reparsed: u64,
     pub reextracted: u64,
     /// 有人工决定、需要由用户单独发起规则重抽的资料数。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub registered_reextract_pending: u64,
     /// 同次推进流水线期间，已确认的操作造成的人工决定失效。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_loss: Option<crate::registered::RegisteredLoss>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

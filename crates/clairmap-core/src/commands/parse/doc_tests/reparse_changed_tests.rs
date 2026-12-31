@@ -254,8 +254,9 @@ fn acc_413_unrelated_pdf_and_rdp_values_are_not_old_readings() {
             "普通说明",
         ),
     ] {
-        let id = import(&env, &engine, name, "测试资料");
+        let id = import(&env, &engine, name, &format!("测试资料：{name}"));
         let task = claim(&engine);
+        assert_eq!(task.subject_id, id);
         let mut block = accepted(0, kind, value, 1, None, TextOrigin::Native);
         block.id = format!("blk_{}", &id[4..]);
         let mut staged = ir(vec![block]);
@@ -266,6 +267,15 @@ fn acc_413_unrelated_pdf_and_rdp_values_are_not_old_readings() {
     let preview = changed(&engine, json!({"preview":true}));
     assert_eq!(preview["summary"]["by_reason"], json!({}));
     assert_eq!(preview["documents"], json!([]));
+    let (_, session) = write_session(&engine, None, AuditAction::Parse).unwrap();
+    assert!(
+        !session
+            .db
+            .read(|view| reading_revision::with_pending(|| {
+                reading_revision::has_work_to_check(view)
+            }))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -618,7 +628,9 @@ fn ext_010_member_import_cannot_revive_a_cancelled_batch_parse() {
         .unwrap();
     assert_eq!(cancelled.state, TaskState::Retired);
     drop(session);
-    register(&engine, &id);
+    let mention = people_mentions(&engine, &id)["items"][0]["id"].clone();
+    let created: Value = ok(&engine, "entity.create", json!({"mention": mention}));
+    let entity = &created["canonical_entity_ids"][0];
     let archive = env.root().join("same.zip");
     std::fs::write(
         &archive,
@@ -628,12 +640,19 @@ fn ext_010_member_import_cannot_revive_a_cancelled_batch_parse() {
         )),
     )
     .unwrap();
-    let _: Value = ok(
+    let imported: Value = ok(
         &engine,
         "import",
         json!({"paths":[archive],"no_parse":true}),
     );
     copy_reply(&exe, &env.root(), "pipeline_only");
+    let members: Value = ok(
+        &engine,
+        "doc.list",
+        json!({"parent": imported["items"][0]["document_id"]}),
+    );
+    assert_eq!(members["page"]["total"], 1);
+    assert_eq!(members["documents"][0]["document_id"], id);
     let (_, session) = write_session(&engine, None, AuditAction::Parse).unwrap();
     session
         .db
@@ -650,17 +669,36 @@ fn ext_010_member_import_cannot_revive_a_cancelled_batch_parse() {
         changed(&engine, json!({"preview":true}))["registered"][0]["document_id"],
         id
     );
+    let state: Value = ok(&engine, "entity.show", json!({"id": entity}));
+    assert_eq!(state["entity"]["retired"], false);
 }
 
 #[test]
 fn ext_010_batch_keeps_a_registered_csv_for_explicit_reextract() {
+    keeps_registered_for_explicit_reextract("同事.csv", "姓名,轮次\n林知遥,日班\n", false);
+}
+
+#[test]
+fn ext_010_batch_keeps_a_registered_old_markdown_for_explicit_reextract() {
+    keeps_registered_for_explicit_reextract(
+        "同事.md",
+        "值班记录：林知遥\n\n| 项 | 值 |\n| --- | --- |\n| 检查 | 完成 |",
+        true,
+    );
+}
+
+fn keeps_registered_for_explicit_reextract(name: &str, body: &str, markdown: bool) {
     let env = Env::new();
     let Some(exe) = test_install(&env) else {
         return;
     };
     let engine = env.engine();
     names(&env, &engine, &["林知遥", "顾岚青"]);
-    let id = import(&env, &engine, "同事.csv", "姓名,轮次\n林知遥,日班\n");
+    let id = if markdown {
+        seed(&env, &engine, name, body, true)
+    } else {
+        import(&env, &engine, name, body)
+    };
     copy_reply(&exe, &env.root(), "pipeline_only");
     let mention = people_mentions(&engine, &id)["items"][0]["id"].clone();
     let created: Value = ok(&engine, "entity.create", json!({"mention": mention}));
@@ -670,10 +708,26 @@ fn ext_010_batch_keeps_a_registered_csv_for_explicit_reextract() {
     let run = copy_reply(&exe, &env.root(), "batch");
     assert_eq!(run["reparsed"], 1);
     assert_eq!(run["registered_reextract_pending"], 1);
-    assert_eq!(run["registered"], json!([]));
+    if markdown {
+        assert_eq!(
+            run["summary"]["with_registered"],
+            json!({"documents":1,"people":1})
+        );
+        assert_eq!(run["registered"][0]["document_id"], id);
+    } else {
+        assert_eq!(run["registered"], json!([]));
+    }
+    assert!(run.get("registered_loss").is_none());
     let state: Value = ok(&engine, "entity.show", json!({"id": entity}));
     assert_eq!(state["entity"]["retired"], false);
     assert_eq!(people_mentions(&engine, &id)["items"][0]["id"], mention);
+    let explicit: Value = ok(&engine, "extract.run", json!({"stale": true}));
+    assert_eq!(explicit["done"], 1);
+    assert_eq!(
+        explicit["registered_loss"]["entities"][0]["entity_id"],
+        *entity
+    );
+    assert_eq!(people_mentions(&engine, &id)["items"], json!([]));
 }
 
 #[test]
