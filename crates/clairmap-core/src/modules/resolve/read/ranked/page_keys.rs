@@ -17,6 +17,11 @@ const KEYWORD_MEMBERSHIP: &str = "(?5 IS NULL OR e.id IN (SELECT value FROM json
 // 计入 36 字节 ID 的字符串、哈希槽与扩容、以及序列化后的 UTF-8 缓冲。
 const MAX_KEYWORD_IDS: usize = MAX_RANK_BYTES / 256;
 
+#[cfg(test)]
+thread_local! {
+    static KEYWORD_ID_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_KEYWORD_IDS) };
+}
+
 pub(super) fn supports(filter: &EntityFilter<'_>) -> bool {
     !filter.include_retired
         && filter.evidence.documents.is_empty()
@@ -79,7 +84,11 @@ fn candidate_params(args: &Args) -> [Param<'_>; 4] {
     ]
 }
 
-fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult<String> {
+fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult<Option<String>> {
+    #[cfg(test)]
+    let limit = KEYWORD_ID_LIMIT.get();
+    #[cfg(not(test))]
+    let limit = MAX_KEYWORD_IDS;
     let mut passing = HashSet::new();
     let mut over_budget = false;
     // 一次扫描检查名单标签与归并成员的规范值。排名时仍筛选规范实体。
@@ -100,7 +109,7 @@ fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult
                     return Err(SqlError::row_shape(0));
                 }
                 if !passing.contains(id) {
-                    if passing.len() == MAX_KEYWORD_IDS {
+                    if passing.len() == limit {
                         over_budget = true;
                         return Ok(false);
                     }
@@ -111,10 +120,10 @@ fn matching_ids(snap: &Snapshot<'_, '_>, args: &Args, query: &str) -> ReadResult
         },
     )?;
     if over_budget {
-        return Err(ReadError::Budget);
+        return Ok(None);
     }
     // SQL 只用这个数组检验成员资格，顺序不参与排序或游标。
-    Ok(json(&passing)?)
+    Ok(Some(json(&passing)?))
 }
 
 fn contains_folded(value: &str, query: &str) -> bool {
@@ -375,6 +384,7 @@ fn values(
     Ok(candidates)
 }
 
+/// 关键字集合装不下时保留同一个游标，让原排序路径分批读候选。
 pub(super) fn page(
     snap: &Snapshot<'_, '_>,
     filter: &EntityFilter<'_>,
@@ -383,7 +393,7 @@ pub(super) fn page(
     start: &Position,
     limit: u32,
     related: bool,
-) -> ReadResult<(Page<EntitySummary>, bool)> {
+) -> ReadResult<Option<(Page<EntitySummary>, bool)>> {
     let mut after = match start.key.as_slice() {
         [] if start.segment == 0 => String::new(),
         [id] if start.segment == 0 && full_id(id, "ent_") => id.clone(),
@@ -391,10 +401,14 @@ pub(super) fn page(
     };
     snap.check_budget()?;
     let args = Args::new(filter)?;
-    let keyword = ranking
-        .query
-        .map(|query| matching_ids(snap, &args, query))
-        .transpose()?;
+    let keyword = if let Some(query) = ranking.query {
+        let Some(ids) = matching_ids(snap, &args, query)? else {
+            return Ok(None);
+        };
+        Some(ids)
+    } else {
+        None
+    };
     let by_degree = matches!(sort, DegreeAsc | DegreeDesc);
     let corrections = if by_degree {
         graph::corrected_page_degrees(snap)?
@@ -515,15 +529,106 @@ pub(super) fn page(
     let order_may_differ = order_may_differ
         || !snap.current_supports()
         || page.items.iter().any(|item| mismatches.contains(&item.id));
-    Ok((page, order_may_differ))
+    Ok(Some((page, order_may_differ)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::ingest::test_support::write_tx;
     use crate::modules::project;
+    use crate::modules::resolve::seed_named_peer;
     use crate::runtime::test_support::Env;
     use clairmap_contracts::ontology::EntityType;
+
+    #[test]
+    fn ers_002_keyword_limit_falls_back_and_preserves_the_position() {
+        let env = Env::new();
+        let engine = env.engine();
+        let sample = graph::sample_graph_command(&engine, "neighbors");
+        let runtime = engine.runtime().unwrap();
+        let session =
+            project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+                .unwrap();
+        let filter = EntityFilter {
+            types: &[EntityType::Ip],
+            ..Default::default()
+        };
+        let query = "198.51.100.2";
+        let ranking = || EntityRanking {
+            query: Some(query),
+            sort: Some(ValueAsc),
+        };
+        let read = |position: &Position, reference: bool, use_keys: bool| {
+            runtime
+                .global
+                .read(|global| {
+                    Ok(session.db.read(|view| {
+                        Ok(graph::with_page_budget(view, global, None, |snap| {
+                            assert_eq!(
+                                matching_ids(snap, &Args::new(&filter)?, query)?.is_some(),
+                                use_keys
+                            );
+                            if reference {
+                                ranked_entity_page_reference(
+                                    snap,
+                                    &filter,
+                                    ranking(),
+                                    position,
+                                    1,
+                                    |item| graph::enrich_entity_list(snap, item, false),
+                                )
+                            } else {
+                                ranked_entity_page(snap, &filter, ranking(), position, 1, false)
+                                    .map(|(page, _)| page)
+                            }
+                        }))
+                    }))
+                })
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        };
+
+        let previous_limit = KEYWORD_ID_LIMIT.replace(2);
+        let start = Position::default();
+        let first = read(&start, false, true);
+        assert_eq!(first.items.len(), 1);
+        let anchor = first.next.unwrap();
+        let added = "ent_ffffffffffffffffffffffffffffffff";
+        // 模拟下一快照的命中数增长，同时保留排序锚点。
+        write_tx(&session, |tx| {
+            seed_named_peer(
+                tx,
+                sample["entity"][1].as_str().unwrap(),
+                added,
+                "ip",
+                "198.51.100.29",
+                Some("198.51.100.29"),
+            )
+        });
+
+        let mut position = start;
+        let mut delivered = Vec::new();
+        for index in 0..3 {
+            let old = read(&position, true, false);
+            let new = read(&position, false, false);
+            assert!(new.items == old.items && new.next == old.next);
+            assert_eq!(new.items.len(), 1);
+            if index == 0 {
+                assert!(new.items == first.items && new.next.as_ref() == Some(&anchor));
+            }
+            delivered.push(new.items[0].id.clone());
+            if index < 2 {
+                position = new.next.unwrap();
+            } else {
+                assert!(new.next.is_none());
+            }
+        }
+        assert_eq!(delivered.iter().collect::<HashSet<_>>().len(), 3);
+        assert_eq!(delivered.last().unwrap(), added);
+        KEYWORD_ID_LIMIT.set(previous_limit);
+    }
 
     #[test]
     fn ers_002_keyword_zero_prefix_can_continue_to_connected_entities() {
@@ -544,7 +649,8 @@ mod tests {
                         types: &[EntityType::Ip],
                         ..Default::default()
                     })?;
-                    let keyword = Some(matching_ids(snap, &args, "198.51.100.2")?);
+                    let keyword = matching_ids(snap, &args, "198.51.100.2")?;
+                    assert!(keyword.is_some());
                     let keys = Keys {
                         args,
                         sort: DegreeAsc,

@@ -384,7 +384,6 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                     let walk = |reference: bool| -> resolve::ReadResult<_> {
                         let mut position = Position::default();
                         let mut pages = Vec::new();
-                        let mut warned = false;
                         loop {
                             let ranking = EntityRanking {
                                 query: keyword,
@@ -408,9 +407,8 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                                         )
                                     }
                                 })?;
-                            warned |= warning;
                             let next = page.next.clone();
-                            pages.push((page.items, page.next));
+                            pages.push((page.items, warning));
                             let Some(next) = next else { break };
                             assert!(
                                 next != position && pages.len() < 50,
@@ -418,36 +416,33 @@ fn compare(project_db: &Db, global_db: &Db, step: usize, context: &str) -> (usiz
                             );
                             position = next;
                         }
-                        Ok((pages, warned))
+                        Ok(pages)
                     };
-                    let (new, warned) = walk(false).expect(context);
-                    let (old, _) = walk(true).expect(context);
-                    if new == old {
-                        if warned {
-                            provisional += new.len();
-                        } else {
-                            exact += new.len();
-                        }
-                    } else {
-                        assert!(warned, "{context} {sort:?}: 排序或翻页位置不同却未提示");
-                        let count = new.len();
-                        let by_id = |pages: Vec<(
-                            Vec<clairmap_contracts::entity::EntitySummary>,
-                            Option<Position>,
-                        )>| {
-                            let mut items = pages
-                                .into_iter()
-                                .flat_map(|(items, _)| items)
-                                .collect::<Vec<_>>();
-                            items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-                            items
-                        };
+                    let new = walk(false).expect(context);
+                    let old = walk(true).expect(context);
+                    for (index, (items, warning)) in new.iter().enumerate() {
                         assert!(
-                            by_id(new) == by_id(old),
-                            "{context} {sort:?}: 条目少、多或详情字段不同"
+                            *warning || old.get(index).is_some_and(|(reference, _)| items == reference),
+                            "{context} {sort:?} 第 {} 页：条目或次序不同却未提示（交付 {} 条，主线 {} 条）",
+                            index + 1,
+                            items.len(),
+                            old.get(index).map_or(0, |(reference, _)| reference.len())
                         );
-                        provisional += count;
+                        if *warning {
+                            provisional += 1;
+                        } else {
+                            exact += 1;
+                        }
                     }
+                    let by_id = |pages: Vec<(Vec<clairmap_contracts::entity::EntitySummary>, bool)>| {
+                        let mut items: Vec<_> = pages.into_iter().flat_map(|(items, _)| items).collect();
+                        items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+                        items
+                    };
+                    assert!(
+                        by_id(new) == by_id(old),
+                        "{context} {sort:?}: 条目少、多或详情字段不同"
+                    );
                 }
                 Ok((exact, provisional))
             }))
@@ -555,12 +550,22 @@ fn ers_002_command_warns_and_preserves_old_rule_pages_and_pending_xref() {
         old_count
     );
     write_tx(&session, |tx| {
+        crate::infra::db::meta_set(tx, "grf_xref_scoring", "fixture-previous-scoring")?;
+        Ok::<_, SqlError>(())
+    });
+    let (page, warning) = list_from_window(&fixture.reader, params.clone());
+    assert_eq!(page["projection"]["state"], "current");
+    assert!(warning, "评分换版且桶仍待算时首页须提示");
+    write_tx(&session, |tx| {
         tx.execute(
             "DELETE FROM grf_xref_bucket WHERE bucket_key='fixture'",
             &[],
         )?;
         Ok::<_, SqlError>(())
     });
+    let (page, warning) = list_from_window(&fixture.reader, params.clone());
+    assert_eq!(page["projection"]["state"], "current");
+    assert!(!warning, "评分换版但没有待办时无需提示");
     command_ok(
         &fixture.writer,
         "rule.disable",

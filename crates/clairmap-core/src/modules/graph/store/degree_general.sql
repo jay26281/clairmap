@@ -7,6 +7,7 @@ edge_groups AS MATERIALIZED (
       AND +r.from_entity_id IN (SELECT id FROM live_nodes)
       AND +r.to_entity_id IN (SELECT id FROM live_nodes)
       AND +r.relation_type IN (SELECT value FROM json_each(?9))
+    -- 身份属性靠写入时排过序。
     GROUP BY a,b,r.relation_type,r.identity_attributes_json
 ), incidence AS (
     SELECT a id,1 contribution,0 selected FROM edge_groups

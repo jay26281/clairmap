@@ -106,8 +106,9 @@ pub(crate) fn ranked_entity_page(
     if let Some(sort) = ranking.sort
         && fast_path
         && page_keys::supports(filter)
+        && let Some(page) = page_keys::page(snap, filter, &ranking, sort, start, limit, related)?
     {
-        return page_keys::page(snap, filter, &ranking, sort, start, limit, related);
+        return Ok(page);
     }
     let ranked = ranking.sort.is_some();
     let order_may_differ = ranked && graph::ranked_page_may_be_stale(snap)?;

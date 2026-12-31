@@ -1343,6 +1343,7 @@ pub(crate) fn ranked_page_may_be_stale(snap: &Snapshot<'_, '_>) -> ReadResult<bo
     let view = snap.view;
     Ok(!snap.current_supports()
         || maintenance::pipeline_due(view)?
+        || super::xref::unfinished_after_scoring_change(view)?
         || crate::modules::extract::rule_extractions_waiting(view)?)
 }
 

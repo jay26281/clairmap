@@ -17,6 +17,7 @@ edge_groups AS MATERIALIZED (
     SELECT CASE WHEN ty IN (SELECT value FROM json_each(?8)) THEN min(a,b) ELSE a END lo,
            CASE WHEN ty IN (SELECT value FROM json_each(?8)) THEN max(a,b) ELSE b END hi
     FROM edges WHERE NOT (SELECT yes FROM enough)
+    -- 身份属性靠写入时排过序。
     GROUP BY lo,hi,ty,identity
 ), incidence AS (
     SELECT lo id FROM edge_groups UNION ALL SELECT hi FROM edge_groups
