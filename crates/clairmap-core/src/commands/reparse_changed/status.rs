@@ -55,7 +55,8 @@ pub(in crate::commands) fn read(
     ocr: OcrReady,
     inline: bool,
 ) -> Result<Option<ReparseChangedSummary>, CommandError> {
-    let deadline = Instant::now() + Duration::from_millis(55);
+    // 状态还要查询流水线其余部分。准数可以由预览命令另算。
+    let deadline = Instant::now() + Duration::from_millis(25);
     if !db
         .read(reading::has_work_to_check)
         .map_err(extract_failure)?
