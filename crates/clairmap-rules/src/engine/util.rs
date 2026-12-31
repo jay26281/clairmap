@@ -54,86 +54,20 @@ pub(crate) fn ceil_char_boundary(text: &str, index: usize) -> usize {
     at
 }
 
-/// 每块只建一次行界和源码中注释、字符串的区间。
+/// 每块只建一次行界。
 pub(super) struct LineIndex {
     newlines: Vec<usize>,
-    protected: Vec<(std::ops::Range<usize>, CodeRegion)>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum CodeRegion {
-    Comment,
-    Quoted(u8),
 }
 
 impl LineIndex {
-    pub(super) fn new(text: &str, kind: &clairmap_contracts::ir::BlockKind) -> Self {
-        let bytes = text.as_bytes();
-        let newlines = bytes
-            .iter()
-            .enumerate()
-            .filter_map(|(at, &b)| (b == b'\n').then_some(at))
-            .collect();
-        let mut protected = Vec::new();
-        let clairmap_contracts::ir::BlockKind::Code {
-            language: Some(language),
-        } = kind
-        else {
-            return Self {
-                newlines,
-                protected,
-            };
-        };
-        let hash_comment = matches!(
-            language.as_str(),
-            "python" | "powershell" | "shell" | "sh" | "bash" | "ruby"
-        );
-        let mut at = 0;
-        while at < bytes.len() {
-            let tail = &bytes[at..];
-            let (end, region) = if tail.starts_with(b"//") || hash_comment && tail[0] == b'#' {
-                let end = tail
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(bytes.len(), |len| at + len);
-                (end, CodeRegion::Comment)
-            } else if tail.starts_with(b"/*") {
-                let end = tail[2..]
-                    .windows(2)
-                    .position(|w| w == b"*/")
-                    .map_or(bytes.len(), |len| at + len + 4);
-                (end, CodeRegion::Comment)
-            } else if matches!(tail[0], b'"' | b'\'' | b'`')
-                && !(language == "rust"
-                    && tail[0] == b'\''
-                    && tail.get(1).is_some_and(u8::is_ascii_alphabetic)
-                    && tail.get(2) != Some(&b'\''))
-            {
-                let quote = tail[0];
-                let mut end = at + 1;
-                while end < bytes.len() {
-                    let byte = bytes[end];
-                    end += 1;
-                    if byte == quote {
-                        break;
-                    }
-                    if byte == b'\\' {
-                        end = (end + 1).min(bytes.len());
-                    } else if byte == b'\n' && quote == b'\'' {
-                        break;
-                    }
-                }
-                (end, CodeRegion::Quoted(quote))
-            } else {
-                at += 1;
-                continue;
-            };
-            protected.push((at..end, region));
-            at = end;
-        }
+    pub(super) fn new(text: &str) -> Self {
         Self {
-            newlines,
-            protected,
+            newlines: text
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .filter_map(|(at, &byte)| (byte == b'\n').then_some(at))
+                .collect(),
         }
     }
 
@@ -144,13 +78,6 @@ impl LineIndex {
             .map_or(0, |previous| self.newlines[previous] + 1);
         let end = self.newlines.get(row).copied().unwrap_or(len);
         (start, end)
-    }
-
-    pub(super) fn code_region(&self, at: usize) -> Option<CodeRegion> {
-        let index = self.protected.partition_point(|(range, _)| range.end <= at);
-        self.protected
-            .get(index)
-            .and_then(|(range, region)| range.contains(&at).then_some(*region))
     }
 }
 
@@ -296,7 +223,7 @@ mod tests {
     #[test]
     fn engine_util_line_ranges_and_boundaries() {
         let text = "第一行 192.0.2.1\n第二行\t8080\n\n第四行";
-        let index = LineIndex::new(text, &clairmap_contracts::ir::BlockKind::Paragraph);
+        let index = LineIndex::new(text);
         assert_eq!(index.range(0, text.len()), (0, 19));
         assert_eq!(index.range(19, text.len()), (0, 19), "行结束符属于前一行");
         assert_eq!(index.range(20, text.len()), (20, 34));

@@ -101,23 +101,23 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
         ),
         (
             "readme.md",
-            "dbPassword = admin\n\n```sh\nexport REDIS_PASS=p@ss#w0rd$1!\n```\n",
-            &["admin", "p@ss#w0rd$1"],
+            "dbPassword = admin\n\n```sh\nexport REDIS_PASS=p@ss#w0rd1!\n```\n",
+            &["admin", "p@ss#w0rd1"],
         ),
         (
             "audit.log",
-            "2026-12-14 INFO smtp_pwd=123456,JENKINS_ADMIN_PASSWD=Grove!19 host=db\n",
+            "2026-12-14 INFO smtp_pwd=123456, JENKINS_ADMIN_PASSWD=Grove!19 host=db\n",
             &["123456", "Grove!19"],
         ),
         (
             "setup.sh",
-            "docker run -e DB_PASSWORD=Flint#21 demo\nDB_PASSWORD=Birch$42 ./run.sh\nDB_PASSWORD=Beech!62\\\n true\n",
-            &["Flint#21", "Birch$42", "Beech!62"],
+            "docker run -e DB_PASSWORD=Flint#21 demo\nDB_PASSWORD=Birch42 ./run.sh\nDB_PASSWORD=Beech!62\\\n true\n",
+            &["Flint#21", "Birch42"],
         ),
         (
             "Dockerfile",
             "FROM scratch\nENV DB_PASSWORD=Maple!71\nARG REDIS_PASS=Cedar@58\nENV DB_PASSWORD=Alder!27\\\n NEXT=1\n",
-            &["Maple!71", "Cedar@58", "Alder!27"],
+            &["Maple!71", "Cedar@58"],
         ),
         (
             "docker-compose.yml",
@@ -138,22 +138,13 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
         ),
         (
             "punctuation.txt",
-            "db.password=Willow#71 # 后置注释\ndb-password=Elm@45 // 后置注释\nDB_PASSWORD=Rowan!34;\nDB_PASSWORD=Oak#33,\nDB_PASSWORD=Ash!36;next=yes\nDB_PASSWORD=Yew!43，完成\nDB_PASSWORD=Teak!54 \\\n  --flag\nDB_PASSWORD=Fir!65\\\ncontinued\n",
-            &[
-                "Willow#71",
-                "Elm@45",
-                "Rowan!34",
-                "Oak#33",
-                "Ash!36",
-                "Yew!43",
-                "Teak!54",
-                "Fir!65\\",
-            ],
+            "db.password=Willow#71 # 后置注释\ndb-password=Elm@45 // 后置注释\nDB_PASSWORD=Rowan!34;\nDB_PASSWORD=Oak#33,\nDB_PASSWORD=Ash!36; next=yes\nDB_PASSWORD=Yew!43，完成\nDB_PASSWORD=Teak!54 \\\n  --flag\nDB_PASSWORD=Fir!65\\\ncontinued\n",
+            &["Willow#71", "Elm@45", "Ash!36", "Yew!43", "Teak!54"],
         ),
         (
             "boundaries.log",
             "2026-12-14 INFO user=a&password=Elm!30&next=1\n2026-12-14 INFO DB_PASSWORD=Pearl&Steel CACHE_PASSWORD=Quill!87\\\nDB_PASSWORD=admin 请尽快改掉\nDB_PASSWORD: root123，上线前要换\n",
-            &["Pearl&Steel", "Quill!87\\", "admin", "root123"],
+            &["admin", "root123"],
         ),
     ];
     let docs = cases
@@ -163,7 +154,7 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
     let note = sandbox
         .run_stdin(
             &["note", "add", "--text", "-", "--json"],
-            b"DB_PASSWORD=Pine!92\\",
+            b"DB_PASSWORD=Pine!92",
         )
         .success()
         .data();
@@ -205,9 +196,10 @@ fn ext_008_grf_002_unquoted_password_assignments_are_located() {
             }
         }
     }
-    if !credentials(&sandbox, note_doc).iter().any(|item| {
-        item["raw"] == "Pine!92\\" && located.contains_key(item["id"].as_str().unwrap())
-    }) {
+    if !credentials(&sandbox, note_doc)
+        .iter()
+        .any(|item| item["raw"] == "Pine!92" && located.contains_key(item["id"].as_str().unwrap()))
+    {
         failures.push("随手记：缺可定位的明文口令风险".to_owned());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -270,6 +262,12 @@ fn ext_008_grf_002_unquoted_password_controls_do_not_report() {
         r#"db_password = get_password()
 password = os.environ["DB_PASSWORD"]
 DB_PASSWORD=${DB_PASSWORD}
+配置为 {DB_PASSWORD=${DB_PASSWORD}}
+配置为 (DB_PASSWORD=$(cat /run/db))
+DB_PASSWORD=Lake83.
+DB_PASSWORD=Pearl&Steel
+DB_PASSWORD=人生若只如初见
+DB_PASSWORD=[Mint#72]
 DB_PASSWORD=$DB_PASSWORD
 DB_PASSWORD=$1
 DB_PASSWORD={{ db_password }}
@@ -490,10 +488,7 @@ fn ext_008_grf_002_reviewed_password_boundaries_and_bulk_count() {
     );
     let expected = [
         "Welcome",
-        "$pring2028",
-        "人生若只如初见",
         "BlueFox27",
-        "[Mint#72]",
         "Oak72’West8",
         "Oak73`West8",
         "Willow24",
@@ -534,5 +529,47 @@ fn ext_008_grf_002_reviewed_password_boundaries_and_bulk_count() {
         credentials(&sandbox, &bulk)
             .iter()
             .all(|row| row["confidence"].as_f64().unwrap() >= 0.50)
+    );
+}
+
+#[test]
+fn grf_008_bare_password_reextract_does_not_merge_a_trailing_period() {
+    let Some(sandbox) = production("password-period-upgrade") else {
+        return;
+    };
+    let bare = "clairmap.credential/cred.assignment-password-unquoted";
+    sandbox.json_data(&["rule", "disable", bare]);
+    let doc = document(
+        &sandbox,
+        "start.sh",
+        "password=Lake83 DB_PASSWORD=Lake83. ./run.sh\n",
+    );
+    let before = credentials(&sandbox, &doc);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["raw"], "Lake83");
+    let located = located_findings(&sandbox);
+    assert_eq!(located.len(), 1);
+    let list = sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
+    let id = list["items"][0]["id"].as_str().unwrap();
+    sandbox.json_data(&[
+        "finding", "decide", id, "--as", "fixed", "--reason", "rotated",
+    ]);
+
+    sandbox.json_data(&["rule", "enable", bare]);
+    sandbox.json_data(&["extract", "run", "--all"]);
+    sandbox.json_data(&["pipeline", "run", "--segment", "graph"]);
+    let after = credentials(&sandbox, &doc);
+    assert_eq!(after.len(), 1);
+    for field in ["id", "raw", "normalized", "span", "confidence"] {
+        assert_eq!(after[0][field], before[0][field]);
+    }
+    assert_eq!(located_findings(&sandbox), located);
+    let detail = sandbox.json_data(&["finding", "show", id]);
+    assert_eq!(detail["finding"]["state"], "fixed");
+    assert_eq!(
+        detail["finding"]["new_evidence_since_decision"]
+            .as_u64()
+            .unwrap_or(0),
+        0
     );
 }

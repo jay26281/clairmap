@@ -1444,6 +1444,122 @@ struct RouteFlow {
     relaxed_candidates: usize,
 }
 
+#[test]
+fn llm_006_ext_006_reextract_keeps_cached_relaxed_password_and_account() {
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::llm::run::{self, Models};
+    use crate::modules::project;
+    use clairmap_contracts::{extract_cmd::ExtractTrigger, rulepack::RelaxLevel};
+    use std::time::Duration;
+
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text": "口令升级夹具", "no_parse": true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let raw = "Birch#Hill75";
+    crate::modules::graph::stage_paragraphs(
+        &session,
+        &doc,
+        0,
+        false,
+        &["账号 svc_stage；口令记录，DB_PASSWORD = Birch#Hill75"],
+    );
+    let bare = "clairmap.credential/cred.assignment-password-unquoted";
+    let extract = || {
+        extract::run_extract_configured(
+            &session,
+            &runtime.global,
+            &ExtractRequest {
+                trigger: ExtractTrigger::Manual,
+                scope: ExtractScope::Document(doc.clone()),
+                threads: 1,
+                doc_timeout: Duration::from_secs(30),
+                max_mentions: 30_000,
+                interrupt: None,
+                yara_max_mb: 32,
+                sandbox: None,
+            },
+            None,
+            Some(&crate::modules::graph::invalidate_document),
+            RulesetOptions {
+                relax_level: RelaxLevel::L1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let snapshot = || {
+        let _: Value = ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
+        let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+        let passwords: Vec<_> = mentions
+            .items
+            .into_iter()
+            .filter(|row| row.raw == raw && row.entity_type == EntityType::Credential)
+            .map(|row| (row.id, row.rule, row.confidence))
+            .collect();
+        let relations: Value = ok(
+            &engine,
+            "relation.list",
+            json!({"doc": doc, "type": ["uses_credential"]}),
+        );
+        let uses: Vec<_> = relations["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["type"] == "uses_credential")
+            .map(|row| {
+                json!([
+                    row["id"],
+                    row["from"],
+                    row["to"],
+                    row["confidence"],
+                    row["evidence_count"]
+                ])
+            })
+            .collect();
+        (passwords, uses)
+    };
+
+    let _: Value = ok(&engine, "rule.disable", json!({"target": bare}));
+    extract();
+    let _: Value = ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
+    let mut models = Models::load(&runtime.global).unwrap();
+    models.on_extract_commit = Some(&crate::modules::graph::invalidate_document);
+    models.admit_relaxation_for_test();
+    let params = serde_json::from_value(json!({
+        "document": doc, "task": "hit_judge", "config": "judge"
+    }))
+    .unwrap();
+    let report = run::run(&session, &models, &params, &|_| {}).unwrap();
+    assert_eq!(report.results[0].job.state, "done");
+    let before = snapshot();
+    assert_eq!(before.0.len(), 1);
+    assert_eq!(
+        before.0[0].1.as_deref(),
+        Some(clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE)
+    );
+    assert!(before.0[0].2 > 0.65);
+    assert_eq!(before.1.len(), 1);
+    let asked = server.seen().len();
+    assert!(asked > 0);
+
+    let _: Value = ok(&engine, "rule.enable", json!({"target": bare}));
+    extract();
+    assert_eq!(snapshot(), before);
+    assert_eq!(server.seen().len(), asked);
+}
+
 fn run_route_flow(text: &str, relaxed: bool) -> RouteFlow {
     use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
     use crate::modules::llm::run::{self, Models};

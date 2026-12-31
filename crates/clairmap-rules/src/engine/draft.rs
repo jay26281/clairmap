@@ -1016,9 +1016,9 @@ impl ExtractSession<'_> {
         if self.stopped != Stop::Running {
             return Ok(false);
         }
-        let supplemental = draft
-            .rule
-            .is_some_and(|index| self.rs.rules[index].reference == assignment::UNQUOTED);
+        let supplemental = draft.rule.is_some_and(|index| {
+            self.rs.rules[index].reference == assignment::UNQUOTED_PASSWORD_RULE
+        });
         if supplemental && (draft.partial || self.supplemental.len() >= self.max_mentions) {
             return Ok(false);
         }

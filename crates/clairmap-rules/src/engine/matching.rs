@@ -354,7 +354,7 @@ impl<'a> UnitRun<'a> {
             document_id: "",
             drafts: Vec::new(),
             supplemental: Vec::new(),
-            bare_rule: rs.rule_by_reference(password_assignment::UNQUOTED),
+            bare_rule: rs.rule_by_reference(password_assignment::UNQUOTED_PASSWORD_RULE),
             password_starts: HashSet::new(),
             tag_hits: Vec::new(),
             stats: RunStats::default(),
@@ -733,12 +733,9 @@ impl<'a> UnitRun<'a> {
                     } else {
                         text
                     };
-                let Some(end) = password_assignment::value_end_for_match(
-                    text,
-                    value.start(),
-                    &block.kind,
-                    block.lines().code_region(value.start()),
-                ) else {
+                let Some(end) =
+                    password_assignment::value_end_for_match(text, value.start(), &block.kind)
+                else {
                     continue;
                 };
                 value = Match::new(value.pattern(), value.start()..end);

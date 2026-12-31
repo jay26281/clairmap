@@ -68,7 +68,7 @@ pub(crate) struct FedBlock {
 impl FedBlock {
     pub(super) fn lines(&self) -> &super::util::LineIndex {
         self.lines
-            .get_or_init(|| super::util::LineIndex::new(&self.text, &self.kind))
+            .get_or_init(|| super::util::LineIndex::new(&self.text))
     }
 
     pub(super) fn trimmed(&self) -> &str {
