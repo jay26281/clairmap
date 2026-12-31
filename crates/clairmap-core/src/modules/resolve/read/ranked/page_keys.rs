@@ -401,7 +401,9 @@ pub(super) fn page(
     } else {
         None
     };
-    let correction_incomplete = by_degree && corrections.is_none();
+    // 先读同一快照的待办，避免预算耗尽返回部分页后再次执行 SQL。
+    let order_may_differ =
+        (by_degree && corrections.is_none()) || graph::ranked_page_may_be_stale(snap)?;
     let used_published_only = by_degree && snap.current_supports();
     let corrections = corrections
         .as_ref()
@@ -510,9 +512,9 @@ pub(super) fn page(
         start,
         false,
     )?;
-    let order_may_differ = correction_incomplete
-        || page.items.iter().any(|item| mismatches.contains(&item.id))
-        || graph::ranked_page_may_be_stale(snap)?;
+    let order_may_differ = order_may_differ
+        || !snap.current_supports()
+        || page.items.iter().any(|item| mismatches.contains(&item.id));
     Ok((page, order_may_differ))
 }
 

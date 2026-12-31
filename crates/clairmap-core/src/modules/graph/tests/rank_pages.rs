@@ -514,6 +514,26 @@ fn ers_002_command_rankings_match_all_filter_and_direction_combinations() {
 }
 
 #[test]
+fn ers_002_ranked_partial_page_resumes_after_the_verified_item() {
+    let fixture = Fixture::new();
+    let reader = &fixture.reader;
+    let params = json!({"sort":"value_asc","type":"ip"});
+    let expected = ok(reader, "entity.list", params.clone());
+    let first = crate::commands::with_test_read_budget(Some(2), || {
+        command_ok(reader, "entity.list", params.clone())
+    });
+    assert_eq!(first["projection"]["reason"], "budget_exceeded");
+    assert!(first["items"] == json!([expected["items"][0]]));
+    assert!(first["next_cursor"].is_string());
+    let mut next = params;
+    next["cursor"] = first["next_cursor"].clone();
+    let rest = ok(reader, "entity.list", next);
+    assert!(
+        rest["items"].as_array().unwrap().as_slice() == &expected["items"].as_array().unwrap()[1..]
+    );
+}
+
+#[test]
 fn ers_002_command_warns_and_preserves_old_rule_pages_and_pending_xref() {
     let fixture = Fixture::new();
     let params = json!({"sort":"degree_desc","limit":1,"include_related":true});

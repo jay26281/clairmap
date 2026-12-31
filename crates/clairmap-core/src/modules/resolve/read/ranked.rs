@@ -110,10 +110,14 @@ pub(crate) fn ranked_entity_page(
         return page_keys::page(snap, filter, &ranking, sort, start, limit, related);
     }
     let ranked = ranking.sort.is_some();
+    let order_may_differ = ranked && graph::ranked_page_may_be_stale(snap)?;
     let page = ranked_entity_page_reference(snap, filter, ranking, start, limit, |item| {
         graph::enrich_entity_list(snap, item, related)
     })?;
-    Ok((page, ranked && graph::ranked_page_may_be_stale(snap)?))
+    Ok((
+        page,
+        order_may_differ || (ranked && !snap.current_supports()),
+    ))
 }
 
 pub(crate) fn ranked_entity_page_reference(
