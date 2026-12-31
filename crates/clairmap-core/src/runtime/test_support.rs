@@ -350,30 +350,3 @@ pub(crate) fn loosen_permissions(path: &std::path::Path) -> &'static str {
         "MODE_TOO_OPEN"
     }
 }
-
-pub(crate) fn reparse_kill_checkpoint(phase: &str) {
-    if std::env::var("CLAIRMAP_REPARSE_TEST_PHASE").as_deref() == Ok(phase) {
-        let ready = std::env::var_os("CLAIRMAP_REPARSE_TEST_READY").expect("握手路径");
-        std::fs::write(ready, phase).expect("写入握手");
-        loop {
-            std::thread::park();
-        }
-    }
-}
-
-/// 仅在强杀子进程中，记下真正发布的规则结果。计数与提及及提交证明同事务。
-pub(crate) fn record_reparse_extraction(
-    tx: &mut crate::infra::db::Tx<'_>,
-    document: &str,
-    generation: u32,
-    fingerprint: &str,
-) -> Result<(), crate::infra::db::SqlError> {
-    use crate::infra::db::{SqlError, meta_get, meta_set};
-    if std::env::var_os("CLAIRMAP_REPARSE_TEST_ROOT").is_some() {
-        let key = format!("test_reparse_publications:{document}:{generation}:{fingerprint}");
-        let before = meta_get(&tx.query_view(), &key)?
-            .map_or(Ok(0_u64), |n| n.parse().map_err(|_| SqlError::row_shape(0)))?;
-        meta_set(tx, &key, &(before + 1).to_string())?;
-    }
-    Ok(())
-}

@@ -435,13 +435,6 @@ pub(crate) fn commit_staged_read_as(
         claimed.generation,
         read_as_table,
     )?;
-    let changed = jobs::is_changed_parse(&tx.query_view(), &claimed.task_id)?;
-    let old_ocr = if changed {
-        reading_revision::source(&tx.query_view(), &claimed.subject_id)?
-            .map_or(0, |(_, count)| count)
-    } else {
-        0
-    };
     let cells = write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
     reading_revision::record(
         tx,
@@ -449,16 +442,6 @@ pub(crate) fn commit_staged_read_as(
         claimed.generation,
         &ir.head.parser.id,
     )?;
-    if old_ocr != 0
-        && (ir.quality.contains(&QualityFlag::OcrSkipped)
-            || reading_revision::ocr_blocks(
-                &tx.query_view(),
-                &claimed.subject_id,
-                claimed.generation,
-            )? < old_ocr)
-    {
-        return Err(SqlError::row_shape(0));
-    }
     let content = (read_as_table && ir.head.detected == "tsv").then(|| cells.content());
     if read_as_table || from.is_some() {
         store::set_read_as(
@@ -472,11 +455,7 @@ pub(crate) fn commit_staged_read_as(
     }
     // IR 写入成功之后、在同一个写事务里排抽取任务（ADR-0039 D93 第 2 点）：解析模块只多这一行，不依赖抽取模块。
     // 已有排队的抽取任务时不重复入队；`unsupported`、`blocked` 的结果没有可抽取的当前代，不入队。
-    if changed {
-        jobs::enqueue_changed_extract(tx, &claimed.subject_id, false)?;
-    } else {
-        jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
-    }
+    jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
     crate::modules::search::invalidate(
         tx,
         &claimed.subject_id,
@@ -674,12 +653,7 @@ pub(crate) fn requeue_blocked(
     let subjects = jobs::blocked_subjects(&tx.query_view(), document, limit)?;
     let mut requeued = 0;
     for (subject, generation) in subjects {
-        let next = generation.saturating_add(1);
-        let changed = jobs::changed_parse_generation(&tx.query_view(), &subject, generation)?;
-        if jobs::requeue(tx, &subject, next)? {
-            if changed {
-                jobs::tag_changed_parse(tx, &subject, next)?;
-            }
+        if jobs::requeue(tx, &subject, generation.saturating_add(1))? {
             crate::modules::navigation::refresh(tx, &subject, false)?;
             requeued += 1;
         }
@@ -1258,8 +1232,6 @@ pub(crate) struct IrHead {
     pub(crate) parser_version: Option<String>,
     /// 这一代落库的块数。
     pub(crate) blocks: u64,
-    pub(crate) task_id: String,
-    pub(crate) partial: bool,
 }
 
 /// 抽取用的一块 IR。
@@ -1302,28 +1274,12 @@ pub(crate) struct IrExternalRef {
     pub(crate) block_seq: Option<u32>,
 }
 
-/// 文档当前的结果，包含更新的等口令结果。
+/// 文档当前（最新成功）的那一代：`prs_result` 里状态为 `current` 的最大代次；没有生效的结果行为 `None`。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<IrHead>, SqlError> {
-    ir_head(view, document_id, "state='current'")
-}
-
-const EXTRACTABLE_IR: &str =
-    "state='current' AND coalesce(quality,'') NOT LIKE '%\"password_required\"%'";
-
-/// 抽取与发布抽取事实以最后成功的解析结果为准。等口令的半份仍可在解析详情查看。
-pub(crate) fn extraction_ir(
-    view: &Query<'_>,
-    document_id: &str,
-) -> Result<Option<IrHead>, SqlError> {
-    ir_head(view, document_id, EXTRACTABLE_IR)
-}
-
-fn ir_head(view: &Query<'_>, document_id: &str, valid: &str) -> Result<Option<IrHead>, SqlError> {
     view.query_opt(
-        &format!("SELECT generation,parser_id,parser_version,blocks,task_id,
-                    omitted_blocks<>0 OR omitted_bytes<>0 OR coalesce(quality,'') LIKE '%\"truncated\"%'
-                  FROM prs_result WHERE document_id=?1 AND {valid} ORDER BY generation DESC LIMIT 1"),
+        "SELECT generation, parser_id, parser_version, blocks FROM prs_result \
+         WHERE document_id = ?1 AND state = 'current' ORDER BY generation DESC LIMIT 1",
         &[crate::infra::db::Param::from(document_id)],
         |row| {
             Ok(IrHead {
@@ -1331,8 +1287,6 @@ fn ir_head(view: &Query<'_>, document_id: &str, valid: &str) -> Result<Option<Ir
                 parser_id: row.get_opt_text(1)?,
                 parser_version: row.get_opt_text(2)?,
                 blocks: store::to_u64(row.get_i64(3)?),
-                task_id: row.get_text(4)?,
-                partial: row.get_i64(5)? != 0,
             })
         },
     )
@@ -1389,12 +1343,19 @@ pub(crate) fn settled_generation(
     view: &Query<'_>,
     document_id: &str,
 ) -> Result<Option<u32>, SqlError> {
+    let Some(current) = current_ir(view, document_id)? else {
+        return Ok(None);
+    };
+    let blocked = jobs::latest_task(view, document_id)?.is_some_and(|task| {
+        task.state == TaskState::Blocked && task.generation == current.generation
+    });
+    if !blocked {
+        return Ok(Some(current.generation));
+    }
     view.query_opt(
-        &format!(
-            "SELECT generation FROM prs_result WHERE document_id=?1 AND {EXTRACTABLE_IR}
-                  ORDER BY generation DESC LIMIT 1"
-        ),
-        &[document_id.into()],
+        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current' AND generation<?2 \
+         ORDER BY generation DESC LIMIT 1",
+        &[document_id.into(), i64::from(current.generation).into()],
         |row| Ok(store::to_u32(row.get_i64(0)?)),
     )
 }
@@ -1702,46 +1663,14 @@ pub(crate) fn documents_with_ir(
     after: Option<&str>,
     limit: u32,
 ) -> Result<Vec<String>, SqlError> {
-    documents_among_ir(view, after, limit, "state='current'")
-}
-
-pub(crate) fn documents_for_extraction(
-    view: &Query<'_>,
-    after: Option<&str>,
-    limit: u32,
-) -> Result<Vec<String>, SqlError> {
-    documents_among_ir(view, after, limit, EXTRACTABLE_IR)
-}
-
-fn documents_among_ir(
-    view: &Query<'_>,
-    after: Option<&str>,
-    limit: u32,
-    valid: &str,
-) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        &format!(
-            "SELECT DISTINCT document_id FROM prs_result WHERE {valid}
-                  AND document_id > ?1 ORDER BY document_id LIMIT ?2"
-        ),
+        "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' \
+         AND document_id > ?1 ORDER BY document_id LIMIT ?2",
         &[
             crate::infra::db::Param::from(after.unwrap_or("")),
             crate::infra::db::Param::from(i64::from(limit)),
         ],
         |row| row.get_text(0),
-    )
-}
-
-/// 旧版误把只有等口令结果的资料也记作抽过。按成功结果的口径排除它们。
-pub(crate) fn password_only_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    if jobs::blocked_count(view, None)? == 0 {
-        return Ok(Vec::new());
-    }
-    view.query_all(
-        &format!("SELECT DISTINCT p.document_id FROM prs_result p
-                  WHERE p.state='current' AND p.quality LIKE '%\"password_required\"%'
-                    AND NOT EXISTS (SELECT 1 FROM prs_result WHERE document_id=p.document_id AND {EXTRACTABLE_IR})"),
-        &[], |row| row.get_text(0),
     )
 }
 

@@ -1,4 +1,4 @@
-//! 升级后重新解析资料的名单和进度。
+//! 本版读法更新后需要逐份重新解析的资料。
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -10,11 +10,8 @@ pub const REGISTERED_REPARSE_GUIDANCE: &str = "做一份，就照提示补登一
 #[serde(default, deny_unknown_fields)]
 pub struct ReparseChangedParams {
     pub project: Option<String>,
-    pub preview: bool,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
-    /// 登记后交给后台消费。
-    pub enqueue_only: bool,
 }
 
 #[derive(
@@ -53,7 +50,6 @@ pub enum ReparseState {
     OcrModelMissing,
     ModelHeader,
     ModelUnavailable,
-    Reparsed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -70,22 +66,16 @@ pub struct ReparseChangedSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<ReparseChangedCounts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preview_command: Option<String>,
+    pub list_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReparseChangedCounts {
-    pub eligible: u64,
-    pub without_registered: ReparseGroup,
+    pub documents: u64,
     pub with_registered: ReparseGroup,
-    pub queued: u64,
-    pub excluded: u64,
-    pub failed: u64,
     pub by_reason: BTreeMap<ReparseReason, u64>,
-    pub model_followup: u64,
     /// 名单中仅涉及可能自动接回的确认、驳回的资料数。
     pub minor_only: u64,
-    pub running: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -106,26 +96,11 @@ pub struct ReparseChanged {
     pub project: String,
     pub summary: ReparseChangedCounts,
     pub documents: Vec<ReparseChangedDocument>,
-    pub registered: Vec<ReparseChangedDocument>,
     /// 放在人工决定名单旁，逐份指引用户补登记。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_guidance: Option<String>,
-    pub completed: Vec<ReparseChangedDocument>,
-    pub model_followup: Vec<ReparseChangedDocument>,
     pub offset: u32,
     pub limit: u32,
-    pub reparsed: u64,
-    pub reextracted: u64,
-    /// 有人工决定、需要由用户单独发起规则重抽的资料数。
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub registered_reextract_pending: u64,
-    /// 同次推进流水线期间，已确认的操作造成的人工决定失效。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registered_loss: Option<crate::registered::RegisteredLoss>,
-}
-
-fn is_zero(count: &u64) -> bool {
-    *count == 0
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

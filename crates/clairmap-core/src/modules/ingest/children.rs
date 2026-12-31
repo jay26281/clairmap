@@ -374,7 +374,7 @@ pub(crate) fn record_children(
 
         let batch_ordinal = batch.next_ordinal();
         let batch_id = expand_batch_id(tx, ids, batch)?;
-        let (_, restored) = store::insert_provenance(
+        let (inserted, restored) = store::insert_provenance(
             tx,
             &NewProvenance {
                 provenance_id: &provenance_id,
@@ -399,11 +399,14 @@ pub(crate) fn record_children(
             },
         )?;
         let mut enqueued = new_document;
-        if restored && crate::modules::parse::current_ir(&tx.query_view(), &document_id)?.is_none()
+        if inserted
+            && !new_document
+            && let Some(task) = jobs::latest_task(&tx.query_view(), &document_id)?
+            && task.state == jobs::TaskState::Retired
         {
-            // 任务退役不代表资料注销。只有新出处确实恢复了资料，才重建缺失的解析结果。
-            let generation = jobs::latest_task(&tx.query_view(), &document_id)?
-                .map_or(Some(0), |task| task.generation.checked_add(1))
+            let generation = task
+                .generation
+                .checked_add(1)
                 .ok_or_else(|| crate::infra::db::SqlError::row_shape(0))?;
             enqueued = jobs::enqueue_child(tx, parent, &document_id, generation)?;
             if enqueued {

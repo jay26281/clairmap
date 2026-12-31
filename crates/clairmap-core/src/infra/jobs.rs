@@ -314,13 +314,8 @@ pub(crate) fn enqueue_next(
     subject_id: &str,
 ) -> Result<Option<u32>, SqlError> {
     let queued = tx.query_view().query_opt(
-        "SELECT 1 FROM job_task WHERE kind = ?1 AND subject_id = ?2
-           AND (state = 'queued' OR kind = 'extract' AND state = 'held' AND priority=?3) LIMIT 1",
-        &[
-            Param::from(kind.as_str()),
-            Param::from(subject_id),
-            AFTER_CHANGED_READING.into(),
-        ],
+        "SELECT 1 FROM job_task WHERE kind = ?1 AND subject_id = ?2 AND state = 'queued' LIMIT 1",
+        &[Param::from(kind.as_str()), Param::from(subject_id)],
         |row| row.get_i64(0),
     )?;
     if queued.is_some() {
@@ -557,11 +552,7 @@ pub(crate) fn claim(
     let changed = tx.execute(
         &format!(
             "UPDATE job_task SET state = 'running', op_id = ?2, updated_hlc = ?3 \
-             WHERE task_id = ?1 AND state = 'queued' AND {KNOWN_KINDS_SQL}
-               AND (kind <> 'extract' OR NOT EXISTS (
-                 SELECT 1 FROM job_task other WHERE other.subject_id=job_task.subject_id
-                   AND ((other.kind='extract' AND other.state='running')
-                    OR (other.kind='parse' AND other.priority={CHANGED_READING} AND other.state IN ('queued','running')))))"
+             WHERE task_id = ?1 AND state = 'queued' AND {KNOWN_KINDS_SQL}"
         ),
         &[Param::from(task_id), Param::from(op_id), Param::from(hlc)],
     )?;
@@ -648,9 +639,6 @@ pub(crate) fn claim_next_excluding(
     let sql = format!(
         "SELECT task_id, priority, created_hlc FROM job_task INDEXED BY job_task_queued_kind \
          WHERE state = 'queued' AND kind = ?6{exclude_sql} \
-           AND (?6 <> 'extract' OR NOT EXISTS (SELECT 1 FROM job_task p WHERE p.subject_id=job_task.subject_id
-                AND ((p.kind='parse' AND p.priority={CHANGED_READING} AND p.state IN ('queued','running'))
-                 OR (p.kind='extract' AND p.state='running')))) \
            AND (?1 = 0 OR priority < ?2 OR (priority = ?2 AND (created_hlc, task_id) > (?3, ?4))) \
          ORDER BY priority DESC, created_hlc, task_id LIMIT ?5"
     );
@@ -1457,7 +1445,7 @@ pub(crate) fn latest_task_of(
 ) -> Result<Option<LatestTask>, SqlError> {
     view.query_opt(
         "SELECT task_id, subject_id, generation, state, attempts, error_class FROM job_task \
-         WHERE kind = ?2 AND subject_id = ?1 AND priority <> -30 ORDER BY generation DESC LIMIT 1",
+         WHERE kind = ?2 AND subject_id = ?1 ORDER BY generation DESC LIMIT 1",
         &[Param::from(subject_id), Param::from(kind.as_str())],
         latest_task_from_row,
     )
@@ -2040,9 +2028,8 @@ pub(crate) struct FailureRow {
     pub channel: Option<String>,
 }
 
-// -30 保留重抽跳过的历史。它从未替换上一份抽取证明。
-const CURRENT_GENERATION: &str = "t.priority <> -30 AND NOT EXISTS (SELECT 1 FROM job_task newer
-    WHERE newer.kind=t.kind AND newer.subject_id=t.subject_id AND newer.generation>t.generation AND newer.priority <> -30)";
+const CURRENT_GENERATION: &str = "NOT EXISTS (SELECT 1 FROM job_task newer
+    WHERE newer.kind=t.kind AND newer.subject_id=t.subject_id AND newer.generation>t.generation)";
 
 /// 流水线按当前代次计数，退役代次不计入。
 pub(crate) fn pipeline_counts(
@@ -2220,10 +2207,10 @@ pub(crate) fn pipeline_failures(
 
 pub(crate) fn retry_pipeline_task(tx: &mut Tx<'_>, task: &str) -> Result<bool, SqlError> {
     Ok(tx.execute(
-        &format!(
-            "UPDATE job_task AS t SET state='queued', attempts=0, op_id=NULL, updated_hlc=?2
-                  WHERE task_id=?1 AND state='failed' AND {CURRENT_GENERATION}"
-        ),
+        "UPDATE job_task AS t SET state='queued', attempts=0, op_id=NULL, updated_hlc=?2
+         WHERE task_id=?1 AND state='failed' AND NOT EXISTS (
+             SELECT 1 FROM job_task newer WHERE newer.kind=t.kind
+               AND newer.subject_id=t.subject_id AND newer.generation>t.generation)",
         &[task.into(), tx.hlc_packed().into()],
     )? == 1)
 }
@@ -2247,206 +2234,6 @@ pub(crate) fn running_tasks(view: &Query<'_>, kind: JobKind) -> Result<Vec<Strin
         &[kind.as_str().into()],
         |r| r.get_text(0),
     )
-}
-
-// 本版读法更新的解析与对应抽取排在普通任务之后。只需重抽的资料等这两路结束。
-const CHANGED_READING: i64 = -10;
-const AFTER_CHANGED_READING: i64 = -20;
-
-pub(crate) fn tag_changed_parse(
-    tx: &mut Tx<'_>,
-    document: &str,
-    generation: u32,
-) -> Result<(), SqlError> {
-    tx.execute("UPDATE job_task SET priority=?3 WHERE kind='parse' AND subject_id=?1 AND generation=?2 AND state='queued'",
-        &[document.into(), generation.into(), CHANGED_READING.into()])?;
-    Ok(())
-}
-
-pub(crate) fn changed_parse_generation(
-    view: &Query<'_>,
-    subject: &str,
-    generation: u32,
-) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='parse' AND subject_id=?1 AND generation=?2 AND priority=?3)",
-        &[subject.into(), generation.into(), CHANGED_READING.into()],
-    )? != 0)
-}
-
-pub(crate) fn changed_parse_publications(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
-    view.query_all(
-        "SELECT subject_id,generation FROM job_task WHERE kind='parse' AND state='done' AND priority=?1",
-        &[CHANGED_READING.into()],
-        |row| Ok((row.get_text(0)?, from_sql_u32(row.get_i64(1)?))),
-    )
-}
-
-pub(crate) fn has_changed_publication(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='parse' AND state='done' AND priority=?1)",
-        &[CHANGED_READING.into()],
-    )? != 0)
-}
-
-pub(crate) fn is_changed_parse(view: &Query<'_>, task: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM job_task WHERE task_id=?1 AND priority=?2)",
-        &[task.into(), CHANGED_READING.into()],
-    )? != 0)
-}
-
-pub(crate) fn cancel_changed_task(tx: &mut Tx<'_>, claimed: &Claimed) -> Result<(), SqlError> {
-    let finished = finish_with_budget(
-        tx,
-        claimed,
-        &AttemptOutcome::bare(AttemptResult::Interrupted, None),
-        TreeBudget::ABSOLUTE,
-    )?;
-    if !matches!(
-        finished,
-        Finished::Committed {
-            state: TaskState::Queued,
-            ..
-        }
-    ) {
-        return Ok(());
-    }
-    tx.execute(
-        "UPDATE job_task SET state='retired', priority=CASE WHEN kind='extract' THEN -30 ELSE priority END
-         WHERE task_id=?1 AND state='queued'",
-        &[claimed.task_id.as_str().into()],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn enqueue_changed_extract(
-    tx: &mut Tx<'_>,
-    document: &str,
-    after: bool,
-) -> Result<bool, SqlError> {
-    // 已登记的重抽沿用原任务。新解析成功可以提前取回原先暂缓的重抽。
-    let existing = tx.query_opt(
-        "SELECT task_id,state='queued' FROM job_task WHERE kind='extract' AND subject_id=?1
-         AND (state='queued' OR (state='held' AND priority=?2)) ORDER BY generation DESC LIMIT 1",
-        &[document.into(), AFTER_CHANGED_READING.into()],
-        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
-    )?;
-    let task = if let Some((task, queued)) = existing {
-        if after && queued {
-            // 普通待办已有自己的来源，批量入口不改变它的优先级和执行权限。
-            return Ok(false);
-        }
-        task
-    } else {
-        let Some(generation) = enqueue_next(tx, JobKind::Extract, document)? else {
-            return Ok(false);
-        };
-        latest_task_of(&tx.query_view(), JobKind::Extract, document)?
-            .filter(|task| task.generation == generation)
-            .ok_or_else(|| SqlError::row_shape(0))?
-            .task_id
-    };
-    let (state, priority) = if after {
-        ("held", AFTER_CHANGED_READING)
-    } else {
-        ("queued", CHANGED_READING)
-    };
-    tx.execute(
-        "UPDATE job_task SET state=?2,priority=?3 WHERE task_id=?1",
-        &[task.as_str().into(), state.into(), priority.into()],
-    )?;
-    Ok(true)
-}
-
-pub(crate) fn is_after_changed_extract(view: &Query<'_>, task: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM job_task WHERE task_id=?1 AND priority=?2)",
-        &[task.into(), AFTER_CHANGED_READING.into()],
-    )? != 0)
-}
-
-/// 用户明确要求重抽，放行这份只需重抽的资料。等待新解析结果的同一份仍不能提前抽取。
-pub(crate) fn release_explicit_extract(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
-    tx.execute(
-        "UPDATE job_task SET state='queued',priority=0 WHERE kind='extract' AND subject_id=?1 AND state IN ('held','queued') AND priority=?2
-         AND NOT EXISTS(SELECT 1 FROM job_task p WHERE p.kind='parse' AND p.subject_id=?1
-           AND p.priority=?3 AND p.state IN ('queued','running'))",
-        &[document.into(), AFTER_CHANGED_READING.into(), CHANGED_READING.into()],
-    )?;
-    Ok(())
-}
-
-pub(crate) fn changed_extract_waiting(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(view.query_i64("SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='extract' AND state='held' AND priority=?1)
-      AND NOT EXISTS(SELECT 1 FROM job_task WHERE kind IN ('parse','extract') AND state IN ('queued','running') AND priority=?2)",
-        &[AFTER_CHANGED_READING.into(), CHANGED_READING.into()])? != 0)
-}
-
-pub(crate) fn release_changed_extract(tx: &mut Tx<'_>) -> Result<(), SqlError> {
-    if changed_extract_waiting(&tx.query_view())? {
-        tx.execute("UPDATE job_task SET state='queued' WHERE kind='extract' AND state='held' AND priority=?1", &[AFTER_CHANGED_READING.into()])?;
-    }
-    Ok(())
-}
-
-pub(crate) fn changed_work_pending(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(view.query_i64("SELECT EXISTS(SELECT 1 FROM job_task WHERE kind IN ('parse','extract')
-        AND (priority IN (?1,?2) AND state IN ('queued','running') OR kind='extract' AND priority=?2 AND state='held'))",
-        &[CHANGED_READING.into(), AFTER_CHANGED_READING.into()])? != 0)
-}
-
-pub(crate) fn changed_extract_queued(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(view.query_i64("SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='extract' AND state='queued' AND priority IN (?1,?2))",
-        &[CHANGED_READING.into(), AFTER_CHANGED_READING.into()])? != 0)
-}
-
-pub(crate) fn changed_finished(
-    view: &Query<'_>,
-    since: i64,
-) -> Result<(u64, Vec<String>), SqlError> {
-    let parsed = view.query_i64(
-        "SELECT count(*) FROM job_task WHERE kind='parse' AND priority=?1 AND state='done' AND updated_hlc>?2",
-        &[CHANGED_READING.into(), since.into()],
-    )?;
-    let documents = view.query_all(
-        "SELECT DISTINCT subject_id FROM job_task WHERE kind='extract' AND updated_hlc>?3
-         AND (priority IN (?1,?2) AND state='done' OR priority=-30 AND state='retired')",
-        &[
-            CHANGED_READING.into(),
-            AFTER_CHANGED_READING.into(),
-            since.into(),
-        ],
-        |row| row.get_text(0),
-    )?;
-    Ok((from_sql_int(parsed), documents))
-}
-
-pub(crate) fn held_changed_extract_count(view: &Query<'_>) -> Result<u64, SqlError> {
-    view.query_i64(
-        "SELECT count(*) FROM job_task WHERE kind='extract' AND state='held' AND priority=?1",
-        &[AFTER_CHANGED_READING.into()],
-    )
-    .map(from_sql_int)
-}
-
-/// 普通旧任务与批量任务并存时，两者都检查已有的抽取提交。
-pub(crate) fn shares_changed_extract(view: &Query<'_>, task: &Claimed) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='extract' AND subject_id=?1
-         AND generation>=?2 AND priority IN (?3,?4) AND state IN ('queued','running','done'))",
-        &[
-            task.subject_id.as_str().into(),
-            task.generation.into(),
-            CHANGED_READING.into(),
-            AFTER_CHANGED_READING.into(),
-        ],
-    )? != 0)
-}
-
-pub(crate) fn changed_parse_queued(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(view.query_i64("SELECT EXISTS(SELECT 1 FROM job_task WHERE kind='parse' AND state='queued' AND priority=?1)",
-        &[CHANGED_READING.into()])? != 0)
 }
 
 #[cfg(test)]

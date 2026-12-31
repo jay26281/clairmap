@@ -619,33 +619,7 @@ pub(super) fn attach_reading(
 ) -> Result<(), CommandError> {
     status.reparse_changed =
         crate::commands::reparse_changed::status::read(db, target, ocr, engine.via == Via::Cli)?;
-    if let Some(hint) = &status.reparse_changed {
-        status.caught_up = false;
-        let waiting = hint.checking
-            || hint.counts.as_ref().is_some_and(|counts| {
-                counts.eligible + counts.with_registered.documents + counts.excluded + counts.failed
-                    != 0
-            });
-        if waiting
-            && let Some(parse) = status
-                .segments
-                .iter_mut()
-                .find(|row| row.segment == PipelineSegment::Parse)
-            && parse.state == SegmentState::Idle
-        {
-            parse.state = SegmentState::Waiting;
-        }
-    }
-    if db.read(jobs::changed_extract_waiting).map_err(db_error)?
-        && let Some(extract) = status
-            .segments
-            .iter_mut()
-            .find(|row| row.segment == PipelineSegment::Extract)
-    {
-        extract.pending += db
-            .read(jobs::held_changed_extract_count)
-            .map_err(db_error)?;
-        extract.state = SegmentState::Queued;
+    if status.reparse_changed.is_some() {
         status.caught_up = false;
     }
     Ok(())

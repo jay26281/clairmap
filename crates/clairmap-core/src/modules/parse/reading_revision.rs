@@ -129,50 +129,19 @@ fn detected(reason: ReparseReason) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn has_work_to_check(view: &Query<'_>) -> Result<bool, SqlError> {
-    for c in changes() {
-        if !store::has_older(view, c.parser, c.revision, detected(c.reason))? {
-            continue;
-        }
-        if c.reason != ReparseReason::MarkdownTables || has_old_markdown_table(view, c)? {
+/// 只看结果头。精确判据在有时限的扫描或名单查询里执行。
+pub(crate) fn may_have_older(view: &Query<'_>) -> Result<bool, SqlError> {
+    for change in changes() {
+        if store::has_older(
+            view,
+            change.parser,
+            change.revision,
+            detected(change.reason),
+        )? {
             return Ok(true);
         }
     }
-    Ok(!model_followups(view)?.is_empty())
-}
-
-fn has_old_markdown_table(view: &Query<'_>, change: &Change) -> Result<bool, SqlError> {
-    let pairs: Vec<_> = store::older(view, change.parser, change.revision, Some("md"))?
-        .into_iter()
-        .map(|row| (row.id, row.generation))
-        .collect();
-    let mut current = None;
-    let mut lines = MarkdownLines::default();
-    store::visit_lines(view, &pairs, |pair, text, start, end, span| {
-        if current.as_ref() != Some(&pair) {
-            if lines.matches() {
-                return false;
-            }
-            current = Some(pair);
-            lines = MarkdownLines::default();
-        }
-        lines.block(&text, start, end, span);
-        !lines.found
-    })?;
-    Ok(lines.matches())
-}
-
-pub(crate) fn model_followups(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    if !crate::infra::jobs::has_changed_publication(view)?
-        || !crate::modules::extract::body_model_committed(view)?
-    {
-        return Ok(Vec::new());
-    }
-    let tasks = crate::infra::jobs::changed_parse_publications(view)?;
-    crate::modules::extract::changed_reading_model_followups(
-        view,
-        store::current_publications(view, &tasks)?,
-    )
+    Ok(false)
 }
 
 pub(crate) fn expired_unless(
@@ -299,38 +268,4 @@ impl MarkdownLines {
         self.line = end;
         self.span = span;
     }
-}
-
-pub(super) fn ocr_blocks(view: &Query<'_>, id: &str, generation: u32) -> Result<i64, SqlError> {
-    store::ocr_blocks(view, id, generation)
-}
-
-pub(super) fn source(view: &Query<'_>, id: &str) -> Result<Option<(u32, i64)>, SqlError> {
-    store::source(view, id)
-}
-
-/// 领取和提交批量任务前，重新核对人工决定的历史出处。
-pub(crate) fn claim_allowed(
-    view: &Query<'_>,
-    claimed: &crate::infra::jobs::Claimed,
-    ready: impl FnOnce(bool, bool, bool) -> bool,
-) -> Result<bool, SqlError> {
-    use crate::modules::{extract, ingest, resolve};
-    let id = &claimed.subject_id;
-    if !crate::infra::jobs::is_changed_parse(view, &claimed.task_id)? {
-        return Ok(true);
-    }
-    let Some((generation, ocr)) = source(view, id)? else {
-        return Ok(false);
-    };
-    let evidence = extract::changed_reading_model_sources(view, &[(id.clone(), generation)])?
-        .remove(id)
-        .unwrap_or_default();
-    let note = evidence.body_only
-        && ingest::document_origin(view, id)? == Some(ingest::DocumentOrigin::Note);
-    Ok(ingest::search_document(view, id)?
-        && ready(ocr != 0, evidence.body_only, note)
-        && !evidence.header
-        && (!evidence.body_only || evidence.body_committed)
-        && !resolve::ReparsePeople::read(view, &[id.clone()].into())?.affected(id))
 }

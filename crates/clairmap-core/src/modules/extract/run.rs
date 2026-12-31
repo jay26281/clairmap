@@ -941,10 +941,6 @@ impl Run<'_> {
             {
                 match self.claim_next()? {
                     Some(claimed) => {
-                        #[cfg(test)]
-                        crate::runtime::test_support::reparse_kill_checkpoint(
-                            "old_extract_claimed",
-                        );
                         self.dispatch(job_tx, claimed)?;
                         inflight += 1;
                     }
@@ -955,11 +951,6 @@ impl Run<'_> {
                 if !pending.is_empty() {
                     self.commit(pending)?;
                     *pending_rows = 0;
-                    if draining && !self.interrupted() && !self.batch_expired() {
-                        // 提交前，同一资料的新任务可能正等旧任务结束。
-                        draining = false;
-                        continue;
-                    }
                 }
                 if draining && !self.interrupted() && !self.batch_expired() {
                     // 队列取完：本次运行待重试的任务排在最后。
@@ -989,7 +980,6 @@ impl Run<'_> {
                     {
                         self.commit(pending)?;
                         *pending_rows = 0;
-                        draining = false;
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -1018,19 +1008,7 @@ impl Run<'_> {
     fn claim_next(&mut self) -> Result<Option<Claimed>, ExtractRunError> {
         let op_id = self.op.id().to_string();
         let skip = self.retry_set.clone();
-        let fingerprint = &self.context.fingerprint;
-        self.write(|tx| {
-            while let Some(task) =
-                jobs::claim_next_excluding(tx, &op_id, &[JobKind::Extract], &skip, &[])?
-            {
-                let view = tx.query_view();
-                if !redundant_changed_extract(&view, &task, fingerprint)? {
-                    return Ok(Some(task));
-                }
-                jobs::cancel_changed_task(tx, &task)?;
-            }
-            Ok(None)
-        })
+        self.write(|tx| jobs::claim_next_excluding(tx, &op_id, &[JobKind::Extract], &skip, &[]))
     }
 
     /// 认领本次运行待重试的任务（按任务 ID）。
@@ -1038,17 +1016,7 @@ impl Run<'_> {
         let op_id = self.op.id().to_string();
         while let Some(task_id) = self.retry.pop_front() {
             self.retry_set.remove(&task_id);
-            let fingerprint = &self.context.fingerprint;
-            let claimed = self.write(|tx| {
-                let Some(task) = jobs::claim(tx, &task_id, &op_id)? else {
-                    return Ok(None);
-                };
-                if redundant_changed_extract(&tx.query_view(), &task, fingerprint)? {
-                    jobs::cancel_changed_task(tx, &task)?;
-                    return Ok(None);
-                }
-                Ok(Some(task))
-            })?;
+            let claimed = self.write(|tx| jobs::claim(tx, &task_id, &op_id))?;
             if claimed.is_some() {
                 return Ok(claimed);
             }
@@ -1065,10 +1033,9 @@ impl Run<'_> {
                 let has_ir = self
                     .session
                     .db
-                    .read(|view| Ok(parse::extraction_ir(view, &document_id)?.is_some()))?;
+                    .read(|view| Ok(parse::current_ir(view, &document_id)?.is_some()))?;
                 if has_ir {
                     self.write(|tx| {
-                        jobs::release_explicit_extract(tx, &document_id)?;
                         jobs::enqueue_next(tx, JobKind::Extract, &document_id)?;
                         Ok(())
                     })?;
@@ -1078,7 +1045,7 @@ impl Run<'_> {
                 let mut after: Option<String> = None;
                 loop {
                     let page = self.session.db.read(|view| {
-                        parse::documents_for_extraction(view, after.as_deref(), ENQUEUE_PAGE)
+                        parse::documents_with_ir(view, after.as_deref(), ENQUEUE_PAGE)
                     })?;
                     if page.is_empty() {
                         break;
@@ -1087,7 +1054,6 @@ impl Run<'_> {
                     let full = page.len() as u32 >= ENQUEUE_PAGE;
                     self.write(|tx| {
                         for document_id in &page {
-                            jobs::release_explicit_extract(tx, document_id)?;
                             jobs::enqueue_next(tx, JobKind::Extract, document_id)?;
                         }
                         Ok(())
@@ -1113,7 +1079,7 @@ impl Run<'_> {
                                 || super::commit::revisions(view, &doc)?
                                     .get(&FactProducer::Rules)
                                     .is_some_and(|stamp| stamp.revision != revision);
-                            if stale && parse::extraction_ir(view, &doc)?.is_some() {
+                            if stale && parse::current_ir(view, &doc)?.is_some() {
                                 out.push(doc);
                             }
                         }
@@ -1122,7 +1088,6 @@ impl Run<'_> {
                     if !candidates.is_empty() {
                         self.write(|tx| {
                             for document_id in &candidates {
-                                jobs::release_explicit_extract(tx, document_id)?;
                                 jobs::enqueue_next(tx, JobKind::Extract, document_id)?;
                             }
                             Ok(())
@@ -1266,21 +1231,6 @@ struct BatchOutcome {
     requeued: Vec<String>,
 }
 
-fn redundant_changed_extract(
-    view: &Query<'_>,
-    task: &Claimed,
-    fingerprint: &str,
-) -> Result<bool, SqlError> {
-    if jobs::is_after_changed_extract(view, &task.task_id)?
-        && crate::modules::resolve::ReparsePeople::read(view, &[task.subject_id.clone()].into())?
-            .affected(&task.subject_id)
-    {
-        return Ok(true);
-    }
-    Ok(jobs::shares_changed_extract(view, task)?
-        && super::changed_reading::changed_extraction_current(view, &task.subject_id, fingerprint)?)
-}
-
 /// 在一个写事务里提交一批文档（至多 [`BATCH_DOCUMENTS`] 份或 [`BATCH_ROWS`] 行）：
 /// 每份文档先核对解析代次，再结束尝试（`jobs::finish`，带条件），成功后写提及、标签与状态行。
 fn commit_batch(
@@ -1309,12 +1259,6 @@ fn commit_batch(
         let claimed = &doc.claimed;
         let document_id = claimed.subject_id.as_str();
         let duration_ms = u64::try_from(doc.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if matches!(&doc.outcome, DocOutcome::Matched { .. })
-            && redundant_changed_extract(&tx.query_view(), claimed, &context.fingerprint)?
-        {
-            jobs::cancel_changed_task(tx, claimed)?;
-            continue;
-        }
         let attempt = match &doc.outcome {
             DocOutcome::Matched { extraction, .. } => {
                 let mut attempt = done_outcome(duration_ms);
@@ -1360,7 +1304,7 @@ fn commit_batch(
             continue; // 没有当前 IR：尝试记 done，不写任何东西
         };
         let generation = *generation;
-        if !parse::extraction_ir(&tx.query_view(), document_id)?
+        if !parse::current_ir(&tx.query_view(), document_id)?
             .is_some_and(|head| head.generation == generation)
             || store::state_of(&tx.query_view(), document_id)?
                 .is_some_and(|state| state.extract_generation > claimed.generation)
@@ -1402,13 +1346,6 @@ fn commit_batch(
                 truncated: extraction.truncated,
                 task_id: &claimed.task_id,
             },
-        )?;
-        #[cfg(test)]
-        crate::runtime::test_support::record_reparse_extraction(
-            tx,
-            document_id,
-            generation,
-            &context.fingerprint,
         )?;
         // 只提交整组候选。L0、放宽失败或任一扫描截断时以空集合收回旧一轮的放宽结果。
         let complete = !extraction.truncated && mentions.dropped == 0;
@@ -1585,7 +1522,7 @@ fn match_document(
     document_id: &str,
 ) -> DocOutcome {
     let deadline = Instant::now() + request.doc_timeout;
-    let head = match reader.read(|view| parse::extraction_ir(view, document_id)) {
+    let head = match reader.read(|view| parse::current_ir(view, document_id)) {
         Ok(Some(head)) => head,
         Ok(None) => {
             return DocOutcome::Matched {
@@ -3730,7 +3667,7 @@ mod tests {
                 .expect("待抽取");
                 assert_eq!(claimed.subject_id, doc);
                 assert_eq!(
-                    parse::extraction_ir(&tx.query_view(), doc)?.map(|head| head.generation),
+                    parse::current_ir(&tx.query_view(), doc)?.map(|head| head.generation),
                     Some(0)
                 );
                 commit_batch(

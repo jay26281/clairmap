@@ -45,7 +45,6 @@
 mod admin;
 pub(crate) mod arbitration;
 mod backend;
-mod changed_reading;
 mod classify;
 mod column;
 mod commit;
@@ -57,6 +56,7 @@ mod judgement;
 #[cfg(test)]
 mod keep_terms_tests;
 mod projection;
+mod reading_evidence;
 mod relaxed;
 mod retirement;
 mod rule_version;
@@ -141,10 +141,6 @@ pub(crate) use self::status::{
     stale_reasons, status, status_configured,
 };
 
-pub(crate) use self::changed_reading::{
-    body_model_committed, changed_reading_model_followups, changed_reading_model_sources,
-    changed_reading_publications, changed_reading_stale, changed_reading_still_stale,
-};
 pub(crate) use self::column::{
     ColumnHint, access_type as column_access_type, candidate_type as column_candidate_type,
     column_value_fits,
@@ -162,6 +158,7 @@ pub(crate) use self::judgement::{
     corrupt_for_test as corrupt_judgements_for_test,
     settle_unfinished_for_test as settle_unfinished_judgements_for_test, truncate_for_test,
 };
+pub(crate) use self::reading_evidence::changed_reading_model_sources;
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,
     cache_applied as cache_relaxed_judgements, false_history as relaxed_false_history,
@@ -259,7 +256,7 @@ pub(crate) fn navigation_entities(
     if !crate::infra::db::has_migration(view, "ext", 1)? {
         return Ok(Vec::new());
     }
-    let Some(ir) = crate::modules::parse::extraction_ir(view, doc)? else {
+    let Some(ir) = crate::modules::parse::current_ir(view, doc)? else {
         return Ok(Vec::new());
     };
     let mentions = view.query_all(

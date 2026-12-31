@@ -128,25 +128,6 @@ describe("后台流水线的换算", () => {
     expect(shownState(seg({ segment: "index", state: "idle", total: 9, done: 9 }), false)).toBe("idle");
   });
 
-  it("读法更新在等人处理时不显示处理中，也不立即重跑", () => {
-    const reparse_changed = {
-      checking: false,
-      counts: { eligible: 0, with_registered: { documents: 3 }, queued: 0, running: 0, excluded: 0, failed: 0, model_followup: 0 },
-    };
-    const waiting: PipelineStatus = {
-      caught_up: false,
-      segments: [seg({ segment: "parse", state: "idle" })],
-      reparse_changed,
-    };
-    expect(overall(waiting).active).toBe(false);
-    expect(overallMessage(overall(waiting), false)).toEqual({
-      key: "pipeline.reading_registered", vars: { count: "3" },
-    });
-    expect(afterRun(true, { caught_up: false, segments: [], reparse_changed })).toBe("idle");
-    const checking: PipelineStatus = { ...waiting, reparse_changed: { checking: true } };
-    expect(overallMessage(overall(checking), false).key).toBe("pipeline.reading_checking");
-  });
-
   it("规则变更与回填要用户同意：核心算作已追平，界面单独数出来", () => {
     const changed: PipelineStatus = {
       caught_up: true,

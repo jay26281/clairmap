@@ -3,11 +3,6 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "enqueue_only": {
-      "default": false,
-      "description": "登记后交给后台消费。",
-      "type": "boolean"
-    },
     "limit": {
       "default": null,
       "format": "uint32",
@@ -25,10 +20,6 @@
         "integer",
         "null"
       ]
-    },
-    "preview": {
-      "default": false,
-      "type": "boolean"
     },
     "project": {
       "default": null,

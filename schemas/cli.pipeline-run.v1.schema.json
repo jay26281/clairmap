@@ -816,17 +816,7 @@
           },
           "type": "object"
         },
-        "eligible": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "excluded": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "failed": {
+        "documents": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -837,39 +827,15 @@
           "minimum": 0,
           "type": "integer"
         },
-        "model_followup": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "queued": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "running": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
         "with_registered": {
-          "$ref": "#/$defs/ReparseGroup"
-        },
-        "without_registered": {
           "$ref": "#/$defs/ReparseGroup"
         }
       },
       "required": [
-        "eligible",
-        "without_registered",
+        "documents",
         "with_registered",
-        "queued",
-        "excluded",
-        "failed",
         "by_reason",
-        "model_followup",
-        "minor_only",
-        "running"
+        "minor_only"
       ],
       "type": "object"
     },
@@ -889,7 +855,7 @@
             }
           ]
         },
-        "preview_command": {
+        "list_command": {
           "type": [
             "string",
             "null"

@@ -90,10 +90,6 @@ pub(crate) struct InputSpec {
 /// 消费运行要的两样查询。真实现是 `inputs::SessionInputs`（经 `modules::ingest::parse_input` 取数、按 `kinds` 分派）；
 /// 测试用脚本化的假实现（`tests.rs`）。
 pub(crate) trait Inputs {
-    fn changed_sources_ready(&self, ocr: bool, model: bool, _note: bool) -> bool {
-        !ocr && !model
-    }
-
     /// 文档 `subject_id` 的输入。文档或对象记录不存在为 `Ok(None)`（任务以 `integrity` 失败）；查询本身失败给出原因
     /// （通常是 `internal`，可重试）。
     fn input(&self, subject_id: &str) -> Result<Option<InputSpec>, Reason>;
@@ -139,10 +135,6 @@ pub(crate) trait Lane {
     type Job;
     /// 暂存的结果。
     type Staged;
-
-    fn changed_sources_ready(&self, ocr: bool, model: bool, _note: bool) -> bool {
-        !ocr && !model
-    }
 
     /// 运行开始（[`Dispatcher::prepare`]）。
     fn prepare(&mut self) -> Result<Prepared, RunAbort>;
@@ -564,10 +556,6 @@ pub(crate) fn does_ocr(kind: &WorkerKind) -> bool {
 impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
     type Job = Dispatch<'v>;
     type Staged = StagedResult<'v>;
-
-    fn changed_sources_ready(&self, ocr: bool, model: bool, note: bool) -> bool {
-        self.inputs.changed_sources_ready(ocr, model, note)
-    }
 
     #[cfg(test)]
     fn before_commit(

@@ -901,13 +901,9 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **进度**：通用进度事件（阶段 `Parsing { total, remaining_secs }`，已处理数与**已知总数**——开始时是队列里的任务数，运行期间新入队的子文件累计上去、只增不减——以及按本机速度估算的剩余时间），不含名称与路径；文本输出是“正在解析：已处理 A / 已知 B 个文档，预计还要 T”（估不出剩余时间时不给）。CLI 把 `parse run`、`doc reparse` 与 `note add`（提交之后接着解析）都当长操作：stderr 是终端且没有 `--quiet` 时刷单行进度，第一个事件到来时提示一次“解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析”（`import` 的开始提示仍是导入的那一句）；`--quiet` 不过滤引擎的一次性提示队列（第 5.4、14.6 节的解析提示照常写 stderr）。
 - **审计**：每次消费运行（含 `import` / `note add` 之后的自动消费）记 `parse` 长操作的 begin 与 done（或 failure）两条事件（`op_id`、`trigger`、计数与枚举，不含资料内容，log-events.md 第 3 节、sandbox.md 第 14.5 节）；消费运行之前的重新入队各记一条单事务的 `parse` 事件（`detail = {requeued}`），`doc reparse` 修改读法并复用原队列任务时仍记单事务的 `parse` 事件。资料任务已认领造成的拒绝记一条 `failure`（`error_class = op_conflict`）。`parse clear-cache` 记一条单事务的 `ocr_cache_clear`（`detail = {removed}`）。`parse status` 只读。没有写命令跳过审计的路径（LOG-003）。
 
-**本版读法更新。** `clairmap doc reparse-changed --preview` 给出准数与两组名单。直接运行命令成批处理没有人工登记或决定的资料。有过人工决定的资料一直单列，沿用名单里的 `doc reparse` 命令和现有确认方式。做一份，就照提示补登一份，再做下一份。名单按各自的 `offset`、`limit` 翻页。含人工决定、暂缓、等口令、失败和保护排除的资料均给出原因和下一步。
+**本版读法更新。** `clairmap doc reparse-changed` 列出有新版读法的资料、原因、是否涉及人工决定，支持 `--offset`、`--limit` 翻页。一份一份运行 `clairmap doc reparse <资料编号>`。涉及人工决定时沿用单份确认。做一份，就照提示补登一份，再做下一份。
 
-批量执行留下有过人工决定的规则过期资料。`registered_reextract_pending` 给出仍待用户单独执行 `extract run --stale` 的份数。流水线同时推进先前确认的单份任务时，`registered_loss` 与单份重读的失效回报同形。
-
-批量先重新解析并抽取新代，再放行只需重抽的资料。未重读的资料仍可用 `extract run --stale`。使用原命令或 `pipeline run` 接着做中断后还在队列里的工作。桌面可传 `enqueue_only: true` 交给后台处理。需要在新一代再次运行正文模型的资料和命令放在 `model_followup`。
-
-`pipeline status` 和 `pipeline run` 都可返回 `reparse_changed` 摘要。检查期间 `checking` 为真，省略 `counts`，可用 `preview_command` 获取准数。查完显示两组份数、人数，区分等用户处理、保护排除、排队和运行。读法号独立于块 ID。升级提示说明怎样从升级前的备份退回。
+`pipeline status` 和 `pipeline run` 可返回 `reparse_changed` 摘要。检查期间 `checking` 为真，省略 `counts`，可用 `list_command` 获取准数。读法号独立于块 ID。升级提示说明怎样从升级前的备份退回。
 
 ### 12.8 口令本命令（PRS-007、SEC-012、LOG-004、LLM-001，ADR-0036 D63 第 4 点、D68 第 1 点）
 

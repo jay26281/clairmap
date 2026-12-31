@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
+use clairmap_contracts::ir::QualityFlag;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -172,14 +173,23 @@ fn observe(view: &Query<'_>, doc: &str, rules: Option<&ValidRules>) -> Result<Ob
             blocked: None,
         });
     }
-    let parsed = parse::extraction_ir(view, doc)?;
-    let generation = parsed.as_ref().map(|head| head.generation);
-    let proved = if let Some(head) = &parsed {
-        jobs::parse_done(view, doc, head.generation, &head.task_id)? == Some(TaskState::Done)
+    let generation = parse::current_ir(view, doc)?.map(|head| head.generation);
+    let parsed = match generation {
+        Some(generation) => parse::detail_parts(view, doc, None, None)?
+            .parse
+            .filter(|p| p.generation == generation && p.state == "current"),
+        None => None,
+    };
+    let proved = if let Some(p) = &parsed
+        && let Some(task) = &p.task_id
+    {
+        jobs::parse_done(view, doc, p.generation, task)? == Some(TaskState::Done)
     } else {
         false
     };
-    let partial = parsed.is_some_and(|head| head.partial);
+    let partial = parsed.as_ref().is_some_and(|p| {
+        p.omitted_blocks != 0 || p.omitted_bytes != 0 || p.quality.contains(&QualityFlag::Truncated)
+    });
     let mut input = ProjectionInput {
         partial_parse: partial,
         ..ProjectionInput::empty(generation.unwrap_or(0))

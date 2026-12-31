@@ -53,7 +53,6 @@ pub(super) const UNTIL_ARG: ArgSpec =
 pub(super) const ACTIONS: &[AuditAction] = &[
     AuditAction::Parse,
     AuditAction::Extract,
-    AuditAction::PasswordAdd,
     AuditAction::GraphProject,
     AuditAction::RiskAnalyze,
     AuditAction::SearchIndex,
@@ -804,33 +803,6 @@ fn batch(
         PipelineSegment::Extract => {
             if session
                 .db
-                .read(jobs::changed_extract_waiting)
-                .map_err(db_error)?
-            {
-                let Some(_lock) = active_guard(context)? else {
-                    return Ok(Batch::Locked);
-                };
-                #[cfg(test)]
-                crate::runtime::test_support::reparse_kill_checkpoint("before_release");
-                if let Err(error) = session.db.write(
-                    crate::infra::db::OpSpec::new(AuditAction::Extract, session.via)
-                        .target(session.id.clone()),
-                    jobs::release_changed_extract,
-                ) {
-                    return failure(match error {
-                        crate::infra::db::WriteError::Db(error) => error,
-                        crate::infra::db::WriteError::Op(error) => error.into(),
-                        crate::infra::db::WriteError::Audit(error)
-                        | crate::infra::db::WriteError::OpAndAudit { audit: error, .. } => {
-                            DbError::Audit(error)
-                        }
-                    });
-                }
-                #[cfg(test)]
-                crate::runtime::test_support::reparse_kill_checkpoint("after_release");
-            }
-            if session
-                .db
                 .read(|view| parse::auto_extract_due(view, true))
                 .map_err(db_error)?
                 == 0
@@ -854,11 +826,7 @@ fn batch(
             {
                 return Ok(Batch::Locked);
             }
-            let changed = session
-                .db
-                .read(jobs::changed_extract_queued)
-                .map_err(db_error)?;
-            let prepared = if context.cooperative && !changed {
+            let prepared = if context.cooperative {
                 let Some(rules) = engine.pipeline_rates.preparation.ready(context)? else {
                     return Ok(Batch::Preparing);
                 };
@@ -872,14 +840,10 @@ fn batch(
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
-            let rules = if changed {
-                extract::RuleInput::Options(extract::ruleset_options(runtime)?)
-            } else {
-                prepared.as_deref().map_or_else(
-                    || extract::RuleInput::Options(Default::default()),
-                    extract::RuleInput::Prepared,
-                )
-            };
+            let rules = prepared.as_deref().map_or_else(
+                || extract::RuleInput::Options(Default::default()),
+                extract::RuleInput::Prepared,
+            );
             match extract::run_extract(
                 engine,
                 session,
@@ -1597,10 +1561,7 @@ fn drive(
         && !unsettled
         && session
             .db
-            .read(|view| {
-                Ok(prs::reading_revision::has_work_to_check(view)?
-                    || jobs::changed_extract_waiting(view)?)
-            })
+            .read(prs::reading_revision::may_have_older)
             .map_err(db_error)?
     {
         let target = super::search::fixed_read_target(&runtime.locations, &session.id)?;

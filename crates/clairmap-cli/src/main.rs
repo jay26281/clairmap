@@ -217,7 +217,6 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                     | "note.edit"
                     | "parse.run"
                     | "doc.reparse"
-                    | "doc.reparse-changed"
                     | "password.add"
                     | "pipeline.run"
                     | "extract.run"

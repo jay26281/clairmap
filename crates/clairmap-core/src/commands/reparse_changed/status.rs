@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use clairmap_contracts::reparse_changed::ReparseChangedSummary;
 
 use super::super::{CommandError, search};
-use super::{OcrReady, extract_failure, reading, summary};
+use super::{OcrReady, read_failure, reading, summary};
 use crate::infra::db::ReadOnlyDb;
 use crate::modules::llm::run::{ReparseModels, reparse_models};
 
@@ -31,9 +31,7 @@ fn with_project(
     project: &str,
 ) -> Option<ReparseChangedSummary> {
     if let Some(hint) = &mut result {
-        hint.preview_command = Some(format!(
-            "clairmap doc reparse-changed --preview --project {project}"
-        ));
+        hint.list_command = Some(format!("clairmap doc reparse-changed --project {project}"));
     }
     result
 }
@@ -43,7 +41,7 @@ fn checking(project: &str) -> Option<ReparseChangedSummary> {
         Some(ReparseChangedSummary {
             checking: true,
             counts: None,
-            preview_command: None,
+            list_command: None,
         }),
         project,
     )
@@ -57,19 +55,33 @@ pub(in crate::commands) fn read(
 ) -> Result<Option<ReparseChangedSummary>, CommandError> {
     // 状态还要查询流水线其余部分。准数可以由预览命令另算。
     let deadline = Instant::now() + Duration::from_millis(25);
-    if !db
-        .read(reading::has_work_to_check)
-        .map_err(extract_failure)?
-    {
+    let cut = Arc::new(AtomicBool::new(false));
+    db.deadline(deadline, Arc::clone(&cut))
+        .map_err(read_failure)?;
+    let possible = db.read(reading::may_have_older);
+    db.clear_deadline().map_err(read_failure)?;
+    if !cut.load(Ordering::Relaxed) && !possible.map_err(read_failure)? {
         return Ok(None);
     }
-    let model = target
-        .registry
-        .read(reparse_models)
-        .map_err(extract_failure)?;
+    if inline && cut.load(Ordering::Relaxed) {
+        return Ok(checking(&target.project));
+    }
+    let model = target.registry.read(reparse_models).map_err(read_failure)?;
+    if inline {
+        db.deadline(deadline, Arc::clone(&cut))
+            .map_err(read_failure)?;
+        let result = db.read(|view| super::summary_before(view, ocr, model, Some(deadline), &cut));
+        db.clear_deadline().map_err(read_failure)?;
+        if cut.load(Ordering::Relaxed) {
+            return Ok(checking(&target.project));
+        }
+        return result
+            .map(|result| with_project(result, &target.project))
+            .map_err(read_failure);
+    }
     let revision = db
         .read(|view| view.write_revision())
-        .map_err(extract_failure)?;
+        .map_err(read_failure)?;
     let key = Key {
         revision,
         ocr,
@@ -88,20 +100,6 @@ pub(in crate::commands) fn read(
             _ => {}
         }
     }
-    if inline {
-        let cut = Arc::new(AtomicBool::new(false));
-        db.deadline(deadline, Arc::clone(&cut))
-            .map_err(extract_failure)?;
-        let result = db.read(|view| super::summary_before(view, ocr, model, Some(deadline), &cut));
-        db.clear_deadline().map_err(extract_failure)?;
-        if !cut.load(Ordering::Relaxed) {
-            return result
-                .map(|result| with_project(result, &target.project))
-                .map_err(extract_failure);
-        }
-        return Ok(checking(&target.project));
-    }
-
     let mut cache = SCANS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -126,7 +124,7 @@ pub(in crate::commands) fn read(
                 search::fixed_read_target(&locations, &project).and_then(|target| {
                     let db = target.open()?;
                     db.read(|view| Ok((view.write_revision()?, summary(view, ocr, model)?)))
-                        .map_err(extract_failure)
+                        .map_err(read_failure)
                 })
             };
             #[cfg(test)]

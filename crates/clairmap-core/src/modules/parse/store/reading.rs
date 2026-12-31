@@ -23,24 +23,11 @@ pub(in crate::modules::parse) fn has_older(
     revision: i64,
     detected: Option<&str>,
 ) -> Result<bool, SqlError> {
-    let (name, value) = match detected {
-        Some("pdf") => (Some("pdf.encryption.user_password"), None),
-        Some("connection") => (Some("rdp.password"), Some("含加密存储的凭据（未解密）")),
-        _ => (None, None),
-    };
-    // Markdown 的分隔线跨块也可以命中。两个字符各在同一资料出现即可通过这层粗筛。
     Ok(view.query_i64(
-        &format!("SELECT EXISTS(SELECT 1 FROM prs_result r WHERE state='current' AND parser_id=?1
-           AND coalesce(reading_revision,0)<?4 AND (?5 IS NULL OR detected=?5)
-           AND coalesce(quality,'') NOT LIKE '%\"password_required\"%'
-           AND (?2 IS NULL OR EXISTS(SELECT 1 FROM prs_block b
-                  WHERE b.document_id=r.document_id AND b.generation=r.generation AND {PASSWORD_METADATA}))
-           AND (?5 IS NOT 'md' OR (
-               EXISTS(SELECT 1 FROM prs_block b WHERE b.document_id=r.document_id
-                      AND b.generation=r.generation AND b.line_start IS NOT NULL AND instr(b.text,'|')>0)
-               AND EXISTS(SELECT 1 FROM prs_block b WHERE b.document_id=r.document_id
-                      AND b.generation=r.generation AND b.line_start IS NOT NULL AND instr(b.text,'-')>0))))"),
-        &[parser.into(), name.into(), value.into(), revision.into(), detected.into()],
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE state='current' AND parser_id=?1
+           AND coalesce(reading_revision,0)<?2 AND (?3 IS NULL OR detected=?3)
+           AND coalesce(quality,'') NOT LIKE '%\"password_required\"%')",
+        &[parser.into(), revision.into(), detected.into()],
     )? != 0)
 }
 
@@ -145,49 +132,6 @@ pub(in crate::modules::parse) fn with_ocr(
         "SELECT k.value->>0,k.value->>1 FROM json_each(?1) k
          WHERE EXISTS(SELECT 1 FROM prs_block b
            WHERE b.document_id=k.value->>0 AND b.generation=k.value->>1 AND b.origin='ocr')",
-        &[keys.as_str().into()],
-        |row| Ok((row.get_text(0)?, super::to_u32(row.get_i64(1)?))),
-    )
-}
-
-pub(in crate::modules::parse) fn source(
-    view: &Query<'_>,
-    id: &str,
-) -> Result<Option<(u32, i64)>, SqlError> {
-    view.query_opt(
-        "SELECT r.generation,max(CASE WHEN r.quality LIKE '%\"ocr_applied\"%' THEN 1 ELSE 0 END,
-          (SELECT count(*) FROM prs_block b WHERE b.document_id=r.document_id AND b.generation=r.generation AND b.origin='ocr'))
-         FROM prs_result r WHERE r.document_id=?1 AND r.state='current'
-          AND coalesce(r.quality,'') NOT LIKE '%\"password_required\"%'
-         ORDER BY r.generation DESC LIMIT 1",
-        &[id.into()],
-        |row| Ok((super::to_u32(row.get_i64(0)?),row.get_i64(1)?)),
-    )
-}
-
-pub(in crate::modules::parse) fn ocr_blocks(
-    view: &Query<'_>,
-    id: &str,
-    generation: u32,
-) -> Result<i64, SqlError> {
-    view.query_i64(
-        "SELECT count(*) FROM prs_block WHERE document_id=?1 AND generation=?2 AND origin='ocr'",
-        &[id.into(), generation.into()],
-    )
-}
-
-pub(in crate::modules::parse) fn current_publications(
-    view: &Query<'_>,
-    published: &[Generation],
-) -> Result<Vec<Generation>, SqlError> {
-    if published.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys = serde_json::to_string(published).map_err(|_| SqlError::row_shape(0))?;
-    view.query_all(
-        "SELECT r.document_id,r.generation FROM json_each(?1) k
-         CROSS JOIN prs_result r ON r.document_id=k.value->>0 AND r.generation=k.value->>1
-         WHERE r.state='current' AND r.reading_revision IS NOT NULL ORDER BY r.document_id",
         &[keys.as_str().into()],
         |row| Ok((row.get_text(0)?, super::to_u32(row.get_i64(1)?))),
     )
