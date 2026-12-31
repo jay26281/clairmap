@@ -2,7 +2,7 @@
   // 应用设置（gui.md 第 6.14 节）：显示（遮挡模式）、导入策略、沙箱、模型、规则与词典、密钥、关于与自检。面板与表单页型，左侧小目录。
   // 遮挡模式在这里，不在顶栏（第 3.2 节）；长尾配置键按 config list 自动生成控件，核心加键时这里自动出现。
   import {
-    activeText, latestOnly, MEMORY_PROTECTION_ENV, MEMORY_PROTECTION_KEY, MEMORY_PROTECTION_UNREADABLE, needsRestart, protectionSetting,
+    activeText, latestOnly, MEMORY_PROTECTION_ENV, MEMORY_PROTECTION_KEY, MEMORY_PROTECTION_UNREADABLE, needsRestart, outOfStep, protectionSetting,
   } from "../lib/memory-protection";
   import type { ConfigChange, ConfigList, DoctorReport, KeyPathInfo, VersionInfo } from "../lib/commands";
   import ConfigField from "../lib/components/ConfigField.svelte";
@@ -127,7 +127,7 @@
       }
       // 这一项可能在命令行或直接改文件改过：每次进来都重取，不用上一次的。
       if (current === "performance") {
-        refreshProtection();
+        void refreshProtection();
       }
     });
   });
@@ -139,16 +139,26 @@
   const protectionUnreadable = $derived(doctor?.findings.find((finding) => finding.code === MEMORY_PROTECTION_UNREADABLE) ?? null);
   let protectionBusy = $state(false);
   let protectionError = $state<Failure | null>(null);
+  /** 正在保存时窗口得到过焦点：存完补查一次。 */
+  let focusedWhileSaving = false;
 
-  function refreshProtection(): void {
-    void loadConfig();
-    void runDoctor(true);
+  /** `again`：两份回复对不上（查的当口又改过）时再查一次，只补一次。 */
+  async function refreshProtection(again = true): Promise<void> {
+    await Promise.all([loadConfig(), runDoctor(true)]);
+    if (again && !protectionBusy && outOfStep(protectionValue, protection)) {
+      await refreshProtection(false);
+    }
   }
 
   // 桌面开着、另在命令行或文件里改了设置：回到窗口时重取，不等用户换页。
   function onWindowFocus(): void {
-    if (section === "performance" && !protectionBusy) {
-      refreshProtection();
+    if (section !== "performance") {
+      return;
+    }
+    if (protectionBusy) {
+      focusedWhileSaving = true;
+    } else {
+      void refreshProtection();
     }
   }
 
@@ -166,6 +176,10 @@
     void runDoctor(true);
     await loadConfig();
     protectionBusy = false;
+    if (focusedWhileSaving) {
+      focusedWhileSaving = false;
+      void refreshProtection();
+    }
   }
 
   void loadConfig();

@@ -368,6 +368,27 @@ fn list(engine: &Engine) -> Result<ConfigList, CommandError> {
     })
 }
 
+/// 先按读取的规则核对将要写入的内容：写出一份自己读不回来的文件，下次启动就不知道该开还是该关。
+/// `protection` 是改完以后应有的数据库内存保护设置（没设过是 `None`），对不上就不写。
+fn prepare(
+    path: std::path::PathBuf,
+    table: &toml::Table,
+    protection: Option<bool>,
+) -> Result<config::Loaded, CommandError> {
+    let text = config::render(table);
+    let prepared = config::decode_file(path, Some(text.into_bytes())).map_err(|error| {
+        CommandError::usage(format!("改完以后的配置不能用（{error}）；没有改动配置"))
+            .with_hint("把这一项的值改小，或先删掉不用的设置，再重新运行")
+    })?;
+    if prepared.config.performance.database_memory_protection() != protection {
+        return Err(CommandError::new(
+            ErrorCode::Internal,
+            "配置写入前的数据库内存保护核对失败，配置没有改变",
+        ));
+    }
+    Ok(prepared)
+}
+
 /// 要对配置表做的修改。
 enum Change {
     Set(toml::Value),
@@ -524,18 +545,7 @@ fn change(
         old_protection
     };
     let path = resolved.file.path.clone();
-    let text = config::render(&table);
-    // 先按读取的规则核对将要写入的内容：写出一份自己读不回来的文件，下次启动就不知道该开还是该关。
-    let prepared = config::decode_file(path.clone(), Some(text.into_bytes())).map_err(|error| {
-        CommandError::usage(format!("改完以后的配置不能用（{error}）；没有改动配置"))
-            .with_hint("把这一项的值改小，或先删掉不用的设置，再重新运行")
-    })?;
-    if prepared.config.performance.database_memory_protection() != expected_protection {
-        return Err(CommandError::new(
-            ErrorCode::Internal,
-            "配置写入前的数据库内存保护核对失败，配置没有改变",
-        ));
-    }
+    let prepared = prepare(path.clone(), &table, expected_protection)?;
     let after = config::resolve_file(prepared, engine.env(), None)
         .map_err(|error| command_error(&error))?;
     let staged = config::stage(
@@ -606,6 +616,29 @@ fn change(
 mod tests {
     use super::*;
     use crate::runtime::test_support::Env;
+
+    /// 要写的内容和应有的保护设置对不上：三种设置两两之间都要认得出，尤其“没设过”和“关”。
+    #[test]
+    fn sec_007_a_rewrite_that_changes_the_protection_setting_by_accident_is_refused() {
+        let states = [
+            (None, ""),
+            (Some(true), "[performance]\nhigh_throughput = false\n"),
+            (Some(false), "[performance]\nhigh_throughput = true\n"),
+        ];
+        for (written, text) in states {
+            let table: toml::Table = text.parse().unwrap();
+            for (expected, _) in states {
+                let result = prepare("config.toml".into(), &table, expected);
+                if written == expected {
+                    assert!(result.is_ok(), "{expected:?}");
+                } else {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.code, ErrorCode::Internal, "{written:?} {expected:?}");
+                    assert!(error.message.contains("配置没有改变"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn sec_007_the_locked_change_rechecks_consent_after_another_writer_enables_protection() {

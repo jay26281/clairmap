@@ -58,8 +58,26 @@ fn sec_007_database_memory_protection_requires_a_terminal_to_turn_it_off() {
         }
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
-    let status = sandbox.run(&["pipeline", "status", "--json"]).success();
-    assert!(!status.stdout.contains("HIGH_THROUGHPUT_ON"));
+}
+
+/// 关着是平常状态：没设过、写明了关，命令都不带提示。以前关着时每条命令都带 `HIGH_THROUGHPUT_ON`。
+#[test]
+fn sec_007_commands_say_nothing_while_the_protection_is_off() {
+    let sandbox = Sandbox::new("memory-protection-quiet");
+    sandbox.init();
+    for text in ["", "[performance]\nhigh_throughput = true\n"] {
+        std::fs::write(sandbox.data().join("config.toml"), text).unwrap();
+        for command in [&["project", "list"][..], &["pipeline", "status"][..]] {
+            let plain = sandbox.run(command).success();
+            assert_eq!(plain.stderr, "", "{command:?} {text}");
+            assert!(!plain.stdout.contains("内存保护"), "{command:?} {text}");
+            let args = [command, &["--json"][..]].concat();
+            let json = sandbox.run(&args).success();
+            for code in ["HIGH_THROUGHPUT", "MEMORY_PROTECTION"] {
+                assert!(!json.stdout.contains(code), "{command:?} {text}");
+            }
+        }
+    }
 }
 
 /// 还没初始化的数据目录，只有一份配置文件。自检这时不用读规则，快得多；没有库可开，读回靠内存探针。
@@ -126,6 +144,25 @@ fn sec_007_database_memory_protection_ignores_environment() {
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains(OLD));
     assert!(!text.contains("ignored-test-value"));
+
+    // 普通命令：重定向时屏幕上不说，JSON 里恰好一条。
+    let run = |args: &[&str]| {
+        let mut command = sandbox.command(args);
+        let output = command.env(OLD, "false").env(NEW, "true").output().unwrap();
+        assert!(output.status.success());
+        output
+    };
+    let text = run(&["project", "list"]);
+    assert_eq!(String::from_utf8(text.stderr).unwrap(), "");
+    let json = run(&["project", "list", "--json"]);
+    assert_eq!(String::from_utf8(json.stderr).unwrap(), "");
+    let data: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let advice = data["advice"].as_array().unwrap();
+    let told = advice
+        .iter()
+        .filter(|item| item["code"] == "HIGH_THROUGHPUT_ENV")
+        .count();
+    assert_eq!(told, 1);
 }
 
 #[test]

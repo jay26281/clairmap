@@ -638,6 +638,16 @@ fn validate_section(
     Ok(())
 }
 
+/// 值里（含嵌套的表与数组）有没有 nan、inf。
+fn has_non_finite(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Float(number) => !number.is_finite(),
+        toml::Value::Array(items) => items.iter().any(has_non_finite),
+        toml::Value::Table(table) => table.values().any(has_non_finite),
+        _ => false,
+    }
+}
+
 /// 把原始表按 `Config` 校验：未知键、类型不符、取值越界都报错。
 pub(crate) fn validate(path: &Path, table: &toml::Table) -> Result<Config, ConfigError> {
     let bad = |reason: String| ConfigError::BadFile {
@@ -660,6 +670,19 @@ pub(crate) fn validate(path: &Path, table: &toml::Table) -> Result<Config, Confi
                 validate_section(schema, field, value, name).map_err(bad)?;
             }
         }
+    }
+    // 转 JSON 时 nan、inf 会变成 null，可选的键就成了“没设过”，所以先看原始的 TOML。
+    if table
+        .get("performance")
+        .and_then(|section| section.get("high_throughput"))
+        .is_some_and(|value| !value.is_bool())
+    {
+        return Err(bad(format!(
+            "配置键 {HIGH_THROUGHPUT_KEY} 只能是 true 或 false"
+        )));
+    }
+    if table.values().any(has_non_finite) {
+        return Err(bad("数字不能是 nan 或 inf".to_string()));
     }
     let json = serde_json::to_value(table).map_err(|_| bad("无法转换配置内容".to_string()))?;
     serde_json::from_value::<Config>(json).map_err(|error| bad(error.to_string()))
@@ -2192,6 +2215,17 @@ mod tests {
             refused.contains("只能在全局配置文件里设置") && refused.contains("config set"),
             "{refused}"
         );
+    }
+
+    /// 数据库内存保护的两个环境变量都不生效，也不当成拼错的变量。
+    #[test]
+    fn sec_007_both_memory_protection_variables_are_known_and_ignored() {
+        for name in [HIGH_THROUGHPUT_ENV, DATABASE_MEMORY_PROTECTION_ENV] {
+            assert_eq!(
+                classify_env_var(name),
+                EnvVarStatus::MemoryProtectionIgnored
+            );
+        }
     }
 
     /// 发现 `CLAIRMAP_SANDBOX_MIN_LEVEL`：不认它的值，按全局文件（或缺省）执行，并给一条专门的提醒；提醒不含变量的值。

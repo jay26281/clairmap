@@ -2344,6 +2344,14 @@ const BAD_FILES: &[(&str, &str)] = &[
     ("syntax", "[performance\n"),
     ("type", "[performance]\nhigh_throughput = []\n"),
     ("section", "performance = []\n"),
+    // 转 JSON 会变成 null，不拦就成了“没设过”。
+    ("nan", "[performance]\nhigh_throughput = nan\n"),
+    ("inf", "[performance]\nhigh_throughput = inf\n"),
+    ("minus-inf", "[performance]\nhigh_throughput = -inf\n"),
+    (
+        "nan-in-another-key",
+        "[performance]\nhigh_throughput = true\n[import]\nio_threads = nan\n",
+    ),
     (
         "command-name",
         "[performance]\ndatabase_memory_protection = true\n",
@@ -2387,6 +2395,14 @@ fn sec_007_a_bad_file_is_never_rewritten_or_taken_as_unset() {
         ] {
             let error = fail(&engine, command, params);
             assert_eq!(error.code, ErrorCode::Usage, "{name} {command}");
+            assert_eq!(
+                error
+                    .message
+                    .contains("写作 performance.high_throughput，true 是关、false 是开"),
+                name == "command-name",
+                "把命令里的名字写进了文件，要说清文件里怎么写：{}",
+                error.message
+            );
             assert!(
                 error
                     .hint
@@ -2518,13 +2534,24 @@ fn sec_007_process_configuration_child() {
         unreadable,
         "{case} 的文件校验"
     );
+    let expected = if on { "1" } else { "0" };
     // 整组测试平时按缺省（关）跑。建项目（建库、迁移）、写入、另开会话读回，在这里开着、关着各走一遍。
     if matches!(case.as_str(), "legacy-on" | "legacy-off") {
-        ok::<Value>(
+        let created: ProjectDetail = ok(
             &engine,
             "project.create",
             json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技" }),
         );
+        let db = project::open_project_db(&runtime.project_env(), &created.id).unwrap();
+        assert_eq!(
+            db.writer_pragma_for_tests("cipher_memory_security"),
+            expected
+        );
+        assert_eq!(
+            db.reader_pragma_for_tests("cipher_memory_security"),
+            expected
+        );
+        drop(db);
         ok::<Value>(
             &engine,
             "note.add",
@@ -2602,12 +2629,32 @@ fn sec_007_process_configuration_child() {
         assert_eq!(now, (None, None, Some(on), None));
         assert!(warning.unwrap().starts_with("现在的配置文件读不出来"));
 
-        // 改了设置还没重启：写的是真的状态。
+        // 用命令改了设置还没重启：文件变了，本进程不变，新开的连接也不变，写的是真的状态。
         fs::write(
             config_file(&env),
-            format!("[performance]\nhigh_throughput = {on}\n"),
+            format!("[performance]\nhigh_throughput = {}\n", !on),
         )
         .unwrap();
+        let key = config::DATABASE_MEMORY_PROTECTION_KEY;
+        let change = json!({ "key": key, "value": (!on).to_string() });
+        engine
+            .run_command_confirmed_by_human("config.set", change)
+            .unwrap();
+        assert!(
+            fs::read_to_string(config_file(&env))
+                .unwrap()
+                .contains(&format!("high_throughput = {on}"))
+        );
+        let again = env.engine();
+        assert_eq!(
+            again
+                .runtime()
+                .unwrap()
+                .global
+                .reader_pragma_for_tests("cipher_memory_security"),
+            expected,
+            "{case} 改设置以后新开的连接"
+        );
         let (now, _) = state();
         assert_eq!(
             now,
@@ -2701,6 +2748,7 @@ fn sec_007_first_open_route_child() {
     })
     .with_env(config::EnvSource::fixed([]));
     let locations = engine.locations().unwrap();
+    let on = std::env::var("CLAIRMAP_TEST_FIRST_DB_ACTIVE").unwrap() == "1";
     assert_eq!(
         crate::infra::db::memory_protection_active(),
         None,
@@ -2711,13 +2759,16 @@ fn sec_007_first_open_route_child() {
         "mask" => assert!(!engine.current_project_has_mask_setting()),
         "doctor" | "doctor-without-any-database" => drop(engine.doctor().unwrap()),
         "doctor-backup" => {
+            // 只有打开了现有的项目库、读过它的升级记录，才会说“起点未记录”；打不开时是另一句。
             let report = engine.doctor().unwrap();
+            let backup = report
+                .findings
+                .iter()
+                .find(|finding| finding.code == "MIGRATION_BACKUP")
+                .unwrap();
             assert!(
-                report
-                    .findings
-                    .iter()
-                    .any(|finding| finding.code == "MIGRATION_BACKUP"),
-                "要真的走到打开项目备份那一步"
+                backup.fix.as_deref().unwrap().starts_with("起点未记录"),
+                "要真的打开现有的项目库"
             );
         }
         "init" => drop(engine.run_command("init", json!({})).unwrap()),
@@ -2727,17 +2778,21 @@ fn sec_007_first_open_route_child() {
                 .run_command("project.list", json!({}))
                 .unwrap(),
         ),
-        "pipeline" => drop(
-            engine
+        // 坏配置时命令本身按原来的规矩失败，库照样已经开过（下面的读回只有真的开了库才有）。
+        "pipeline" => {
+            let result = engine
                 .with_via(Via::Gui)
-                .run_command("pipeline.status", json!({}))
-                // 坏配置时命令本身按原来的规矩失败，库照样已经开过。
-                .map_err(|error| assert_eq!(error.code, ErrorCode::Usage)),
-        ),
+                .run_command("pipeline.status", json!({}));
+            assert_eq!(
+                result
+                    .map(|reply| reply.error.is_none())
+                    .map_err(|e| e.code),
+                if on { Err(ErrorCode::Usage) } else { Ok(true) }
+            );
+        }
         "mcp" => drop(crate::mcp::list_projects_for_tests(&engine, "fixture")),
         other => crate::runtime::first_key_import_open_for_tests(&locations, other),
     }
-    let on = std::env::var("CLAIRMAP_TEST_FIRST_DB_ACTIVE").unwrap() == "1";
     assert_eq!(
         crate::infra::db::memory_protection_active(),
         Some(on),

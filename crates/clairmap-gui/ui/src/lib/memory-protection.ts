@@ -41,18 +41,14 @@ export function protectionSetting(
   return entry.value === true ? "on" : "off";
 }
 
-/** 要不要提示重启。实际状态未知时不下结论。 */
+/** 设置和自检说的不是同一个设置值：两份回复之间改过，要再查一次。自检自己也不知道时不算。 */
+export function outOfStep(setting: ProtectionSetting, state: ProtectionState | null | undefined): boolean {
+  return (setting === "on" || setting === "off") && typeof state?.configured === "boolean" && state.configured !== (setting === "on");
+}
+
+/** 要不要提示重启：只听自检的，而且它说的得是同一个设置值。它说不知道时不自己推断。 */
 export function needsRestart(setting: ProtectionSetting, state: ProtectionState | null | undefined): boolean {
-  if ((setting !== "on" && setting !== "off") || !state || state.active === null) {
-    return false;
-  }
-  const wanted = setting === "on";
-  // 自检说的是同一个设置值时以它为准：请求关而读回开的，重启也不会变，核心不要求重启。
-  if (state.configured === wanted && state.restart_required !== null) {
-    return state.restart_required;
-  }
-  // 设置刚改、新的自检还没回来：先按本进程的实际状态判断。
-  return wanted !== state.active;
+  return (setting === "on" || setting === "off") && state?.configured === (setting === "on") && state.restart_required === true;
 }
 
 /** 本进程实际状态的说法。 */

@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import appSource from "../App.svelte?raw";
 import type { ConfigListEntry } from "./commands";
-import { activeText, latestOnly, needsRestart, protectionSetting, type ProtectionState } from "./memory-protection";
+import { activeText, latestOnly, needsRestart, outOfStep, protectionSetting, type ProtectionState } from "./memory-protection";
 
 const entry = (value: boolean): ConfigListEntry =>
   ({ key: "performance.database_memory_protection", value, source: "global", is_set: true, value_type: "boolean", description: "" }) as ConfigListEntry;
@@ -39,14 +39,21 @@ describe("重启提示", () => {
     expect(needsRestart("off", state({ configured: false, active: true, restart_required: false }))).toBe(false);
   });
 
-  it("设置刚改、新的自检还没回来时，按本进程的实际状态判断", () => {
-    expect(needsRestart("on", state())).toBe(true);
+  it("两份回复对不上时不推断，要再查一次", () => {
+    expect(needsRestart("on", state())).toBe(false);
     expect(needsRestart("off", state({ configured: true, active: false, restart_required: true }))).toBe(false);
+    expect(outOfStep("on", state())).toBe(true);
+    expect(outOfStep("off", state({ configured: true }))).toBe(true);
+    expect(outOfStep("off", state())).toBe(false);
+    expect(outOfStep("on", null)).toBe(false);
+    expect(outOfStep("on", state({ configured: null }))).toBe(false);
+    expect(outOfStep("unreadable", state())).toBe(false);
   });
 
   it("不知道时不下结论", () => {
     expect(needsRestart("on", null)).toBe(false);
-    expect(needsRestart("on", state({ active: null, restart_required: null }))).toBe(false);
+    expect(needsRestart("on", state({ configured: true, active: null, restart_required: null }))).toBe(false);
+    expect(needsRestart("on", state({ configured: null, active: false, restart_required: null }))).toBe(false);
     for (const unknown of ["loading", "unsupported", "unreadable", "failed"] as const) {
       expect(needsRestart(unknown, state({ active: true }))).toBe(false);
     }

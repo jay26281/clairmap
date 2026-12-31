@@ -54,6 +54,8 @@ function all(node: Node): HTMLElement[] {
 }
 const toggle = () => all(root).find((element) => element.tagName === "INPUT") as HTMLInputElement | undefined;
 const shown = () => all(root).find((element) => element.getAttribute?.("class")?.split(" ").includes("mp-state"))?.textContent?.replace(/\s+/g, "") ?? "";
+/** 提示框里的字。说明文字里本来就有“重启界面后生效”，不能拿整页的字来找。 */
+const notices = () => all(root).filter((element) => element.getAttribute?.("class") === "box notice").map((element) => element.textContent);
 async function settle(): Promise<void> {
   for (let i = 0; i < 12; i += 1) await tick();
 }
@@ -76,7 +78,7 @@ test("没设过：两行都写关，没有重启提示", async () => {
   expect(shown()).toBe("设置关眼下关");
   expect(toggle()?.checked).toBe(false);
   expect(root.textContent).not.toContain("高吞吐");
-  expect(all(root).some((element) => element.getAttribute?.("class") === "box notice")).toBe(false);
+  expect(notices()).toEqual([]);
 });
 
 test("打开：不带 yes，存好后重取设置和自检，写明眼下还是关、重启后生效", async () => {
@@ -94,7 +96,7 @@ test("打开：不带 yes，存好后重取设置和自检，写明眼下还是�
   expect(asked.slice(1).map((entry) => entry.name).sort()).toEqual(["config.list", "doctor"]);
   expect(shown()).toBe("设置开眼下关");
   expect(toggle()?.checked).toBe(true);
-  expect(all(root).filter((element) => element.getAttribute?.("class") === "box notice").map((element) => element.textContent)).toEqual([t("mp.restart")]);
+  expect(notices()).toEqual([t("mp.restart")]);
 });
 
 test("改完以后不等自检：自检还在跑，开关就已经是新的值、可以再点", async () => {
@@ -133,7 +135,38 @@ test("桌面开着、在命令行改了：窗口重新得到焦点就重取，�
   await settle();
   expect(asked.map((entry) => [entry.name, entry.lane]).sort()).toEqual([["config.list", "urgent"], ["doctor", "background"]]);
   expect(shown()).toBe("设置开眼下关");
-  expect(root.textContent).toContain(t("mp.restart"));
+  expect(notices()).toEqual([t("mp.restart")]);
+});
+
+test("正在保存时窗口得到焦点：存完补查一次，不留旧的值", async () => {
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  let saved = (_: Reply): void => {};
+  core.set = () => new Promise<Reply>((resolve) => (saved = resolve));
+  await flip(true);
+  // 存好以后重取设置，这份回复还在路上时，命令行又关了回去，用户切回窗口。
+  let listed = (_: Reply): void => {};
+  core.config = () => new Promise<Reply>((resolve) => (listed = resolve));
+  core.doctor = doctor(state(true, false, true));
+  saved({ ok: true });
+  await settle();
+  window.dispatchEvent(new Event("focus"));
+  core.config = config(false);
+  core.doctor = doctor(state(false, false, false));
+  listed(config(true));
+  await settle();
+  expect(shown()).toBe("设置关眼下关");
+  expect(notices()).toEqual([]);
+});
+
+test("设置和自检对不上：不推断要重启，再查一次，只补一次", async () => {
+  core.config = config(true);
+  core.doctor = doctor(state(false, false, false));
+  await open();
+  expect(asked.map((entry) => entry.name).filter((name) => name === "doctor")).toHaveLength(2);
+  expect(shown()).toBe("设置开眼下关");
+  expect(notices()).toEqual([]);
 });
 
 test("重新进入页面时重取，不用上一次的", async () => {
@@ -172,7 +205,7 @@ test("三种不知道：核心没有这一项、配置读不出来、没查到�
   core.doctor = doctor({ configured: true, source: "global", active: null, restart_required: null });
   await open();
   expect(shown()).toBe("设置开眼下没查到");
-  expect(all(root).some((element) => element.getAttribute?.("class") === "box notice")).toBe(false);
+  expect(notices()).toEqual([]);
 });
 
 test("别的环境变量写错：照原来的错误写，不说成配置文件读不出来", async () => {
