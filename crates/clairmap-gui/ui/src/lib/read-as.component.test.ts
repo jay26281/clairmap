@@ -118,6 +118,17 @@ test("资料页写明按用户指定读成表格，只有第一列有内容时�
   await unmount(view);
 });
 
+test.each(["table_has_links", "table_needs_text_context"] as const)("资料页显示整份回退原因 %s", async (fallback) => {
+  call.mockResolvedValue({ ok: true, data: { parse: { markdown_tables: { fallback } } } });
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const view = mount(ReadAsActions, { target: root, props: { doc: "doc_1", disabled: false, onReparse: vi.fn() } });
+  await settle();
+  expect(all(root).find((element) => element.getAttribute("role") === "status")?.textContent)
+    .toBe(t(`docs.read.${fallback}`));
+  await unmount(view);
+});
+
 test("表太大时资料页写明后果并提醒改回，会不会连累别的资料分开写", async () => {
   const root = document.createElement("div");
   document.body.appendChild(root);

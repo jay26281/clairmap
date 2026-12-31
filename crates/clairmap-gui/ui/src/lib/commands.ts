@@ -258,6 +258,7 @@ export interface DocDetail {
     encoding?: string | null;
     failure_reason?: string | null;
     quality?: string[];
+    markdown_tables?: { fallback?: string | null } | null;
     omitted_blocks: number;
     members?: { listed: number; published: number } | null;
   } | null;

@@ -25,6 +25,7 @@ export const COMMANDS = [
   "doc.show",
   "doc.provenance",
   "doc.reparse",
+  "doc.reparse-changed",
   "doc.locate",
   "doc.delete",
   "doc.gc",

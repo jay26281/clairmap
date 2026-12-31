@@ -1659,7 +1659,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// 远程地址的分类：UNC → `unc_path`；`//`、`http(s)://`、`ftp(s)://` 按引用出现的属性给 kind；
 /// `data:`、`mailto:`、`javascript:` 与相对地址不算外部引用。
-fn classify_remote(raw: &str, preferred: ExternalRefKind) -> Option<ExternalRefKind> {
+pub(super) fn classify_remote(raw: &str, preferred: ExternalRefKind) -> Option<ExternalRefKind> {
     if raw.starts_with("\\\\") {
         return Some(ExternalRefKind::UncPath);
     }

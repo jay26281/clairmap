@@ -568,7 +568,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 target_key,
                 block_id,
             } => {
-                let Some(head) = parse::current_ir(view, document_id)? else {
+                let Some(head) = parse::extraction_ir(view, document_id)? else {
                     return Ok(None);
                 };
                 let block = block_id

@@ -368,6 +368,9 @@ fn waiting(
 fn render_status(data: &Value) -> Option<String> {
     let result: PipelineStatus = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
+    if let Some(hint) = &result.reparse_changed {
+        super::reparse_changed::status(&mut out, hint);
+    }
     let reextract_first = result
         .reextract
         .as_ref()
@@ -453,6 +456,9 @@ fn render_run(data: &Value) -> Option<String> {
 
 pub(super) fn summary(run: &PipelineRun) -> String {
     let mut out = String::new();
+    if let Some(hint) = &run.reparse_changed {
+        super::reparse_changed::status(&mut out, hint);
+    }
     let stuck = failed_upstream(run.segments.iter().map(|row| (row.segment, row.failed)));
     for row in &run.segments {
         let _ = writeln!(

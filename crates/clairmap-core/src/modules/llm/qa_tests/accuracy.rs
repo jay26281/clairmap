@@ -92,6 +92,7 @@ pub(super) fn publish(
         .collect();
     let mut ir = StagedIr {
         head: AcceptedHead {
+            markdown_tables: None,
             sha256: sha,
             size: bytes.len() as u64,
             detected: "text".into(),

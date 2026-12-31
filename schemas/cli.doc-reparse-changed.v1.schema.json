@@ -1,0 +1,191 @@
+{
+  "$defs": {
+    "ReparseChangedCounts": {
+      "properties": {
+        "by_reason": {
+          "additionalProperties": false,
+          "properties": {
+            "legacy_word_tables": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "locked_pdf_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "markdown_tables": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rdp_credential_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "documents": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor_only": {
+          "description": "名单中仅涉及可能自动接回的确认、驳回的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "with_registered": {
+          "$ref": "#/$defs/ReparseGroup"
+        }
+      },
+      "required": [
+        "documents",
+        "with_registered",
+        "by_reason",
+        "minor_only"
+      ],
+      "type": "object"
+    },
+    "ReparseChangedDocument": {
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "failure_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "people": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/$defs/ReparseReason"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/ReparseState"
+        }
+      },
+      "required": [
+        "document_id",
+        "reasons",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ReparseGroup": {
+      "properties": {
+        "documents": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "people": {
+          "description": "一个人涉及多份资料时只数一次。没有对应实体的选择按处数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "documents",
+        "people"
+      ],
+      "type": "object"
+    },
+    "ReparseReason": {
+      "enum": [
+        "markdown_tables",
+        "legacy_word_tables",
+        "locked_pdf_state",
+        "rdp_credential_state"
+      ],
+      "type": "string"
+    },
+    "ReparseState": {
+      "enum": [
+        "eligible",
+        "registered",
+        "queued",
+        "password_required",
+        "held",
+        "failed",
+        "ocr_disabled",
+        "ocr_model_missing",
+        "model_header",
+        "model_unavailable"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-reparse-changed:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/$defs/ReparseChangedDocument"
+      },
+      "type": "array"
+    },
+    "limit": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "next_cursor": {
+      "description": "还有下一页时，传给下一次请求的 after。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "registered_guidance": {
+      "description": "放在人工决定名单旁，逐份指引用户补登记。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "summary": {
+      "$ref": "#/$defs/ReparseChangedCounts"
+    }
+  },
+  "required": [
+    "project",
+    "summary",
+    "documents",
+    "limit"
+  ],
+  "title": "ReparseChanged",
+  "type": "object"
+}

@@ -6,6 +6,7 @@
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import FindingPlaces from "../lib/components/FindingPlaces.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import ReadingUpdateHintBox from "../lib/components/ReadingUpdateHintBox.svelte";
   import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import NotReadList from "../lib/components/NotReadList.svelte";
@@ -1217,6 +1218,7 @@
     {#if caveatsOf(coverage).includes("partly_read") && (list?.items.length ?? 0) > 0}<div class="muted small">{t("findings.partly_read")}</div>{/if}
     {#if coverage.not_read?.nothing_read}<div class="box warn" role="status">{t("findings.empty.nothing_read")}</div>{/if}
     {#if notReadText(coverage.not_read) !== ""}<div class="box warn" role="status">{notReadText(coverage.not_read)}<NotReadList hint={coverage.not_read} /></div>{/if}
+    <ReadingUpdateHintBox />
     <UnpublishedBox hint={coverage.unpublished} />
     <!-- 只是没用上模型词表的重抽可做可不做：前面没有别的步骤时才给。 -->
     {#if step === null || (step === "wait" && !coverage.failed)}<ReextractBox />{/if}

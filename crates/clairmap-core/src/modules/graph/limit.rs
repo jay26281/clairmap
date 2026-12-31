@@ -42,7 +42,7 @@ pub(crate) fn over_limit(
         }
         (false, Some(cells_only()))
     } else {
-        let Some(head) = parse::current_ir(view, document)? else {
+        let Some(head) = parse::extraction_ir(view, document)? else {
             return Ok(None);
         };
         let split = split_table(view, document)?;
@@ -85,7 +85,7 @@ fn cells_only() -> SplitTable {
 ///
 /// 行数按最密的一段算：从哪一行起取连续这么多行、加上表头都放得下。按整份平均算，内容集中在一处的表拆出来仍会超过。
 fn split_table(view: &Query<'_>, document: &str) -> Result<Option<SplitTable>, SqlError> {
-    let Some(head) = parse::current_ir(view, document)? else {
+    let Some(head) = parse::extraction_ir(view, document)? else {
         return Ok(None);
     };
     let input = extract::graph_input(view, document, head.generation)?;
@@ -214,7 +214,7 @@ impl Unpublished {
         ) {
             return Ok(false);
         }
-        let Some(head) = parse::current_ir(view, &self.document)? else {
+        let Some(head) = parse::extraction_ir(view, &self.document)? else {
             return Ok(false);
         };
         Ok(head.blocks > extract::MAX_BLOCKS
@@ -313,7 +313,7 @@ pub(super) fn record_cause(
     frequent_value: bool,
 ) -> Result<(), SqlError> {
     let view = tx.query_view();
-    let cause = match parse::current_ir(&view, document)? {
+    let cause = match parse::extraction_ir(&view, document)? {
         Some(head)
             if head.blocks > extract::MAX_BLOCKS
                 || extract::mention_count(&view, document)? > extract::MAX_MENTIONS.into() =>
@@ -548,7 +548,7 @@ mod tests {
                     .session
                     .db
                     .read(|view| {
-                        let blocks = parse::current_ir(view, &doc)?.expect("已读完").blocks;
+                        let blocks = parse::extraction_ir(view, &doc)?.expect("已读完").blocks;
                         assert!(
                             blocks <= extract::MAX_BLOCKS,
                             "{case} {told} 行 {blocks} 块"

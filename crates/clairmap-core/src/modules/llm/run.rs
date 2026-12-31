@@ -252,15 +252,16 @@ fn natural_text(block: &TextBlock) -> bool {
 }
 
 fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
+    if !parse::latest_result_is_current(view, document_id)? {
+        return Ok(None);
+    }
     let Some(input) = Input::current(view, document_id)? else {
         return Ok(None);
     };
-    let Some(blocks) = parse::current_text_blocks(view, document_id, BLOCK_LIMIT)? else {
+    let Some(head) = parse::extraction_ir(view, document_id)? else {
         return Ok(None);
     };
-    let Some(head) = parse::current_ir(view, document_id)? else {
-        return Ok(None);
-    };
+    let blocks = parse::text_blocks_at(view, document_id, input.generation, BLOCK_LIMIT)?;
     Ok(Some(Document {
         id: document_id.to_string(),
         complete: head.blocks == blocks.len() as u64,
@@ -4022,3 +4023,19 @@ mod sample_tests {
 #[cfg(test)]
 #[path = "run_bench_tests.rs"]
 mod bench_tests;
+
+/// 用户可手动补跑的模型任务，沿用单份资料的路由和准入。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ReparseModels {
+    pub(crate) note: bool,
+    pub(crate) block: bool,
+}
+
+pub(crate) fn reparse_models(view: &Query<'_>) -> Result<ReparseModels, SqlError> {
+    let configs = super::store::global::list(view)?;
+    let available = |task| route::choose_for_scope(&configs, task, None, None, false).is_ok();
+    Ok(ReparseModels {
+        note: available(LlmTask::NoteExtract),
+        block: available(LlmTask::BlockExtract),
+    })
+}

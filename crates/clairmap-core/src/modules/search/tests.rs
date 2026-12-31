@@ -377,6 +377,7 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
     let publish = |generation, result, blocks: Vec<AcceptedBlock>| {
         let mut ir = StagedIr {
             head: AcceptedHead {
+                markdown_tables: None,
                 sha256: "00".repeat(32),
                 size: 10,
                 detected: "text".into(),

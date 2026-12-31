@@ -38,6 +38,7 @@ mod qa;
 pub(crate) mod qa_tools;
 mod registered;
 mod relation;
+mod reparse_changed;
 mod rule;
 mod runtime_log;
 mod search;
