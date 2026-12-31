@@ -748,4 +748,4 @@ M1 验收收口时盘点验收记录（`docs/acceptance/M1.md`），把仍为“
 
 命令与界面用正向名字 `performance.database_memory_protection`。配置文件只认老键 `performance.high_throughput`，`false` 开，`true` 或没写都关。升级备份只含库文件，退回上一包仍读同一份配置。上一包碰到未知键会拒绝整份文件，新版也不接受将新名字写进文件。
 
-数据库照旧加密。SQLCipher 私有堆里的密钥、程序自己持有的密钥和口令仍各自清零。SQLite 编译 `PRAGMA key` 会在一般内存留下临时密钥副本，保护关着时释放前不覆写。进程转储防护仍走原有机制。详见 [storage.md 第 2 节](../specs/storage.md#2-打开序列)、[command-api.md 第 4、8、11 节](../specs/command-api.md#11-配置命令arc-013sec-012) 和 [gui.md 第 6.14 节](../specs/gui.md#614-应用设置)。
+数据库照旧加密。SQLCipher 私有堆分配时清零，释放时用随机数据覆写，里面的密钥不受这个开关影响。程序自己持有的密钥和口令照旧用后清零。SQLite 编译 `PRAGMA key` 会在一般内存留下临时密钥副本，保护关着时释放前不覆写。进程转储防护仍走原有机制。详见 [storage.md 第 2 节](../specs/storage.md#2-打开序列)、[command-api.md 第 4、8、11 节](../specs/command-api.md#11-配置命令arc-013sec-012) 和 [gui.md 第 6.14 节](../specs/gui.md#614-应用设置)。

@@ -385,7 +385,7 @@
 - **设置值**取 `config.list` 的 `data.entries` 中 `key: "performance.database_memory_protection"` 的一项。`value_type` 为 `"boolean"`，`value` 为布尔，`true` 开、`false` 关。`source` 为 `"default"` 或 `"global"`，`is_set` 为布尔，文件中显式设置时为 `global` 和 `is_set: true`。`env_var` 缺省。合法的空配置也有这一项，`value: false`、`source: "default"`、`is_set: false`。
 - **实际状态**取 `doctor.data.database_memory_protection.active`。同一对象的 `configured` 是布尔或 `null`，`source` 是 `"default"`、`"global"` 或 `null`，`restart_required` 为布尔或 `null`。只有 `restart_required: true` 时显示“重启界面后生效”。自检带其他错误但有 `data` 时仍取其中的状态。请求关而读回开时显示开，按自检的 `restart_required` 判断，无需反复提示重启。
 - **三种未知**。`config.list` 成功但缺该键时显示“待核心更新”，不出开关；旧核心缺自检对象也不猜实际状态。配置读不出时 `config.list` 返回错误，自检对象的 `configured` 和 `source` 为 `null`，设置值显示“配置文件读不出来”，同处展示修复提示，实际状态仍按读回显示。尚无有效读回时，`active` 为 `null` 或本次未取得报告，实际状态显示“没查到”。后两种情况 `restart_required` 未知时不作重启判断。
-- **操作**。打开和关闭都经通用入口调用 `config.set`，参数为正向 `key` 和字符串 `value: "true"` 或 `"false"`。开启无需确认。关回去由 Rust 一侧弹核心给出的确认文字（command-api.md 第 11.2 节），页面不传 `yes`。取消保留原显示。保存后重新查询设置与自检；保存前发出的回复不得覆盖新结果。设置和自检各保留自己的错误，其他环境变量无效时照实显示，不当成配置文件写坏。无效环境变量的说明沿用自检发现项 `HIGH_THROUGHPUT_ENV`。
+- **操作**。打开和关闭都经通用入口调用 `config.set`，参数为正向 `key` 和字符串 `value: "true"` 或 `"false"`。开启无需确认。关回去由 Rust 一侧弹核心给出的确认文字（command-api.md 第 11.2 节），页面不传 `yes`。取消保留原显示。保存后重新查询设置与自检；保存前发出的回复不得覆盖新结果。进入这个分区、窗口重新得到焦点时，也重新取设置和自检：桌面开着的时候，设置可能在命令行或文件里改过。这个分区的自检走后台查询，不挡用户自己点的读取；设置走优先读取，不排在自检后面。设置和自检各保留自己的错误，其他环境变量无效时照实显示，不当成配置文件写坏。无效环境变量的说明沿用自检发现项 `HIGH_THROUGHPUT_ENV`。
 
 ### 6.15 审计
 
