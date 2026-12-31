@@ -511,6 +511,66 @@ fn ext_012_datasource_binding_survives_a_duplicate_password_rule() {
 }
 
 #[test]
+fn ext_008_pdf_password_states_do_not_produce_credential_mentions() {
+    let status = || BlockKind::Metadata {
+        name: "pdf.encryption.user_password_state".into(),
+    };
+    let password = || BlockKind::KeyValue {
+        key: "password".into(),
+    };
+    let mentions = extract(
+        strict_builtin_rules(),
+        &[
+            (status(), "candidate"),
+            (status(), "empty"),
+            (password(), "candidate"),
+            (password(), "empty"),
+        ],
+    );
+    let mut credential_blocks: Vec<_> = mentions
+        .iter()
+        .filter(|mention| mention.entity_type == EntityType::Credential)
+        .map(|mention| mention.block_id.as_str())
+        .collect();
+    credential_blocks.sort_unstable();
+    assert_eq!(credential_blocks, ["block_2", "block_3"]);
+}
+
+#[test]
+fn ext_008_rdp_extracts_plaintext_password_but_not_encryption_notes() {
+    let mut blocks: Vec<_> = [
+        "password",
+        "passwordpasswd",
+        "passwordsecret",
+        "passwordtoken",
+        "passwordsecretkey",
+    ]
+    .into_iter()
+    .map(|name| {
+        (
+            BlockKind::Metadata {
+                name: format!("rdp.{name}.encryption_state"),
+            },
+            "含加密存储的凭据（未解密）",
+        )
+    })
+    .collect();
+    blocks.push((
+        BlockKind::KeyValue {
+            key: "rdp.password".into(),
+        },
+        "Cinder#624x",
+    ));
+    let mentions = extract(strict_builtin_rules(), &blocks);
+    let credential_blocks: Vec<_> = mentions
+        .iter()
+        .filter(|mention| mention.entity_type == EntityType::Credential)
+        .map(|mention| mention.block_id.as_str())
+        .collect();
+    assert_eq!(credential_blocks, ["block_5"]);
+}
+
+#[test]
 fn prs_001_structured_labels_keep_value_locators() {
     let mentions = extract(
         &rules(),
