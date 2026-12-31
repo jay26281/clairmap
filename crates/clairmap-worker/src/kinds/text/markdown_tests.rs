@@ -164,7 +164,7 @@ fn prs_003_markdown_inline_links_and_gbk() {
     for (row, column, value) in [
         (1, 0, "CORP\\admin"),
         (1, 1, "p*ss"),
-        (1, 2, "名字"),
+        (1, 2, "[名字](https://example.test)"),
         (2, 0, "Abc_123"),
         (2, 1, "a#1"),
         (2, 2, "line\nbreak"),
@@ -369,13 +369,33 @@ fn prs_003_markdown_industry_examples_keep_their_own_table() {
 }
 
 #[test]
-fn prs_005_markdown_inline_links_keep_visible_text_and_code_literals() {
-    let input = b"A | B\n- | -\nx | before [one](https://example.test/a) [two](https://example.test/b) `&lt;`\n*alpha* | _bravo_";
+fn prs_005_markdown_inline_links_keep_absolute_targets_and_code_literals() {
+    let input = b"A | B\n- | -\nx | before [one](https://example.test/a) [two](//example.test/b) [mail](MAILTO:alice@example.test) [file](./file.md) [part](#part) [https://same.test](https://same.test) `&lt;`\n*alpha* | _bravo_";
     let run = super::tests::run_fake_full(input, &task_for(input, Some("md")), 12);
-    assert!(cells(&run.blocks).contains(&(1, 1, "before one two `&lt;`")));
+    assert!(cells(&run.blocks).contains(&(
+        1,
+        1,
+        "before [one](https://example.test/a) [two](//example.test/b) [mail](MAILTO:alice@example.test) file part https://same.test `&lt;`"
+    )));
     assert!(cells(&run.blocks).contains(&(2, 0, "alpha")));
     assert!(cells(&run.blocks).contains(&(2, 1, "bravo")));
-    assert_eq!(run.refs.len(), 2);
+    let targets: Vec<_> = run
+        .refs
+        .iter()
+        .map(|reference| reference.target.as_str())
+        .collect();
+    for target in [
+        "https://example.test/a",
+        "//example.test/b",
+        "https://same.test",
+    ] {
+        assert!(targets.contains(&target));
+    }
+    assert!(
+        !targets
+            .iter()
+            .any(|target| matches!(*target, "./file.md" | "#part"))
+    );
 }
 
 #[test]
@@ -455,7 +475,7 @@ fn prs_005_markdown_credential_links_keep_original_spelling() {
         .2;
     assert_eq!(
         value,
-        "[one](https://user:Example9@host.test/) [two](https://host.test/?token=Fixture42) three"
+        "[one](https://user:Example9@host.test/) [two](https://host.test/?token=Fixture42) [three](https://docs.test/)"
     );
     assert_eq!(run.refs.len(), 3);
 }

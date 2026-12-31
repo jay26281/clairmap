@@ -698,10 +698,11 @@ fn inline_text(raw: &str) -> (String, Vec<&str>) {
             && let Some((length, label, target)) = link_at(&text[cursor..])
         {
             result.push_str(&visible(&text[pending..cursor], false));
-            if has_credential_syntax(target) {
+            let label = visible(label, false);
+            if is_absolute_target(target) && label != target {
                 result.push_str(&text[cursor..cursor + length]);
             } else {
-                result.push_str(&visible(label, false));
+                result.push_str(&label);
             }
             refs.push(target);
             cursor += length;
@@ -714,45 +715,13 @@ fn inline_text(raw: &str) -> (String, Vec<&str>) {
     (result, refs)
 }
 
-/// 保留原值给已有规则判断。这里只认链接目标的结构。
-fn has_credential_syntax(target: &str) -> bool {
-    let authority = target
-        .strip_prefix("//")
-        .or_else(|| target.split_once("://").map(|(_, address)| address));
-    let userinfo = authority.and_then(|address| address.split('/').next()?.rsplit_once('@'));
-    if userinfo.is_some_and(|(user, _)| {
-        user.split_once(':').is_some_and(|(name, password)| {
-            !name.is_empty() && !name.contains(['?', '#']) && !password.is_empty()
-        })
-    }) {
-        return true;
-    }
-    target.split_once('?').is_some_and(|(_, query)| {
-        query
-            .split('#')
-            .next()
-            .unwrap_or_default()
-            .split(['&', ';'])
-            .any(|parameter| {
-                parameter.split_once('=').is_some_and(|(key, value)| {
-                    !value.is_empty()
-                        && [
-                            "password",
-                            "passwd",
-                            "pwd",
-                            "token",
-                            "access_token",
-                            "api_key",
-                            "apikey",
-                            "api_secret",
-                            "client_secret",
-                            "secret",
-                        ]
-                        .iter()
-                        .any(|name| key.eq_ignore_ascii_case(name))
-                })
-            })
-    })
+/// 绝对地址和显示文字不同时，保留链接写法供抽取。
+fn is_absolute_target(target: &str) -> bool {
+    target.contains("://")
+        || target.starts_with("//")
+        || target
+            .get(..7)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
 }
 
 /// 从右向左为每一段反引号找相同长度的下一段，避免在不闭合的标记上反复扫尾部。

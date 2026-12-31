@@ -271,14 +271,18 @@ def review_cases(cli, root):
     src.write_text("用途 | 说明\n- | -\n"
                    f"登录 | [控制台]({target})\n"
                    f"连接 | [连接串]({query_target})\n"
-                   "文档 | [主页](https://docs.test/)\n", encoding="utf-8")
+                   "文档 | [主页](https://docs.test/)\n"
+                   "索引 | [本地帮助](./help.md) [本节](#section)\n", encoding="utf-8")
     case = Case(cli, root / "links")
     doc = case.ingest(src)
     case.risk_cells(doc, {password: (1, 1, 3), query: (2, 1, 4)})
     detail = case.run("doc", "show", doc, "--content")
     cells = [block["text"] for block in detail["content"]["blocks"]
              if block["kind"]["type"] == "table_cell"]
-    assert "主页" in cells and "https://docs.test/" not in "\n".join(cells)
+    assert "[主页](https://docs.test/)" in cells and "本地帮助 本节" in cells
+    mentions = case.run("mention", "list", "--doc", doc)["items"]
+    assert any(item["type"] == "url" and item["raw"] == "https://docs.test/"
+               for item in mentions)
     assert f"[连接串]({query_target})" in cells
 
     src = root / "wide.md"
