@@ -58,7 +58,7 @@ struct Row {
     candidate: reading::Candidate,
     state: ReparseState,
     failure: Option<String>,
-    running: bool,
+    task: Option<(u32, TaskState)>,
 }
 
 struct Plan {
@@ -136,7 +136,7 @@ impl Plan {
                         .and_then(|t| t.error_class)
                         .map(jobs::reason_key)
                         .map(str::to_owned),
-                    running: task.is_some_and(|t| t.state == TaskState::Running),
+                    task: task.map(|t| (t.generation, t.state)),
                 },
             );
         }
@@ -147,6 +147,26 @@ impl Plan {
             runnable,
             model_followup: reading::model_followups(view)?,
         }))
+    }
+
+    fn queueable(&self, view: &Query<'_>, version: u64) -> Result<BTreeSet<String>, SqlError> {
+        let mut selected = self.runnable.clone();
+        if selected.is_empty() || view.write_revision()? == version {
+            return Ok(selected);
+        }
+
+        // 无关的项目写入不会作废整批。只复核这次准备换代的资料，不在写锁里重扫旧块。
+        for gone in ingest::gone_among(view, selected.iter())? {
+            selected.remove(&gone);
+        }
+        let ids: Vec<_> = selected.iter().cloned().collect();
+        let latest: BTreeMap<_, _> = jobs::latest_tasks(view, &ids)?
+            .into_iter()
+            .map(|task| (task.subject_id, (task.generation, task.state)))
+            .collect();
+        let people = People::read(view, &selected, Current::Parsed)?;
+        selected.retain(|id| self.rows[id].task == latest.get(id).copied() && !people.affected(id));
+        Ok(selected)
     }
 
     fn counts(&self) -> ReparseChangedCounts {
@@ -171,7 +191,13 @@ impl Plan {
                 *counts.by_reason.entry(*reason).or_default() += 1;
             }
             match row.state {
-                ReparseState::Queued if row.running => counts.running += 1,
+                ReparseState::Queued
+                    if row
+                        .task
+                        .is_some_and(|(_, state)| state == TaskState::Running) =>
+                {
+                    counts.running += 1
+                }
                 ReparseState::Queued => counts.queued += 1,
                 ReparseState::Failed => counts.failed += 1,
                 ReparseState::Eligible | ReparseState::Registered => {}
@@ -373,11 +399,8 @@ fn run(
             .write(
                 OpSpec::new(AuditAction::Parse, session.via).target(project.clone()),
                 |tx| {
-                    // 项目写入使计划作废；读法候选的大查询始终在写锁之外。
-                    if tx.query_view().write_revision()? != version {
-                        return Ok(None);
-                    }
-                    for id in &plan.runnable {
+                    let selected = plan.queueable(&tx.query_view(), version)?;
+                    for id in &selected {
                         let ingest::Reparse::Queued {
                             generation,
                             reused: false,
@@ -392,7 +415,7 @@ fn run(
                             jobs::enqueue_changed_extract(tx, &row.document, true)?;
                         }
                     }
-                    tx.set_detail(AuditDetail::new().count("requeued", plan.runnable.len() as u64));
+                    tx.set_detail(AuditDetail::new().count("requeued", selected.len() as u64));
                     Ok(Some(tx.hlc_packed().saturating_sub(1)))
                 },
             )
