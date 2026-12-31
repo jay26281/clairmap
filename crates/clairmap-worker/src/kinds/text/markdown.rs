@@ -836,10 +836,18 @@ fn inline_text(raw: &str) -> String {
 fn inline_code_ends(text: &str) -> HashMap<usize, usize> {
     let mut ends = HashMap::new();
     let mut by_width = HashMap::new();
+    let mut urls: Vec<_> = url_tokens(text).collect();
     let mut end = text.len();
     let bytes = text.as_bytes();
-    while let Some(last) = bytes[..end].iter().rposition(|byte| *byte == b'`') {
-        let width = bytes[..=last]
+    loop {
+        let lower = urls.last().map_or(0, |range| range.end);
+        let Some(last) = bytes[lower..end].iter().rposition(|byte| *byte == b'`') else {
+            let Some(url) = urls.pop() else { break };
+            end = url.start;
+            continue;
+        };
+        let last = lower + last;
+        let width = bytes[lower..=last]
             .iter()
             .rev()
             .take_while(|byte| **byte == b'`')
@@ -885,19 +893,25 @@ fn whole_marker(text: &str, mark: u8, max: usize) -> Option<&str> {
     (!escaped && run != count).then_some(inner)
 }
 
+fn url_tokens(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let text = if text.contains("://") { text } else { "" };
+    let mut at = 0;
+    text.split_inclusive(char::is_whitespace)
+        .filter_map(move |word| {
+            let start = at;
+            at += word.len();
+            word.contains("://")
+                .then(|| start..start + word.trim_end().len())
+        })
+}
+
 fn visible(text: &str, code: bool) -> String {
     let mut result = String::with_capacity(text.len());
     let mut pending = 0;
-    if text.contains("://") {
-        let mut at = 0;
-        for word in text.split_inclusive(char::is_whitespace) {
-            if word.contains("://") {
-                decode_visible(&text[pending..at], code, &mut result);
-                result.push_str(word);
-                pending = at + word.len();
-            }
-            at += word.len();
-        }
+    for url in url_tokens(text) {
+        decode_visible(&text[pending..url.start], code, &mut result);
+        pending = url.end;
+        result.push_str(&text[url]);
     }
     decode_visible(&text[pending..], code, &mut result);
     result

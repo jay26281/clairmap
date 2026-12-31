@@ -451,10 +451,12 @@ fn prs_003_markdown_retains_url_bytes_and_decodes_other_text() {
 - | -
 x | &amp; https://ops:Vk8&sol;Rn27x@host.test/ &lt;
 y | <https://ops:Qm9&sol;Ly82z@host.test/a\|b> \*
+z | &amp; https://host.test/`path`/a\?b=&sol; `&amp;`
 ";
     let run = blocks(input.as_bytes(), "md", 23);
     assert!(cells(&run).contains(&(1, 1, "& https://ops:Vk8&sol;Rn27x@host.test/ <")));
     assert!(cells(&run).contains(&(2, 1, r"<https://ops:Qm9&sol;Ly82z@host.test/a\|b> *")));
+    assert!(cells(&run).contains(&(3, 1, r"& https://host.test/`path`/a\?b=&sol; `&amp;`")));
 }
 
 #[test]
