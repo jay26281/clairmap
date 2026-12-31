@@ -57,46 +57,6 @@ fn prs_001_markdown_separators() {
 }
 
 #[test]
-fn prs_001_old_connection_and_pdf_metadata_only() {
-    let rdp = BlockKind::Metadata {
-        name: "rdp.password 51".into(),
-    };
-    let pdf = BlockKind::Metadata {
-        name: "pdf.encryption.user_password".into(),
-    };
-    assert!(old_password_key(
-        ReparseReason::RdpPasswordState,
-        &rdp,
-        RDP_OLD_VALUE
-    ));
-    assert!(!old_password_key(
-        ReparseReason::RdpPasswordState,
-        &rdp,
-        "other"
-    ));
-    assert!(old_password_key(
-        ReparseReason::PdfPasswordState,
-        &pdf,
-        "candidate"
-    ));
-    assert!(!old_password_key(
-        ReparseReason::PdfPasswordState,
-        &BlockKind::KeyValue {
-            key: "pdf.encryption.user_password".into()
-        },
-        "candidate"
-    ));
-}
-
-#[test]
-fn prs_001_partial_word_is_a_candidate() {
-    assert!(uncertain_word(&[QualityFlag::Truncated], 0, false));
-    assert!(uncertain_word(&[QualityFlag::PartialFailure], 0, false));
-    assert!(uncertain_word(&[], 0, true));
-    assert!(!uncertain_word(&[], 0, false));
-}
-
-#[test]
 fn prs_001_markdown_line_fragments_join_only_when_the_spans_touch() {
     use clairmap_contracts::common::Span;
     let split = |right| {

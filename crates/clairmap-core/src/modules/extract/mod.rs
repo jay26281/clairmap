@@ -142,8 +142,8 @@ pub(crate) use self::status::{
 };
 
 pub(crate) use self::changed_reading::{
-    changed_reading_model_current, changed_reading_model_sources, changed_reading_stale,
-    changed_reading_still_stale,
+    changed_reading_model_followups, changed_reading_model_sources, changed_reading_publications,
+    changed_reading_stale, changed_reading_still_stale,
 };
 pub(crate) use self::column::{
     ColumnHint, access_type as column_access_type, candidate_type as column_candidate_type,

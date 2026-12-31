@@ -26,11 +26,27 @@ enum Entry {
 
 static SCANS: LazyLock<Mutex<HashMap<PathBuf, Entry>>> = LazyLock::new(Mutex::default);
 
-fn checking() -> Option<ReparseChangedSummary> {
-    Some(ReparseChangedSummary {
-        checking: true,
-        counts: None,
-    })
+fn with_project(
+    mut result: Option<ReparseChangedSummary>,
+    project: &str,
+) -> Option<ReparseChangedSummary> {
+    if let Some(hint) = &mut result {
+        hint.preview_command = Some(format!(
+            "clairmap doc reparse-changed --preview --project {project}"
+        ));
+    }
+    result
+}
+
+fn checking(project: &str) -> Option<ReparseChangedSummary> {
+    with_project(
+        Some(ReparseChangedSummary {
+            checking: true,
+            counts: None,
+            preview_command: None,
+        }),
+        project,
+    )
 }
 
 pub(in crate::commands) fn read(
@@ -39,6 +55,7 @@ pub(in crate::commands) fn read(
     ocr: OcrReady,
     inline: bool,
 ) -> Result<Option<ReparseChangedSummary>, CommandError> {
+    let deadline = Instant::now() + Duration::from_millis(55);
     if !db
         .read(reading::has_work_to_check)
         .map_err(extract_failure)?
@@ -63,34 +80,38 @@ pub(in crate::commands) fn read(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match cache.get(&path) {
-            Some(Entry::Ready(stored, result)) if stored == &key => return Ok(result.clone()),
-            Some(Entry::Loading(_)) => return Ok(checking()),
+            Some(Entry::Ready(stored, result)) if stored == &key => {
+                return Ok(with_project(result.clone(), &target.project));
+            }
+            Some(Entry::Loading(_)) => return Ok(checking(&target.project)),
             _ => {}
         }
     }
     if inline {
         let cut = Arc::new(AtomicBool::new(false));
-        let deadline = Instant::now() + Duration::from_millis(55);
         db.deadline(deadline, Arc::clone(&cut))
             .map_err(extract_failure)?;
         let result = db.read(|view| super::summary_before(view, ocr, model, Some(deadline), &cut));
         db.clear_deadline().map_err(extract_failure)?;
         if !cut.load(Ordering::Relaxed) {
-            return result.map_err(extract_failure);
+            return result
+                .map(|result| with_project(result, &target.project))
+                .map_err(extract_failure);
         }
+        return Ok(checking(&target.project));
     }
 
     let mut cache = SCANS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if matches!(cache.get(&path), Some(Entry::Loading(_))) {
-        return Ok(checking());
+        return Ok(checking(&target.project));
     }
     if cache.len() >= 8 {
         cache.retain(|_, entry| matches!(entry, Entry::Loading(_)));
     }
     if cache.len() >= 8 {
-        return Ok(checking());
+        return Ok(checking(&target.project));
     }
     cache.insert(path.clone(), Entry::Loading(key.clone()));
     let locations = target.locations.clone();
@@ -134,5 +155,5 @@ pub(in crate::commands) fn read(
         cache.remove(&path);
         return Err(CommandError::usage("无法启动读法检查"));
     }
-    Ok(checking())
+    Ok(checking(&target.project))
 }

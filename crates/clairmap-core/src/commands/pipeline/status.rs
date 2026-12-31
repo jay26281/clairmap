@@ -469,45 +469,7 @@ pub(super) fn snapshot(
         return Ok((target.project, None));
     };
     if !archived {
-        result.status.reparse_changed = crate::commands::reparse_changed::status::read(
-            &mut db,
-            &target,
-            ocr,
-            engine.via == Via::Cli,
-        )?;
-        if result
-            .status
-            .reparse_changed
-            .as_ref()
-            .is_some_and(|summary| {
-                summary.checking
-                    || summary.counts.as_ref().is_some_and(|counts| {
-                        counts.eligible
-                            + counts.with_registered.documents
-                            + counts.queued
-                            + counts.excluded
-                            + counts.failed
-                            + counts.model_followup
-                            != 0
-                    })
-            })
-        {
-            result.status.caught_up = false;
-        }
-    }
-    if !archived
-        && db.read(jobs::changed_extract_waiting).map_err(db_error)?
-        && let Some(extract) = result
-            .status
-            .segments
-            .iter_mut()
-            .find(|row| row.segment == PipelineSegment::Extract)
-    {
-        extract.pending += db
-            .read(jobs::held_changed_extract_count)
-            .map_err(db_error)?;
-        extract.state = SegmentState::Queued;
-        result.status.caught_up = false;
+        attach_reading(engine, &mut db, &target, ocr, &mut result.status)?;
     }
     let actions = db.live_actions().map_err(db_error)?;
     let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
@@ -645,4 +607,46 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
             .with_param("reextracting", hint.reextracting)
             .with_param("judgements_at_risk", hint.judgements_at_risk),
     );
+}
+
+/// 查询和推进收尾共用同一套读法状态。
+pub(super) fn attach_reading(
+    engine: &Engine,
+    db: &mut crate::infra::db::ReadOnlyDb,
+    target: &crate::commands::search::ReadTarget,
+    ocr: OcrReady,
+    status: &mut PipelineStatus,
+) -> Result<(), CommandError> {
+    status.reparse_changed =
+        crate::commands::reparse_changed::status::read(db, target, ocr, engine.via == Via::Cli)?;
+    if let Some(hint) = &status.reparse_changed {
+        status.caught_up = false;
+        let waiting = hint.checking
+            || hint.counts.as_ref().is_some_and(|counts| {
+                counts.eligible + counts.with_registered.documents + counts.excluded + counts.failed
+                    != 0
+            });
+        if waiting
+            && let Some(parse) = status
+                .segments
+                .iter_mut()
+                .find(|row| row.segment == PipelineSegment::Parse)
+            && parse.state == SegmentState::Idle
+        {
+            parse.state = SegmentState::Waiting;
+        }
+    }
+    if db.read(jobs::changed_extract_waiting).map_err(db_error)?
+        && let Some(extract) = status
+            .segments
+            .iter_mut()
+            .find(|row| row.segment == PipelineSegment::Extract)
+    {
+        extract.pending += db
+            .read(jobs::held_changed_extract_count)
+            .map_err(db_error)?;
+        extract.state = SegmentState::Queued;
+        status.caught_up = false;
+    }
+    Ok(())
 }

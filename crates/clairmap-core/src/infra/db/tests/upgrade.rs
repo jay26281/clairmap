@@ -768,7 +768,7 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_restored,
     },
     FreezePoint {
-        // 读法号和换代回执：`prs` 加了第 5 步。
+        // 读法号：`prs` 加了第 5 步。
         name: "reading_revision",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         project: &[
@@ -799,14 +799,29 @@ fn nfr_006_upgrade_keeps_old_reading_revision_null() {
     run_point_with(
         "read_as",
         Some(|upgraded| {
-            upgraded.session.db.read(|view| {
-        assert!(view.query_i64("SELECT count(*) FROM prs_result", &[])? > 0);
-        assert_eq!(view.query_i64(
-            "SELECT count(*) FROM prs_result WHERE reading_revision IS NOT NULL OR changed_registrations IS NOT NULL",
+            upgraded
+                .session
+                .db
+                .read(|view| {
+                    assert!(view.query_i64("SELECT count(*) FROM prs_result", &[])? > 0);
+                    assert_eq!(
+                        view.query_i64(
+                            "SELECT count(*) FROM prs_result WHERE reading_revision IS NOT NULL",
+                            &[],
+                        )?,
+                        0
+                    );
+                    assert_eq!(view.query_i64(
+            "SELECT count(*) FROM pragma_table_info('prs_result') WHERE name IN ('changed_consent','changed_registrations')",
             &[],
         )?, 0);
+        assert_eq!(view.query_i64(
+            "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='prs_result' AND name IN ('prs_current_reading_revision','prs_changed_consent','prs_changed_registrations')",
+            &[],
+        )?, 1);
         Ok(())
-    }).expect("升级只增加可空列");
+                })
+                .expect("升级只增加可空列");
         }),
     );
 }

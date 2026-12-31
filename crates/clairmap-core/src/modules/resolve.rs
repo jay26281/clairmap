@@ -45,8 +45,8 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(crate) use registered::{
-    Current, Impact, Loose, Losses, People, Redo, Standing, clear_reparse_receipts, described,
-    recoveries, reparse_affects, retired_recoveries, stranded,
+    Current, Impact, Loose, Losses, People, Redo, Standing, described, recoveries, reparse_affects,
+    retired_recoveries, stranded,
 };
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]
@@ -290,17 +290,4 @@ pub(crate) fn withdrawn_mentions(
             .map(|(id, _)| id.to_owned()),
     );
     Ok(output)
-}
-
-/// 补登完成以后，回执中同一处旧登记不再等补登。
-pub(crate) fn replacement_registered(
-    view: &crate::infra::db::Query<'_>,
-    retired: &str,
-    mention: &str,
-) -> Result<bool, crate::infra::db::SqlError> {
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM ers_entity_mention s JOIN ers_entity e ON e.id=s.basis_entity_id
-         WHERE s.mention_id=?1 AND s.deleted=0 AND e.identity_kind='manual_soft' AND e.id<>?2)",
-        &[mention.into(), retired.into()],
-    )? != 0)
 }

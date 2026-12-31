@@ -349,6 +349,23 @@ pub(crate) fn fingerprints_of(
 }
 
 /// 已抽取的文档及提交戳，按 ID 升序做有界扫描。
+pub(in super::super) fn published_since(
+    view: &Query<'_>,
+    documents: &[String],
+    since: i64,
+) -> Result<u64, SqlError> {
+    if documents.is_empty() {
+        return Ok(0);
+    }
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    let count = view.query_i64(
+        "SELECT count(*) FROM json_each(?1) k CROSS JOIN ext_doc_state s ON s.document_id=k.value
+         WHERE s.extracted_hlc>?2",
+        &[ids.as_str().into(), since.into()],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}
+
 pub(in super::super) fn rule_states_page(
     view: &Query<'_>,
     after: Option<&str>,

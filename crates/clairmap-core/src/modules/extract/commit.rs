@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::retirement::RetirementCommit;
-use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_get_each, meta_set};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +105,22 @@ pub(super) fn revisions(
         return Err(SqlError::row_shape(0));
     }
     serde_json::from_str(&text).map_err(|_| SqlError::row_shape(0))
+}
+
+pub(super) fn revisions_for(
+    view: &Query<'_>,
+    ids: &[String],
+) -> Result<BTreeMap<String, BTreeMap<FactProducer, ProducerRevision>>, SqlError> {
+    meta_get_each(view, "ext_fact_revisions_v1:", ids)?
+        .into_iter()
+        .map(|(id, text)| {
+            if text.len() > 2048 {
+                return Err(SqlError::row_shape(0));
+            }
+            let stamps = serde_json::from_str(&text).map_err(|_| SqlError::row_shape(0))?;
+            Ok((id, stamps))
+        })
+        .collect()
 }
 
 pub(super) fn mention_current(

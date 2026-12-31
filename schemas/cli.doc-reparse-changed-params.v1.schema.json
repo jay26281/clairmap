@@ -3,21 +3,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "dismiss_registration": {
-      "default": null,
-      "description": "划掉这一次失效的登记，使用回执里的标识。",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "enqueue_only": {
       "default": false,
       "description": "登记后交给后台消费。",
-      "type": "boolean"
-    },
-    "include_registered": {
-      "default": false,
       "type": "boolean"
     },
     "limit": {
@@ -43,13 +31,6 @@
       "type": "boolean"
     },
     "project": {
-      "default": null,
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "registered_confirmation": {
       "default": null,
       "type": [
         "string",

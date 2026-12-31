@@ -435,8 +435,13 @@ pub(crate) fn commit_staged_read_as(
         claimed.generation,
         read_as_table,
     )?;
-    let consent =
-        reading_revision::consent(&tx.query_view(), &claimed.subject_id, claimed.generation)?;
+    let changed = jobs::is_changed_parse(&tx.query_view(), &claimed.task_id)?;
+    let old_ocr = if changed {
+        reading_revision::source(&tx.query_view(), &claimed.subject_id)?
+            .map_or(0, |(_, count)| count)
+    } else {
+        0
+    };
     let cells = write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
     reading_revision::record(
         tx,
@@ -444,18 +449,15 @@ pub(crate) fn commit_staged_read_as(
         claimed.generation,
         &ir.head.parser.id,
     )?;
-    if let Some(consent) = &consent {
-        if consent.ocr_blocks != 0
-            && (ir.quality.contains(&QualityFlag::OcrSkipped)
-                || reading_revision::ocr_blocks(
-                    &tx.query_view(),
-                    &claimed.subject_id,
-                    claimed.generation,
-                )? < consent.ocr_blocks)
-        {
-            return Err(SqlError::row_shape(0));
-        }
-        reading_revision::persist_loss(tx, &claimed.subject_id, claimed.generation, consent)?;
+    if old_ocr != 0
+        && (ir.quality.contains(&QualityFlag::OcrSkipped)
+            || reading_revision::ocr_blocks(
+                &tx.query_view(),
+                &claimed.subject_id,
+                claimed.generation,
+            )? < old_ocr)
+    {
+        return Err(SqlError::row_shape(0));
     }
     let content = (read_as_table && ir.head.detected == "tsv").then(|| cells.content());
     if read_as_table || from.is_some() {
@@ -470,7 +472,7 @@ pub(crate) fn commit_staged_read_as(
     }
     // IR 写入成功之后、在同一个写事务里排抽取任务（ADR-0039 D93 第 2 点）：解析模块只多这一行，不依赖抽取模块。
     // 已有排队的抽取任务时不重复入队；`unsupported`、`blocked` 的结果没有可抽取的当前代，不入队。
-    if consent.is_some() {
+    if changed {
         jobs::enqueue_changed_extract(tx, &claimed.subject_id, false)?;
     } else {
         jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
@@ -672,7 +674,12 @@ pub(crate) fn requeue_blocked(
     let subjects = jobs::blocked_subjects(&tx.query_view(), document, limit)?;
     let mut requeued = 0;
     for (subject, generation) in subjects {
-        if jobs::requeue(tx, &subject, generation.saturating_add(1))? {
+        let next = generation.saturating_add(1);
+        let changed = jobs::changed_parse_generation(&tx.query_view(), &subject, generation)?;
+        if jobs::requeue(tx, &subject, next)? {
+            if changed {
+                jobs::tag_changed_parse(tx, &subject, next)?;
+            }
             crate::modules::navigation::refresh(tx, &subject, false)?;
             requeued += 1;
         }
@@ -1362,19 +1369,10 @@ pub(crate) fn settled_generation(
     view: &Query<'_>,
     document_id: &str,
 ) -> Result<Option<u32>, SqlError> {
-    let Some(current) = current_ir(view, document_id)? else {
-        return Ok(None);
-    };
-    let blocked = jobs::latest_task(view, document_id)?.is_some_and(|task| {
-        task.state == TaskState::Blocked && task.generation == current.generation
-    });
-    if !blocked {
-        return Ok(Some(current.generation));
-    }
     view.query_opt(
-        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current' AND generation<?2 \
-         ORDER BY generation DESC LIMIT 1",
-        &[document_id.into(), i64::from(current.generation).into()],
+        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current'
+         AND coalesce(quality,'') NOT LIKE '%\"password_required\"%' ORDER BY generation DESC LIMIT 1",
+        &[document_id.into()],
         |row| Ok(store::to_u32(row.get_i64(0)?)),
     )
 }

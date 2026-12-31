@@ -733,7 +733,7 @@ fn verify_interruption(env: &Env, project_id: &str, point: &str) -> std::path::P
     let (origin, origin_terms, mut origin_steps) =
         read_old_project(env, &dir, project_id, &snapshot, old);
     assert_eq!(live_terms, origin_terms, "词条补登随未提交事务回滚");
-    // 每步迁移各自提交：`ing`、`prs` 的读法列、`ing` 的重新登记列和 `prs` 的读法号与回执已提交。
+    // 每步迁移各自提交：`ing`、`prs` 的读法列、`ing` 的重新登记列和 `prs` 的读法号已提交。
     // 升级起点随第一步登记，仍指向原备份。
     origin_steps.extend([
         ("ing".to_owned(), 5),

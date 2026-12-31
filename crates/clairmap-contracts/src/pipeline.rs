@@ -754,6 +754,9 @@ pub struct PipelineRun {
     /// 同 `pipeline status` 的 `reextract`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract: Option<ReextractHint>,
+    /// 同 `pipeline status` 的读法更新摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparse_changed: Option<crate::reparse_changed::ReparseChangedSummary>,
     /// 同 `pipeline status` 的 `unpublished`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
@@ -1128,6 +1131,7 @@ mod tests {
             }],
             caught_up: true,
             reextract: None,
+            reparse_changed: None,
             unpublished: None,
             ocr_skipped: None,
             partly_read: None,

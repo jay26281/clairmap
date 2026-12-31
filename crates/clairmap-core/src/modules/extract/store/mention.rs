@@ -1086,23 +1086,28 @@ fn count_of(value: i64) -> u64 {
 /// 生效的模型表头、没有规则来源替代的模型正文提及。判断只读证据的标识，不返回值。
 pub(crate) fn changed_reading_model_sources(
     view: &Query<'_>,
-    document: &str,
-) -> Result<(bool, bool), SqlError> {
-    view.query_row(
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, (bool, bool)>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let keys = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view.query_all(
         "WITH modeled AS MATERIALIZED (
              SELECT m.*, EXISTS(SELECT 1 FROM json_each(m.attributes) a
                WHERE a.value->>'name'='source_partition' AND a.value->>'value'='header_map') AS header
-             FROM ext_mention m WHERE m.document_id=?1 AND m.deleted=0
-                 AND m.extractor_id='clairmap.llm' AND m.example=0
+             FROM json_each(?1) j CROSS JOIN ext_mention m ON m.document_id=j.value
+             WHERE m.deleted=0 AND m.extractor_id='clairmap.llm' AND m.example=0
          )
-         SELECT EXISTS(SELECT 1 FROM modeled WHERE header),
-             EXISTS(SELECT 1 FROM modeled m WHERE NOT m.header
-                 AND NOT EXISTS(SELECT 1 FROM ext_mention r WHERE r.block_id=m.block_id
+         SELECT m.document_id, max(m.header),
+             max(NOT m.header AND NOT EXISTS(SELECT 1 FROM ext_mention r WHERE r.block_id=m.block_id
                     AND r.document_id=m.document_id AND r.span_start=m.span_start AND r.span_end=m.span_end
                     AND r.entity_type=m.entity_type AND r.normalized IS m.normalized AND r.parts IS m.parts
-                    AND r.extractor_id='clairmap.rules' AND r.deleted=0 AND r.example=0 AND r.partial=0))",
-        &[document.into()], |row| Ok((row.get_i64(0)? != 0, row.get_i64(1)? != 0)),
-    )
+                    AND r.extractor_id='clairmap.rules' AND r.deleted=0 AND r.example=0 AND r.partial=0))
+         FROM modeled m GROUP BY m.document_id",
+        &[keys.as_str().into()],
+        |row| Ok((row.get_text(0)?,(row.get_i64(1)? != 0,row.get_i64(2)? != 0))),
+    )?.into_iter().collect())
 }
 
 #[cfg(test)]

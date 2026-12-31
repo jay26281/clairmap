@@ -431,7 +431,8 @@
           "minimum": 0,
           "type": "integer"
         },
-        "lost_registrations": {
+        "minor_only": {
+          "description": "名单中仅涉及可能自动接回的确认、驳回的资料数。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -442,6 +443,11 @@
           "type": "integer"
         },
         "queued": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -461,8 +467,9 @@
         "excluded",
         "failed",
         "by_reason",
-        "lost_registrations",
-        "model_followup"
+        "model_followup",
+        "minor_only",
+        "running"
       ],
       "type": "object"
     },
@@ -480,6 +487,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "preview_command": {
+          "type": [
+            "string",
+            "null"
           ]
         }
       },

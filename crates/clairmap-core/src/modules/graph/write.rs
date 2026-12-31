@@ -379,10 +379,6 @@ pub(crate) fn apply_entity_decision(
     let ids = HmacIds::new(session.keys.id_key());
     let key = &runtime.client;
     let op = operation(&intent);
-    let registered_mention = match &intent {
-        EntityIntent::Create { mention } => Some(mention.clone()),
-        _ => None,
-    };
     let spec = OpSpec::new(AuditAction::EntityDecision, session.via)
         .target(&session.id)
         .detail(AuditDetail::new().label("op", operation_code(op)));
@@ -443,9 +439,6 @@ pub(crate) fn apply_entity_decision(
                         Publication::Local { removed: false },
                     )?;
                     crate::modules::navigation::refresh(tx, doc, false)?;
-                    if let Some(mention) = &registered_mention {
-                        resolve::clear_reparse_receipts(tx, &session.id, key, doc, mention)?;
-                    }
                 }
                 maintenance::advance_graph_generation(tx)?;
                 let mut detail = AuditDetail::new()

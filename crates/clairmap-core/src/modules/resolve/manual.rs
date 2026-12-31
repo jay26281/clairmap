@@ -1202,12 +1202,6 @@ pub(super) fn moved_witness(
 
 /// 有新的一代在等着换掉现在的结果时，等的是哪一步；没有在等的为空。
 fn reparse_needs(view: &Query<'_>, document: &str) -> Result<Option<Option<&'static str>>> {
-    if let Some(task) = crate::infra::jobs::latest_task(view, document)?
-        && task.state == TaskState::Queued
-        && crate::infra::jobs::is_changed_parse(view, &task.task_id)?
-    {
-        return Ok(None);
-    }
     Ok(
         parse::reparse_pending(view, document)?.map(|state| match state {
             TaskState::Blocked => Some("password"),

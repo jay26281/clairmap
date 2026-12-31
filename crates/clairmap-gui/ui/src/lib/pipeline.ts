@@ -59,6 +59,19 @@ export interface SegmentStatus {
   summary_pending?: boolean;
 }
 
+interface ReadingUpdate {
+  checking: boolean;
+  counts?: {
+    eligible: number;
+    with_registered: { documents: number };
+    queued: number;
+    running: number;
+    excluded: number;
+    failed: number;
+    model_followup: number;
+  };
+}
+
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
@@ -68,6 +81,7 @@ export interface PipelineStatus {
   cleaning?: boolean;
   /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
   reextract?: ReextractHint;
+  reparse_changed?: ReadingUpdate;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
   /** 图片没有识别文字的资料；没有时不报。 */
@@ -405,6 +419,7 @@ export interface SegmentRun {
 export interface PipelineRun {
   segments: SegmentRun[];
   caught_up: boolean;
+  reparse_changed?: ReadingUpdate;
   budget_reached?: boolean;
   yielded?: boolean;
   interrupted?: boolean;
@@ -461,6 +476,8 @@ export interface Overall {
   failed: number;
   /** 还有可做的待办（等待条件与失败不算）。核心没报追平，而其实什么都没在做、只等用户同意的，也不算。 */
   active: boolean;
+  awaitingPassword?: number;
+  reading?: { checking: boolean; registered: number };
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
   /** 除了等同意，还有别的在等用户处理（口令、沙箱、模型停住、有资料的风险没有更新这些）：写等同意时一并说到。没有时不带。 */
@@ -590,8 +607,12 @@ export function overall(status: PipelineStatus, halt: Halt = {}): Overall {
   const model = segments.flatMap((segment) => segment.waiting ?? []).find((wait) => (wait.condition === "llm_stopped" || wait.condition === "llm_paused") && wait.count > 0);
   // 换新版以前图谱就没做完的旧项目：核心不报追平，可在等人点重抽，没有一段在做、也没有可做的
   // 全部暂停时照旧写已暂停
-  const resting = !working && !halt.allPaused && consent > 0 && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
-  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(others ? { others } : {}), ...(riskRules ? { riskRules } : {}), upkeep, ...(risk ? { risk } : {}), ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}) };
+  const reading = status.reparse_changed;
+  const waitingForReading = !working && reading !== undefined;
+  const awaitingPassword = status.not_read?.awaiting_password ?? 0;
+  const waitingForPassword = !working && awaitingPassword > 0;
+  const resting = !working && !halt.allPaused && (consent > 0 || waitingForReading || waitingForPassword) && status.segments.every((segment) => segment.state === "disabled" || (remainingOf(segment) === 0 && segment.state !== "running" && segment.state !== "waiting_lock"));
+  return { done, total, failed, active: !status.caught_up && !resting, consent, ...(others ? { others } : {}), ...(riskRules ? { riskRules } : {}), upkeep, ...(risk ? { risk } : {}), ...(model ? { model: model as Overall["model"] } : {}), ...(unread > 0 ? { unread } : {}), ...(resultsIncomplete(status) ? { incomplete: true } : {}), ...(waitingForPassword ? { awaitingPassword } : {}), ...(reading && waitingForReading ? { reading: { checking: reading.checking, registered: reading.counts?.with_registered.documents ?? 0 } } : {}) };
 }
 
 function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {
@@ -634,6 +655,18 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   }
   if (!total.riskRules && total.model) {
     return { key: `pipeline.overall.${total.model.condition}`, vars: { count: total.model.count.toLocaleString() } };
+  }
+  if (total.awaitingPassword) {
+    return { key: "pipeline.reading_password", vars: { count: total.awaitingPassword.toLocaleString() } };
+  }
+  if (total.reading?.checking) {
+    return { key: "pipeline.reading_checking", vars: {} };
+  }
+  if (total.reading?.registered) {
+    return { key: "pipeline.reading_registered", vars: { count: total.reading.registered.toLocaleString() } };
+  }
+  if (total.reading) {
+    return { key: "pipeline.reading_waiting", vars: {} };
   }
   return { key: total.riskRules ? "pipeline.risk_rules" : "pipeline.caught_up", vars: {} };
 }
@@ -775,6 +808,11 @@ export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wai
   }
   // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
   // 某一段若每次都用满预算却始终推不动，runLoop 连续 BUDGET_ONLY_LIMIT 次之后改按没进展退避（BUG-29）。
+  if (run.reparse_changed && !run.segments.some((segment) =>
+    segment.remaining > 0 || segment.state === "running" || segment.state === "waiting_lock",
+  )) {
+    return "idle";
+  }
   const progressed = run.segments.some((segment) => segment.processed > 0) || run.budget_reached === true;
   if (!progressed) {
     return "backoff";

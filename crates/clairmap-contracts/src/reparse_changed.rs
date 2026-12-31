@@ -4,21 +4,15 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::registered::{HeldDocument, RegisteredNext};
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReparseChangedParams {
     pub project: Option<String>,
     pub preview: bool,
-    pub include_registered: bool,
-    pub registered_confirmation: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
     /// 登记后交给后台消费。
     pub enqueue_only: bool,
-    /// 划掉这一次失效的登记，使用回执里的标识。
-    pub dismiss_registration: Option<String>,
 }
 
 #[derive(
@@ -37,7 +31,7 @@ impl ReparseReason {
     pub const fn message(self) -> &'static str {
         match self {
             Self::MarkdownTables => "Markdown 或随手记的表格读法变了",
-            Self::LegacyWordTables => "老版 Word 的表格读法变了",
+            Self::LegacyWordTables => "老版 Word 的表格读法变了，里面有表格的才会有变化",
             Self::PdfPasswordState => "加密 PDF 的口令状态读法变了",
             Self::RdpPasswordState => "RDP 保存的凭据状态读法变了",
         }
@@ -73,6 +67,8 @@ pub struct ReparseChangedSummary {
     pub checking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<ReparseChangedCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -84,8 +80,10 @@ pub struct ReparseChangedCounts {
     pub excluded: u64,
     pub failed: u64,
     pub by_reason: BTreeMap<ReparseReason, u64>,
-    pub lost_registrations: u64,
     pub model_followup: u64,
+    /// 名单中仅涉及可能自动接回的确认、驳回的资料数。
+    pub minor_only: u64,
+    pub running: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -97,17 +95,8 @@ pub struct ReparseChangedDocument {
     pub state: ReparseState,
     pub failure_reason: Option<String>,
     pub next: Option<String>,
-}
-
-/// 换代导致某处人工登记失效。补登或划掉以后从待办移除。
-#[derive(Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ReparseRegistration {
-    pub receipt_id: String,
-    pub registration_id: String,
-    pub document_id: String,
-    #[schemars(extend("x-untrusted" = true))]
-    pub name: Option<String>,
-    pub next: RegisteredNext,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -115,13 +104,9 @@ pub struct ReparseChanged {
     pub project: String,
     pub summary: ReparseChangedCounts,
     pub documents: Vec<ReparseChangedDocument>,
+    pub registered: Vec<ReparseChangedDocument>,
     pub completed: Vec<ReparseChangedDocument>,
     pub model_followup: Vec<ReparseChangedDocument>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registered_loss: Option<crate::registered::RegisteredLoss>,
-    pub registered: Vec<HeldDocument>,
-    pub confirmation: Option<String>,
-    pub lost_registrations: Vec<ReparseRegistration>,
     pub offset: u32,
     pub limit: u32,
     pub reparsed: u64,

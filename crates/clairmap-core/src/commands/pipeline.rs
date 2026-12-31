@@ -53,6 +53,7 @@ pub(super) const UNTIL_ARG: ArgSpec =
 pub(super) const ACTIONS: &[AuditAction] = &[
     AuditAction::Parse,
     AuditAction::Extract,
+    AuditAction::PasswordAdd,
     AuditAction::GraphProject,
     AuditAction::RiskAnalyze,
     AuditAction::SearchIndex,
@@ -360,6 +361,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
             .collect(),
         caught_up: status.caught_up,
         reextract: status.reextract,
+        reparse_changed: status.reparse_changed,
         unpublished: status.unpublished,
         ocr_skipped: status.ocr_skipped,
         partly_read: status.partly_read,
@@ -378,6 +380,7 @@ fn gave_way() -> PipelineRun {
         segments: IMPLEMENTED_SEGMENTS.map(untouched).into(),
         caught_up: false,
         reextract: None,
+        reparse_changed: None,
         unpublished: None,
         ocr_skipped: None,
         partly_read: None,
@@ -804,6 +807,9 @@ fn batch(
                 .read(jobs::changed_extract_waiting)
                 .map_err(db_error)?
             {
+                let Some(_lock) = active_guard(context)? else {
+                    return Ok(Batch::Locked);
+                };
                 #[cfg(test)]
                 crate::runtime::test_support::reparse_kill_checkpoint("before_release");
                 if let Err(error) = session.db.write(
@@ -1586,7 +1592,21 @@ fn drive(
         .map_err(db_error)?
         .map_err(db_error)?;
     let unsettled = end.is_none();
-    let end = end.map_or_else(unknown, |end| end.status);
+    let mut end = end.map_or_else(unknown, |end| end.status);
+    if !archived
+        && !unsettled
+        && session
+            .db
+            .read(|view| {
+                Ok(prs::reading_revision::has_work_to_check(view)?
+                    || jobs::changed_extract_waiting(view)?)
+            })
+            .map_err(db_error)?
+    {
+        let target = super::search::fixed_read_target(&runtime.locations, &session.id)?;
+        let mut read = target.open()?;
+        status::attach_reading(engine, &mut read, &target, ocr, &mut end)?;
+    }
     for (row, status) in results.iter_mut().zip(end.segments) {
         if row.state != SegmentState::WaitingLock || status.state == SegmentState::Disabled {
             row.state = status.state;
@@ -1624,6 +1644,7 @@ fn drive(
             segments: results.into(),
             caught_up: end.caught_up,
             reextract: end.reextract,
+            reparse_changed: end.reparse_changed,
             unpublished: end.unpublished,
             ocr_skipped: end.ocr_skipped,
             partly_read: end.partly_read,

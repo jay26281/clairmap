@@ -1,8 +1,7 @@
 //! 证据和规则过期判断由抽取模块提供给批量重新解析。
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::infra::db::{Query, SqlError, hex_lower};
-use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::{ingest, parse};
 
 use super::FactProducer;
@@ -12,23 +11,45 @@ use super::{commit, store};
 
 pub(crate) fn changed_reading_model_sources(
     view: &Query<'_>,
-    document: &str,
-) -> Result<(bool, bool), SqlError> {
-    store::changed_reading_model_sources(view, document)
+    sources: &[(String, u32)],
+) -> Result<BTreeMap<String, (bool, bool)>, SqlError> {
+    let ids: Vec<_> = sources.iter().map(|(id, _)| id.clone()).collect();
+    let mut evidence = store::changed_reading_model_sources(view, &ids)?;
+    let stamps = commit::revisions_for(view, &ids)?;
+    for (id, generation) in sources {
+        if stamps
+            .get(id)
+            .and_then(|s| s.get(&FactProducer::ModelHeader))
+            .is_some_and(|s| s.generation == *generation)
+        {
+            evidence.entry(id.clone()).or_default().0 = true;
+        }
+    }
+    Ok(evidence)
 }
 
-/// 新解析代次上已有正文模型抽取的提交证明。
-pub(crate) fn changed_reading_model_current(
+/// 解析结果已经换代，旧正文模型的分区尚未提交新代的结果。
+pub(crate) fn changed_reading_model_followups(
     view: &Query<'_>,
-    document: &str,
-    generation: u32,
-) -> Result<bool, SqlError> {
-    Ok(commit::revisions(view, document)?
-        .iter()
-        .any(|(producer, stamp)| {
-            matches!(producer, FactProducer::ModelNote | FactProducer::ModelText)
-                && stamp.generation == generation
-        }))
+    sources: Vec<(String, u32)>,
+) -> Result<Vec<String>, SqlError> {
+    let ids: Vec<_> = sources.iter().map(|(id, _)| id.clone()).collect();
+    let stamps = commit::revisions_for(view, &ids)?;
+    let gone = ingest::gone_among(view, ids.iter())?;
+    Ok(sources
+        .into_iter()
+        .filter_map(|(id, generation)| {
+            let pending = stamps.get(&id).is_some_and(|rows| {
+                [FactProducer::ModelNote, FactProducer::ModelText]
+                    .iter()
+                    .any(|producer| {
+                        rows.get(producer)
+                            .is_some_and(|s| s.generation < generation)
+                    })
+            });
+            (pending && !gone.contains(&id)).then_some(id)
+        })
+        .collect())
 }
 
 pub(crate) struct StaleReading {
@@ -42,6 +63,15 @@ pub(crate) fn changed_reading_still_stale(
 ) -> Result<bool, SqlError> {
     Ok(store::state_of(view, &row.document)?
         .is_some_and(|state| state.extracted_hlc == row.extracted_hlc))
+}
+
+/// 只数这次已经写入抽取结果的资料。队列里退役的重复任务不会增加份数。
+pub(crate) fn changed_reading_publications(
+    view: &Query<'_>,
+    documents: &[String],
+    since: i64,
+) -> Result<u64, SqlError> {
+    store::published_since(view, documents, since)
 }
 
 pub(super) fn changed_extraction_current(
@@ -64,13 +94,11 @@ pub(super) fn changed_extraction_current(
             }))
 }
 
-pub(crate) fn changed_reading_stale<'a>(
+pub(crate) fn changed_reading_stale(
     view: &Query<'_>,
     global: &Query<'_>,
     options: RulesetOptions,
-    excluded: impl IntoIterator<Item = &'a String>,
 ) -> Result<Vec<StaleReading>, SqlError> {
-    let excluded: BTreeSet<_> = excluded.into_iter().collect();
     let fingerprint =
         cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
             Ok(hex_lower(
@@ -87,23 +115,13 @@ pub(crate) fn changed_reading_stale<'a>(
             break;
         }
         for (doc, fp, revision) in &page {
-            if excluded.contains(doc) || parse::current_ir(view, doc)?.is_none() {
+            if parse::current_ir(view, doc)?.is_none() {
                 continue;
             }
             if fp == &fingerprint
                 && commit::revisions(view, doc)?
                     .get(&FactProducer::Rules)
                     .is_none_or(|stamp| stamp.revision == *revision)
-            {
-                continue;
-            }
-            if jobs::latest_task(view, doc)?.is_some_and(|task| {
-                matches!(
-                    task.state,
-                    TaskState::Queued | TaskState::Running | TaskState::Held | TaskState::Blocked
-                )
-            }) || jobs::latest_task_of(view, JobKind::Extract, doc)?
-                .is_some_and(|task| task.state == TaskState::Running)
             {
                 continue;
             }

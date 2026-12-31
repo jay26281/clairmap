@@ -940,6 +940,10 @@ impl Run<'_> {
             {
                 match self.claim_next()? {
                     Some(claimed) => {
+                        #[cfg(test)]
+                        crate::runtime::test_support::reparse_kill_checkpoint(
+                            "old_extract_claimed",
+                        );
                         self.dispatch(job_tx, claimed)?;
                         inflight += 1;
                     }
@@ -1013,13 +1017,7 @@ impl Run<'_> {
                 jobs::claim_next_excluding(tx, &op_id, &[JobKind::Extract], &skip, &[])?
             {
                 let view = tx.query_view();
-                if !jobs::is_changed_extract(&view, &task.task_id)?
-                    || !super::changed_reading::changed_extraction_current(
-                        &view,
-                        &task.subject_id,
-                        fingerprint,
-                    )?
-                {
+                if !redundant_changed_extract(&view, &task, fingerprint)? {
                     return Ok(Some(task));
                 }
                 jobs::cancel_changed_task(tx, &task)?;
@@ -1033,7 +1031,17 @@ impl Run<'_> {
         let op_id = self.op.id().to_string();
         while let Some(task_id) = self.retry.pop_front() {
             self.retry_set.remove(&task_id);
-            let claimed = self.write(|tx| jobs::claim(tx, &task_id, &op_id))?;
+            let fingerprint = &self.context.fingerprint;
+            let claimed = self.write(|tx| {
+                let Some(task) = jobs::claim(tx, &task_id, &op_id)? else {
+                    return Ok(None);
+                };
+                if redundant_changed_extract(&tx.query_view(), &task, fingerprint)? {
+                    jobs::cancel_changed_task(tx, &task)?;
+                    return Ok(None);
+                }
+                Ok(Some(task))
+            })?;
             if claimed.is_some() {
                 return Ok(claimed);
             }
@@ -1053,6 +1061,7 @@ impl Run<'_> {
                     .read(|view| Ok(parse::current_ir(view, &document_id)?.is_some()))?;
                 if has_ir {
                     self.write(|tx| {
+                        jobs::release_explicit_extract(tx, &document_id)?;
                         jobs::enqueue_next(tx, JobKind::Extract, &document_id)?;
                         Ok(())
                     })?;
@@ -1071,6 +1080,7 @@ impl Run<'_> {
                     let full = page.len() as u32 >= ENQUEUE_PAGE;
                     self.write(|tx| {
                         for document_id in &page {
+                            jobs::release_explicit_extract(tx, document_id)?;
                             jobs::enqueue_next(tx, JobKind::Extract, document_id)?;
                         }
                         Ok(())
@@ -1082,10 +1092,6 @@ impl Run<'_> {
                 }
             }
             ExtractScope::Stale => {
-                let changed = self
-                    .session
-                    .db
-                    .read(|view| parse::reading_revision::expired(view, None))?;
                 let mut after: Option<String> = None;
                 while !self.interrupted() {
                     let (last, candidates) = self.session.db.read(|view| {
@@ -1100,10 +1106,7 @@ impl Run<'_> {
                                 || super::commit::revisions(view, &doc)?
                                     .get(&FactProducer::Rules)
                                     .is_some_and(|stamp| stamp.revision != revision);
-                            if stale
-                                && !changed.contains_key(&doc)
-                                && parse::current_ir(view, &doc)?.is_some()
-                            {
+                            if stale && parse::current_ir(view, &doc)?.is_some() {
                                 out.push(doc);
                             }
                         }
@@ -1112,6 +1115,7 @@ impl Run<'_> {
                     if !candidates.is_empty() {
                         self.write(|tx| {
                             for document_id in &candidates {
+                                jobs::release_explicit_extract(tx, document_id)?;
                                 jobs::enqueue_next(tx, JobKind::Extract, document_id)?;
                             }
                             Ok(())
@@ -1257,6 +1261,15 @@ struct BatchOutcome {
 
 /// 在一个写事务里提交一批文档（至多 [`BATCH_DOCUMENTS`] 份或 [`BATCH_ROWS`] 行）：
 /// 每份文档先核对解析代次，再结束尝试（`jobs::finish`，带条件），成功后写提及、标签与状态行。
+fn redundant_changed_extract(
+    view: &Query<'_>,
+    task: &Claimed,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    Ok(jobs::shares_changed_extract(view, task)?
+        && super::changed_reading::changed_extraction_current(view, &task.subject_id, fingerprint)?)
+}
+
 fn commit_batch(
     tx: &mut Tx<'_>,
     context: &CommitContext,
@@ -1283,6 +1296,12 @@ fn commit_batch(
         let claimed = &doc.claimed;
         let document_id = claimed.subject_id.as_str();
         let duration_ms = u64::try_from(doc.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if matches!(&doc.outcome, DocOutcome::Matched { .. })
+            && redundant_changed_extract(&tx.query_view(), claimed, &context.fingerprint)?
+        {
+            jobs::cancel_changed_task(tx, claimed)?;
+            continue;
+        }
         let attempt = match &doc.outcome {
             DocOutcome::Matched { extraction, .. } => {
                 let mut attempt = done_outcome(duration_ms);
@@ -1370,6 +1389,13 @@ fn commit_batch(
                 truncated: extraction.truncated,
                 task_id: &claimed.task_id,
             },
+        )?;
+        #[cfg(test)]
+        crate::runtime::test_support::record_reparse_extraction(
+            tx,
+            document_id,
+            generation,
+            &context.fingerprint,
         )?;
         // 只提交整组候选。L0、放宽失败或任一扫描截断时以空集合收回旧一轮的放宽结果。
         let complete = !extraction.truncated && mentions.dropped == 0;

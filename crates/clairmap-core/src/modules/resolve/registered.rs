@@ -153,7 +153,6 @@ pub(crate) struct Redo<'a> {
 }
 
 /// 受影响的一个实体；同一次操作里跨几份资料的只算一个。
-#[derive(Clone)]
 pub(crate) struct Impact {
     pub(crate) entity: String,
     pub(crate) name: Option<String>,
@@ -412,6 +411,34 @@ impl People {
         self.count_affected(document) > 0
     }
 
+    /// 批量名单与单份重解析使用同一判断，并另外统计仅含次要影响的资料。
+    pub(crate) fn reading_counts(&self, documents: &BTreeSet<String>) -> (u64, u64) {
+        let mut major = BTreeSet::new();
+        let mut people = 0;
+        for person in &self.people {
+            let on: Vec<_> = person
+                .supports
+                .iter()
+                .map(|s| &s.document)
+                .chain(person.written.iter().map(|w| &w.document))
+                .filter(|id| documents.contains(*id))
+                .collect();
+            if !on.is_empty() {
+                people += 1;
+                if person.sure() {
+                    major.extend(on);
+                }
+            }
+        }
+        for choice in self.loose(documents) {
+            if let Some(id) = documents.get(&choice.document) {
+                major.insert(id);
+            }
+            people += 1;
+        }
+        (people, (documents.len() - major.len()) as u64)
+    }
+
     /// 名单的代号要含的：各人在这几份资料上的证据归属，与写在这几份上的决定。
     pub(crate) fn fingerprint(&self, documents: &BTreeSet<String>) -> Vec<String> {
         let mut parts = Vec::new();
@@ -436,80 +463,6 @@ impl People {
                 parts.push(format!("{} {}", written.document, written.what.id()));
             }
         }
-        parts
-    }
-
-    /// 批量名单按资料归组，人数在整组内去重。
-    pub(crate) fn affected_documents(&self) -> BTreeSet<&str> {
-        self.people
-            .iter()
-            .flat_map(|person| {
-                person
-                    .supports
-                    .iter()
-                    .map(|s| s.document.as_str())
-                    .chain(person.written.iter().map(|w| w.document.as_str()))
-            })
-            .chain(self.loose.iter().map(|w| w.document.as_str()))
-            .collect()
-    }
-
-    pub(crate) fn affected_count(&self, documents: &BTreeSet<String>) -> usize {
-        self.people
-            .iter()
-            .filter(|person| {
-                person
-                    .supports
-                    .iter()
-                    .any(|s| documents.contains(&s.document))
-                    || person
-                        .written
-                        .iter()
-                        .any(|w| documents.contains(&w.document))
-            })
-            .count()
-            + self.loose(documents).len()
-    }
-
-    /// 批量确认还绑定具体证据、确认/驳回状态和加撤别名的方向。
-    pub(crate) fn changed_reading_fingerprint(&self, documents: &BTreeSet<String>) -> Vec<String> {
-        let mut parts = Vec::new();
-        for person in &self.people {
-            let before = parts.len();
-            for support in person
-                .supports
-                .iter()
-                .filter(|s| documents.contains(&s.document))
-            {
-                parts.push(format!(
-                    "{} {} {} {} {}",
-                    support.document,
-                    support.basis,
-                    support.mention,
-                    support.generation,
-                    support.dormant
-                ));
-            }
-            for written in person
-                .written
-                .iter()
-                .filter(|w| documents.contains(&w.document))
-            {
-                parts.push(written.fingerprint());
-            }
-            if parts.len() != before {
-                parts.push(person.entity.clone());
-                parts.push(person.state.clone());
-                parts.extend(person.kinds.iter().cloned());
-            }
-        }
-        parts.extend(
-            self.loose
-                .iter()
-                .filter(|w| documents.contains(&w.document))
-                .map(Written::fingerprint),
-        );
-        parts.sort_unstable();
         parts
     }
 
@@ -596,21 +549,6 @@ impl People {
 }
 
 impl Written {
-    fn fingerprint(&self) -> String {
-        let kind = match &self.what {
-            WrittenKind::AliasAdded(_) => "alias_add",
-            WrittenKind::AliasRemoved(_) => "alias_remove",
-            WrittenKind::Selection(_) => "selection",
-        };
-        format!(
-            "{} {} {kind} {} {}",
-            self.document,
-            self.mention,
-            self.what.id(),
-            self.dormant
-        )
-    }
-
     fn loose(&self) -> Loose {
         Loose {
             document: self.document.clone(),
@@ -1164,27 +1102,4 @@ pub(crate) fn recoveries<'a>(
             Ok((id.clone(), recovery(view, basis)?))
         })
         .collect()
-}
-
-/// 确认这次登记补回了以前因重新解析失效的证据，随登记事务清掉待办。
-pub(crate) fn clear_reparse_receipts(
-    tx: &mut crate::infra::db::Tx<'_>,
-    project: &str,
-    signer: &ClientIdentity,
-    document: &str,
-    mention: &str,
-) -> Result<(), EntityDecisionError> {
-    let view = tx.query_view();
-    let losses = parse::reading_revision::losses(&view, Some(document))?;
-    if losses.is_empty() {
-        return Ok(());
-    }
-    let recoveries = recoveries(&view, project, signer, losses.iter().map(|(_, _, id)| id))?;
-    for (receipt, _, id) in losses {
-        if matches!(recoveries.get(&id), Some(Recovery::Register { mention: target, .. }) if target == mention)
-        {
-            parse::reading_revision::dismiss(tx, &receipt)?;
-        }
-    }
-    Ok(())
 }

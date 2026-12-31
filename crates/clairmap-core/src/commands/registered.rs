@@ -325,7 +325,7 @@ impl Stranded {
     }
 }
 
-pub(super) fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> RegisteredImpact {
+fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> RegisteredImpact {
     RegisteredImpact {
         entity_id: impact.entity,
         name: impact.name,
@@ -342,7 +342,7 @@ pub(super) fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) ->
     }
 }
 
-pub(super) fn selected(found: Loose) -> SelectedText {
+fn selected(found: Loose) -> SelectedText {
     SelectedText {
         mention_id: found.mention,
         document_id: found.document,
@@ -456,7 +456,7 @@ impl Before {
     }
 }
 
-pub(super) fn decision_sql(error: resolve::EntityDecisionError) -> SqlError {
+fn decision_sql(error: resolve::EntityDecisionError) -> SqlError {
     match error {
         resolve::EntityDecisionError::Sql(error) => error,
         _ => SqlError::row_shape(0),

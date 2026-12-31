@@ -1,9 +1,8 @@
 //! 读法号只记在发布结果里，不进入块编号。命中判据只看已经校验的旧 IR。
 use std::collections::BTreeMap;
 
-use clairmap_contracts::ir::{BlockKind, QualityFlag};
+use clairmap_contracts::ir::QualityFlag;
 use clairmap_contracts::reparse_changed::ReparseReason;
-use serde::{Deserialize, Serialize};
 
 use crate::infra::db::{Query, SqlError, Tx};
 
@@ -49,6 +48,7 @@ const CHANGES: &[Change] = &[
 
 #[cfg(test)]
 thread_local! {
+    static OLD_WRITER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -66,6 +66,19 @@ pub(crate) fn with_pending<T>(f: impl FnOnce() -> T) -> T {
         }
     }
     let _reset = Reset(PENDING.replace(true));
+    f()
+}
+
+/// 合包打开登记后，逻辑夹具仍可模拟旧写入端。
+#[cfg(test)]
+pub(crate) fn with_old_writer<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OLD_WRITER.set(self.0);
+        }
+    }
+    let _reset = Reset(OLD_WRITER.replace(true));
     f()
 }
 
@@ -90,6 +103,10 @@ pub(super) fn record(
     generation: u32,
     parser: &str,
 ) -> Result<(), SqlError> {
+    #[cfg(test)]
+    if OLD_WRITER.get() {
+        return Ok(());
+    }
     if let Some(revision) = current(parser) {
         store::set_revision(tx, document, generation, revision)?;
     }
@@ -99,151 +116,112 @@ pub(super) fn record(
 #[derive(Default)]
 pub(crate) struct Candidate {
     pub(crate) generation: u32,
-    pub(crate) target: i64,
     pub(crate) reasons: Vec<ReparseReason>,
     pub(crate) ocr: bool,
-    pub(crate) waiting_password: bool,
+    waiting_password: bool,
 }
 
-pub(crate) fn expired(
-    view: &Query<'_>,
-    document: Option<&str>,
-) -> Result<BTreeMap<String, Candidate>, SqlError> {
-    expired_unless(view, document, &|| false)?.ok_or_else(|| SqlError::row_shape(0))
+fn detected(reason: ReparseReason) -> Option<&'static str> {
+    match reason {
+        ReparseReason::MarkdownTables => Some("md"),
+        ReparseReason::LegacyWordTables => None,
+        ReparseReason::PdfPasswordState => Some("pdf"),
+        ReparseReason::RdpPasswordState => Some("connection"),
+    }
 }
 
 pub(crate) fn has_work_to_check(view: &Query<'_>) -> Result<bool, SqlError> {
-    for change in changes() {
-        if store::has_older(view, change.parser, change.revision)? {
+    for c in changes() {
+        if store::has_older(view, c.parser, c.revision, detected(c.reason))? {
             return Ok(true);
         }
     }
-    Ok(store::has_losses(view)? || !store::model_followups(view)?.is_empty())
+    crate::infra::jobs::changed_parse_published(view)
 }
 
 pub(crate) fn model_followups(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    let mut pending = Vec::new();
-    for (id, generation) in store::model_followups(view)? {
-        if crate::modules::ingest::search_document(view, &id)?
-            && !crate::modules::extract::changed_reading_model_current(view, &id, generation)?
-        {
-            pending.push(id);
-        }
-    }
-    Ok(pending)
+    let tasks = crate::infra::jobs::changed_parse_publications(view)?;
+    crate::modules::extract::changed_reading_model_followups(
+        view,
+        store::current_publications(view, &tasks)?,
+    )
 }
 
 pub(crate) fn expired_unless(
     view: &Query<'_>,
-    document: Option<&str>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<BTreeMap<String, Candidate>>, SqlError> {
     let mut found = BTreeMap::<String, Candidate>::new();
-    for change in changes() {
-        for row in store::older(view, change.parser, change.revision, document)? {
-            let store::OlderReading {
-                id,
-                generation,
-                detected,
-                quality,
-                omitted,
-            } = row;
-            if stop() {
-                return Ok(None);
+    for c in changes() {
+        let rows = store::older(view, c.parser, c.revision, detected(c.reason))?;
+        let pairs: Vec<_> = rows
+            .iter()
+            .map(|row| (row.id.clone(), row.generation))
+            .collect();
+        let hits = match c.reason {
+            ReparseReason::MarkdownTables => {
+                let mut lines = BTreeMap::<_, MarkdownLines>::new();
+                store::visit_lines(view, &pairs, |pair, text, start, end, span| {
+                    let state = lines.entry(pair).or_default();
+                    if !state.found {
+                        state.block(&text, start, end, span);
+                    }
+                    !stop()
+                })?;
+                lines
+                    .into_iter()
+                    .filter_map(|(key, line)| {
+                        (line.found || markdown_separator(&line.tail)).then_some(key)
+                    })
+                    .collect()
             }
-            if !matches_format(change.reason, detected.as_deref()) {
+            ReparseReason::LegacyWordTables => pairs.into_iter().collect(),
+            ReparseReason::PdfPasswordState => {
+                store::password_metadata(view, &pairs, "pdf.encryption.user_password", None)?
+            }
+            ReparseReason::RdpPasswordState => store::password_metadata(
+                view,
+                &pairs,
+                "rdp.password",
+                Some("含加密存储的凭据（未解密）"),
+            )?,
+        };
+        if stop() {
+            return Ok(None);
+        }
+        for row in rows {
+            let blocked = row.quality.contains(&QualityFlag::PasswordRequired);
+            if !hits.contains(&(row.id.clone(), row.generation))
+                && !(blocked && c.reason == ReparseReason::PdfPasswordState)
+            {
                 continue;
             }
-            let blocked = quality.contains(&QualityFlag::PasswordRequired);
-            if blocked && change.reason != ReparseReason::PdfPasswordState {
-                continue;
-            }
-            if !blocked && !affects(view, &id, generation, change.reason, &quality, omitted)? {
-                continue;
-            }
-            let candidate = found.entry(id.clone()).or_insert_with(|| Candidate {
-                generation,
+            let candidate = found.entry(row.id).or_insert_with(|| Candidate {
+                generation: row.generation,
                 waiting_password: blocked,
                 ..Candidate::default()
             });
-            if (candidate.waiting_password && !blocked) || candidate.generation == generation {
-                candidate.generation = generation;
+            if (candidate.waiting_password && !blocked) || candidate.generation == row.generation {
+                candidate.generation = row.generation;
                 candidate.waiting_password = blocked;
-                candidate.target = current(change.parser).unwrap_or(change.revision);
-                if !candidate.reasons.contains(&change.reason) {
-                    candidate.reasons.push(change.reason);
+                if !candidate.reasons.contains(&c.reason) {
+                    candidate.reasons.push(c.reason);
                 }
-                candidate.ocr = quality.contains(&QualityFlag::OcrApplied)
-                    || ocr_blocks(view, &id, generation)? != 0;
+                candidate.ocr = row.quality.contains(&QualityFlag::OcrApplied);
             }
         }
     }
+    let unchecked: Vec<_> = found
+        .iter()
+        .filter(|(_, c)| !c.ocr)
+        .map(|(id, c)| (id.clone(), c.generation))
+        .collect();
+    for (id, _) in store::with_ocr(view, &unchecked)? {
+        if let Some(candidate) = found.get_mut(&id) {
+            candidate.ocr = true;
+        }
+    }
     Ok(Some(found))
-}
-
-fn matches_format(reason: ReparseReason, detected: Option<&str>) -> bool {
-    match reason {
-        ReparseReason::MarkdownTables => detected == Some("md"),
-        ReparseReason::LegacyWordTables => detected == Some("doc"),
-        ReparseReason::PdfPasswordState => detected == Some("pdf"),
-        ReparseReason::RdpPasswordState => detected == Some("rdp"),
-    }
-}
-
-fn affects(
-    view: &Query<'_>,
-    id: &str,
-    generation: u32,
-    reason: ReparseReason,
-    quality: &[QualityFlag],
-    omitted: i64,
-) -> Result<bool, SqlError> {
-    match reason {
-        ReparseReason::MarkdownTables => {
-            let mut lines = MarkdownLines::default();
-            store::visit_lines(view, id, generation, |text, start, end, span| {
-                lines.block(&text, start, end, span);
-                !lines.found
-            })?;
-            Ok(lines.found || markdown_separator(&lines.tail))
-        }
-        ReparseReason::LegacyWordTables => Ok(uncertain_word(
-            quality,
-            omitted,
-            store::word_structure(view, id, generation)?,
-        )),
-        ReparseReason::PdfPasswordState | ReparseReason::RdpPasswordState => {
-            store::has_metadata(view, id, generation, |kind, value| {
-                old_password_key(reason, kind, value)
-            })
-        }
-    }
-}
-
-fn uncertain_word(quality: &[QualityFlag], omitted: i64, structure: bool) -> bool {
-    structure
-        || omitted != 0
-        || quality.iter().any(|flag| {
-            matches!(
-                flag,
-                QualityFlag::PartialFailure | QualityFlag::Truncated | QualityFlag::UnparsedFormat
-            )
-        })
-}
-
-const RDP_OLD_VALUE: &str = "含加密存储的凭据（未解密）";
-
-fn old_password_key(reason: ReparseReason, kind: &BlockKind, value: &str) -> bool {
-    let BlockKind::Metadata { name: key } = kind else {
-        return false;
-    };
-    match reason {
-        ReparseReason::PdfPasswordState => key == "pdf.encryption.user_password",
-        ReparseReason::RdpPasswordState => {
-            key.starts_with("rdp.password") && value == RDP_OLD_VALUE
-        }
-        _ => false,
-    }
 }
 
 fn markdown_separator(mut line: &str) -> bool {
@@ -299,81 +277,36 @@ impl MarkdownLines {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-pub(crate) struct Consent {
-    pub(crate) generation: u32,
-    pub(crate) people: Vec<String>,
-    pub(crate) registrations: Vec<String>,
-    pub(crate) ocr_blocks: i64,
-    pub(crate) model: bool,
-}
-
-pub(crate) fn ocr_blocks(view: &Query<'_>, id: &str, generation: u32) -> Result<i64, SqlError> {
+pub(super) fn ocr_blocks(view: &Query<'_>, id: &str, generation: u32) -> Result<i64, SqlError> {
     store::ocr_blocks(view, id, generation)
 }
 
-pub(crate) fn save_consent(
-    tx: &mut Tx<'_>,
-    id: &str,
-    generation: u32,
-    consent: &Consent,
-) -> Result<(), SqlError> {
-    store::save_consent(tx, id, generation, consent)
+pub(super) fn source(view: &Query<'_>, id: &str) -> Result<Option<(u32, i64)>, SqlError> {
+    store::source(view, id)
 }
 
-pub(super) fn consent(
-    view: &Query<'_>,
-    id: &str,
-    target: u32,
-) -> Result<Option<Consent>, SqlError> {
-    store::consent(view, id, target)
-}
-
-pub(super) fn persist_loss(
-    tx: &mut Tx<'_>,
-    id: &str,
-    target: u32,
-    consent: &Consent,
-) -> Result<(), SqlError> {
-    store::persist_loss(tx, id, target, consent)
-}
-
-pub(crate) fn losses(
-    view: &Query<'_>,
-    document: Option<&str>,
-) -> Result<Vec<(String, String, String)>, SqlError> {
-    store::losses(view, document)
-}
-
-pub(crate) fn dismiss(tx: &mut Tx<'_>, receipt: &str) -> Result<(), SqlError> {
-    store::dismiss(tx, receipt)
-}
-
-/// 入队以后仍可在旧代登记。认领在同一事务按当前决定集合重新核对。
+/// 批量排队的资料换代前，沿用单份重新解析的人工决定判断。
 pub(crate) fn claim_allowed(
     view: &Query<'_>,
     claimed: &crate::infra::jobs::Claimed,
     ready: impl FnOnce(bool, bool, bool) -> bool,
 ) -> Result<bool, SqlError> {
-    use crate::modules::{
-        extract, ingest,
-        resolve::{Current, People},
-    };
+    use crate::modules::{extract, ingest, resolve};
     let id = &claimed.subject_id;
     if !crate::infra::jobs::is_changed_parse(view, &claimed.task_id)? {
         return Ok(true);
     }
-    let Some(consent) = consent(view, id, claimed.generation)? else {
+    let Some((generation, ocr)) = source(view, id)? else {
         return Ok(false);
     };
-    let ids = std::collections::BTreeSet::from([id.clone()]);
-    let (header, model_only) = extract::changed_reading_model_sources(view, id)?;
+    let (header, model_only) =
+        extract::changed_reading_model_sources(view, &[(id.clone(), generation)])?
+            .remove(id)
+            .unwrap_or_default();
     let note =
         model_only && ingest::document_origin(view, id)? == Some(ingest::DocumentOrigin::Note);
     Ok(ingest::search_document(view, id)?
-        && ready(consent.ocr_blocks != 0, model_only, note)
+        && ready(ocr != 0, model_only, note)
         && !header
-        && (!model_only || consent.model)
-        && People::read(view, &ids, Current::Parsed)?.changed_reading_fingerprint(&ids)
-            == consent.people)
+        && !resolve::reparse_affects(view, id)?)
 }

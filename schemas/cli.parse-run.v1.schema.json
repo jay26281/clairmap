@@ -1100,6 +1100,17 @@
           ],
           "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
         },
+        "reparse_changed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReparseChangedSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "同 `pipeline status` 的读法更新摘要。"
+        },
         "segments": {
           "description": "各段本次的推进结果，按推进顺序；没有推进的段也列出（处理数为 0）。",
           "items": {
@@ -1545,6 +1556,139 @@
       },
       "required": [
         "action"
+      ],
+      "type": "object"
+    },
+    "ReparseChangedCounts": {
+      "properties": {
+        "by_reason": {
+          "additionalProperties": false,
+          "properties": {
+            "legacy_word_tables": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "markdown_tables": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pdf_password_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rdp_password_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "eligible": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "excluded": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor_only": {
+          "description": "名单中仅涉及可能自动接回的确认、驳回的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_followup": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "with_registered": {
+          "$ref": "#/$defs/ReparseGroup"
+        },
+        "without_registered": {
+          "$ref": "#/$defs/ReparseGroup"
+        }
+      },
+      "required": [
+        "eligible",
+        "without_registered",
+        "with_registered",
+        "queued",
+        "excluded",
+        "failed",
+        "by_reason",
+        "model_followup",
+        "minor_only",
+        "running"
+      ],
+      "type": "object"
+    },
+    "ReparseChangedSummary": {
+      "properties": {
+        "checking": {
+          "description": "正在检查时省略名单数字，由界面显示“正在检查”。",
+          "type": "boolean"
+        },
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReparseChangedCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview_command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "checking"
+      ],
+      "type": "object"
+    },
+    "ReparseGroup": {
+      "properties": {
+        "documents": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "people": {
+          "description": "一个人涉及多份资料时只数一次。没有对应实体的选择按处数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "documents",
+        "people"
       ],
       "type": "object"
     },
