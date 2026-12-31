@@ -410,8 +410,15 @@ fn run(
                         };
                         jobs::tag_changed_parse(tx, id, generation)?;
                     }
+                    let gone = if stale.is_empty() || tx.query_view().write_revision()? == version {
+                        Vec::new()
+                    } else {
+                        ingest::gone_among(&tx.query_view(), stale.iter().map(|row| &row.document))?
+                    };
                     for row in &stale {
-                        if extract::changed_reading_still_stale(&tx.query_view(), row)? {
+                        if !gone.contains(&row.document)
+                            && extract::changed_reading_still_stale(&tx.query_view(), row)?
+                        {
                             jobs::enqueue_changed_extract(tx, &row.document, true)?;
                         }
                     }
@@ -420,11 +427,6 @@ fn run(
                 },
             )
             .map_err(write_failure)?;
-        if since.is_none() {
-            return Err(CommandError::usage(
-                "项目在检查期间有变化，请重新运行本命令",
-            ));
-        }
     }
     #[cfg(test)]
     if since.is_some() {
