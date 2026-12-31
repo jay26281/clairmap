@@ -252,13 +252,16 @@ fn natural_text(block: &TextBlock) -> bool {
 }
 
 fn load_document(view: &Query<'_>, document_id: &str) -> Result<Option<Document>, SqlError> {
+    if !parse::latest_result_is_current(view, document_id)? {
+        return Ok(None);
+    }
     let Some(input) = Input::current(view, document_id)? else {
         return Ok(None);
     };
-    let blocks = parse::text_blocks_at(view, document_id, input.generation, BLOCK_LIMIT)?;
     let Some(head) = parse::extraction_ir(view, document_id)? else {
         return Ok(None);
     };
+    let blocks = parse::text_blocks_at(view, document_id, input.generation, BLOCK_LIMIT)?;
     Ok(Some(Document {
         id: document_id.to_string(),
         complete: head.blocks == blocks.len() as u64,

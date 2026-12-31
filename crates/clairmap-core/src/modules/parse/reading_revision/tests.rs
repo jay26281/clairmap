@@ -3,8 +3,8 @@ use super::*;
 const REQUIRED: &[(&str, i64, ReparseReason)] = &[
     ("clairmap.text", 1, ReparseReason::MarkdownTables),
     ("clairmap.doc", 1, ReparseReason::LegacyWordTables),
-    ("clairmap.pdf", 1, ReparseReason::PdfPasswordState),
-    ("clairmap.connection", 1, ReparseReason::RdpPasswordState),
+    ("clairmap.pdf", 1, ReparseReason::LockedPdfState),
+    ("clairmap.connection", 1, ReparseReason::RdpCredentialState),
 ];
 
 fn missing_from(entries: &[&Change]) -> Option<ReparseReason> {

@@ -1303,6 +1303,15 @@ pub(crate) fn extraction_ir(
     ir_head(view, document_id, EXTRACTABLE_IR)
 }
 
+/// 最近一次解析的结论仍是当前结果；不支持的结论可以与更早的生效代并存。
+pub(crate) fn latest_result_is_current(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<bool, SqlError> {
+    Ok(store::latest_result(view, document_id)?
+        .is_some_and(|result| result.state == RESULT_CURRENT))
+}
+
 fn ir_head(
     view: &Query<'_>,
     document_id: &str,
@@ -2104,14 +2113,14 @@ pub(crate) fn seed_stable_current_text(
     store::seed_current_text(tx, document_id, blocks, true)
 }
 
-/// 最近一次解析的结论是不支持的文档；[`current_text_blocks`] 对它们返回空，即使更早的解析结果还在。
+/// 最近一次解析的结论是不支持的文档；[`latest_result_is_current`] 对它们返回假，即使更早的解析结果还在。
 pub(crate) fn unsupported_documents(
     view: &Query<'_>,
 ) -> Result<std::collections::HashSet<String>, SqlError> {
     store::unsupported_documents(view)
 }
 
-/// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。
+/// 有当前解析结果的文档（给 `llm run --all`）。逐份取正文时还会核对最新结果。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
     store::current_documents(view, limit)
 }

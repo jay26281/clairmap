@@ -424,7 +424,7 @@ fn acc_413_real_old_worker_lists_markdown_word_and_mixed_case_rdp() {
     for (file, reason) in [
         ("表格.md", "markdown_tables"),
         ("旧版.doc", "legacy_word_tables"),
-        ("远程.rdp", "rdp_password_state"),
+        ("远程.rdp", "rdp_credential_state"),
     ] {
         let id = doc_id(&list, file);
         assert!(

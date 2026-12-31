@@ -22,8 +22,8 @@ pub struct ReparseChangedParams {
 pub enum ReparseReason {
     MarkdownTables,
     LegacyWordTables,
-    PdfPasswordState,
-    RdpPasswordState,
+    LockedPdfState,
+    RdpCredentialState,
 }
 
 impl ReparseReason {
@@ -32,8 +32,8 @@ impl ReparseReason {
         match self {
             Self::MarkdownTables => "Markdown 或随手记的表格读法变了",
             Self::LegacyWordTables => "老版 Word 的表格读法变了，里面有表格的才会有变化",
-            Self::PdfPasswordState => "加密 PDF 的口令状态读法变了",
-            Self::RdpPasswordState => "RDP 保存的凭据状态读法变了",
+            Self::LockedPdfState => "加密 PDF 的口令状态读法变了",
+            Self::RdpCredentialState => "RDP 保存的凭据状态读法变了",
         }
     }
 }

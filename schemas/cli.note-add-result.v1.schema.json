@@ -1983,17 +1983,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "locked_pdf_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "markdown_tables": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
-            "pdf_password_state": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "rdp_password_state": {
+            "rdp_credential_state": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"

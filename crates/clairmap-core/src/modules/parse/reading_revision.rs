@@ -42,13 +42,13 @@ const CHANGES: &[Change] = &[
     Change {
         parser: "clairmap.pdf",
         revision: 1,
-        reason: ReparseReason::PdfPasswordState,
+        reason: ReparseReason::LockedPdfState,
         active: true,
     },
     Change {
         parser: "clairmap.connection",
         revision: 1,
-        reason: ReparseReason::RdpPasswordState,
+        reason: ReparseReason::RdpCredentialState,
         active: true,
     },
 ];
@@ -131,8 +131,8 @@ fn detected(reason: ReparseReason) -> Option<&'static str> {
     match reason {
         ReparseReason::MarkdownTables => Some("md"),
         ReparseReason::LegacyWordTables => None,
-        ReparseReason::PdfPasswordState => Some("pdf"),
-        ReparseReason::RdpPasswordState => Some("connection"),
+        ReparseReason::LockedPdfState => Some("pdf"),
+        ReparseReason::RdpCredentialState => Some("connection"),
     }
 }
 
@@ -173,10 +173,10 @@ pub(crate) fn expired_unless(
                 hits
             }
             ReparseReason::LegacyWordTables => pairs.into_iter().collect(),
-            ReparseReason::PdfPasswordState => {
+            ReparseReason::LockedPdfState => {
                 store::password_metadata(view, &pairs, "pdf.encryption.user_password", None)?
             }
-            ReparseReason::RdpPasswordState => store::password_metadata(
+            ReparseReason::RdpCredentialState => store::password_metadata(
                 view,
                 &pairs,
                 "rdp.password",

@@ -174,6 +174,9 @@ fn observe(view: &Query<'_>, doc: &str, rules: Option<&ValidRules>) -> Result<Ob
     }
     let parsed = parse::extraction_ir(view, doc)?;
     let generation = parsed.as_ref().map(|head| head.generation);
+    // 不支持的结论保留以前的输入代，但不能证明该代现在可以发布。
+    let current = parsed.is_some() && parse::latest_result_is_current(view, doc)?;
+    let parsed = parsed.filter(|_| current);
     let proved = if let Some(head) = &parsed {
         jobs::parse_done(view, doc, head.generation, &head.task_id)? == Some(TaskState::Done)
     } else {

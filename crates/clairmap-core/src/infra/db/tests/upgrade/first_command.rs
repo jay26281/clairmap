@@ -371,6 +371,7 @@ fn first_read(name: &str) -> Option<FirstRead> {
         | "dict.list"
         | "doc.facets"
         | "doc.list"
+        | "doc.reparse-changed"
         | "entity.list"
         | "entity.stats"
         | "extract.status"
@@ -505,6 +506,14 @@ fn check_first_read(old: &Old, before: &Contents, name: &str, how: FirstRead) {
     } else {
         engine.run_command(name, params)
     };
+    if name == "doc.reparse-changed" {
+        let reply = result.as_ref().expect("旧库升级后能读取读法名单");
+        let list: clairmap_contracts::reparse_changed::ReparseChanged =
+            serde_json::from_value(reply.data.clone()).unwrap();
+        assert_eq!(list.project, data.project);
+        assert_eq!(list.summary.documents, 0);
+        assert!(list.documents.is_empty());
+    }
     match result {
         // 种子不是一份完好的数据目录，自检报出问题是对的。
         Ok(reply) => assert!(
@@ -551,7 +560,7 @@ fn check_first_read(old: &Old, before: &Contents, name: &str, how: FirstRead) {
 
 /// 每次都跑的：全程只读的一条不少，见 [`nfr_006_read_only_commands_work_first_on_an_old_project`]；先升级再答的各种打开方式，
 /// 与读全局库的，至少有这些。
-const FIRST_READS: [&str; 12] = [
+const FIRST_READS: [&str; 13] = [
     "pipeline.status",
     "project.stats",
     "doc.list",
@@ -560,6 +569,7 @@ const FIRST_READS: [&str; 12] = [
     "extract.status",
     "search.query",
     "doc.show",
+    "doc.reparse-changed",
     "finding.show",
     "qa.list",
     "project.show",

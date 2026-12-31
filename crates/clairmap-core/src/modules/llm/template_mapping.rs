@@ -383,6 +383,9 @@ fn load_confirmation(
     document: &str,
     candidate: &str,
 ) -> Result<Result<ConfirmationMapping, LlmError>, SqlError> {
+    if !parse::latest_result_is_current(view, document)? {
+        return Ok(Err(unavailable()));
+    }
     let Some(input) = super::lifecycle::Input::current(view, document)? else {
         return Ok(Err(unavailable()));
     };

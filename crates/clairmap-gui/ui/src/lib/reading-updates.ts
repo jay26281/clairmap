@@ -5,7 +5,7 @@ export interface ReadingUpdateHint {
   counts?: { documents: number };
 }
 
-export type ReadingReason = "markdown_tables" | "legacy_word_tables" | "pdf_password_state" | "rdp_password_state";
+export type ReadingReason = "markdown_tables" | "legacy_word_tables" | "locked_pdf_state" | "rdp_credential_state";
 export type ReadingState = "eligible" | "registered" | "queued" | "password_required" | "held" | "failed"
   | "ocr_disabled" | "ocr_model_missing" | "model_header" | "model_unavailable";
 
