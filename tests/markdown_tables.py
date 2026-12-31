@@ -125,7 +125,7 @@ class Case:
         mentions = {
             item["id"]: item
             for item in self.run("mention", "list", "--doc", doc, "--limit", "1000")["items"]
-            if item["type"] == "credential" and item["raw"] in expected
+            if item["type"] == "credential"
         }
         assert len(mentions) == len(expected), "口令提及次数不符"
         assert {item["raw"] for item in mentions.values()} == set(expected), "缺少预期口令提及"
@@ -137,13 +137,14 @@ class Case:
             for evidence in finding["evidence"]:
                 ident = evidence["reference"].get("mention_id")
                 mention = mentions.get(ident)
-                if not mention or mention["raw"] not in expected:
+                if not mention:
                     continue
                 value = mention["raw"]
                 found = self.run("doc", "locate", doc, "--mention", ident)
                 assert found["state"] == "exact", "风险证据不能点回原格"
                 location = found["location"]
                 assert location["generation"] == detail["content"]["generation"]
+                assert location["block_id"] == mention["block_id"]
                 block = blocks[location["block_id"]]
                 row, column, line = expected[value]
                 if paragraph:
@@ -154,6 +155,7 @@ class Case:
                 if line is not None:
                     assert block["locator"]["line_start"] == line
                 span = mention["span"]
+                assert any(span in window["ranges"] for window in found["windows"])
                 assert block["text"].encode()[span["start"]:span["end"]] == value.encode()
                 visited.add(ident)
         assert visited == set(mentions), "没有找到全部预期提及的明文口令风险证据"
