@@ -1,7 +1,9 @@
 <script lang="ts">
   // 应用设置（gui.md 第 6.14 节）：显示（遮挡模式）、导入策略、沙箱、模型、规则与词典、密钥、关于与自检。面板与表单页型，左侧小目录。
   // 遮挡模式在这里，不在顶栏（第 3.2 节）；长尾配置键按 config list 自动生成控件，核心加键时这里自动出现。
-  import { activeFromFindings, HIGH_THROUGHPUT_ENV, HIGH_THROUGHPUT_KEY, needsRestart, throughputSetting } from "../lib/throughput";
+  import {
+    activeText, latestOnly, MEMORY_PROTECTION_ENV, MEMORY_PROTECTION_KEY, MEMORY_PROTECTION_UNREADABLE, needsRestart, outOfStep, protectionSetting,
+  } from "../lib/memory-protection";
   import type { ConfigChange, ConfigList, DoctorReport, KeyPathInfo, VersionInfo } from "../lib/commands";
   import ConfigField from "../lib/components/ConfigField.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
@@ -11,7 +13,7 @@
   import { label, t, type MessageKey } from "../lib/i18n";
   import { untrack } from "svelte";
 
-  import { app, available, call, navigate, pushNotice, setMask, throughput, type SettingsSection } from "../lib/state.svelte";
+  import { app, available, call, callBackground, callUrgent, navigate, pushNotice, setMask, type SettingsSection } from "../lib/state.svelte";
 
   type Group = "settings.group.general" | "settings.group.analysis" | "settings.group.other";
   const SECTIONS: {
@@ -38,7 +40,11 @@
   let doctor = $state<DoctorReport | null>(null);
   let keys = $state<KeyPathInfo | null>(null);
   let version = $state<VersionInfo | null>(null);
-  let error = $state<{ code: string; message: string; hint?: string } | null>(null);
+  type Failure = { code: string; message: string; hint?: string };
+  /** 配置和自检各留各的错误，后回来的不清掉另一个的。 */
+  let configError = $state<Failure | null>(null);
+  let doctorError = $state<Failure | null>(null);
+  let configLoaded = $state(false);
   /** 遮挡模式开关的结果：失败或没有生效时一定要说出来（安全相关的开关不能悄悄失败）。 */
   let maskError = $state<{ code: string; message: string; hint?: string } | null>(null);
   let maskBusy = $state(false);
@@ -50,26 +56,39 @@
     (config?.entries ?? []).filter((entry) => prefix && entry.key.startsWith(prefix) && entry.key !== "display.mask_secrets"),
   );
 
+  // 自检要十几秒。普通读取一次只跑一条，设置排在它后面的话，改完以后开关要灰十几秒，所以设置走优先的那条道。
+  const refreshConfig = latestOnly(
+    () => callUrgent<ConfigList>("config.list", {}),
+    (outcome) => {
+      config = outcome.data ?? null;
+      configError = outcome.ok ? null : (outcome.error ?? null);
+      configLoaded = true;
+    },
+    () => {},
+  );
+  /** 性能分区每次进来、改完、窗口重新得到焦点都要重查：走后台那条道，不挡用户自己点的读取。 */
+  let doctorQuietly = false;
+  const refreshDoctor = latestOnly(
+    () => (doctorQuietly ? callBackground : call)<DoctorReport>("doctor", {}),
+    (outcome) => {
+      // 有错误级发现时命令以 CHECK_FAILED 结束，结果照样在 data 里。这次没取到就是不知道，不留上一次的。
+      doctor = outcome.data ?? null;
+      doctorError = outcome.data ? null : (outcome.error ?? null);
+    },
+    (on) => (doctorBusy = on),
+  );
+
   async function loadConfig(): Promise<void> {
     if (available("config.list")) {
-      const outcome = await call<ConfigList>("config.list", {});
-      config = outcome.data ?? null;
-      if (!outcome.ok) {
-        error = outcome.error ?? null;
-      }
+      await refreshConfig();
     }
   }
 
-  async function runDoctor(): Promise<void> {
-    if (doctorBusy) {
-      return;
+  async function runDoctor(quietly = false): Promise<void> {
+    doctorQuietly = quietly;
+    if (available("doctor")) {
+      await refreshDoctor();
     }
-    doctorBusy = true;
-    const outcome = await call<DoctorReport>("doctor", {});
-    // 有错误级发现时命令以 CHECK_FAILED 结束，结果照样在 data 里。
-    doctor = outcome.data ?? doctor;
-    error = outcome.data ? null : (outcome.error ?? null);
-    doctorBusy = false;
   }
 
   async function toggleMask(): Promise<void> {
@@ -103,36 +122,62 @@
       if (current === "about" && !version) {
         void call<VersionInfo>("version", {}).then((outcome) => (version = outcome.data ?? null));
       }
-      if ((current === "about" || current === "sandbox" || current === "performance") && !doctor && available("doctor")) {
+      if ((current === "about" || current === "sandbox") && !doctor && !doctorBusy) {
         void runDoctor();
+      }
+      // 这一项可能在命令行或直接改文件改过：每次进来都重取，不用上一次的。
+      if (current === "performance") {
+        void refreshProtection();
       }
     });
   });
 
-  // —— 性能：高吞吐模式（D178，gui.md 第 6.14 节） ——
-  const highThroughput = $derived(throughputSetting(config?.entries));
-  const htActive = $derived(activeFromFindings(doctor?.findings) ?? throughput.active);
-  const htEnv = $derived(doctor?.findings.find((finding) => finding.code === HIGH_THROUGHPUT_ENV) ?? null);
-  let htBusy = $state(false);
-  let htError = $state<{ code: string; message: string; hint?: string } | null>(null);
+  // —— 性能：数据库内存保护（D202，gui.md 第 6.14 节） ——
+  const protection = $derived(doctor?.database_memory_protection ?? null);
+  const protectionValue = $derived(protectionSetting({ loaded: configLoaded, entries: config?.entries }, protection, doctorBusy));
+  const protectionEnv = $derived(doctor?.findings.find((finding) => finding.code === MEMORY_PROTECTION_ENV) ?? null);
+  const protectionUnreadable = $derived(doctor?.findings.find((finding) => finding.code === MEMORY_PROTECTION_UNREADABLE) ?? null);
+  let protectionBusy = $state(false);
+  let protectionError = $state<Failure | null>(null);
+  let protectionRound = 0;
 
-  /** 打开要人确认：确认框只在 Rust 一侧弹，文本由核心给；关闭不需要确认。 */
-  async function setHighThroughput(on: boolean): Promise<void> {
-    if (htBusy) {
+  /**
+   * 重取设置和自检。`configLoadedNow` 在设置回来时调用，不等自检。
+   * `again`：两份回复对不上（查的当口又改过）时再查一次，只补一次；几轮撞在一起时只有最后一轮补。
+   */
+  async function refreshProtection(configLoadedNow: () => void = () => {}, again = true): Promise<void> {
+    const round = ++protectionRound;
+    await Promise.all([loadConfig().then(configLoadedNow), runDoctor(true)]);
+    if (again && round === protectionRound && !protectionBusy && outOfStep(protectionValue, protection)) {
+      await refreshProtection(undefined, false);
+    }
+  }
+
+  // 桌面开着、另在命令行或文件里改了设置：回到窗口时重取，不等用户换页。正在保存时也一样，路上的旧回复会作废。
+  function onWindowFocus(): void {
+    if (section === "performance") {
+      void refreshProtection();
+    }
+  }
+
+  /** 开不用确认。关回去时确认框只在 Rust 一侧弹，文字由核心给；点了取消，核心什么也不改。 */
+  async function setProtection(event: Event & { currentTarget: HTMLInputElement }): Promise<void> {
+    const on = event.currentTarget.checked;
+    // 开关始终显示核心里的设置：先拨回去，改成了再跟着新结果变。
+    event.currentTarget.checked = !on;
+    if (protectionBusy) {
       return;
     }
-    htBusy = true;
-    const outcome = on
-      ? await call<ConfigChange>("config.set", { key: HIGH_THROUGHPUT_KEY, value: "true" })
-      : await call("config.unset", { key: HIGH_THROUGHPUT_KEY });
-    // 在确认框里点了“取消”时核心不改任何东西，回来的是“已取消”的说明，照常显示。
-    htError = outcome.ok ? null : (outcome.error ?? null);
-    htBusy = false;
-    await loadConfig();
+    protectionBusy = true;
+    const outcome = await call<ConfigChange>("config.set", { key: MEMORY_PROTECTION_KEY, value: on ? "true" : "false" });
+    protectionError = outcome.ok ? null : (outcome.error ?? null);
+    void refreshProtection(() => (protectionBusy = false));
   }
 
   void loadConfig();
 </script>
+
+<svelte:window onfocus={onWindowFocus} />
 
 <div class="settings">
   <nav class="subnav" aria-label={t("nav.settings")}>
@@ -144,7 +189,8 @@
     {/each}
   </nav>
   <div class="panel-page">
-    <ErrorBox {error} />
+    <ErrorBox error={configError} />
+    <ErrorBox error={doctorError} />
     {#if section === "display"}
       <h2 class="section-h">{t("settings.display")}</h2>
       <div class="form-grid">
@@ -206,28 +252,39 @@
     {#if section === "performance"}
       <h2 class="section-h">{t("settings.performance")}</h2>
       <section class="card">
-        <h3>{t("ht.title")}</h3>
-        {#if !highThroughput}
-          <div class="muted">{t("ht.pending.core")}</div>
-        {:else}
-          <p class="muted">{t("ht.explain")}</p>
-          <div class="ht-state">
-            <span>{t("ht.configured")}</span><strong>{highThroughput.configured ? t("ht.on") : t("ht.off")}</strong>
-            <span>{t("ht.actual")}</span>
-            <strong>{htActive === null ? t("ht.actual.unknown") : htActive ? t("ht.actual.on") : t("ht.actual.off")}</strong>
-          </div>
-          {#if needsRestart(highThroughput, htActive)}<div class="box notice">{t("ht.restart")}</div>{/if}
-          {#if htEnv}<div class="box warn">{htEnv.message}</div>{/if}
-          <ErrorBox error={htError} />
-          <div class="row">
-            {#if highThroughput.configured}
-              <button type="button" disabled={htBusy} onclick={() => setHighThroughput(false)}>{t("ht.turn.off")}</button>
-            {:else}
-              <button type="button" class="danger" disabled={htBusy} onclick={() => setHighThroughput(true)}>{t("ht.turn.on")}</button>
-            {/if}
-          </div>
-          <div class="muted small">{t("ht.confirm.note")}</div>
+        <h3>{t("mp.title")}</h3>
+        <p class="muted">{t("mp.explain")}</p>
+        {#if protectionValue === "on" || protectionValue === "off"}
+          <label class="switch-row">
+            <input
+              type="checkbox"
+              class="switch"
+              role="switch"
+              aria-label={t("mp.title")}
+              checked={protectionValue === "on"}
+              disabled={protectionBusy}
+              onchange={setProtection}
+            />
+            <span class="muted">{protectionBusy ? t("mp.saving") : protectionValue === "on" ? t("mp.on") : t("mp.off")}</span>
+          </label>
         {/if}
+        <div class="mp-state">
+          <span>{t("mp.configured")}</span>
+          <strong>
+            {#if protectionValue === "on"}{t("mp.on")}
+            {:else if protectionValue === "off"}{t("mp.off")}
+            {:else if protectionValue === "loading"}{t("mp.checking")}
+            {:else if protectionValue === "unsupported"}{t("mp.pending.core")}
+            {:else if protectionValue === "unreadable"}{t("mp.unreadable")}
+            {:else}{t("mp.unknown")}{/if}
+          </strong>
+          <span>{t("mp.actual")}</span>
+          <strong>{t(activeText(protection, doctorBusy))}</strong>
+        </div>
+        {#if needsRestart(protectionValue, protection)}<div class="box notice">{t("mp.restart")}</div>{/if}
+        {#if protectionUnreadable}<div class="box warn">{protectionUnreadable.message}</div>{/if}
+        {#if protectionEnv}<div class="box warn">{protectionEnv.message}</div>{/if}
+        <ErrorBox error={protectionError} />
       </section>
     {/if}
 
@@ -264,10 +321,11 @@
         <section class="card">
           <div class="card-head">
             <h2>{t("settings.doctor")}</h2>
-            <button type="button" disabled={doctorBusy} onclick={runDoctor}>{t("settings.doctor.run")}</button>
+            <button type="button" disabled={doctorBusy} onclick={() => void runDoctor()}>{t("settings.doctor.run")}</button>
           </div>
           {#if doctorBusy}<div class="muted">{t("settings.doctor.running")}</div>{/if}
           {#if doctor}
+            <div>{t("mp.title")}：{t(activeText(protection, doctorBusy))}</div>
             <div>{t("settings.doctor.summary", { errors: doctor.summary.errors, warnings: doctor.summary.warnings, infos: doctor.summary.infos })}</div>
             {#each doctor.findings as finding}
               <div class={`finding level-${finding.level}`}>

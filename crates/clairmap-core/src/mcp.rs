@@ -39,6 +39,19 @@ fn engine_for(engine: &Engine) -> Engine {
     fork
 }
 
+/// 测试：经真实的工具分派调用一次 `list_projects`，返回交给客户端的内容。
+#[cfg(test)]
+pub(crate) fn list_projects_for_tests(engine: &Engine, profile: &str) -> String {
+    let mut service = tools::Service::new(engine_for(engine), Some(profile));
+    let reply = service.call(
+        serde_json::json!({ "name": "list_projects", "arguments": {} }),
+        None,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut Vec::new(),
+    );
+    reply.expect("工具调用成功").to_string()
+}
+
 fn profile_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64

@@ -67,9 +67,16 @@ pub struct PipelineConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PerformanceConfig {
-    /// 高吞吐模式。设为真后，下一个进程不主动开启 SQLCipher 内存保护（D178）。
-    #[serde(default)]
-    pub high_throughput: bool,
+    /// 文件沿用老键：显式为假时开启数据库内存保护，为真或未设置时关闭（D202）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_throughput: Option<bool>,
+}
+
+impl PerformanceConfig {
+    /// 用正向值表示显式设置，未设置与显式关闭分别保留。
+    pub fn database_memory_protection(&self) -> Option<bool> {
+        self.high_throughput.map(|disabled| !disabled)
+    }
 }
 
 /// 敏感值显示配置（SEC-012、D17）。

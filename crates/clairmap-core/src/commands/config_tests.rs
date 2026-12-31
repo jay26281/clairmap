@@ -105,7 +105,7 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
             "ocr.threads",
             "parse.confirm_minutes",
             "parse.on_long_tree",
-            "performance.high_throughput",
+            "performance.database_memory_protection",
             "pipeline.llm_auto",
             "sandbox.max_output_mb",
             "sandbox.memory_mb",
@@ -1740,7 +1740,7 @@ fn sbx_004_setting_l0_requires_a_human_confirmation_checked_by_the_engine() {
 
     let spec = find("config.set").expect("已登记");
     assert!(spec.human_confirm.is_some(), "标记在命令定义上");
-    for name in ["config.get", "config.list", "config.unset"] {
+    for name in ["config.get", "config.list"] {
         assert!(
             find(name).expect("已登记").human_confirm.is_none(),
             "{name}"
@@ -2048,18 +2048,44 @@ fn sbx_005_sandbox_numeric_keys_through_the_config_commands() {
     );
 }
 
+/// 打开不用人确认，确认那一关拦不住：别的入口照样不许改，两个名字、没设和开着时都一样。
 #[test]
-fn sec_007_high_throughput_is_local_audited_and_requires_human_confirmation() {
+fn sec_007_only_the_command_line_and_the_window_may_turn_memory_protection_on() {
     let env = Env::new();
-    let key = config::HIGH_THROUGHPUT_KEY;
-    let params = json!({"key": key, "value": "true"});
+    let (key, old_key) = (
+        config::DATABASE_MEMORY_PROTECTION_KEY,
+        config::HIGH_THROUGHPUT_KEY,
+    );
+    let engine = env.engine();
+    for on in [false, true] {
+        if on {
+            assert!(set(&engine, key, "true").changed);
+        }
+        for via in [Via::Api, Via::Mcp, Via::Watch, Via::Plugin, Via::Sync] {
+            let other = env.engine().with_via(via);
+            for (name, value) in [(key, "true"), (old_key, "false")] {
+                let params = json!({ "key": name, "value": value });
+                let error = fail(&other, "config.set", params);
+                assert_eq!(error.code, ErrorCode::Denied, "{via:?} {name}");
+                assert!(error.message.contains("只能在本机"), "{}", error.message);
+            }
+        }
+        assert_eq!(get(&engine, key).value, on);
+    }
+}
+
+#[test]
+fn sec_007_memory_protection_is_local_audited_and_requires_human_confirmation() {
+    let env = Env::new();
+    let old_key = config::HIGH_THROUGHPUT_KEY;
+    let key = config::DATABASE_MEMORY_PROTECTION_KEY;
+    let off = json!({"key": old_key, "value": "true"});
     let engine = env.engine().with_env(config::EnvSource::fixed([(
         config::HIGH_THROUGHPUT_ENV,
-        "true",
+        "false",
     )]));
-    let entry = get(&engine, key);
-    assert_eq!(entry.value, false);
-    assert_eq!(entry.env_var, None);
+    assert_eq!(get(&engine, old_key).value, true);
+    assert_eq!(get(&engine, key).env_var, None);
     assert!(
         engine
             .doctor()
@@ -2068,46 +2094,743 @@ fn sec_007_high_throughput_is_local_audited_and_requires_human_confirmation() {
             .iter()
             .any(|finding| finding.code == "HIGH_THROUGHPUT_ENV")
     );
+
+    assert!(set(&engine, old_key, "false").changed);
+    assert_eq!(get(&engine, key).value, true);
+    let unset = json!({"key": key});
     assert_eq!(
-        fail(&engine, "config.set", params.clone()).code,
+        fail(&engine, "config.set", off.clone()).code,
         ErrorCode::Usage
     );
-    for via in [Via::Api, Via::Mcp] {
+    for via in [Via::Api, Via::Mcp, Via::Watch, Via::Plugin, Via::Sync] {
+        let other = env.engine().with_via(via);
         assert_eq!(
-            fail(&env.engine().with_via(via), "config.set", params.clone()).code,
+            fail(&other, "config.set", off.clone()).code,
+            ErrorCode::Denied
+        );
+        assert_eq!(
+            fail(&other, "config.unset", unset.clone()).code,
             ErrorCode::Denied
         );
     }
+    for name in [key, old_key] {
+        assert_eq!(
+            fail(
+                &engine,
+                "project.config-set",
+                json!({"key":name,"value":"true"})
+            )
+            .code,
+            ErrorCode::Usage
+        );
+    }
     let prompt = engine
-        .human_confirmation("config.set", &params)
+        .human_confirmation("config.set", &off)
         .unwrap()
         .unwrap();
-    assert!(prompt.text.contains("BitLocker"));
+    assert!(prompt.text.contains("恢复出密钥"));
     engine
         .run_command_confirmed_by_human("config.set", prompt.params)
         .unwrap();
     assert!(
         engine
-            .human_confirmation("config.set", &params)
+            .human_confirmation("config.set", &off)
             .unwrap()
-            .is_some(),
-        "已经为真仍需确认"
+            .is_none(),
+        "已关时没有降低保护"
     );
-    assert_eq!(get(&engine, key).value, true);
+    ok::<ConfigChangeResult>(&engine, "config.unset", unset);
+    let details: Vec<_> = events(&engine, "config_change")
+        .into_iter()
+        .filter_map(|event| event.detail)
+        .collect();
+    assert_eq!(
+        details,
+        [
+            json!({"key": key,"old":"unset","new":true}),
+            json!({"key": key,"old":true,"new":false}),
+            json!({"key": key,"old":false,"new":"unset"}),
+        ]
+    );
+}
+
+#[test]
+fn sec_007_memory_protection_names_states_and_audit() {
+    let env = Env::new();
+    let engine = env.engine();
+    let key = "performance.database_memory_protection";
+    let old_key = "performance.high_throughput";
+    // 两个名字方向相反，来源与“有没有设置”相同。
+    let shown = |protection: bool, is_set: bool| {
+        let source = if is_set {
+            ConfigSource::Global
+        } else {
+            ConfigSource::Default
+        };
+        for (name, value) in [(key, protection), (old_key, !protection)] {
+            let entry = get(&engine, name);
+            assert_eq!(entry.key, name);
+            assert_eq!(entry.value, json!(value), "{name}");
+            assert_eq!((entry.source, entry.is_set), (source, is_set), "{name}");
+        }
+    };
+    let file = || fs::read_to_string(config_file(&env)).unwrap_or_default();
+    let count = || events(&engine, "config_change").len();
+    let human = |command: &str, params: Value| {
+        let answer = engine
+            .human_confirmation(command, &params)
+            .unwrap()
+            .expect("开着的关回去要人确认");
+        let reply = engine
+            .run_command_confirmed_by_human(command, answer.params)
+            .unwrap();
+        serde_json::from_value::<ConfigChangeResult>(reply.data).unwrap()
+    };
+
+    // 没设过。删掉一个没设过的，不写不记。
+    shown(false, false);
+    let result: ConfigChangeResult = ok(&engine, "config.unset", json!({ "key": old_key }));
+    assert!(!result.changed);
+    assert_eq!((result.entry.value, count()), (json!(true), 0));
+
+    // 没设 → 明写关：有效值没变也要写、要记；再设一次同样的不写不记。
+    assert!(set(&engine, key, "false").changed);
+    assert!(file().contains("high_throughput = true"));
     assert!(
-        !crate::infra::db::high_throughput_active(),
-        "当前进程继续使用原模式"
+        !file().contains("database_memory_protection"),
+        "文件里只写老键"
+    );
+    shown(false, true);
+    let saved = file();
+    assert!(!set(&engine, key, "false").changed);
+    assert!(!set(&engine, old_key, "true").changed);
+    assert_eq!((file(), count()), (saved, 1));
+
+    // 明写关 → 没设：也要写、要记，不用确认。
+    let result: ConfigChangeResult = ok(&engine, "config.unset", json!({ "key": key }));
+    assert!(result.changed && !result.entry.is_set);
+    assert_eq!(result.entry.value, json!(false));
+    assert!(!file().contains("high_throughput"));
+    shown(false, false);
+
+    // 打开不用确认。这时还没重启、眼下其实还关着，再关回去照样要确认：按文件里的设置判断。
+    // 两个名字、改值与删除，四种写法都拦；没有确认时文件和审计都不动。
+    let ways = [
+        ("config.set", json!({ "key": key, "value": "false" })),
+        ("config.set", json!({ "key": old_key, "value": "true" })),
+        ("config.unset", json!({ "key": key })),
+        ("config.unset", json!({ "key": old_key })),
+    ];
+    for (command, params) in ways {
+        assert!(set(&engine, key, "true").changed);
+        assert!(file().contains("high_throughput = false"));
+        shown(true, true);
+        let (before, events) = (file(), count());
+        assert_eq!(
+            fail(&engine, command, params.clone()).code,
+            ErrorCode::Usage
+        );
+        for via in [Via::Api, Via::Mcp, Via::Watch, Via::Plugin, Via::Sync] {
+            let other = env.engine().with_via(via);
+            assert_eq!(
+                fail(&other, command, params.clone()).code,
+                ErrorCode::Denied
+            );
+        }
+        assert_eq!((file(), count()), (before, events), "{command} {params}");
+
+        assert!(human(command, params.clone()).changed);
+        shown(false, command == "config.set");
+        ok::<ConfigChangeResult>(&engine, "config.unset", json!({ "key": key }));
+    }
+
+    // 审计一律记新名字和正向的值，不管用哪个名字改。
+    let details: Vec<Value> = outcomes(&engine, "config_change")
+        .into_iter()
+        .map(|(_, detail)| detail)
+        .collect();
+    let event = |old: Value, new: Value| json!({ "key": key, "old": old, "new": new });
+    let mut expected = vec![
+        event(json!("unset"), json!(false)),
+        event(json!(false), json!("unset")),
+    ];
+    for _ in 0..2 {
+        expected.extend([
+            event(json!("unset"), json!(true)),
+            event(json!(true), json!(false)),
+            event(json!(false), json!("unset")),
+        ]);
+    }
+    for _ in 0..2 {
+        expected.extend([
+            event(json!("unset"), json!(true)),
+            event(json!(true), json!("unset")),
+        ]);
+    }
+    assert_eq!(details, expected);
+}
+
+#[test]
+fn sec_007_a_paused_write_cannot_overwrite_protection_another_process_just_turned_on() {
+    // 甲改别的设置，停在审计提交和改名之间；乙这时去打开保护。锁提前放开的话，甲手里的旧内容会盖掉乙刚写的。
+    let env = Env::new();
+    let first = env.engine();
+    first.runtime().unwrap();
+    let second = env.engine();
+    second.runtime().unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let writer: Rc<RefCell<Option<std::thread::JoinHandle<()>>>> = Rc::default();
+    let slot = Rc::clone(&writer);
+    config::test_hooks::on_next_commit(move || {
+        *slot.borrow_mut() = Some(std::thread::spawn(move || {
+            set(&second, config::DATABASE_MEMORY_PROTECTION_KEY, "true");
+            let _ = done.send(());
+        }));
+        let early = finished.recv_timeout(Duration::from_secs(2)).is_ok();
+        assert!(!early, "甲还没换完文件，乙不该写得进去");
+        Ok(())
+    });
+    assert!(set(&first, "log.level", "debug").changed);
+    writer
+        .borrow_mut()
+        .take()
+        .expect("乙已经起了")
+        .join()
+        .unwrap();
+
+    let file = config::load(&env.data_dir()).unwrap();
+    assert_eq!(
+        file.config.performance.database_memory_protection(),
+        Some(true),
+        "乙打开的保护还在"
+    );
+    assert_eq!(get(&first, "log.level").value, json!("debug"));
+}
+
+#[test]
+fn sec_007_oversized_rewrite_does_not_change_the_file_or_audit() {
+    let env = Env::new();
+    let engine = env.engine();
+    let prefix = "[import]\nexclude = [\"";
+    let suffix = "\"]\n";
+    let text = format!(
+        "{prefix}{}{suffix}",
+        "a".repeat((1 << 20) - prefix.len() - suffix.len())
+    );
+    fs::create_dir_all(env.data_dir()).unwrap();
+    fs::write(config_file(&env), &text).unwrap();
+    assert!(config::load(&env.data_dir()).is_ok());
+    let error = fail(
+        &engine,
+        "config.set",
+        json!({"key":"log.level", "value":"debug"}),
+    );
+    assert_eq!(error.code, ErrorCode::Usage);
+    assert!(
+        fs::read_to_string(config_file(&env)).unwrap() == text,
+        "超限写入不得替换配置文件"
+    );
+    assert!(
+        events(&engine, "config_change").is_empty(),
+        "超限写入不得记配置变更"
+    );
+    assert!(leftovers(&env).is_empty());
+    // 现有的文件是好的，不能叫人移走它。
+    assert!(!error.hint.unwrap_or_default().contains("移走"));
+}
+
+/// 走真的修改入口：要写的内容和应有的保护设置对不上时，文件一个字节不变，审计也不多一条。
+#[test]
+fn sec_007_a_mismatched_rewrite_stops_before_the_audit_and_the_file() {
+    let env = Env::new();
+    let engine = env.engine();
+    assert!(set(&engine, config::DATABASE_MEMORY_PROTECTION_KEY, "true").changed);
+    let before = fs::read(config_file(&env)).unwrap();
+    super::config::DROP_PROTECTION_BEFORE_WRITE.set(true);
+    let error = fail(
+        &engine,
+        "config.set",
+        json!({ "key": "log.level", "value": "debug" }),
+    );
+    super::config::DROP_PROTECTION_BEFORE_WRITE.set(false);
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(fs::read(config_file(&env)).unwrap(), before);
+    assert_eq!(events(&engine, "config_change").len(), 1);
+    assert!(leftovers(&env).is_empty());
+}
+
+/// 读不出来的配置：每种都不能当成“没设过”。
+const BAD_FILES: &[(&str, &str)] = &[
+    ("syntax", "[performance\n"),
+    ("type", "[performance]\nhigh_throughput = []\n"),
+    ("section", "performance = []\n"),
+    // 转 JSON 会变成 null，不拦就成了“没设过”。
+    ("nan", "[performance]\nhigh_throughput = nan\n"),
+    ("inf", "[performance]\nhigh_throughput = inf\n"),
+    ("minus-inf", "[performance]\nhigh_throughput = -inf\n"),
+    (
+        "nan-in-another-key",
+        "[performance]\nhigh_throughput = true\n[import]\nio_threads = nan\n",
+    ),
+    (
+        "command-name",
+        "[performance]\ndatabase_memory_protection = true\n",
+    ),
+    (
+        "valid-off-with-another-error",
+        "[performance]\nhigh_throughput = true\n[log]\nlevel = 3\n",
+    ),
+];
+
+#[test]
+fn sec_007_a_bad_file_is_never_rewritten_or_taken_as_unset() {
+    let env = Env::new();
+    let engine = env.engine();
+    engine.runtime().unwrap();
+    let oversized = format!("# {}\n", "a".repeat(1 << 20));
+    let files = BAD_FILES
+        .iter()
+        .copied()
+        .chain([("oversized", &*oversized)]);
+    for (name, text) in files {
+        fs::write(config_file(&env), text).unwrap();
+        for (command, params) in [
+            ("config.list", json!({})),
+            (
+                "config.get",
+                json!({ "key": config::DATABASE_MEMORY_PROTECTION_KEY }),
+            ),
+            (
+                "config.set",
+                json!({ "key": config::DATABASE_MEMORY_PROTECTION_KEY, "value": "true" }),
+            ),
+            (
+                "config.set",
+                json!({ "key": "log.level", "value": "debug" }),
+            ),
+            (
+                "config.unset",
+                json!({ "key": config::HIGH_THROUGHPUT_KEY }),
+            ),
+        ] {
+            let error = fail(&engine, command, params);
+            assert_eq!(error.code, ErrorCode::Usage, "{name} {command}");
+            assert_eq!(
+                error
+                    .message
+                    .contains("写作 performance.high_throughput，true 是关、false 是开"),
+                name == "command-name",
+                "把命令里的名字写进了文件，要说清文件里怎么写：{}",
+                error.message
+            );
+            assert!(
+                error
+                    .hint
+                    .unwrap_or_default()
+                    .contains("数据库内存保护也会回到默认的关"),
+                "{name} {command}：要说明移走文件的后果"
+            );
+        }
+        assert!(
+            fs::read_to_string(config_file(&env)).unwrap() == text,
+            "{name} 原样留着"
+        );
+    }
+    assert!(events(&engine, "config_change").is_empty());
+}
+
+#[test]
+fn sec_007_every_table_section_rejects_an_array() {
+    // serde 会把数组当成按顺序给字段的结构体：`performance = []` 不拦就成了“没设过”。
+    let dir = tempfile::tempdir().unwrap();
+    let schema = clairmap_contracts::find_contract("config")
+        .unwrap()
+        .schema();
+    let mut sections = 0;
+    for (name, field) in schema["properties"].as_object().unwrap() {
+        let table = field.get("$ref").is_some()
+            || field["type"] == "object"
+            || field.get("allOf").is_some();
+        if !table {
+            continue;
+        }
+        sections += 1;
+        fs::write(dir.path().join("config.toml"), format!("{name} = []\n")).unwrap();
+        assert!(config::load(dir.path()).is_err(), "{name} 写成数组");
+        fs::write(dir.path().join("config.toml"), format!("[{name}]\n")).unwrap();
+        assert!(config::load(dir.path()).is_ok(), "{name} 是空表");
+    }
+    assert!(sections >= 8, "只查到 {sections} 个段");
+    fs::write(
+        dir.path().join("config.toml"),
+        "[mcp.clients]\nfixture = []\n",
+    )
+    .unwrap();
+    assert!(config::load(dir.path()).is_err(), "按名字组织的表也要查");
+}
+
+/// 每种情形另起一个进程：保护在一个进程里只定一次。父测试核对子进程真的跑到了最后。
+fn run_child(test: &str, vars: &[(&str, &std::ffi::OsStr)]) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .envs(vars.iter().copied())
+        .env(crate::infra::db::REAL_CHOICE_VAR, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(CHILD_DONE),
+        "{vars:?}\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// 同一个进程里的用例互不影响：哪条先用坏配置开了库，后面的命令也不带提示，保护照默认关着。
+#[test]
+fn sec_007_a_bad_config_in_one_test_does_not_leak_into_the_others() {
+    let bad = Env::new();
+    fs::create_dir_all(bad.data_dir()).unwrap();
+    fs::write(config_file(&bad), "[performance").unwrap();
+    let engine = bad.engine();
+    engine.run_command("project.list", json!({})).unwrap();
+    assert!(engine.take_advice().is_empty());
+    assert!(!crate::infra::db::memory_protection_fell_back());
+    assert_eq!(crate::infra::db::memory_protection_requested(), Some(false));
+}
+
+const CHILD_DONE: &str = "独立进程的用例跑完了";
+const CASE_VAR: &str = "CLAIRMAP_TEST_MEMORY_PROTECTION_CASE";
+
+#[test]
+fn sec_007_process_configuration() {
+    let mut cases = vec!["default", "empty", "other-keys", "legacy-on", "legacy-off"];
+    cases.extend(BAD_FILES.iter().map(|(name, _)| *name));
+    #[cfg(unix)]
+    cases.push("dangling");
+    #[cfg(windows)]
+    cases.push("occupied");
+    // 一个一个跑：开着保护的几个进程一起跑会互相拖慢。
+    for case in cases {
+        run_child(
+            "commands::config_tests::sec_007_process_configuration_child",
+            &[(CASE_VAR, case.as_ref())],
+        );
+    }
+}
+
+#[test]
+fn sec_007_process_configuration_child() {
+    let Ok(case) = std::env::var(CASE_VAR) else {
+        return;
+    };
+    const UNREADABLE: &str = "DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE";
+    let env = Env::new();
+    fs::create_dir_all(env.data_dir()).unwrap();
+    let bad = BAD_FILES.iter().find(|(name, _)| *name == case);
+    let text = match case.as_str() {
+        "empty" => Some(""),
+        "other-keys" => Some("[log]\nlevel = \"info\"\n"),
+        "legacy-on" | "occupied" => Some("[performance]\nhigh_throughput = false\n"),
+        "legacy-off" => Some("[performance]\nhigh_throughput = true\n"),
+        _ => bad.map(|(_, text)| *text),
+    };
+    if let Some(text) = text {
+        fs::write(config_file(&env), text).unwrap();
+    }
+    #[cfg(unix)]
+    if case == "dangling" {
+        std::os::unix::fs::symlink(env.data_dir().join("missing"), config_file(&env)).unwrap();
+    }
+    #[cfg(windows)]
+    let occupied = (case == "occupied").then(|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(config_file(&env))
+            .unwrap()
+    });
+    let unreadable = bad.is_some() || matches!(case.as_str(), "dangling" | "occupied");
+    let on = unreadable || case == "legacy-on";
+
+    let engine = env.engine();
+    engine.run_command("project.list", json!({})).unwrap();
+    let runtime = engine.runtime().unwrap();
+    assert_eq!(
+        runtime
+            .global
+            .reader_pragma_for_tests("cipher_memory_security"),
+        if on { "1" } else { "0" },
+        "{case} 实际读回"
     );
     assert_eq!(
-        fail(&engine, "project.config-set", params).code,
-        ErrorCode::Usage
+        config::load(&env.data_dir()).is_err(),
+        unreadable,
+        "{case} 的文件校验"
     );
-    let _: ConfigChangeResult = ok(&engine, "config.unset", json!({"key":key}));
-    let changes = events(&engine, "config_change");
-    let details = changes
-        .into_iter()
-        .filter_map(|e| e.detail)
-        .collect::<Vec<_>>();
-    assert!(details.contains(&json!({"key":key, "old":"unset", "new":true})));
-    assert!(details.contains(&json!({"key":key, "old":true, "new":"unset"})));
+    let expected = if on { "1" } else { "0" };
+    // 整组测试平时按缺省（关）跑。建项目（建库、迁移）、写入、另开会话读回，在这里开着、关着各走一遍。
+    if matches!(case.as_str(), "legacy-on" | "legacy-off") {
+        let created: ProjectDetail = ok(
+            &engine,
+            "project.create",
+            json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技" }),
+        );
+        let db = project::open_project_db(&runtime.project_env(), &created.id).unwrap();
+        assert_eq!(
+            db.writer_pragma_for_tests("cipher_memory_security"),
+            expected
+        );
+        assert_eq!(
+            db.reader_pragma_for_tests("cipher_memory_security"),
+            expected
+        );
+        drop(db);
+        ok::<Value>(
+            &engine,
+            "note.add",
+            json!({ "text": "虚构资料", "no_parse": true }),
+        );
+        let listed: Value = ok(&env.engine(), "doc.list", json!({}));
+        assert_eq!(listed["documents"].as_array().map(Vec::len), Some(1));
+        let runtime = engine.runtime().unwrap();
+        assert!(matches!(
+            verify_chain(&runtime.global).unwrap(),
+            ChainVerdict::Intact { .. }
+        ));
+    }
+    let advice = |engine: &Engine| {
+        engine
+            .take_advice()
+            .into_iter()
+            .filter(|item| item.code == UNREADABLE)
+            .collect::<Vec<_>>()
+    };
+    let told = advice(&engine);
+    assert_eq!(told.len(), usize::from(unreadable), "{case} 提醒几次");
+    // 直接查自检里的这一段。整个自检在调试版里一次要十几秒，由首开入口与命令行的测试各走几次。
+    let state = || {
+        let (state, warning) = crate::doctor::memory_protection_status(&env.data_dir());
+        (
+            (
+                state.configured,
+                state.source.map(|source| json!(source)),
+                state.active,
+                state.restart_required,
+            ),
+            warning,
+        )
+    };
+
+    if unreadable {
+        assert!(told[0].message.contains("这次先按打开运行"));
+        // 没用到库的命令不带这句。MCP 一律不带（工具调用见 mcp.rs，这里直接查发提醒的那一处）。
+        engine.run_command("version", json!({})).unwrap();
+        assert!(advice(&engine).is_empty());
+        let mcp = env.engine().with_via(Via::Mcp);
+        mcp.remind_memory_protection_fallback();
+        assert!(advice(&mcp).is_empty());
+
+        let (now, warning) = state();
+        assert_eq!(now, (None, None, Some(true), None));
+        assert!(warning.unwrap().contains("这次先按打开运行"));
+
+        // 文件改好了：这个进程不变，说明重启后按设置来。
+        #[cfg(windows)]
+        drop(occupied);
+        let _ = fs::remove_file(config_file(&env));
+        fs::write(config_file(&env), "").unwrap();
+        let (now, warning) = state();
+        assert_eq!(
+            now,
+            (Some(false), Some(json!("default")), Some(true), Some(true))
+        );
+        assert!(warning.unwrap().contains("现在读得出了"));
+        engine.run_command("project.list", json!({})).unwrap();
+        assert!(advice(&engine)[0].message.contains("现在读得出了"));
+    } else {
+        let explicit = case.starts_with("legacy");
+        let source = json!(if explicit { "global" } else { "default" });
+        let (now, warning) = state();
+        assert_eq!(now, (Some(on), Some(source), Some(on), Some(false)));
+        assert_eq!(warning, None, "平常状态没有警告");
+
+        // 正常启动以后文件才坏：命令不提醒，只由自检报。
+        fs::write(config_file(&env), "[performance").unwrap();
+        engine.run_command("project.list", json!({})).unwrap();
+        assert!(advice(&engine).is_empty());
+        let (now, warning) = state();
+        assert_eq!(now, (None, None, Some(on), None));
+        assert!(warning.unwrap().starts_with("现在的配置文件读不出来"));
+
+        // 用命令改了设置还没重启：文件变了，本进程不变，新开的连接也不变，写的是真的状态。
+        fs::write(
+            config_file(&env),
+            format!("[performance]\nhigh_throughput = {}\n", !on),
+        )
+        .unwrap();
+        let key = config::DATABASE_MEMORY_PROTECTION_KEY;
+        let change = json!({ "key": key, "value": (!on).to_string() });
+        engine
+            .run_command_confirmed_by_human("config.set", change)
+            .unwrap();
+        assert!(
+            fs::read_to_string(config_file(&env))
+                .unwrap()
+                .contains(&format!("high_throughput = {on}"))
+        );
+        let again = env.engine();
+        assert_eq!(
+            again
+                .runtime()
+                .unwrap()
+                .global
+                .reader_pragma_for_tests("cipher_memory_security"),
+            expected,
+            "{case} 改设置以后新开的连接"
+        );
+        let (now, _) = state();
+        assert_eq!(
+            now,
+            (Some(!on), Some(json!("global")), Some(on), Some(true))
+        );
+    }
+    println!("{CHILD_DONE}");
+}
+
+/// 每个入口都可能是进程里第一个开库的。`expected` 是用默认配置时读回的值。
+const FIRST_OPEN_ROUTES: &[&str] = &[
+    "registry",
+    "mask",
+    "doctor",
+    "doctor-without-any-database",
+    "doctor-backup",
+    "init",
+    "desktop",
+    "pipeline",
+    "mcp",
+    "verify-key",
+    "usable-global",
+    "recorded-import",
+];
+
+#[test]
+fn sec_007_first_open_routes_use_the_process_configuration() {
+    for route in FIRST_OPEN_ROUTES {
+        // 关和坏配置各走一遍：只测默认的话，一个写死成关的入口也能过。
+        for config in ["", "[performance"] {
+            let env = Env::new();
+            match *route {
+                "doctor-without-any-database" | "init" | "desktop" => {}
+                _ => drop(env.init()),
+            }
+            fs::create_dir_all(env.data_dir()).unwrap();
+            // MCP 的授权也在这份文件里，坏了直接拒绝，走不到开库。
+            let mcp = "[mcp]\nplaintext_confirmed = true\n[mcp.clients.fixture]\nprojects = []\n";
+            match (*route, config) {
+                ("mcp", "") => fs::write(config_file(&env), mcp).unwrap(),
+                // 已有全局库的自检很慢（调试版里要编一遍规则），只走默认那一种；坏配置由另两条自检入口走。
+                ("mcp" | "doctor", "[performance") => continue,
+                _ => fs::write(config_file(&env), config).unwrap(),
+            }
+            if *route == "doctor-backup" {
+                let root = env.data_dir().join("projects");
+                let project = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+                let backup = project.join("backups");
+                fs::create_dir_all(&backup).unwrap();
+                fs::copy(
+                    project.join("project.db"),
+                    backup.join("project.db.20261230T000000Z.vaud-1.pre-migrate.bak"),
+                )
+                .unwrap();
+                fs::rename(
+                    env.data_dir().join("global.db"),
+                    env.data_dir().join("global.saved"),
+                )
+                .unwrap();
+            } else if *route == "verify-key" {
+                fs::rename(
+                    env.data_dir().join("client.json"),
+                    env.data_dir().join("client.saved"),
+                )
+                .unwrap();
+            }
+            run_child(
+                "commands::config_tests::sec_007_first_open_route_child",
+                &[
+                    ("CLAIRMAP_TEST_FIRST_DB_ROUTE", route.as_ref()),
+                    (
+                        "CLAIRMAP_TEST_FIRST_DB_ACTIVE",
+                        if config.is_empty() { "0" } else { "1" }.as_ref(),
+                    ),
+                    ("CLAIRMAP_TEST_FIRST_DB_DATA", env.data_dir().as_os_str()),
+                    ("CLAIRMAP_TEST_FIRST_DB_KEYS", env.key_dir().as_os_str()),
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn sec_007_first_open_route_child() {
+    let Ok(route) = std::env::var("CLAIRMAP_TEST_FIRST_DB_ROUTE") else {
+        return;
+    };
+    let engine = Engine::with_overrides(crate::paths::PathOverrides {
+        data_dir: std::env::var_os("CLAIRMAP_TEST_FIRST_DB_DATA").map(Into::into),
+        key_dir: std::env::var_os("CLAIRMAP_TEST_FIRST_DB_KEYS").map(Into::into),
+    })
+    .with_env(config::EnvSource::fixed([]));
+    let locations = engine.locations().unwrap();
+    let on = std::env::var("CLAIRMAP_TEST_FIRST_DB_ACTIVE").unwrap() == "1";
+    assert_eq!(
+        crate::infra::db::memory_protection_active(),
+        None,
+        "开库之前没有预热"
+    );
+    match route.as_str() {
+        "registry" => drop(crate::runtime::open_search_registry(&locations).unwrap()),
+        "mask" => assert!(!engine.current_project_has_mask_setting()),
+        "doctor" | "doctor-without-any-database" => drop(engine.doctor().unwrap()),
+        "doctor-backup" => {
+            // 只有打开了现有的项目库、读过它的升级记录，才会说“起点未记录”；打不开时是另一句。
+            let report = engine.doctor().unwrap();
+            let backup = report
+                .findings
+                .iter()
+                .find(|finding| finding.code == "MIGRATION_BACKUP")
+                .unwrap();
+            assert!(
+                backup.fix.as_deref().unwrap().starts_with("起点未记录"),
+                "要真的打开现有的项目库"
+            );
+        }
+        "init" => drop(engine.run_command("init", json!({})).unwrap()),
+        "desktop" => drop(
+            engine
+                .with_via(Via::Gui)
+                .run_command("project.list", json!({}))
+                .unwrap(),
+        ),
+        // 坏配置时命令本身按原来的规矩失败，库照样已经开过（下面的读回只有真的开了库才有）。
+        "pipeline" => {
+            let result = engine
+                .with_via(Via::Gui)
+                .run_command("pipeline.status", json!({}));
+            assert_eq!(
+                result
+                    .map(|reply| reply.error.is_none())
+                    .map_err(|e| e.code),
+                if on { Err(ErrorCode::Usage) } else { Ok(true) }
+            );
+        }
+        "mcp" => drop(crate::mcp::list_projects_for_tests(&engine, "fixture")),
+        other => crate::runtime::first_key_import_open_for_tests(&locations, other),
+    }
+    assert_eq!(
+        crate::infra::db::memory_protection_active(),
+        Some(on),
+        "{route} 实际读回"
+    );
+    println!("{CHILD_DONE}");
 }
