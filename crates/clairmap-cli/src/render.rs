@@ -832,6 +832,15 @@ fn doctor(report: &DoctorReport) -> String {
     text.push_str(&file_line("主密钥文件", &report.master_key));
     text.push_str(&directory_line("数据目录", &report.data_dir));
     text.push('\n');
+    let protection = match report
+        .database_memory_protection
+        .and_then(|state| state.active)
+    {
+        Some(true) => "开",
+        Some(false) => "关",
+        None => "没查到",
+    };
+    text.push_str(&format!("数据库内存保护：{protection}\n\n"));
     if report.findings.is_empty() {
         text.push_str("未发现问题。\n");
         return text;
@@ -3754,6 +3763,7 @@ mod tests {
             ocr: None,
             ocr_cache: None,
             high_throughput: None,
+            database_memory_protection: None,
         }
     }
 

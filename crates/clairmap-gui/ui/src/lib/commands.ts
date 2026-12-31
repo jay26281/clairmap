@@ -515,6 +515,13 @@ export interface DoctorReport {
   key_dir: { path: string; exists: boolean };
   master_key: { path: string; exists: boolean };
   sandbox?: { expected: { level: string }; trial?: { level: string } | null; min_level: string } | null;
+  /** 旧核心没有；有的时候四个字段都在，不知道的为 null（D202）。 */
+  database_memory_protection?: {
+    configured: boolean | null;
+    source: "default" | "global" | null;
+    active: boolean | null;
+    restart_required: boolean | null;
+  } | null;
   findings: { code: string; level: "info" | "warning" | "error"; message: string; fix?: string | null; path?: string | null }[];
   summary: { errors: number; warnings: number; infos: number };
 }

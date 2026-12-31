@@ -351,22 +351,59 @@ pub struct DoctorReport {
     /// 还没有缓存表时不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_cache: Option<DoctorOcrCache>,
-    /// 本机高吞吐设置和本进程生效状态（D178）。
+    /// 旧的反向设置与生效状态，供原有调用方读取。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub high_throughput: Option<DoctorHighThroughput>,
+    /// 数据库内存保护的设置与本进程实际状态（D202）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_memory_protection: Option<DoctorDatabaseMemoryProtection>,
 }
 
-/// 高吞吐模式的设置与生效状态。
+/// 按老名字的方向报告数据库内存保护。实际状态未知时整个对象省略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DoctorHighThroughput {
-    /// 本机文件中的设置（未设置时为假）。
+    /// 正向设置的反值。未设置时为真，配置读不出时为假。
     pub configured: bool,
     /// 本机文件或缺省。
     pub source: MinLevelSource,
     /// 本进程的数据库内存保护实际已关闭。
     pub active: bool,
 }
+
+/// 数据库内存保护的设置与本进程的实际读回。对象存在时四个字段都交付。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = memory_protection_required_fields)]
+pub struct DoctorDatabaseMemoryProtection {
+    /// 当前配置的有效值，真为开启。文件读不出时为 null。
+    pub configured: Option<bool>,
+    /// 设置来源。文件读不出时为 null。
+    pub source: Option<DoctorMemoryProtectionSource>,
+    /// 进程实际读回的状态。没有有效读回时为 null。
+    pub active: Option<bool>,
+    /// 重启是否会通过新的设置改变实际状态。设置或实际状态未知时为 null。
+    pub restart_required: Option<bool>,
+}
+
+fn memory_protection_required_fields(schema: &mut schemars::Schema) {
+    schema.insert(
+        "required".into(),
+        serde_json::json!(["configured", "source", "active", "restart_required"]),
+    );
+}
+
+/// 数据库内存保护只从缺省值或全局文件求值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DoctorMemoryProtectionSource {
+    Default,
+    Global,
+}
+
+/// 自检与继续使用数据库的命令共用的配置告警编码。
+pub const DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE: &str =
+    "DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE";
 
 /// 等级的判定依据（`SANDBOX_LEVEL` 发现项的“判定依据”）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -920,6 +957,7 @@ mod tests {
             ocr: None,
             ocr_cache: None,
             high_throughput: None,
+            database_memory_protection: None,
         }
     }
 

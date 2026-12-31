@@ -50,6 +50,51 @@
         }
       ]
     },
+    "DoctorDatabaseMemoryProtection": {
+      "additionalProperties": false,
+      "description": "数据库内存保护的设置与本进程的实际读回。对象存在时四个字段都交付。",
+      "properties": {
+        "active": {
+          "description": "进程实际读回的状态。没有有效读回时为 null。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "configured": {
+          "description": "当前配置的有效值，真为开启。文件读不出时为 null。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "restart_required": {
+          "description": "重启是否会通过新的设置改变实际状态。设置或实际状态未知时为 null。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DoctorMemoryProtectionSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "设置来源。文件读不出时为 null。"
+        }
+      },
+      "required": [
+        "configured",
+        "source",
+        "active",
+        "restart_required"
+      ],
+      "type": "object"
+    },
     "DoctorFinding": {
       "description": "一条发现。`code` 是稳定的机器可读编码，新增只能追加，改名等同于破坏性变更。",
       "properties": {
@@ -89,14 +134,14 @@
     },
     "DoctorHighThroughput": {
       "additionalProperties": false,
-      "description": "高吞吐模式的设置与生效状态。",
+      "description": "按老名字的方向报告数据库内存保护。实际状态未知时整个对象省略。",
       "properties": {
         "active": {
           "description": "本进程的数据库内存保护实际已关闭。",
           "type": "boolean"
         },
         "configured": {
-          "description": "本机文件中的设置（未设置时为假）。",
+          "description": "正向设置的反值。未设置时为真，配置读不出时为假。",
           "type": "boolean"
         },
         "source": {
@@ -110,6 +155,14 @@
         "active"
       ],
       "type": "object"
+    },
+    "DoctorMemoryProtectionSource": {
+      "description": "数据库内存保护只从缺省值或全局文件求值。",
+      "enum": [
+        "default",
+        "global"
+      ],
+      "type": "string"
     },
     "DoctorOcr": {
       "description": "`doctor` 的本地 OCR 检查结果（PRS-009；ADR-0037）。只含产品自己的文件名、枚举与布尔，不含任何资料内容。\n发现项（`OCR_*`）另在 `findings` 里。",
@@ -1068,6 +1121,17 @@
       "$ref": "#/$defs/LocationInfo",
       "description": "数据目录。"
     },
+    "database_memory_protection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DoctorDatabaseMemoryProtection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "数据库内存保护的设置与本进程实际状态（D202）。"
+    },
     "findings": {
       "description": "全部发现项，按严重程度从高到低排列。",
       "items": {
@@ -1084,7 +1148,7 @@
           "type": "null"
         }
       ],
-      "description": "本机高吞吐设置和本进程生效状态（D178）。"
+      "description": "旧的反向设置与生效状态，供原有调用方读取。"
     },
     "key_dir": {
       "$ref": "#/$defs/LocationInfo",

@@ -541,6 +541,12 @@ fn engine_command(
     if let Some(painter) = context.painter {
         painter.finish();
     }
+    let project_mask_override = !context.json
+        && spec.name == "config.get"
+        && result.as_ref().is_ok_and(|reply| {
+            reply.error.is_none() && reply.data["key"] == "display.mask_secrets"
+        })
+        && engine.current_project_has_mask_setting();
     notice_advice.extend(engine.take_advice());
     let notices = engine.take_notices();
     let status = spec.effect == clairmap_core::commands::Effect::ReadOnly
@@ -566,11 +572,6 @@ fn engine_command(
                     .unwrap_or(true);
             }
             let qa_cancelled = spec.name == "qa.ask" && reply.data["status"] == "cancelled";
-            let project_mask_override = !context.json
-                && spec.name == "config.get"
-                && reply.error.is_none()
-                && reply.data["key"] == "display.mask_secrets"
-                && engine.current_project_has_mask_setting();
             let interrupted = reply.error.is_none()
                 && (reply.data.get("interrupted").and_then(Value::as_bool) == Some(true)
                     || qa_cancelled);
@@ -606,16 +607,13 @@ fn engine_command(
             error_output_with_advice(&error, context.json, &notice_advice)
         }
     };
-    // JSON 保留结构化警告。文本模式下把高吞吐警告集中到状态和交互终端。
+    // 无效环境变量仅在状态命令或交互终端显示。坏配置回退的提示不受 --quiet 影响。
     let mut stderr = String::new();
     if !context.json && !context.quiet && (status || context.terminal.io.stderr_is_terminal()) {
         stderr.extend(
             notice_advice
                 .iter()
-                .filter(|item| {
-                    item.code == "HIGH_THROUGHPUT_ENV"
-                        || (!status && item.code == "HIGH_THROUGHPUT_ON")
-                })
+                .filter(|item| item.code == "HIGH_THROUGHPUT_ENV")
                 .map(|item| format!("{}\n", advice::text(item))),
         );
     }
@@ -624,20 +622,13 @@ fn engine_command(
         notice_advice
             .iter()
             .filter(|item| match item.code.as_str() {
-                "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV" => false,
-                clairmap_contracts::llm_cmd::MODEL_DICTIONARY_UPGRADE_ADVICE => !context.json,
+                "HIGH_THROUGHPUT_ENV" => false,
+                clairmap_contracts::system::DATABASE_MEMORY_PROTECTION_CONFIG_UNREADABLE
+                | clairmap_contracts::llm_cmd::MODEL_DICTIONARY_UPGRADE_ADVICE => !context.json,
                 _ => true,
             })
             .map(|item| format!("{}\n", advice::text(item))),
     );
-    if status && !context.json {
-        for item in notice_advice
-            .iter()
-            .filter(|item| item.code == "HIGH_THROUGHPUT_ON")
-        {
-            output.stdout.push_str(&format!("{}\n", item.message));
-        }
-    }
     if !context.quiet {
         stderr.extend(hints.iter().map(|hint| format!("{hint}\n")));
     }
