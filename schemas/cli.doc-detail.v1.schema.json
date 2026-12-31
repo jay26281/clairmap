@@ -1963,7 +1963,8 @@
         "block_limit",
         "column_limit",
         "planning_budget",
-        "table_has_links"
+        "table_has_links",
+        "table_needs_text_context"
       ],
       "type": "string"
     },

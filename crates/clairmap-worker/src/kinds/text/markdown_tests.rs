@@ -393,6 +393,7 @@ fn prs_005_markdown_link_markers_make_the_entire_document_plain() {
         "[name](./target)",
         "[https://h.test](https://h.test)",
         "![//h/p](//h/p)",
+        "![图]",
         "[![docs](https://h.test/i)](https://h.test/p)",
         "[name][id]",
         "[name](<https://h.test/a(b)>)",
@@ -421,10 +422,16 @@ fn prs_005_markdown_short_reference_needs_a_document_definition() {
         "[控制台]: /path",
         "   [控制台]: https://host.test/",
         "> > [控制台]: ./index",
+        "[控制台]:\n  /portal",
+        "- [控制台]: /portal",
+        "> 1.   - [控制台]:",
+        "    [控制台]: /path",
+        "[控制台]: ",
+        "```\n[控制台]: /portal\n```",
     ] {
         assert_link_fallback(&format!("A | B\n- | -\nx | [控制台]\n\n{def}"));
     }
-    for def in ["    [控制台]: /path", "[控制台]: ", "[控制台] : /path"] {
+    for def in ["[控制台] : /path", "普通文字 [控制台]: /path"] {
         assert_eq!(
             tables(&blocks(
                 format!("A | B\n- | -\nx | [控制台]\n\n{def}").as_bytes(),
@@ -436,6 +443,45 @@ fn prs_005_markdown_short_reference_needs_a_document_definition() {
     }
     let split_label = "A | B\n- | -\n[控制 | 台]\n\n[控制台]: /path";
     assert_eq!(tables(&blocks(split_label.as_bytes(), "md", 17)), 1);
+}
+
+#[test]
+fn prs_003_markdown_retains_url_bytes_and_decodes_other_text() {
+    let input = r"A | B
+- | -
+x | &amp; https://ops:Vk8&sol;Rn27x@host.test/ &lt;
+y | <https://ops:Qm9&sol;Ly82z@host.test/a\|b> \*
+";
+    let run = blocks(input.as_bytes(), "md", 23);
+    assert!(cells(&run).contains(&(1, 1, "& https://ops:Vk8&sol;Rn27x@host.test/ <")));
+    assert!(cells(&run).contains(&(2, 1, r"<https://ops:Qm9&sol;Ly82z@host.test/a\|b> *")));
+}
+
+#[test]
+fn prs_003_markdown_keeps_context_dependent_rows_in_plain_text() {
+    use clairmap_contracts::parse_cmd::MarkdownTableFallback::TableNeedsTextContext;
+    for table in [
+        "项目 | 内容\n- | -\n**AccessKeySecret** | sample\n",
+        "项目 | 内容\n- | -\nsEcReTiD | sample\n",
+        "用途 | 值\n- | -\n后台密码哈希 | sample\n",
+        "账号 | SHA-256\n- | -\nops | sample\n",
+        "设备 | snmp\n- | -\ncore | ro=sample\n",
+        "协议 | 参数\n- | -\nSNMP | ro=sample\n",
+        "操作 | 条件\n- | -\nSET v='sample' | WHERE k='mail.smtp.password'\n",
+    ] {
+        let input = table.as_bytes();
+        let run = super::tests::run_fake_full(input, &task_for(input, Some("md")), 23);
+        let notice = run.head.unwrap().format.markdown_tables.unwrap();
+        assert_eq!(notice.fallback, Some(TableNeedsTextContext));
+        assert!(run.blocks == blocks(input, "txt", 23));
+    }
+    for table in [
+        "平台 | AccessKeyId | AccessKeySecret\n- | - | -\napp | id | secret\n",
+        "操作 | 条件\n- | -\nSET v='sample' | WHERE k='public'\n",
+        "类别 | 内容\n- | -\nshadow | file\n",
+    ] {
+        assert_eq!(tables(&blocks(table.as_bytes(), "md", 23)), 1);
+    }
 }
 
 #[test]

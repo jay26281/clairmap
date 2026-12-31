@@ -270,6 +270,16 @@ impl Plan {
             };
             self.saw_table = true;
             self.check_table_links(header.body);
+            if self.limit.is_none()
+                && head
+                    .iter()
+                    .any(|cell| context_label(&header.body[cell.clone()], false))
+            {
+                self.limit = Some(MarkdownTableFallback::TableNeedsTextContext);
+            }
+            let sql_columns = head.len() == 2
+                && &header.body[head[0].clone()] == "操作"
+                && &header.body[head[1].clone()] == "条件";
             self.add_plain(text, plain_at..header.at, plain_line, task)?;
             let parent = BlockNo(self.blocks.len() as u32);
             self.push(BlockSpec::new(
@@ -296,6 +306,7 @@ impl Plan {
                 &mut plain_at,
                 &mut plain_line,
                 header.scope,
+                sql_columns,
                 task,
             )?;
             if self.limit.is_none()
@@ -319,6 +330,7 @@ impl Plan {
         plain_at: &mut usize,
         plain_line: &mut u32,
         scope: Option<Scope>,
+        sql_columns: bool,
         task: &Task,
     ) -> Result<u32, ConnError> {
         let mut rows = 1;
@@ -343,6 +355,15 @@ impl Plan {
                     }
                 }
                 Cells::Within(cells) => {
+                    if self.limit.is_none() && cells.len() >= 2 {
+                        let left = &line.body[cells[0].clone()];
+                        let right = &line.body[cells[1].clone()];
+                        if context_label(left, true)
+                            || sql_columns && split_sql_password(left, right)
+                        {
+                            self.limit = Some(MarkdownTableFallback::TableNeedsTextContext);
+                        }
+                    }
                     self.add_cells(line, cells, rows, parent, task);
                     // 格按连续的表内行编号，原始行号单独定位。
                     rows += 1;
@@ -355,6 +376,54 @@ impl Plan {
         }
         Ok(rows)
     }
+}
+
+// 等表格能认限定词表头以后，去掉这组保留同一行文字上下文的回退。
+fn context_label(value: &str, left_column: bool) -> bool {
+    value.contains("哈希")
+        || value.contains("摘要")
+        || value.contains("团体名")
+        || value
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|word| {
+                [
+                    "md5", "sha", "sha1", "sha224", "sha256", "sha384", "sha512", "snmp",
+                ]
+                .iter()
+                .any(|label| word.eq_ignore_ascii_case(label))
+                    || left_column
+                        && [
+                            "accesskey",
+                            "accesskeyid",
+                            "accesskeysecret",
+                            "secretid",
+                            "secretkey",
+                        ]
+                        .iter()
+                        .any(|label| word.eq_ignore_ascii_case(label))
+            })
+}
+
+fn split_sql_password(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    left.get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case(b"set v="))
+        && right
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"where k="))
+        && right
+            .trim_ascii_end()
+            .strip_suffix(b"'")
+            .or_else(|| right.trim_ascii_end().strip_suffix(b"\""))
+            .is_some_and(|key| {
+                [b"password".as_slice(), b"passwd", b"pwd"]
+                    .iter()
+                    .any(|suffix| {
+                        key.get(key.len().saturating_sub(suffix.len())..)
+                            .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
+                    })
+            })
 }
 
 type Scope = u64;
@@ -687,20 +756,28 @@ fn fits_block(text: &str, task: &Task) -> bool {
             <= (task.limits.max_frame as usize).min(crate::emit::BATCH_TARGET)
 }
 
-// 定义可以在表格之后，也可以在多层引用中。
+// 地址可以另起一行。列表、引用、围栏里的定义也保守计入。
 fn reference_definition(mut line: &str) -> bool {
-    while let Some(rest) = quote_prefix(line) {
-        line = rest;
+    loop {
+        line = line.trim_start();
+        if let Some(rest) = line.strip_prefix('>') {
+            line = rest;
+        } else if let Some((marker, rest)) = line.split_once(char::is_whitespace)
+            && (matches!(marker, "-" | "+" | "*")
+                || marker.strip_suffix(['.', ')']).is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+                }))
+        {
+            line = rest;
+        } else {
+            break;
+        }
     }
-    let Some(body) = strip_block_indent(line).and_then(|s| s.strip_prefix('[')) else {
+    let Some(body) = line.strip_prefix('[') else {
         return false;
     };
     body.split_once(']').is_some_and(|(label, rest)| {
-        !label.trim().is_empty()
-            && !label.contains('[')
-            && rest
-                .strip_prefix(':')
-                .is_some_and(|address| !address.trim().is_empty())
+        !label.trim().is_empty() && !label.contains('[') && rest.starts_with(':')
     })
 }
 
@@ -808,8 +885,25 @@ fn whole_marker(text: &str, mark: u8, max: usize) -> Option<&str> {
     (!escaped && run != count).then_some(inner)
 }
 
-fn visible(mut text: &str, code: bool) -> String {
+fn visible(text: &str, code: bool) -> String {
     let mut result = String::with_capacity(text.len());
+    let mut pending = 0;
+    if text.contains("://") {
+        let mut at = 0;
+        for word in text.split_inclusive(char::is_whitespace) {
+            if word.contains("://") {
+                decode_visible(&text[pending..at], code, &mut result);
+                result.push_str(word);
+                pending = at + word.len();
+            }
+            at += word.len();
+        }
+    }
+    decode_visible(&text[pending..], code, &mut result);
+    result
+}
+
+fn decode_visible(mut text: &str, code: bool, result: &mut String) {
     while let Some(ch) = text.chars().next() {
         text = &text[ch.len_utf8()..];
         if ch == '\\'
@@ -834,7 +928,6 @@ fn visible(mut text: &str, code: bool) -> String {
             result.push(ch);
         }
     }
-    result
 }
 
 fn entity(text: &str) -> Option<(usize, [Option<char>; 2])> {

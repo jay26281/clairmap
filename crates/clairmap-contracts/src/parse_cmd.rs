@@ -496,6 +496,7 @@ pub enum MarkdownTableFallback {
     ColumnLimit,
     PlanningBudget,
     TableHasLinks,
+    TableNeedsTextContext,
 }
 
 /// `doc show` 按格式的统计（[`DocDetailParse::stats`]，ADR-0038 D89 第 1 点）：由这一代落库的 IR 数出来。

@@ -370,6 +370,27 @@ def review_cases(cli, root):
             "要认得全，把链接去掉，或者另存成 csv、Excel 再导入。"
         ) in case.run("doc", "show", doc, as_json=False)
 
+    src = root / "url-userinfo.md"
+    urls = ("https://ops:Vk8&sol;Rn27x@host.test/", "https://ops:Qm9&sol;Ly82z@host.test/")
+    src.write_text(f"分类 | 地址\n- | -\n甲 | {urls[0]}\n乙 | <{urls[1]}>\n", encoding="utf-8")
+    case = Case(cli, root / "url-userinfo")
+    doc = case.ingest(src)
+    case.risk_cells(doc, {"Vk8&sol;Rn27x": (1, 1, 3), "Qm9&sol;Ly82z": (2, 1, 4)})
+    mentions = case.run("mention", "list", "--doc", doc)["items"]
+    assert sorted(m["raw"] for m in mentions if m["type"] == "url") == sorted(urls)
+
+    src = root / "text-context.md"
+    src.write_text("设备 | SNMP\n- | -\ncore | ro=Lantern-RW-9558\n", encoding="utf-8")
+    case = Case(cli, root / "text-context")
+    doc = case.ingest(src)
+    detail = case.run("doc", "show", doc, "--content")
+    assert detail["parse"]["markdown_tables"]["fallback"] == "table_needs_text_context"
+    assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
+    assert (
+        "这份资料的表格里有密钥或摘要，暂时整份按文字读，表里的账号口令可能认不出来；"
+        "另存成 csv、Excel 再导入认得更全。"
+    ) in case.run("doc", "show", doc, as_json=False)
+
     src = root / "wide.md"
     last_password = "Fixture" + "Wide9Xx"
     src.write_text("| start |" + " |" * 20000 + f" password={last_password} |\n"

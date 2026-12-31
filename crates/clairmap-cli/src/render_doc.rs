@@ -340,6 +340,9 @@ pub(crate) fn parse_summary(parse: &DocDetailParse) -> String {
                 Some(MarkdownTableFallback::TableHasLinks) => out.push_str(
                     "  表格读法：这份资料的表格里有链接，所以整份按文字读，表里的账号口令可能认不出来；要认得全，把链接去掉，或者另存成 csv、Excel 再导入。\n",
                 ),
+                Some(MarkdownTableFallback::TableNeedsTextContext) => out.push_str(
+                    "  表格读法：这份资料的表格里有密钥或摘要，暂时整份按文字读，表里的账号口令可能认不出来；另存成 csv、Excel 再导入认得更全。\n",
+                ),
                 None => {}
             }
             if notice.skipped_line_count != 0 {
