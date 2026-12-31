@@ -630,8 +630,7 @@ fn llm_006_status_reports_unreadable_global_configuration() {
     let error = fixture
         .engine
         .run_command("extract.status", json!({}))
-        .err()
-        .expect("全局库错误");
+        .expect_err("全局库错误");
     assert!(error.message.contains("全局库"));
 }
 
