@@ -67,15 +67,10 @@ pub(super) fn read(
     plan.invalid_encoding = decoder.saw_invalid();
     plan.scan(&text, task)?;
     if let Some(reason) = plan.limit {
-        let notice = if plan.saw_table {
-            MarkdownTableNotice {
-                fallback: Some(reason),
-                ..MarkdownTableNotice::default()
-            }
-        } else {
-            plan.notice
-        };
-        return Ok(Reading::Plain(notice));
+        if plan.saw_table {
+            plan.notice.fallback = Some(reason);
+        }
+        return Ok(Reading::Plain(plan.notice));
     }
     Ok(Reading::Planned(plan))
 }
@@ -156,6 +151,9 @@ impl Plan {
         parent: BlockNo,
         task: &Task,
     ) {
+        if self.limit.is_some() {
+            return;
+        }
         for (column, cell) in cells.into_iter().enumerate() {
             let raw = &line.body[cell.clone()];
             if raw.len() > plain::MAX_BLOCK_BYTES {
@@ -242,11 +240,15 @@ impl Plan {
             let Some(next) = lines.peek().copied() else {
                 break;
             };
-            let Some((head, split)) = table_start(header, next) else {
+            let Some(start) = table_start(header, next) else {
                 pending = lines.next();
                 continue;
             };
-            if split != Separator::Ascii(head.len()) {
+            if matches!(start, TableStart::TooWide) {
+                self.saw_table = true;
+                self.limit = Some(MarkdownTableFallback::ColumnLimit);
+            }
+            let TableStart::Valid(head) = start else {
                 self.report_line(next.number);
                 lines.next();
                 // 这一片原样交给段落构造器，避免把坏表的某行重新解释为表头。
@@ -257,7 +259,7 @@ impl Plan {
                 }
                 pending = lines.next();
                 continue;
-            }
+            };
             self.saw_table = true;
             self.add_plain(text, plain_at..header.at, plain_line, task)?;
             let parent = BlockNo(self.blocks.len() as u32);
@@ -287,10 +289,9 @@ impl Plan {
                 header.scope,
                 task,
             )?;
-            if self.limit.is_some() {
-                return Ok(());
-            }
-            if let BlockKind::Table { rows: height, .. } = &mut self.blocks[parent.0 as usize].kind
+            if self.limit.is_none()
+                && let BlockKind::Table { rows: height, .. } =
+                    &mut self.blocks[parent.0 as usize].kind
             {
                 *height = rows;
             }
@@ -314,26 +315,28 @@ impl Plan {
         let mut rows = 1;
         let mut extras = Vec::new();
         while let Some(line) = lines.peek().copied().filter(|line| line.scope == scope) {
-            if self.limit.is_some() {
-                break;
-            }
             let Some(cells) = split_cells(line.body, width) else {
                 break;
             };
             lines.next();
             *plain_at = line.end;
             *plain_line = line.number + 1;
-            if cells.len() > width {
-                self.report_line(line.number);
-                if extras.len() >= self.max_blocks {
-                    self.limit = Some(MarkdownTableFallback::BlockLimit);
-                } else {
-                    extras.push((line.at..line.end, line.number));
+            match cells {
+                Cells::TooWide => {
+                    self.report_line(line.number);
+                    if self.limit.is_none() {
+                        if extras.len() >= self.max_blocks {
+                            self.limit = Some(MarkdownTableFallback::BlockLimit);
+                        } else {
+                            extras.push((line.at..line.end, line.number));
+                        }
+                    }
                 }
-            } else {
-                self.add_cells(line, cells, rows, parent, task);
-                // 文字回退的行不是空表行。格仍按连续的表内行编号，原始行号单独定位。
-                rows += 1;
+                Cells::Within(cells) => {
+                    self.add_cells(line, cells, rows, parent, task);
+                    // 格按连续的表内行编号，原始行号单独定位。
+                    rows += 1;
+                }
             }
         }
         // 抽取按连续的子格读同一个父表。原文块留在表后，仍带自己的行和字节区间。
@@ -344,11 +347,7 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Scope {
-    quote: usize,
-    item: u64,
-}
+type Scope = u64;
 
 #[derive(Clone, Copy)]
 struct Line<'a> {
@@ -398,11 +397,32 @@ fn front_matter(text: &str) -> usize {
     0
 }
 
+#[derive(Clone, Copy)]
+enum Container {
+    Quote,
+    List(usize),
+}
+
+impl Container {
+    fn strip(self, text: &str) -> Option<&str> {
+        match self {
+            Self::Quote => quote_prefix(text),
+            Self::List(width) => {
+                let prefix = text.as_bytes().get(..width)?;
+                prefix
+                    .iter()
+                    .all(|byte| *byte == b' ')
+                    .then(|| &text[width..])
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Contexts {
-    list: Option<(Scope, usize)>,
-    next_item: u64,
-    fence: Option<(Scope, u8, usize)>,
+    containers: Vec<(Container, Scope)>,
+    next_scope: Scope,
+    fence: Option<(u8, usize)>,
 }
 
 impl Contexts {
@@ -422,98 +442,78 @@ impl Contexts {
     }
 
     fn scope(&mut self, line: &mut Line<'_>) -> Option<Scope> {
-        if self.in_fence(line.body) {
-            return None;
-        }
         let mut body = line.body;
-        let mut quote = 0;
-        while let Some(rest) = quote_prefix(body) {
-            quote += 1;
-            if quote > MAX_DEPTH {
+        let mut matched = 0;
+        for (container, _) in &self.containers {
+            let Some(rest) = container.strip(body) else {
+                break;
+            };
+            body = rest;
+            matched += 1;
+        }
+        let missing = &self.containers[matched..];
+        // 列表里的空行可以省缩进；引用里的空行要有引用前缀。
+        let blank_in_list = body.trim().is_empty()
+            && missing
+                .iter()
+                .all(|(container, _)| matches!(container, Container::List(_)));
+        if let Some((mark, count)) = self.fence {
+            if missing.is_empty() || blank_in_list {
+                if let Some(code) = strip_block_indent(body)
+                    && let Some((closing, length, rest)) = fence(code)
+                    && closing == mark
+                    && length >= count
+                    && rest.trim().is_empty()
+                {
+                    self.fence = None;
+                }
                 return None;
             }
-            body = rest;
-        }
-        let indent = body.bytes().take_while(|byte| *byte == b' ').count();
-        let inherited = self
-            .list
-            .filter(|(scope, width)| scope.quote == quote && indent >= *width);
-        let (mut scope, mut offset) = inherited.unwrap_or((Scope { quote, item: 0 }, 0));
-        if indent - offset <= 3
-            && let Some(width) = list_prefix(&body[indent..])
-            && !body[indent + width..].starts_with('|')
-        {
-            self.next_item += 1;
-            scope.item = self.next_item;
-            offset = indent + width;
-            self.list = Some((scope, offset));
-        } else if inherited.is_none() && !body.trim().is_empty() {
-            self.list = None;
-        }
-
-        body = &body[offset..];
-        let leading = indent.saturating_sub(offset);
-        let eligible = leading <= 3 && !body[leading..].starts_with('\t');
-        let trimmed = &body[leading..];
-        if !eligible {
-            return None;
-        }
-        if let Some((mark, length, rest)) = fence(trimmed)
-            && (mark != b'`' || !rest.contains('`'))
-        {
-            self.fence = Some((scope, mark, length));
-            return None;
-        }
-        line.body_at = line.at + (line.body.len() - body.len());
-        line.body = body;
-        Some(scope)
-    }
-
-    fn in_fence(&mut self, body: &str) -> bool {
-        let Some((opened, mark, count)) = self.fence else {
-            return false;
-        };
-        let mut code = body;
-        for _ in 0..opened.quote {
-            let Some(rest) = quote_prefix(code) else {
-                if !code.trim().is_empty() {
-                    self.fence = None;
-                    return false;
-                }
-                return true;
-            };
-            code = rest;
-        }
-        if opened.item != 0 {
-            let width = self
-                .list
-                .filter(|(scope, _)| *scope == opened)
-                .map_or(0, |(_, width)| width);
-            let spaces = code.bytes().take_while(|byte| *byte == b' ').count();
-            if spaces < width {
-                if !code.trim().is_empty() {
-                    self.fence = None;
-                    return false;
-                }
-                return true;
-            }
-            code = &code[width..];
-        }
-        let spaces = code
-            .bytes()
-            .take(4)
-            .take_while(|byte| *byte == b' ')
-            .count();
-        if spaces <= 3
-            && let Some((closing, length, rest)) = fence(&code[spaces..])
-            && closing == mark
-            && length >= count
-            && rest.trim().is_empty()
-        {
             self.fence = None;
         }
-        true
+        if blank_in_list {
+            return None;
+        }
+        self.containers.truncate(matched);
+        loop {
+            let trimmed = strip_block_indent(body)?;
+            let (container, rest) = if let Some(rest) = quote_prefix(body) {
+                (Container::Quote, rest)
+            } else if let Some(width) = list_prefix(trimmed)
+                && !trimmed[width..].starts_with('|')
+            {
+                (
+                    Container::List(body.len() - trimmed.len() + width),
+                    &trimmed[width..],
+                )
+            } else {
+                if let Some((mark, length, rest)) = fence(trimmed)
+                    && (mark != b'`' || !rest.contains('`'))
+                {
+                    self.fence = Some((mark, length));
+                    return None;
+                }
+                line.body_at = line.at + (line.body.len() - body.len());
+                line.body = body;
+                return Some(self.containers.last().map_or(0, |(_, scope)| *scope));
+            };
+            if self.containers.len() == MAX_DEPTH {
+                return None;
+            }
+            self.next_scope += 1;
+            self.containers.push((container, self.next_scope));
+            body = rest;
+        }
     }
+}
+
+fn strip_block_indent(body: &str) -> Option<&str> {
+    let leading = body
+        .bytes()
+        .take(4)
+        .take_while(|byte| *byte == b' ')
+        .count();
+    (leading <= 3 && !body[leading..].starts_with('\t')).then(|| &body[leading..])
 }
 
 fn quote_prefix(body: &str) -> Option<&str> {
@@ -559,20 +559,23 @@ fn fence(text: &str) -> Option<(u8, usize, &str)> {
     (count >= 3).then_some((mark, count, &text[count..]))
 }
 
-#[derive(PartialEq, Eq)]
-enum Separator {
-    Ascii(usize),
-    NonAscii,
+enum TableStart {
+    Valid(Vec<Range<usize>>),
+    Invalid,
+    TooWide,
 }
 
-fn table_start(header: Line<'_>, divider: Line<'_>) -> Option<(Vec<Range<usize>>, Separator)> {
-    if header.scope.is_none() || header.scope != divider.scope {
+fn table_start(header: Line<'_>, divider: Line<'_>) -> Option<TableStart> {
+    if header.scope.is_none()
+        || header.scope != divider.scope
+        || is_heading(header.body.trim_start())
+    {
         return None;
     }
-    let separators = split_cells(divider.body, MAX_GRAPH_DOCUMENT_BLOCKS as usize)?;
+    let mut count = 0;
     let mut ascii = true;
-    for range in &separators {
-        let cell = &divider.body[range.clone()];
+    for range in cell_ranges(divider.body) {
+        let cell = &divider.body[range];
         let marks = cell.strip_prefix(':').unwrap_or(cell);
         let marks = marks.strip_suffix(':').unwrap_or(marks);
         if marks.is_empty()
@@ -583,17 +586,19 @@ fn table_start(header: Line<'_>, divider: Line<'_>) -> Option<(Vec<Range<usize>>
             return None;
         }
         ascii &= marks.bytes().all(|mark| mark == b'-');
+        count += 1;
     }
-    let cells = split_cells(header.body, MAX_GRAPH_DOCUMENT_BLOCKS as usize)?;
-    if cells.iter().all(Range::is_empty) || is_heading(header.body.trim_start()) {
+    if count == 0 {
         return None;
     }
-    let sep = if ascii {
-        Separator::Ascii(separators.len())
-    } else {
-        Separator::NonAscii
-    };
-    Some((cells, sep))
+    let cells = split_cells(header.body, MAX_GRAPH_DOCUMENT_BLOCKS as usize)?;
+    match cells {
+        Cells::TooWide => Some(TableStart::TooWide),
+        Cells::Within(cells) if cells.iter().all(Range::is_empty) => None,
+        Cells::Within(_) if count > MAX_GRAPH_DOCUMENT_BLOCKS as usize => Some(TableStart::TooWide),
+        Cells::Within(cells) if ascii && count == cells.len() => Some(TableStart::Valid(cells)),
+        Cells::Within(_) => Some(TableStart::Invalid),
+    }
 }
 
 fn is_heading(body: &str) -> bool {
@@ -609,40 +614,48 @@ fn is_heading(body: &str) -> bool {
             .is_none_or(u8::is_ascii_whitespace)
 }
 
-/// 按未转义的管线切分。列数超过需核对的宽度后即可返回多列的结论。
-fn split_cells(value: &str, width: usize) -> Option<Vec<Range<usize>>> {
-    let left = value.len() - value.trim_start().len();
-    let right = value.trim_end().len();
-    if left >= right {
-        return None;
+enum Cells {
+    Within(Vec<Range<usize>>),
+    TooWide,
+}
+
+fn split_cells(value: &str, width: usize) -> Option<Cells> {
+    let mut cells = cell_ranges(value);
+    let kept: Vec<_> = cells.by_ref().take(width).collect();
+    if cells.next().is_some() {
+        Some(Cells::TooWide)
+    } else {
+        (!kept.is_empty()).then_some(Cells::Within(kept))
     }
-    let mut cells = Vec::new();
+}
+
+/// 只切未转义的管线；无管线的行没有格。分隔行可用这一路逐格验形，无须攒进内存。
+fn cell_ranges(value: &str) -> impl Iterator<Item = Range<usize>> {
+    let left = value.len() - value.trim_start().len();
+    let right = value.trim_end().len().max(left);
+    let mut bytes = (left..right).zip(value.as_bytes()[left..right].iter().copied());
     let mut start = left;
     let mut escaped = false;
     let mut saw_pipe = false;
-    let mut trailing = false;
-    for (offset, byte) in value.as_bytes()[left..right].iter().copied().enumerate() {
-        let at = left + offset;
-        if byte == b'|' && !escaped {
-            saw_pipe = true;
-            trailing = at + 1 == right;
-            if at != left {
-                cells.push(trim_range(value, start..at));
-                if cells.len() > width {
-                    return Some(cells);
+    std::iter::from_fn(move || {
+        for (at, byte) in bytes.by_ref() {
+            let pipe = byte == b'|' && !escaped;
+            escaped = byte == b'\\' && !escaped;
+            if pipe {
+                saw_pipe = true;
+                let begin = std::mem::replace(&mut start, at + 1);
+                if at != left {
+                    return Some(trim_range(value, begin..at));
                 }
             }
-            start = at + 1;
         }
-        escaped = byte == b'\\' && !escaped;
-    }
-    if !saw_pipe {
-        return None;
-    }
-    if !trailing {
-        cells.push(trim_range(value, start..right));
-    }
-    (!cells.is_empty()).then_some(cells)
+        if saw_pipe && start < right {
+            let begin = std::mem::replace(&mut start, right);
+            Some(trim_range(value, begin..right))
+        } else {
+            None
+        }
+    })
 }
 
 fn trim_range(text: &str, range: Range<usize>) -> Range<usize> {
@@ -685,7 +698,11 @@ fn inline_text(raw: &str) -> (String, Vec<&str>) {
             && let Some((length, label, target)) = link_at(&text[cursor..])
         {
             result.push_str(&visible(&text[pending..cursor], false));
-            result.push_str(&visible(label, false));
+            if has_credential_syntax(target) {
+                result.push_str(&text[cursor..cursor + length]);
+            } else {
+                result.push_str(&visible(label, false));
+            }
             refs.push(target);
             cursor += length;
             pending = cursor;
@@ -695,6 +712,47 @@ fn inline_text(raw: &str) -> (String, Vec<&str>) {
     }
     result.push_str(&visible(&text[pending..], false));
     (result, refs)
+}
+
+/// 保留原值给已有规则判断。这里只认链接目标的结构。
+fn has_credential_syntax(target: &str) -> bool {
+    let authority = target
+        .strip_prefix("//")
+        .or_else(|| target.split_once("://").map(|(_, address)| address));
+    let userinfo = authority.and_then(|address| address.split('/').next()?.rsplit_once('@'));
+    if userinfo.is_some_and(|(user, _)| {
+        user.split_once(':').is_some_and(|(name, password)| {
+            !name.is_empty() && !name.contains(['?', '#']) && !password.is_empty()
+        })
+    }) {
+        return true;
+    }
+    target.split_once('?').is_some_and(|(_, query)| {
+        query
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split(['&', ';'])
+            .any(|parameter| {
+                parameter.split_once('=').is_some_and(|(key, value)| {
+                    !value.is_empty()
+                        && [
+                            "password",
+                            "passwd",
+                            "pwd",
+                            "token",
+                            "access_token",
+                            "api_key",
+                            "apikey",
+                            "api_secret",
+                            "client_secret",
+                            "secret",
+                        ]
+                        .iter()
+                        .any(|name| key.eq_ignore_ascii_case(name))
+                })
+            })
+    })
 }
 
 /// 从右向左为每一段反引号找相同长度的下一段，避免在不闭合的标记上反复扫尾部。

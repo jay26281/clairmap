@@ -47,6 +47,7 @@
       "description": "需要回退成文字的原因。",
       "enum": [
         "block_limit",
+        "column_limit",
         "planning_budget"
       ],
       "type": "string"

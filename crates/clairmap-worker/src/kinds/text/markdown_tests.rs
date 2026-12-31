@@ -134,7 +134,14 @@ fn prs_003_markdown_containers_and_incomplete_paste() {
         "| | |\n| - | - |\n| a | b |\n"
     );
     let blocks = blocks(input.as_bytes(), "md", 4);
-    assert_eq!(tables(&blocks), 4);
+    let actual: Vec<_> = blocks
+        .iter()
+        .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
+        .map(|block| block.locator.line_start.unwrap())
+        .collect();
+    let expected = ["> A | B", "- C | D", "| Only |", "| H | I |"]
+        .map(|header| (input.lines().position(|line| line == header).unwrap() + 1) as u32);
+    assert_eq!(actual, expected);
     let visible = cells(&blocks);
     assert!(visible.contains(&(1, 0, "value")));
     assert!(!visible.iter().any(|(_, _, text)| *text == "ignored"));
@@ -169,6 +176,34 @@ fn prs_003_markdown_inline_links_and_gbk() {
     }
     assert_eq!(out.refs.len(), 1);
     assert_eq!(out.refs[0].target, "https://example.test");
+    let decoded = concat!(
+        "  账号 | 密码 | 主机\r\n",
+        ":- | :-: | -:\r\n",
+        "CORP\\admin | p\\*ss | [名字](https://example.test)\r\n",
+        "Abc\\_123 | a\\#1 | line<br />break\r\n",
+        "a\\|b | p*as_s`w | `\\x&amp;\\|`"
+    );
+    for (row, column, original) in [
+        (0, 0, "账号"),
+        (1, 1, "p\\*ss"),
+        (1, 2, "[名字](https://example.test)"),
+        (2, 2, "line<br />break"),
+        (3, 0, "a\\|b"),
+    ] {
+        let block = out.blocks.iter().find(|block| matches!(
+            block.kind, BlockKind::TableCell { row: r, column: c, .. } if (r, c) == (row, column)
+        )).unwrap();
+        let start = decoded.find(original).unwrap();
+        let source = block.locator.source_span.unwrap();
+        assert_eq!(
+            (source.start as usize, source.end as usize),
+            (start, start + original.len())
+        );
+        assert_eq!(
+            block.locator.line_start,
+            Some(if row == 0 { 1 } else { row + 2 })
+        );
+    }
 }
 
 #[test]
@@ -250,9 +285,47 @@ fn linear_case(kind: char) {
         (0..3)
             .map(|_| {
                 let start = Instant::now();
-                let result = run_fake(bytes, &task, 65_536);
+                let result = super::tests::run_fake_full(bytes, &task, 65_536);
                 let elapsed = start.elapsed();
-                assert_eq!(result.1.stats.omitted_bytes, 0);
+                assert_eq!(
+                    (
+                        result.done.stats.omitted_blocks,
+                        result.done.stats.omitted_bytes
+                    ),
+                    (0, 0)
+                );
+                assert!(
+                    result
+                        .head
+                        .unwrap()
+                        .format
+                        .markdown_tables
+                        .as_ref()
+                        .is_none_or(|notice| {
+                            notice.fallback.is_none()
+                                && notice.skipped_line_count == u32::from(kind == '|')
+                        })
+                );
+                assert_eq!(tables(&result.blocks), usize::from(kind != '>'));
+                match kind {
+                    '|' => assert!(
+                        result
+                            .blocks
+                            .iter()
+                            .any(|block| block.text.contains("| marker |"))
+                    ),
+                    '>' => assert!(
+                        result
+                            .blocks
+                            .iter()
+                            .any(|block| block.text.contains("a | b"))
+                    ),
+                    _ => assert!(cells(&result.blocks).iter().any(|(row, column, value)| {
+                        (*row, *column) == (1, 1)
+                            && value.chars().count()
+                                == if kind == '\\' { length / 2 } else { length }
+                    })),
+                }
                 elapsed
             })
             .min()
@@ -303,4 +376,113 @@ fn prs_005_markdown_inline_links_keep_visible_text_and_code_literals() {
     assert!(cells(&run.blocks).contains(&(2, 0, "alpha")));
     assert!(cells(&run.blocks).contains(&(2, 1, "bravo")));
     assert_eq!(run.refs.len(), 2);
+}
+
+#[test]
+fn prs_003_markdown_mixed_quote_fences_keep_only_real_tables() {
+    let input = concat!(
+        "- > ~~~\n",
+        "  > code | only\n  > - | -\n  > x | y\n  > ~~~\n",
+        "  > listed | real\n  > - | -\n  > shown | again\n\n",
+        "> ~~~\n> hidden | code\n> - | -\n> x | y\n\n",
+        "> separate | real\n> - | -\n> shown | later\n"
+    );
+    let run = blocks(input.as_bytes(), "md", 3);
+    let table_lines: Vec<_> = run
+        .iter()
+        .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
+        .map(|block| block.locator.line_start)
+        .collect();
+    assert_eq!(table_lines, [Some(6), Some(15)], "只允许两张真表");
+}
+
+#[test]
+fn prs_007_markdown_wide_sparse_header_keeps_last_column() {
+    let input = format!(
+        "| first |{} password=FixtureOnly9 |\n| - |{} - |\n",
+        " |".repeat(20_000),
+        " - |".repeat(20_000)
+    );
+    let result = super::tests::run_fake_full(
+        input.as_bytes(),
+        &task_for(input.as_bytes(), Some("md")),
+        4096,
+    );
+    assert_eq!(tables(&result.blocks), 0, "超宽稀疏表应整份照文字读");
+    let notice = result.head.unwrap().format.markdown_tables.unwrap();
+    assert_eq!(
+        notice.fallback,
+        Some(clairmap_contracts::parse_cmd::MarkdownTableFallback::ColumnLimit)
+    );
+    assert_eq!(notice.skipped_lines, [2]);
+    assert!(result.done.quality.is_empty());
+    assert!(
+        result
+            .blocks
+            .iter()
+            .any(|block| block.text.contains("password="))
+    );
+}
+
+#[test]
+fn prs_007_markdown_fallback_keeps_counting_bad_rows() {
+    let input = format!(
+        "a | b\n- | - | -\n\nA | B\n- | -\nfirst | extra | row\n{}{}",
+        "v | v\n".repeat(10_100),
+        "late | extra | column\n".repeat(14),
+    );
+    let result = super::tests::run_fake_full(
+        input.as_bytes(),
+        &task_for(input.as_bytes(), Some("md")),
+        4096,
+    );
+    let notice = result.head.unwrap().format.markdown_tables.unwrap();
+    assert_eq!(notice.skipped_line_count, 16, "回退前后的异常行都要统计");
+    assert_eq!(
+        notice.skipped_lines,
+        [2, 6, 10107, 10108, 10109, 10110, 10111, 10112, 10113, 10114]
+    );
+}
+
+#[test]
+fn prs_005_markdown_credential_links_keep_original_spelling() {
+    let input = b"A | B\n- | -\nx | [one](https://user:Example9@host.test/) [two](https://host.test/?token=Fixture42) [three](https://docs.test/)";
+    let run = super::tests::run_fake_full(input, &task_for(input, Some("md")), 12);
+    let value = cells(&run.blocks)
+        .into_iter()
+        .find(|(r, c, _)| (*r, *c) == (1, 1))
+        .unwrap()
+        .2;
+    assert_eq!(
+        value,
+        "[one](https://user:Example9@host.test/) [two](https://host.test/?token=Fixture42) three"
+    );
+    assert_eq!(run.refs.len(), 3);
+}
+
+#[test]
+fn sbx_005_markdown_linear_standalone_carriage_returns() {
+    use std::time::{Duration, Instant};
+
+    let measure = |length| {
+        let input = format!("{}\nA | B\r- | -\rc | d", "\r".repeat(length));
+        let bytes = input.as_bytes();
+        let task = task_for(bytes, Some("md"));
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let (_, done, blocks) = run_fake(bytes, &task, 65_536);
+                let elapsed = start.elapsed();
+                assert_eq!(tables(&blocks), 1);
+                assert_eq!(done.stats.omitted_bytes, 0);
+                assert!(cells(&blocks).contains(&(1, 1, "d")));
+                elapsed
+            })
+            .min()
+            .unwrap()
+    };
+    let short = measure(50_000);
+    let long = measure(100_000);
+    println!("单独回车：50000={short:?}，100000={long:?}");
+    assert!(long <= short * 3 + Duration::from_millis(12));
 }

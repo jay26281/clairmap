@@ -569,25 +569,12 @@ impl BlockBuilder {
             self.line_end(emit)?;
         }
         while !rest.is_empty() {
-            let nl = rest.find('\n');
-            // 只在第一个换行之前找 `\r`：普通 LF 文本里一个 `\r` 也没有，从头扫到块尾会让每一行都扫一遍
-            // 整个剩余块（64 KiB 一块、每块几百行时是平方级；1 GiB 日志实测 188 秒）
-            let cr = match nl {
-                Some(nl) => rest[..nl].find('\r'),
-                None => rest.find('\r'),
-            };
-            let (idx, ch) = match (nl, cr) {
-                (None, None) => {
-                    self.content(rest, emit)?;
-                    return Ok(());
-                }
-                (Some(i), None) => (i, '\n'),
-                (None, Some(i)) => (i, '\r'),
-                (Some(a), Some(b)) if a < b => (a, '\n'),
-                (_, Some(b)) => (b, '\r'),
+            let Some(idx) = rest.find(['\r', '\n']) else {
+                self.content(rest, emit)?;
+                return Ok(());
             };
             self.content(&rest[..idx], emit)?;
-            if ch == '\n' {
+            if rest.as_bytes()[idx] == b'\n' {
                 rest = &rest[idx + 1..];
                 self.term("\n", emit)?;
                 self.line_end(emit)?;

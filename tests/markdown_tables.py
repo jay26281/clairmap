@@ -118,6 +118,42 @@ class Case:
         ), "风险流水线未完整完成"
         return doc
 
+    def risk_cells(self, doc, expected, *, paragraph=False):
+        """从风险的口令证据点回已知的格，核对行列及原文行。"""
+        detail = self.run("doc", "show", doc, "--content")
+        blocks = {block["id"]: block for block in detail["content"]["blocks"]}
+        mentions = {
+            item["id"]: item
+            for item in self.run("mention", "list", "--doc", doc, "--limit", "1000")["items"]
+            if item["type"] == "credential"
+        }
+        visited = set()
+        for item in self.run("finding", "list", "--doc", doc, "--limit", "1000")["items"]:
+            if item["type"] != "plaintext_credential":
+                continue
+            finding = self.run("finding", "show", item["id"])
+            for evidence in finding["evidence"]:
+                ident = evidence["reference"].get("mention_id")
+                mention = mentions.get(ident)
+                if not mention or mention["raw"] not in expected:
+                    continue
+                value = mention["raw"]
+                found = self.run("doc", "locate", doc, "--mention", ident)
+                assert found["state"] == "exact", "风险证据不能点回原格"
+                location = found["location"]
+                assert location["generation"] == detail["content"]["generation"]
+                block = blocks[location["block_id"]]
+                row, column, line = expected[value]
+                if paragraph:
+                    assert block["kind"]["type"] == "paragraph"
+                else:
+                    assert block["kind"]["type"] == "table_cell"
+                    assert (block["kind"]["row"], block["kind"]["column"]) == (row, column)
+                if line is not None:
+                    assert block["locator"]["line_start"] == line
+                visited.add(value)
+        assert visited == set(expected), "没有找到全部预期的明文口令风险证据"
+
     def answers(self, doc, *, locate):
         mentions = self.run("mention", "list", "--doc", doc, "--limit", "1000")["items"]
         relations = self.run("relation", "list", "--doc", doc, "--limit", "1000")["items"]
@@ -167,12 +203,21 @@ def comparison(cli, root):
             doc = case.ingest(md if fmt in ("md", "note") else source / f"data.{fmt}", note=fmt == "note")
             values = case.answers(doc, locate=True)
             print(f"{md.stem}/{fmt} 提及、关系、风险 {tuple(map(len, values))}", flush=True)
+            if md.stem == "ledger":
+                row_cells = rows_of(md)
+                if fmt in ("md", "note"):
+                    source_lines = (6, 7)
+                else:
+                    source_lines = (None, None)
+                case.risk_cells(doc, {row_cells[row][1]: (row, 1, line)
+                                      for row, line in zip((1, 2), source_lines)})
+            elif md.stem == "vertical-typed":
+                case.risk_cells(doc, {rows_of(md)[1][1]: (1, 1, 3 if fmt != "csv" else None)})
             if reference is None:
                 reference = values
-                if md.stem == "ledger":
-                    assert tuple(map(len, values)) == (6, 4, 2)
-                if md.stem == "vertical-typed":
-                    assert len(values[0]) == 2 and len(values[1]) == 1
+                expected_counts = {"ledger": (6, 4, 2), "vertical": (0, 0, 0),
+                                   "vertical-typed": (2, 1, 1)}
+                assert tuple(map(len, values)) == expected_counts[md.stem]
             else:
                 assert values == reference, f"{md.stem}/{fmt} 和 CSV 的值或数量不同"
     case = Case(cli, root / "glossary")
@@ -210,9 +255,44 @@ def warnings_and_size(cli, root):
         if name == "oversized":
             assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
             assert "另存成 CSV" in case.run("doc", "show", doc, as_json=False)
-            assert any(kind == "plaintext_credential" for kind, _, _, _ in case.answers(doc, locate=False)[2])
+        if name in ("small", "oversized", "long-line"):
+            case.risk_cells(doc, {assignment.split("=", 1)[1].strip(): (None, None, 1)},
+                            paragraph=True)
         if name in ("small", "long-line"):
             assert any(block["kind"]["type"] == "table_cell" for block in detail["content"]["blocks"])
+
+
+def review_cases(cli, root):
+    password = "Fixture" + "Link9Xz"
+    query = "Fixture" + "Query9"
+    target = f"https://tester:{password}@host.test/"
+    query_target = f"jdbc:postgresql://host.test/demo?password={query}&mode=demo"
+    src = root / "credential-links.md"
+    src.write_text("用途 | 说明\n- | -\n"
+                   f"登录 | [控制台]({target})\n"
+                   f"连接 | [连接串]({query_target})\n"
+                   "文档 | [主页](https://docs.test/)\n", encoding="utf-8")
+    case = Case(cli, root / "links")
+    doc = case.ingest(src)
+    case.risk_cells(doc, {password: (1, 1, 3), query: (2, 1, 4)})
+    detail = case.run("doc", "show", doc, "--content")
+    cells = [block["text"] for block in detail["content"]["blocks"]
+             if block["kind"]["type"] == "table_cell"]
+    assert "主页" in cells and "https://docs.test/" not in "\n".join(cells)
+    assert f"[连接串]({query_target})" in cells
+
+    src = root / "wide.md"
+    last_password = "Fixture" + "Wide9Xx"
+    src.write_text("| start |" + " |" * 20000 + f" password={last_password} |\n"
+                   + "| - |" + " - |" * 20000 + " - |\n", encoding="utf-8")
+    case = Case(cli, root / "wide")
+    doc = case.ingest(src)
+    detail = case.run("doc", "show", doc, "--content")
+    assert detail["parse"]["markdown_tables"]["fallback"] == "column_limit"
+    assert "超宽" in case.run("doc", "show", doc, as_json=False)
+    assert detail["parse"]["omitted_blocks"] == detail["parse"]["omitted_bytes"] == 0
+    case.risk_cells(doc, {last_password: (None, None, 1)}, paragraph=True)
+    print("链接和超宽末列的风险均已核对", flush=True)
 
 
 def main():
@@ -221,6 +301,7 @@ def main():
     args.add_argument("--worker", type=Path, required=True)
     args.add_argument("--scratch", type=Path, required=True)
     args.add_argument("--size", action="store_true")
+    args.add_argument("--review", action="store_true")
     options = args.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=options.scratch.resolve()) as directory:
@@ -230,7 +311,9 @@ def main():
         cli = root / options.cli.name
         shutil.copy2(options.cli, cli)
         shutil.copy2(options.worker, runtime / options.worker.name)
-        if options.size:
+        if options.review:
+            review_cases(str(cli), root)
+        elif options.size:
             warnings_and_size(str(cli), root)
         else:
             comparison(str(cli), root)

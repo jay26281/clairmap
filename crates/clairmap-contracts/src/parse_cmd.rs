@@ -493,6 +493,7 @@ impl MarkdownTableNotice {
 #[serde(rename_all = "snake_case")]
 pub enum MarkdownTableFallback {
     BlockLimit,
+    ColumnLimit,
     PlanningBudget,
 }
 
