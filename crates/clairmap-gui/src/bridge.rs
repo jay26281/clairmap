@@ -798,9 +798,13 @@ pub(crate) fn with_background_yield(
     engine.with_pipeline_yield(flag)
 }
 
-/// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview`（与以前相同，已有的不迁移）；
-/// 用环境变量或参数指到别的数据目录时，用 `webview-` 加数据目录路径的 FNV-1a 散列（12 位十六进制，跨版本稳定、
+/// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview-offline`；
+/// 用环境变量或参数指到别的数据目录时，用 `webview-offline-` 加数据目录路径的 FNV-1a 散列（12 位十六进制，跨版本稳定、
 /// 不在目录名里露出路径），让不同数据目录的实例各用各的 WebView 进程与数据，互不挂到一起。
+///
+/// 名字里的 `offline` 对应 [`crate::security::BROWSER_ARGS`]：WebView2 不许启动参数不同的两个程序同时用一个目录，后开的
+/// 那个建不出窗口、直接退出。以前的版本用 `webview`、没有这组参数，沿用旧名字的话，旧窗口还开着时新版就打不开。
+/// 以后再改启动参数，这里要一起换名字。窗口是无痕模式，旧目录里没有要迁移的东西。
 pub(crate) fn webview_subdir(locations: Option<&clairmap_core::Locations>) -> String {
     use clairmap_contracts::system::PathSource;
     match locations {
@@ -811,9 +815,9 @@ pub(crate) fn webview_subdir(locations: Option<&clairmap_core::Locations>) -> St
                 hash ^= u64::from(*byte);
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
-            format!("webview-{:012x}", hash & 0xffff_ffff_ffff)
+            format!("webview-offline-{:012x}", hash & 0xffff_ffff_ffff)
         }
-        _ => "webview".to_string(),
+        _ => "webview-offline".to_string(),
     }
 }
 
@@ -1588,12 +1592,12 @@ mod tests {
                 source,
             },
         };
-        // 默认数据目录与以前相同，取不到位置时也一样。
+        // 默认数据目录用固定的名字，取不到位置时也一样；不能和以前的版本同名（那时没有这组启动参数）。
         assert_eq!(
             super::webview_subdir(Some(&at("d1", PathSource::Default))),
-            "webview"
+            "webview-offline"
         );
-        assert_eq!(super::webview_subdir(None), "webview");
+        assert_eq!(super::webview_subdir(None), "webview-offline");
         // 指到别的数据目录：每个目录各自一份，同一目录每次相同，目录名里没有路径。
         let one = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Environment)));
         let same = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Argument)));
@@ -1601,7 +1605,7 @@ mod tests {
         assert_eq!(one, same);
         assert_ne!(one, other);
         assert!(
-            one.starts_with("webview-") && one.len() == "webview-".len() + 12,
+            one.starts_with("webview-offline-") && one.len() == "webview-offline-".len() + 12,
             "{one}"
         );
         assert!(!one.contains("cases"));

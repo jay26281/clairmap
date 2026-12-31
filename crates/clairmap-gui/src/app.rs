@@ -445,6 +445,10 @@ fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     if let Some(dir) = webview_data_dir(app) {
         builder = builder.data_directory(dir);
     }
+    #[cfg(windows)]
+    {
+        builder = builder.additional_browser_args(security::BROWSER_ARGS);
+    }
     builder.build()?;
     Ok(())
 }
