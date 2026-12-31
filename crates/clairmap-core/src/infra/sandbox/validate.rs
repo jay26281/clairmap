@@ -92,17 +92,25 @@ fn classify(error: serde_json::Error) -> DecodeError {
 /// - 嵌套不超过 [`JSON_MAX_DEPTH`] 层，单个对象不超过 [`JSON_MAX_KEYS`] 个键；
 /// - 字符串没有闭合为语法错误。其余语法问题留给随后的严格反序列化。
 pub(crate) fn prescan(bytes: &[u8]) -> Result<(), DecodeError> {
-    prescan_shape(bytes, false)
+    prescan_shape(bytes, ControlShape::Ordinary)
 }
 
-/// 结构选项只拓宽块定位下的两个已知位置。其他帧和块字段维持原深度与数组限制。
-fn prescan_shape(bytes: &[u8], structure: bool) -> Result<(), DecodeError> {
+#[derive(Clone, Copy)]
+enum ControlShape {
+    Ordinary,
+    StructuredBlocks,
+    IrHead,
+}
+
+/// 附加数组只在已知帧的固定路径通过预检。其余字段维持原深度与数组限制。
+fn prescan_shape(bytes: &[u8], shape: ControlShape) -> Result<(), DecodeError> {
     const STRUCTURED_DEPTH: usize = JSON_MAX_DEPTH + 2;
     let mut depth = 0usize;
     let mut is_object = [false; STRUCTURED_DEPTH + 1];
     let mut keys = [0u32; STRUCTURED_DEPTH + 1];
     let mut field = [&[][..]; STRUCTURED_DEPTH + 1];
     let mut expect_key = false;
+    let mut markdown_line_count = None;
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
@@ -129,7 +137,7 @@ fn prescan_shape(bytes: &[u8], structure: bool) -> Result<(), DecodeError> {
             }
             open @ (b'{' | b'[') => {
                 let object = open == b'{';
-                let field_structure = structure
+                let field_structure = matches!(shape, ControlShape::StructuredBlocks)
                     && depth >= 5
                     && field[1] == b"blocks"
                     && !is_object[2]
@@ -147,7 +155,18 @@ fn prescan_shape(bytes: &[u8], structure: bool) -> Result<(), DecodeError> {
                         }
                         _ => false,
                     };
-                if (depth == 0 && !object) || (!object && depth != 1 && !nested_structure) {
+                let markdown_lines = matches!(shape, ControlShape::IrHead)
+                    && !object
+                    && depth == 3
+                    && field[1] == b"format"
+                    && is_object[2]
+                    && field[2] == b"markdown_tables"
+                    && is_object[3]
+                    && field[3] == b"skipped_lines";
+                if markdown_line_count.is_some()
+                    || (depth == 0 && !object)
+                    || (!object && depth != 1 && !nested_structure && !markdown_lines)
+                {
                     return Err(DecodeError::Contract);
                 }
                 depth += 1;
@@ -158,15 +177,27 @@ fn prescan_shape(bytes: &[u8], structure: bool) -> Result<(), DecodeError> {
                 keys[depth] = 0;
                 field[depth] = &[];
                 expect_key = object;
+                if markdown_lines {
+                    markdown_line_count = Some(1);
+                }
             }
             b'}' | b']' => {
+                markdown_line_count = None;
                 if depth == 0 {
                     return Err(DecodeError::Syntax);
                 }
                 depth -= 1;
                 expect_key = false;
             }
-            b',' => expect_key = depth > 0 && is_object[depth],
+            b',' => {
+                if let Some(count) = &mut markdown_line_count {
+                    *count += 1;
+                    if *count > clairmap_contracts::parse_cmd::MarkdownTableNotice::MAX_LINES {
+                        return Err(DecodeError::Contract);
+                    }
+                }
+                expect_key = depth > 0 && is_object[depth];
+            }
             b':' => expect_key = false,
             _ => {}
         }
@@ -361,6 +392,7 @@ pub(crate) fn ir_decode_reason(error: DecodeError) -> Reason {
 /// 校验通过的文档头：身份字段全部取自核心（库里的记录、解析器登记、声明扩展名），只有识别结果来自 worker。
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AcceptedHead {
+    pub(crate) markdown_tables: Option<clairmap_contracts::parse_cmd::MarkdownTableNotice>,
     /// 文档的 SHA-256（库里的记录，小写十六进制）。
     pub(crate) sha256: String,
     /// 文档字节数（库里的记录）。
@@ -968,7 +1000,9 @@ impl<'a> IrChecker<'a> {
         payload: &[u8],
         sink: &mut S,
     ) -> Result<(), Reason> {
-        let head: IrHead = decode_control(payload).map_err(ir_decode_reason)?;
+        prescan_shape(payload, ControlShape::IrHead).map_err(ir_decode_reason)?;
+        let head: IrHead =
+            serde_json::from_slice(payload).map_err(|error| ir_decode_reason(classify(error)))?;
         if head.ir_version != IR_VERSION {
             return Err(Reason::SchemaInvalid);
         }
@@ -992,9 +1026,22 @@ impl<'a> IrChecker<'a> {
         {
             return Err(Reason::SchemaInvalid);
         }
+        if head.format.markdown_tables.as_ref().is_some_and(|notice| {
+            parser.id != "clairmap.text"
+                || detected != "md"
+                || !notice.valid()
+                || u64::from(notice.skipped_line_count) > head.size.saturating_add(1)
+                || notice
+                    .skipped_lines
+                    .last()
+                    .is_some_and(|line| u64::from(*line) > head.size.saturating_add(1))
+        }) {
+            return Err(Reason::SchemaInvalid);
+        }
         self.parser_tag = format!("{}@{}", parser.id, parser.version);
         self.parser = Some(parser.clone());
         sink.head(AcceptedHead {
+            markdown_tables: head.format.markdown_tables,
             sha256: self.sha_hex.clone(),
             size: self.identity.size,
             detected: head.format.detected,
@@ -1011,7 +1058,12 @@ impl<'a> IrChecker<'a> {
         payload: &[u8],
         sink: &mut S,
     ) -> Result<(), Reason> {
-        prescan_shape(payload, self.structure).map_err(ir_decode_reason)?;
+        let shape = if self.structure {
+            ControlShape::StructuredBlocks
+        } else {
+            ControlShape::Ordinary
+        };
+        prescan_shape(payload, shape).map_err(ir_decode_reason)?;
         let start = self.blocks;
         let mut frame = BlocksFrame {
             checker: self,

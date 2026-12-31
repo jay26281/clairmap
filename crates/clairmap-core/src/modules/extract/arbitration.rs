@@ -19,7 +19,7 @@ use crate::infra::ids::HmacIds;
 use crate::modules::parse;
 
 /// 一份资料发布进图谱最多这么多内容块（表格一格算一块）。放不下的提示与拆表的行数也从这里算。
-pub(crate) const MAX_BLOCKS: u64 = 20_000;
+pub(crate) const MAX_BLOCKS: u64 = clairmap_contracts::ir::MAX_GRAPH_DOCUMENT_BLOCKS;
 /// 一份资料发布进图谱最多这么多提及，图谱、实体与提示都用这一个数。
 pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;

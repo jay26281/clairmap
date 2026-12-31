@@ -1820,6 +1820,7 @@ mod tests {
     ) {
         let mut ir = StagedIr {
             head: AcceptedHead {
+                markdown_tables: None,
                 sha256: sha_of(document_id),
                 size: 4096,
                 detected: "text".to_string(),

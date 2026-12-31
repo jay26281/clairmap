@@ -1421,3 +1421,19 @@ fn sbx_006_hex_helpers_accept_only_lowercase_sha256() {
         None
     );
 }
+
+#[test]
+fn sbx_006_markdown_notice_array_is_limited_to_its_head_path() {
+    use super::{ControlShape, prescan_shape};
+
+    let valid = br#"{"format":{"markdown_tables":{"skipped_lines":[1,2,3]}}}"#;
+    assert!(prescan_shape(valid, ControlShape::IrHead).is_ok());
+    assert!(prescan(valid).is_err());
+    for input in [
+        br#"{"format":{"other":{"skipped_lines":[1,2,3]}}}"#.as_slice(),
+        br#"{"format":{"markdown_tables":{"skipped_lines":[1,2,3,4,5,6,7,8,9,10,11]}}}"#,
+        br#"{"format":{"markdown_tables":{"skipped_lines":[{"line":1}]}}}"#,
+    ] {
+        assert!(prescan_shape(input, ControlShape::IrHead).is_err());
+    }
+}

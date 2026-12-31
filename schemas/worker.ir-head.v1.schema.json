@@ -24,11 +24,71 @@
         "extension_mismatch": {
           "description": "扩展名与识别结果是否不符。",
           "type": "boolean"
+        },
+        "markdown_tables": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarkdownTableNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Markdown 表格读法的提示，与正文截断统计独立。"
         }
       },
       "required": [
         "detected",
         "extension_mismatch"
+      ],
+      "type": "object"
+    },
+    "MarkdownTableFallback": {
+      "description": "需要回退成文字的原因。",
+      "enum": [
+        "block_limit",
+        "column_limit",
+        "planning_budget",
+        "table_has_links",
+        "table_needs_text_context"
+      ],
+      "type": "string"
+    },
+    "MarkdownTableNotice": {
+      "additionalProperties": false,
+      "description": "Markdown 的结构化读法提示。回退的文字仍照常参与抽取。",
+      "properties": {
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarkdownTableFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "需要让整份资料沿用文字读法的原因。"
+        },
+        "skipped_line_count": {
+          "description": "按原文字读的异常表行总数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_lines": {
+          "description": "前十处的原文行号，从 1 起。",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 10,
+          "type": "array"
+        }
+      },
+      "required": [
+        "skipped_line_count",
+        "skipped_lines"
       ],
       "type": "object"
     },

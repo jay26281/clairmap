@@ -1892,6 +1892,7 @@ mod doc_tests {
     fn ir(blocks: Vec<AcceptedBlock>) -> StagedIr<'static> {
         StagedIr {
             head: AcceptedHead {
+                markdown_tables: None,
                 sha256: "00".repeat(32),
                 size: 100,
                 detected: "text".into(),
