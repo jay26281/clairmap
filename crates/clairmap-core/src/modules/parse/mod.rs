@@ -76,6 +76,7 @@ mod lane;
 mod ocr_cache;
 mod passwords;
 pub(crate) mod read_as;
+pub(crate) mod reading_revision;
 mod run;
 mod store;
 #[cfg(test)]
@@ -160,6 +161,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 4,
             name: "read_as",
             sql: include_str!("migrations/0004_read_as.sql"),
+        },
+        Migration {
+            version: 5,
+            name: "reading_revision",
+            sql: include_str!("migrations/0005_reading_revision.sql"),
         },
     ],
 };
@@ -429,7 +435,28 @@ pub(crate) fn commit_staged_read_as(
         claimed.generation,
         read_as_table,
     )?;
+    let consent =
+        reading_revision::consent(&tx.query_view(), &claimed.subject_id, claimed.generation)?;
     let cells = write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
+    reading_revision::record(
+        tx,
+        &claimed.subject_id,
+        claimed.generation,
+        &ir.head.parser.id,
+    )?;
+    if let Some(consent) = &consent {
+        if consent.ocr_blocks != 0
+            && (ir.quality.contains(&QualityFlag::OcrSkipped)
+                || reading_revision::ocr_blocks(
+                    &tx.query_view(),
+                    &claimed.subject_id,
+                    claimed.generation,
+                )? < consent.ocr_blocks)
+        {
+            return Err(SqlError::row_shape(0));
+        }
+        reading_revision::persist_loss(tx, &claimed.subject_id, claimed.generation, consent)?;
+    }
     let content = (read_as_table && ir.head.detected == "tsv").then(|| cells.content());
     if read_as_table || from.is_some() {
         store::set_read_as(
@@ -443,7 +470,11 @@ pub(crate) fn commit_staged_read_as(
     }
     // IR 写入成功之后、在同一个写事务里排抽取任务（ADR-0039 D93 第 2 点）：解析模块只多这一行，不依赖抽取模块。
     // 已有排队的抽取任务时不重复入队；`unsupported`、`blocked` 的结果没有可抽取的当前代，不入队。
-    jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
+    if consent.is_some() {
+        jobs::enqueue_changed_extract(tx, &claimed.subject_id, false)?;
+    } else {
+        jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
+    }
     crate::modules::search::invalidate(
         tx,
         &claimed.subject_id,

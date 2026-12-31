@@ -657,6 +657,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset`、`--mask` | `cli.doc-detail` | — |
 | `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset`、`--mask` | `cli.doc-provenance` | — |
 | `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project`、`--until`、`--read-as`（D201）、`--invalidate-registered`、`--registered-confirmation <代号>`、`--list-registered` | `cli.parse-run` | `parse`（第 12.7 节） |
+| `doc reparse-changed` | 项目 | 写入（预览只读） | `--project`、`--preview`、`--include-registered`、`--registered-confirmation`、`--limit`、`--offset`、`--enqueue-only`、`--dismiss-registration` | `cli.doc-reparse-changed` | `parse`，接续时各段记各自的动作 |
 | `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project`；`--category`、`--tag`（可重复）（ING-017） | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
 | `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document`、`--until` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
@@ -862,6 +863,12 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **带数据的失败**：`parse run` / `doc reparse` 在沙箱不可用（或中途停止）时以 `SANDBOX_UNAVAILABLE`（退出码 7）结束、遇到消费运行互斥或资料已有解析任务被认领时以 `CONFLICT`（4）结束，**信封仍是 `ok = false` 而 `data` 是完整的 `cli.parse-run`**（`parse_unavailable` / `conflict` 为真，`taken` 等计数为 0），与 `import` 的 `PARTIAL` 同一形态（第 2 节）；文本输出：stderr 是错误说明与下一步建议（`doctor` 或 `parse status`），stdout 是结果数据的摘要，写“解析没有开始：…”并说明任务留在队列里（沙箱拒绝且原因是产品位置在挡不住的卷上时列出位置名），不写“解析完成”。其余错误按第 3 节与第 12.6 节。
 - **进度**：通用进度事件（阶段 `Parsing { total, remaining_secs }`，已处理数与**已知总数**——开始时是队列里的任务数，运行期间新入队的子文件累计上去、只增不减——以及按本机速度估算的剩余时间），不含名称与路径；文本输出是“正在解析：已处理 A / 已知 B 个文档，预计还要 T”（估不出剩余时间时不给）。CLI 把 `parse run`、`doc reparse` 与 `note add`（提交之后接着解析）都当长操作：stderr 是终端且没有 `--quiet` 时刷单行进度，第一个事件到来时提示一次“解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析”（`import` 的开始提示仍是导入的那一句）；`--quiet` 不过滤引擎的一次性提示队列（第 5.4、14.6 节的解析提示照常写 stderr）。
 - **审计**：每次消费运行（含 `import` / `note add` 之后的自动消费）记 `parse` 长操作的 begin 与 done（或 failure）两条事件（`op_id`、`trigger`、计数与枚举，不含资料内容，log-events.md 第 3 节、sandbox.md 第 14.5 节）；消费运行之前的重新入队各记一条单事务的 `parse` 事件（`detail = {requeued}`），`doc reparse` 修改读法并复用原队列任务时仍记单事务的 `parse` 事件。资料任务已认领造成的拒绝记一条 `failure`（`error_class = op_conflict`）。`parse clear-cache` 记一条单事务的 `ocr_cache_clear`（`detail = {removed}`）。`parse status` 只读。没有写命令跳过审计的路径（LOG-003）。
+
+**本版读法更新。** `clairmap doc reparse-changed --preview` 分开列普通组与人工处理过的资料。普通组可直接运行 `clairmap doc reparse-changed`。要把人工登记组一起做，加 `--include-registered`，交互确认名单或带上预览返回的 `--registered-confirmation`。名单变化时重新确认。未选的人工登记组留在提示里。分页的 `offset`、`limit` 同时用于资料、人工登记组与待补登名单，各组独立翻页。处在等待口令、暂缓、失败或模型保护条件下的资料按条说明。
+
+确认登记解析与只需重抽的任务后，先重新解析并抽取新代，再放行只需重抽的资料。用原命令或 `pipeline run` 接着做中断后还在队列里的工作。桌面传 `enqueue_only: true` 后交给现有后台流水线。人工登记失效后，可从同一预览取 `lost_registrations` 并按 `next` 补登，或用 `--dismiss-registration <receipt_id>` 划掉。回执标识与换代同事务提交。只有模型认出的内容，重读后需要按 `model_followup` 里的命令补跑模型。该项在新一代已有正文模型抽取结果后从名单移除。
+
+`pipeline.status.reparse_changed` 为可选摘要。检查期间 `checking` 为真，省略 `counts`。查完用 `counts.without_registered` 和 `counts.with_registered` 的 `documents`、`people` 显示两组，只有确认后已入队的任务算正在处理。命令返回逐份原因和下一步。读法号独立于块 ID，由实际读法变更启用；旧版程序打开已升级项目时按现有规则提示恢复升级前备份。
 
 ### 12.8 口令本命令（PRS-007、SEC-012、LOG-004、LLM-001，ADR-0036 D63 第 4 点、D68 第 1 点）
 

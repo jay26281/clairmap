@@ -4022,3 +4022,19 @@ mod sample_tests {
 #[cfg(test)]
 #[path = "run_bench_tests.rs"]
 mod bench_tests;
+
+/// 用户可手动补跑的模型任务，沿用单份资料的路由和准入。
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ReparseModels {
+    pub(crate) note: bool,
+    pub(crate) block: bool,
+}
+
+pub(crate) fn reparse_models(view: &Query<'_>) -> Result<ReparseModels, SqlError> {
+    let configs = super::store::global::list(view)?;
+    let available = |task| route::choose_for_scope(&configs, task, None, None, false).is_ok();
+    Ok(ReparseModels {
+        note: available(LlmTask::NoteExtract),
+        block: available(LlmTask::BlockExtract),
+    })
+}

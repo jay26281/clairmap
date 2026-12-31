@@ -15,6 +15,7 @@
 
 mod dict;
 mod mention;
+pub(crate) use mention::changed_reading_model_sources;
 pub(super) mod relaxed;
 pub(super) use state::{refresh_rule_revision, rule_states_page};
 mod rules;

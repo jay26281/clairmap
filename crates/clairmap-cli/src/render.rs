@@ -105,6 +105,9 @@ type Renderer = fn(&Value) -> Option<String>;
 
 /// 全部渲染表，一张表一行。
 ///
+#[path = "render_reparse_changed.rs"]
+pub(crate) mod reparse_changed;
+
 /// 第一行是本文件里的旧表；其余是按命令组分的文件各自的表，按文件名的字母顺序。
 /// 新命令登记在它所属命令组的文件里（没有就新建一个，在这里按字母顺序加一行），不往旧表里加：
 /// 旧表的末尾是每条开发线都会去追加的同一个位置。

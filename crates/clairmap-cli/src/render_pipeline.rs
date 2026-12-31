@@ -368,6 +368,15 @@ fn waiting(
 fn render_status(data: &Value) -> Option<String> {
     let result: PipelineStatus = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
+    if let Some(hint) = &result.reparse_changed {
+        if hint.checking {
+            let _ = writeln!(out, "正在检查本版读法更新。");
+        }
+        if let Some(counts) = &hint.counts {
+            super::reparse_changed::counts(&mut out, counts);
+            let _ = writeln!(out, "查看名单：clairmap doc reparse-changed --preview");
+        }
+    }
     let reextract_first = result
         .reextract
         .as_ref()
@@ -389,7 +398,23 @@ fn render_status(data: &Value) -> Option<String> {
             stage(row.segment),
             segment_state(
                 row.segment,
-                row.state,
+                if row.segment == PipelineSegment::Parse
+                    && row.state == SegmentState::Idle
+                    && result.reparse_changed.as_ref().is_some_and(|hint| {
+                        hint.checking
+                            || hint.counts.as_ref().is_some_and(|counts| {
+                                counts.eligible
+                                    + counts.with_registered.documents
+                                    + counts.failed
+                                    + counts.excluded
+                                    != 0
+                            })
+                    })
+                {
+                    SegmentState::Waiting
+                } else {
+                    row.state
+                },
                 result.unpublished.as_ref(),
                 result.ocr_skipped.as_ref(),
                 result.not_read.as_ref(),

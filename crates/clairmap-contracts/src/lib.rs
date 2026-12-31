@@ -41,6 +41,7 @@ pub mod qa_cmd;
 pub mod read_as;
 pub mod registered;
 pub mod relation;
+pub mod reparse_changed;
 pub mod riskpack;
 pub mod rule_cmd;
 pub mod rulepack;
@@ -118,6 +119,7 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(project::contracts());
     contracts.extend(qa_cmd::contracts());
     contracts.extend(relation::contracts());
+    contracts.extend(reparse_changed::contracts());
     contracts.extend(riskpack::contracts());
     contracts.extend(rule_cmd::contracts());
     contracts.extend(rulepack::contracts());

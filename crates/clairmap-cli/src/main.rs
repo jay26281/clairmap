@@ -217,6 +217,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                     | "note.edit"
                     | "parse.run"
                     | "doc.reparse"
+                    | "doc.reparse-changed"
                     | "password.add"
                     | "pipeline.run"
                     | "extract.run"
@@ -476,7 +477,9 @@ fn engine_command(
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
         Ok(false) => {
-            let mut reparse = (spec.name == "doc.reparse"
+            let batch_reparse =
+                spec.name == "doc.reparse-changed" && params["include_registered"] == true;
+            let mut reparse = ((spec.name == "doc.reparse" || batch_reparse)
                 && !context.json
                 && !context.quiet
                 && console.interactive())
@@ -522,7 +525,31 @@ fn engine_command(
                         .as_ref()
                         .ok()
                         .filter(|reply| reply.error.is_some())
-                        .and_then(|reply| render::registered_question(&reply.data));
+                        .and_then(|reply| {
+                            if batch_reparse {
+                                let page: clairmap_contracts::reparse_changed::ReparseChanged = serde_json::from_value(reply.data.clone()).ok()?;
+                                let code = page.confirmation.clone()?;
+                                let mut text = render::reparse_changed::registered_page(&page);
+                                let mut offset = page.offset.saturating_add(page.limit);
+                                if page.offset != 0 {
+                                    return None;
+                                }
+                                while u64::from(offset) < page.summary.with_registered.documents {
+                                    let reply = engine.run_command("doc.reparse-changed", serde_json::json!({
+                                        "preview": true, "project": page.project, "offset": offset, "limit": page.limit
+                                    })).ok()?;
+                                    let more: clairmap_contracts::reparse_changed::ReparseChanged = serde_json::from_value(reply.data).ok()?;
+                                    if more.confirmation.as_ref() != Some(&code) || more.registered.is_empty() {
+                                        return None;
+                                    }
+                                    text.push_str(&render::reparse_changed::registered_page(&more));
+                                    offset = offset.saturating_add(page.limit);
+                                }
+                                Some((text, code))
+                            } else {
+                                render::registered_question(&reply.data)
+                            }
+                        });
                     let Some((list, code)) = question else {
                         break result;
                     };

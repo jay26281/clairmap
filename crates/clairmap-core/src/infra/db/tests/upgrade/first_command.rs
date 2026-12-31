@@ -1709,9 +1709,14 @@ const SHAPES: &[Shape] = &[
         "risk_2",
     ),
     (
+        "项目库没有读法号和换代回执",
+        |p| version_in(p.project, "prs") < version_in(latest(), "prs"),
+        "counted_values",
+    ),
+    (
         "最新一版，不用升级",
         |p| p.project == latest(),
-        "counted_values",
+        "reading_revision",
     ),
 ];
 

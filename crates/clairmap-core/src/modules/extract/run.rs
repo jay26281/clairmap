@@ -1007,7 +1007,25 @@ impl Run<'_> {
     fn claim_next(&mut self) -> Result<Option<Claimed>, ExtractRunError> {
         let op_id = self.op.id().to_string();
         let skip = self.retry_set.clone();
-        self.write(|tx| jobs::claim_next_excluding(tx, &op_id, &[JobKind::Extract], &skip, &[]))
+        let fingerprint = &self.context.fingerprint;
+        self.write(|tx| {
+            while let Some(task) =
+                jobs::claim_next_excluding(tx, &op_id, &[JobKind::Extract], &skip, &[])?
+            {
+                let view = tx.query_view();
+                if !jobs::is_changed_extract(&view, &task.task_id)?
+                    || !super::changed_reading::changed_extraction_current(
+                        &view,
+                        &task.subject_id,
+                        fingerprint,
+                    )?
+                {
+                    return Ok(Some(task));
+                }
+                jobs::cancel_changed_task(tx, &task)?;
+            }
+            Ok(None)
+        })
     }
 
     /// 认领本次运行待重试的任务（按任务 ID）。
@@ -1064,6 +1082,10 @@ impl Run<'_> {
                 }
             }
             ExtractScope::Stale => {
+                let changed = self
+                    .session
+                    .db
+                    .read(|view| parse::reading_revision::expired(view, None))?;
                 let mut after: Option<String> = None;
                 while !self.interrupted() {
                     let (last, candidates) = self.session.db.read(|view| {
@@ -1078,7 +1100,10 @@ impl Run<'_> {
                                 || super::commit::revisions(view, &doc)?
                                     .get(&FactProducer::Rules)
                                     .is_some_and(|stamp| stamp.revision != revision);
-                            if stale && parse::current_ir(view, &doc)?.is_some() {
+                            if stale
+                                && !changed.contains_key(&doc)
+                                && parse::current_ir(view, &doc)?.is_some()
+                            {
                                 out.push(doc);
                             }
                         }

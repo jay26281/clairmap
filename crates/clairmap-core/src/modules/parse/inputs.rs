@@ -20,11 +20,21 @@ pub(crate) const NOTE_FORMAT_HINT: &str = "md";
 /// 消费运行的输入查询：持有项目的库（只读）。
 pub(crate) struct SessionInputs<'a> {
     pub(crate) db: &'a Db,
+    changed_sources: (bool, bool, bool),
 }
 
 impl<'a> SessionInputs<'a> {
     pub(crate) fn new(db: &'a Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            changed_sources: (false, false, false),
+        }
+    }
+
+    /// 进入消费前读取当前的 OCR 和模型配置。
+    pub(crate) fn with_changed_sources(mut self, ocr: bool, note: bool, block: bool) -> Self {
+        self.changed_sources = (ocr, note, block);
+        self
     }
 
     /// 文档的输入规格（[`Inputs::input`] 的实现，不经 trait 便于命令层与测试直接调用）。
@@ -72,6 +82,16 @@ impl<'a> SessionInputs<'a> {
 }
 
 impl Inputs for SessionInputs<'_> {
+    fn changed_sources_ready(&self, ocr: bool, model: bool, note: bool) -> bool {
+        (!ocr || self.changed_sources.0)
+            && (!model
+                || if note {
+                    self.changed_sources.1
+                } else {
+                    self.changed_sources.2
+                })
+    }
+
     fn input(&self, subject_id: &str) -> Result<Option<InputSpec>, Reason> {
         self.spec_of(subject_id)
     }

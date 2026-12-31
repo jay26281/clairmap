@@ -350,3 +350,13 @@ pub(crate) fn loosen_permissions(path: &std::path::Path) -> &'static str {
         "MODE_TOO_OPEN"
     }
 }
+
+pub(crate) fn reparse_kill_checkpoint(phase: &str) {
+    if std::env::var("CLAIRMAP_REPARSE_TEST_PHASE").as_deref() == Ok(phase) {
+        let ready = std::env::var_os("CLAIRMAP_REPARSE_TEST_READY").expect("握手路径");
+        std::fs::write(ready, phase).expect("写入握手");
+        loop {
+            std::thread::park();
+        }
+    }
+}

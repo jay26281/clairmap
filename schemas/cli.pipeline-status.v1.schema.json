@@ -388,6 +388,126 @@
       ],
       "type": "object"
     },
+    "ReparseChangedCounts": {
+      "properties": {
+        "by_reason": {
+          "additionalProperties": false,
+          "properties": {
+            "legacy_word_tables": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "markdown_tables": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pdf_password_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rdp_password_state": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "eligible": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "excluded": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lost_registrations": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_followup": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "with_registered": {
+          "$ref": "#/$defs/ReparseGroup"
+        },
+        "without_registered": {
+          "$ref": "#/$defs/ReparseGroup"
+        }
+      },
+      "required": [
+        "eligible",
+        "without_registered",
+        "with_registered",
+        "queued",
+        "excluded",
+        "failed",
+        "by_reason",
+        "lost_registrations",
+        "model_followup"
+      ],
+      "type": "object"
+    },
+    "ReparseChangedSummary": {
+      "properties": {
+        "checking": {
+          "description": "正在检查时省略名单数字，由界面显示“正在检查”。",
+          "type": "boolean"
+        },
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReparseChangedCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "checking"
+      ],
+      "type": "object"
+    },
+    "ReparseGroup": {
+      "properties": {
+        "documents": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "people": {
+          "description": "一个人涉及多份资料时只数一次。没有对应实体的选择按处数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "documents",
+        "people"
+      ],
+      "type": "object"
+    },
     "SegmentState": {
       "description": "一段的当前状态（第 18.3 节）。暂停是界面一侧的会话状态，不在这里。",
       "oneOf": [
@@ -908,6 +1028,17 @@
         }
       ],
       "description": "规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。"
+    },
+    "reparse_changed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReparseChangedSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "本版读法更新的名单摘要；明细由 doc reparse-changed 提供。"
     },
     "segments": {
       "description": "各段的状态，按推进顺序。",

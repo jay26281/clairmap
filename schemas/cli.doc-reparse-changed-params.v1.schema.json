@@ -1,0 +1,62 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-reparse-changed-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dismiss_registration": {
+      "default": null,
+      "description": "划掉这一次失效的登记，使用回执里的标识。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "enqueue_only": {
+      "default": false,
+      "description": "登记后交给后台消费。",
+      "type": "boolean"
+    },
+    "include_registered": {
+      "default": false,
+      "type": "boolean"
+    },
+    "limit": {
+      "default": null,
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "offset": {
+      "default": null,
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "preview": {
+      "default": false,
+      "type": "boolean"
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registered_confirmation": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ReparseChangedParams",
+  "type": "object"
+}

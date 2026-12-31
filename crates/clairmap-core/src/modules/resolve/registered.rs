@@ -153,6 +153,7 @@ pub(crate) struct Redo<'a> {
 }
 
 /// 受影响的一个实体；同一次操作里跨几份资料的只算一个。
+#[derive(Clone)]
 pub(crate) struct Impact {
     pub(crate) entity: String,
     pub(crate) name: Option<String>,
@@ -438,6 +439,80 @@ impl People {
         parts
     }
 
+    /// 批量名单按资料归组，人数在整组内去重。
+    pub(crate) fn affected_documents(&self) -> BTreeSet<&str> {
+        self.people
+            .iter()
+            .flat_map(|person| {
+                person
+                    .supports
+                    .iter()
+                    .map(|s| s.document.as_str())
+                    .chain(person.written.iter().map(|w| w.document.as_str()))
+            })
+            .chain(self.loose.iter().map(|w| w.document.as_str()))
+            .collect()
+    }
+
+    pub(crate) fn affected_count(&self, documents: &BTreeSet<String>) -> usize {
+        self.people
+            .iter()
+            .filter(|person| {
+                person
+                    .supports
+                    .iter()
+                    .any(|s| documents.contains(&s.document))
+                    || person
+                        .written
+                        .iter()
+                        .any(|w| documents.contains(&w.document))
+            })
+            .count()
+            + self.loose(documents).len()
+    }
+
+    /// 批量确认还绑定具体证据、确认/驳回状态和加撤别名的方向。
+    pub(crate) fn changed_reading_fingerprint(&self, documents: &BTreeSet<String>) -> Vec<String> {
+        let mut parts = Vec::new();
+        for person in &self.people {
+            let before = parts.len();
+            for support in person
+                .supports
+                .iter()
+                .filter(|s| documents.contains(&s.document))
+            {
+                parts.push(format!(
+                    "{} {} {} {} {}",
+                    support.document,
+                    support.basis,
+                    support.mention,
+                    support.generation,
+                    support.dormant
+                ));
+            }
+            for written in person
+                .written
+                .iter()
+                .filter(|w| documents.contains(&w.document))
+            {
+                parts.push(written.fingerprint());
+            }
+            if parts.len() != before {
+                parts.push(person.entity.clone());
+                parts.push(person.state.clone());
+                parts.extend(person.kinds.iter().cloned());
+            }
+        }
+        parts.extend(
+            self.loose
+                .iter()
+                .filter(|w| documents.contains(&w.document))
+                .map(Written::fingerprint),
+        );
+        parts.sort_unstable();
+        parts
+    }
+
     /// 没有对应实体的候选选择，在这几份资料上的。
     pub(crate) fn loose(&self, documents: &BTreeSet<String>) -> Vec<Loose> {
         let mut found: Vec<_> = self
@@ -521,6 +596,21 @@ impl People {
 }
 
 impl Written {
+    fn fingerprint(&self) -> String {
+        let kind = match &self.what {
+            WrittenKind::AliasAdded(_) => "alias_add",
+            WrittenKind::AliasRemoved(_) => "alias_remove",
+            WrittenKind::Selection(_) => "selection",
+        };
+        format!(
+            "{} {} {kind} {} {}",
+            self.document,
+            self.mention,
+            self.what.id(),
+            self.dormant
+        )
+    }
+
     fn loose(&self) -> Loose {
         Loose {
             document: self.document.clone(),
@@ -1074,4 +1164,27 @@ pub(crate) fn recoveries<'a>(
             Ok((id.clone(), recovery(view, basis)?))
         })
         .collect()
+}
+
+/// 确认这次登记补回了以前因重新解析失效的证据，随登记事务清掉待办。
+pub(crate) fn clear_reparse_receipts(
+    tx: &mut crate::infra::db::Tx<'_>,
+    project: &str,
+    signer: &ClientIdentity,
+    document: &str,
+    mention: &str,
+) -> Result<(), EntityDecisionError> {
+    let view = tx.query_view();
+    let losses = parse::reading_revision::losses(&view, Some(document))?;
+    if losses.is_empty() {
+        return Ok(());
+    }
+    let recoveries = recoveries(&view, project, signer, losses.iter().map(|(_, _, id)| id))?;
+    for (receipt, _, id) in losses {
+        if matches!(recoveries.get(&id), Some(Recovery::Register { mention: target, .. }) if target == mention)
+        {
+            parse::reading_revision::dismiss(tx, &receipt)?;
+        }
+    }
+    Ok(())
 }

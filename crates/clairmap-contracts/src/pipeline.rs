@@ -220,6 +220,9 @@ pub struct PipelineStatus {
     /// 规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reextract: Option<ReextractHint>,
+    /// 本版读法更新的名单摘要；明细由 doc reparse-changed 提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparse_changed: Option<crate::reparse_changed::ReparseChangedSummary>,
     /// 图谱没能更新、所以没有算风险或风险停在上一次的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,

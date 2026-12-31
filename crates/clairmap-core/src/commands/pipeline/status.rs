@@ -381,6 +381,7 @@ pub(super) fn describe(
                 }),
             segments,
             reextract,
+            reparse_changed: None,
             unpublished: unread.unpublished,
             ocr_skipped: unread.ocr_skipped,
             partly_read: unread.partly_read,
@@ -467,6 +468,47 @@ pub(super) fn snapshot(
     let Some(mut result) = result else {
         return Ok((target.project, None));
     };
+    if !archived {
+        result.status.reparse_changed = crate::commands::reparse_changed::status::read(
+            &mut db,
+            &target,
+            ocr,
+            engine.via == Via::Cli,
+        )?;
+        if result
+            .status
+            .reparse_changed
+            .as_ref()
+            .is_some_and(|summary| {
+                summary.checking
+                    || summary.counts.as_ref().is_some_and(|counts| {
+                        counts.eligible
+                            + counts.with_registered.documents
+                            + counts.queued
+                            + counts.excluded
+                            + counts.failed
+                            + counts.model_followup
+                            != 0
+                    })
+            })
+        {
+            result.status.caught_up = false;
+        }
+    }
+    if !archived
+        && db.read(jobs::changed_extract_waiting).map_err(db_error)?
+        && let Some(extract) = result
+            .status
+            .segments
+            .iter_mut()
+            .find(|row| row.segment == PipelineSegment::Extract)
+    {
+        extract.pending += db
+            .read(jobs::held_changed_extract_count)
+            .map_err(db_error)?;
+        extract.state = SegmentState::Queued;
+        result.status.caught_up = false;
+    }
     let actions = db.live_actions().map_err(db_error)?;
     let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
     for row in &mut result.status.segments {

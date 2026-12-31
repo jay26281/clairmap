@@ -425,6 +425,7 @@ fn unknown() -> PipelineStatus {
         cleaning: false,
         archived_unfinished: false,
         reextract: None,
+        reparse_changed: None,
         unpublished: None,
         ocr_skipped: None,
         partly_read: None,
@@ -800,6 +801,30 @@ fn batch(
         PipelineSegment::Extract => {
             if session
                 .db
+                .read(jobs::changed_extract_waiting)
+                .map_err(db_error)?
+            {
+                #[cfg(test)]
+                crate::runtime::test_support::reparse_kill_checkpoint("before_release");
+                if let Err(error) = session.db.write(
+                    crate::infra::db::OpSpec::new(AuditAction::Extract, session.via)
+                        .target(session.id.clone()),
+                    jobs::release_changed_extract,
+                ) {
+                    return failure(match error {
+                        crate::infra::db::WriteError::Db(error) => error,
+                        crate::infra::db::WriteError::Op(error) => error.into(),
+                        crate::infra::db::WriteError::Audit(error)
+                        | crate::infra::db::WriteError::OpAndAudit { audit: error, .. } => {
+                            DbError::Audit(error)
+                        }
+                    });
+                }
+                #[cfg(test)]
+                crate::runtime::test_support::reparse_kill_checkpoint("after_release");
+            }
+            if session
+                .db
                 .read(|view| parse::auto_extract_due(view, true))
                 .map_err(db_error)?
                 == 0
@@ -823,7 +848,11 @@ fn batch(
             {
                 return Ok(Batch::Locked);
             }
-            let prepared = if context.cooperative {
+            let changed = session
+                .db
+                .read(jobs::changed_extract_queued)
+                .map_err(db_error)?;
+            let prepared = if context.cooperative && !changed {
                 let Some(rules) = engine.pipeline_rates.preparation.ready(context)? else {
                     return Ok(Batch::Preparing);
                 };
@@ -837,10 +866,14 @@ fn batch(
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
-            let rules = prepared.as_deref().map_or_else(
-                || extract::RuleInput::Options(Default::default()),
-                extract::RuleInput::Prepared,
-            );
+            let rules = if changed {
+                extract::RuleInput::Options(extract::ruleset_options(runtime)?)
+            } else {
+                prepared.as_deref().map_or_else(
+                    || extract::RuleInput::Options(Default::default()),
+                    extract::RuleInput::Prepared,
+                )
+            };
             match extract::run_extract(
                 engine,
                 session,

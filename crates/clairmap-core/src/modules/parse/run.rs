@@ -536,6 +536,21 @@ impl<L: Lane> Run<'_, '_, L> {
         }
     }
 
+    fn changed_claim_allowed(
+        tx: &mut Tx<'_>,
+        lane: &L,
+        claimed: &Claimed,
+    ) -> Result<bool, StepError> {
+        if super::reading_revision::claim_allowed(&tx.query_view(), claimed, |ocr, model, note| {
+            lane.changed_sources_ready(ocr, model, note)
+        })? {
+            return Ok(true);
+        }
+        jobs::cancel_changed_task(tx, claimed)?;
+        crate::modules::navigation::refresh(tx, &claimed.subject_id, false)?;
+        Ok(false)
+    }
+
     /// 认领下一个任务：先按取任务顺序取新任务（未达数量限制时），再取本次运行待重试的。
     fn claim(&mut self) -> Result<Option<Claimed>, Halt> {
         if self.stop_batch.is_some_and(|stop| stop()) {
@@ -552,26 +567,38 @@ impl<L: Lane> Run<'_, '_, L> {
             let skip = self.retry_set.clone();
             // 提醒在等回答的树先不取（别的树照常）。
             let waiting: Vec<String> = self.waiting.iter().cloned().collect();
-            let Wrote::Ok(claimed) = self.write(|tx, _| {
-                Ok(jobs::claim_next_excluding(
+            let Wrote::Ok(claimed) = self.write(|tx, lane| {
+                while let Some(claimed) = jobs::claim_next_excluding(
                     tx,
                     &op_id,
                     &[jobs::JobKind::Parse],
                     &skip,
                     &waiting,
-                )?)
+                )? {
+                    if Self::changed_claim_allowed(tx, lane, &claimed)? {
+                        return Ok(Some(claimed));
+                    }
+                }
+                Ok(None)
             })?
             else {
                 return Ok(None);
             };
             if claimed.is_some() {
+                #[cfg(test)]
+                crate::runtime::test_support::reparse_kill_checkpoint("claimed");
                 return Ok(claimed);
             }
         }
         while let Some(task_id) = self.retry.pop_front() {
             self.retry_set.remove(&task_id);
             if let Wrote::Ok(Some(claimed)) =
-                self.write(|tx, _| Ok(jobs::claim(tx, &task_id, &op_id)?))?
+                self.write(|tx, lane| match jobs::claim(tx, &task_id, &op_id)? {
+                    Some(claimed) if Self::changed_claim_allowed(tx, lane, &claimed)? => {
+                        Ok(Some(claimed))
+                    }
+                    _ => Ok(None),
+                })?
             {
                 return Ok(Some(claimed));
             }
@@ -683,6 +710,11 @@ impl<L: Lane> Run<'_, '_, L> {
         let mut held_here = 0_u64;
         let claimed_at = self.claimed_at.get(&claimed.task_id).copied();
         let first = self.write(|tx, lane| {
+            if outcome.result == AttemptResult::Done
+                && !Self::changed_claim_allowed(tx, lane, &claimed)?
+            {
+                return Ok(Finished::Lost);
+            }
             let finished = jobs::finish_with_budget(tx, &claimed, &outcome, budget)?;
             match &finished {
                 Finished::Committed {
@@ -711,7 +743,9 @@ impl<L: Lane> Run<'_, '_, L> {
                 Finished::Committed {
                     result: AttemptResult::Unsupported,
                     ..
-                } if family.is_some() => {
+                } if family.is_some()
+                    && !jobs::is_changed_parse(&tx.query_view(), &claimed.task_id)? =>
+                {
                     lane.commit_unsupported(tx, &claimed, &outcome, family)
                         .map_err(StepError::Publish)?;
                 }
@@ -724,7 +758,19 @@ impl<L: Lane> Run<'_, '_, L> {
             Ok(finished)
         })?;
         let finished = match first {
-            Wrote::Ok(finished) => finished,
+            Wrote::Ok(finished) => {
+                #[cfg(test)]
+                if matches!(
+                    finished,
+                    Finished::Committed {
+                        result: AttemptResult::Done,
+                        ..
+                    }
+                ) {
+                    crate::runtime::test_support::reparse_kill_checkpoint("published");
+                }
+                finished
+            }
             Wrote::Publish(reason) => {
                 // 发布失败：事务回滚，这次没有发布任何子文件。
                 published = Published::default();

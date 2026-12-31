@@ -272,6 +272,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state()
         .sample(sample_doc)
         .next_steps(parse_next_steps),
+        super::reparse_changed::spec(),
     ]
 }
 
@@ -530,7 +531,14 @@ pub(super) fn parse_batch(
     let vault = Vault::open(&session.dir, &session.keys)
         .map_err(|_| ParseError::Db(DbError::InvalidOptions("对象存储不可用")))?;
     let ids = crate::infra::ids::HmacIds::new(session.keys.id_key());
-    let inputs = SessionInputs::new(&session.db);
+    let mut inputs = SessionInputs::new(&session.db);
+    if session.db.read(crate::infra::jobs::changed_parse_queued)? {
+        let model = runtime
+            .global
+            .read(crate::modules::llm::run::reparse_models)?;
+        let ocr = ocr_ready(ocr.enabled, &runtime.locations, false) == OcrReady::Ready;
+        inputs = inputs.with_changed_sources(ocr, model.note, model.block);
+    }
     std::thread::scope(|scope| {
         let mut broker = crate::infra::sandbox::pool::Broker::new(scope);
         parse::run_parse(session, &request, &vault, &ids, &inputs, &mut broker)
@@ -1746,6 +1754,9 @@ mod doc_tests {
     use crate::infra::sandbox::{AttemptExit, AttemptOutcome, ExitKind, StagedBlocks, StagedIr};
     use crate::runtime::test_support::Env;
 
+    #[path = "reparse_changed_tests.rs"]
+    mod reparse_changed_tests;
+
     const OP_ID: &str = "0190bbbb-0000-7000-8000-000000000001";
 
     fn ok<T: serde::de::DeserializeOwned>(engine: &Engine, name: &str, params: Value) -> T {
@@ -1754,6 +1765,17 @@ mod doc_tests {
             .unwrap_or_else(|error| panic!("{name} 应成功：{error}"));
         assert!(reply.error.is_none(), "{name}：{:?}", reply.error);
         serde_json::from_value(reply.data).expect("输出符合契约")
+    }
+
+    #[test]
+    fn acc_413_empty_project_has_read_only_reparse_changed_preview() {
+        let env = Env::new();
+        let engine = env.engine();
+        let result: Value = ok(&engine, "doc.reparse-changed", json!({"preview": true}));
+        assert_eq!(result["summary"]["eligible"], 0);
+        assert_eq!(result["documents"], json!([]));
+        let status: Value = ok(&engine, "pipeline.status", json!({}));
+        assert!(status.get("reparse_changed").is_none());
     }
 
     /// 导入一个文件（不接着解析；任务随入库入队），返回文档 ID。

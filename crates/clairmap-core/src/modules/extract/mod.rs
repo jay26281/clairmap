@@ -45,6 +45,7 @@
 mod admin;
 pub(crate) mod arbitration;
 mod backend;
+mod changed_reading;
 mod classify;
 mod column;
 mod commit;
@@ -140,6 +141,10 @@ pub(crate) use self::status::{
     stale_reasons, status, status_configured,
 };
 
+pub(crate) use self::changed_reading::{
+    changed_reading_model_current, changed_reading_model_sources, changed_reading_stale,
+    changed_reading_still_stale,
+};
 pub(crate) use self::column::{
     ColumnHint, access_type as column_access_type, candidate_type as column_candidate_type,
     column_value_fits,

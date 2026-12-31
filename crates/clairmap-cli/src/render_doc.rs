@@ -33,6 +33,7 @@ use clairmap_core::text::{safe_display, safe_display_content};
 /// 此后新增的命令登记在这里。
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("doc.locate", render_locate),
+    ("doc.reparse-changed", super::reparse_changed::render),
     ("doc.facets", facets),
     ("doc.classify", |data| {
         let result: clairmap_contracts::classify::DocClassifyResult =
