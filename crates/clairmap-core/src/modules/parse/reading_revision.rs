@@ -1,5 +1,12 @@
 //! 读法号只记在发布结果里，不进入块编号。命中判据只看已经校验的旧 IR。
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use clairmap_contracts::common::Span;
+use clairmap_contracts::markdown_tables::{
+    Cells, TableContext, TableStart, cell_ranges, may_contain_link, physical_lines,
+    reference_definition, split_cells, split_sql_password, sql_password_columns, table_lines,
+    table_start,
+};
 
 use clairmap_contracts::ir::QualityFlag;
 use clairmap_contracts::reparse_changed::ReparseReason;
@@ -24,7 +31,7 @@ const CHANGES: &[Change] = &[
         parser: "clairmap.text",
         revision: 1,
         reason: ReparseReason::MarkdownTables,
-        active: false,
+        active: true,
     },
     Change {
         parser: "clairmap.doc",
@@ -157,18 +164,13 @@ pub(crate) fn expired_unless(
             .collect();
         let hits = match c.reason {
             ReparseReason::MarkdownTables => {
-                let mut lines = BTreeMap::<_, MarkdownLines>::new();
-                store::visit_lines(view, &pairs, |pair, text, start, end, span| {
-                    let state = lines.entry(pair).or_default();
-                    if !state.found {
-                        state.block(&text, start, end, span);
-                    }
-                    !stop()
-                })?;
-                lines
-                    .into_iter()
-                    .filter_map(|(key, line)| line.matches().then_some(key))
-                    .collect()
+                let mut hits = markdown_changes(view, &pairs, stop)?;
+                hits.extend(
+                    rows.iter()
+                        .filter(|row| row.quality.contains(&QualityFlag::Truncated))
+                        .map(|row| (row.id.clone(), row.generation)),
+                );
+                hits
             }
             ReparseReason::LegacyWordTables => pairs.into_iter().collect(),
             ReparseReason::PdfPasswordState => {
@@ -213,6 +215,98 @@ pub(crate) fn expired_unless(
     Ok(Some(found))
 }
 
+fn markdown_changes(
+    view: &Query<'_>,
+    pairs: &[store::Generation],
+    stop: &dyn Fn() -> bool,
+) -> Result<BTreeSet<store::Generation>, SqlError> {
+    let mut hits = BTreeSet::new();
+    let mut current: Option<(store::Generation, MarkdownLines)> = None;
+    let mut finish = |current: Option<(store::Generation, MarkdownLines)>| {
+        if let Some((key, lines)) = current
+            && !stop()
+            && lines.changed(stop)
+        {
+            hits.insert(key);
+        }
+    };
+    // 旧段落按资料、块序来，核完一份便释放它的正文。
+    store::visit_lines(view, pairs, |pair, text, start, end, span| {
+        if current.as_ref().is_none_or(|(key, _)| key != &pair) {
+            finish(current.take());
+            current = Some((pair, MarkdownLines::default()));
+        }
+        if stop() {
+            return false;
+        }
+        if let Some((_, lines)) = &mut current {
+            lines.block(&text, start, end, span);
+        }
+        !stop()
+    })?;
+    finish(current);
+    Ok(hits)
+}
+
+// 只在旧结果的段落和定位能拼回连贯正文时，用与 worker 相同的表边界及回退条件排除。
+fn markdown_changes_in(text: &str, stop: &dyn Fn() -> bool) -> bool {
+    let has_references =
+        physical_lines(text).any(|(_, line, _)| stop() || reference_definition(line));
+    let mut lines = table_lines(text).peekable();
+    let mut found = false;
+    while let Some(header) = lines.next() {
+        if stop() {
+            return false;
+        }
+        let Some(start) = lines
+            .peek()
+            .and_then(|divider| table_start(header, *divider))
+        else {
+            continue;
+        };
+        lines.next();
+        let head = match start {
+            TableStart::TooWide(_) => return false,
+            TableStart::Invalid => {
+                while !stop()
+                    && lines.peek().is_some_and(|line| {
+                        line.scope == header.scope && cell_ranges(line.body).next().is_some()
+                    })
+                {
+                    lines.next();
+                }
+                continue;
+            }
+            TableStart::Valid(head) => head,
+        };
+        found = true;
+        let mut context = TableContext::default();
+        if may_contain_link(header.body, has_references) || context.needs_text(header.body) {
+            return false;
+        }
+        let sql = sql_password_columns(header.body, &head);
+        while let Some(line) = lines.peek().filter(|line| line.scope == header.scope) {
+            if stop() {
+                return false;
+            }
+            let body = line.body;
+            let Some(cells) = split_cells(body, head.len()) else {
+                break;
+            };
+            lines.next();
+            if may_contain_link(body, has_references)
+                || context.needs_text(body)
+                || sql
+                    && matches!(&cells, Cells::Within(cells) if cells.len() >= 2
+                    && split_sql_password(&body[cells[0].clone()], &body[cells[1].clone()]))
+            {
+                return false;
+            }
+        }
+    }
+    found
+}
+
 fn markdown_separator(mut line: &str) -> bool {
     line = line.trim();
     while let Some(rest) = line.strip_prefix('>') {
@@ -231,12 +325,24 @@ fn markdown_separator(mut line: &str) -> bool {
     })
 }
 
-#[derive(Default)]
 struct MarkdownLines {
+    text: Option<String>,
     tail: String,
     line: i64,
-    span: Option<clairmap_contracts::common::Span>,
+    span: Option<Span>,
     found: bool,
+}
+
+impl Default for MarkdownLines {
+    fn default() -> Self {
+        Self {
+            text: Some(String::new()),
+            tail: String::new(),
+            line: 0,
+            span: None,
+            found: false,
+        }
+    }
 }
 
 impl MarkdownLines {
@@ -244,13 +350,61 @@ impl MarkdownLines {
         self.found || markdown_separator(&self.tail)
     }
 
-    fn block(
-        &mut self,
-        text: &str,
-        start: i64,
-        end: i64,
-        span: Option<clairmap_contracts::common::Span>,
-    ) {
+    fn changed(&self, stop: &dyn Fn() -> bool) -> bool {
+        self.text
+            .as_ref()
+            .map_or_else(|| self.matches(), |text| markdown_changes_in(text, stop))
+    }
+
+    /// 旧段落只省略空白行。行号或字节位置不能说明间隔只是空白时，沿用保守的分隔行判据。
+    fn append(&mut self, text: &str, start: i64, span: Option<Span>) -> Option<()> {
+        const MAX_OLD_TEXT: u32 = 32 * 1024 * 1024;
+        let source = self.text.as_mut()?;
+        let span = span.filter(|span| span.end <= MAX_OLD_TEXT)?;
+        if usize::try_from(span.end.checked_sub(span.start)?).ok()? != text.len() {
+            return None;
+        }
+        let gap = usize::try_from(
+            span.start
+                .checked_sub(self.span.map_or(0, |span| span.end))?,
+        )
+        .ok()?;
+        let ends_line = source.ends_with(['\n', '\r']);
+        if gap > 0 {
+            if !source.is_empty() && !ends_line {
+                return None;
+            }
+            let blank = usize::try_from(start.checked_sub(self.line)?.checked_sub(1)?).ok()?;
+            if blank == 0 || blank > gap {
+                return None;
+            }
+            // 用 CR 补空行，避免紧接旧块末尾的 CR 时合成一个 CRLF。
+            source.extend(std::iter::repeat_n(' ', gap - blank));
+            source.extend(std::iter::repeat_n('\r', blank));
+        } else {
+            let same_line = source.ends_with('\r') && text.starts_with('\n');
+            let expected = if self.span.is_none() {
+                1
+            } else {
+                self.line + i64::from(ends_line && !same_line)
+            };
+            if start != expected {
+                return None;
+            }
+        }
+        source.push_str(text);
+        Some(())
+    }
+
+    fn block(&mut self, text: &str, start: i64, end: i64, span: Option<Span>) {
+        if self.append(text, start, span).is_none() {
+            self.text = None;
+        }
+        if self.found {
+            self.line = end;
+            self.span = span;
+            return;
+        }
         let joins =
             start == self.line && self.span.zip(span).is_some_and(|(a, b)| a.end == b.start);
         if !joins {

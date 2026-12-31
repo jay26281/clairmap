@@ -27,6 +27,7 @@ pub mod keystore;
 pub mod llm_cmd;
 pub mod location;
 pub mod log_cmd;
+pub mod markdown_tables;
 pub mod mcp;
 pub mod navigation;
 pub mod note;
