@@ -1,6 +1,7 @@
 // 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
+import { MEMORY_PROTECTION_ENV, MEMORY_PROTECTION_UNREADABLE } from "./memory-protection";
 import { importDoneText } from "./batch-counts";
 import { heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
@@ -484,21 +485,22 @@ function channelError<T>(): Outcome<T> {
 }
 
 /** 核心的一次性提示进提示栏：认得的换成界面的写法（lib/notices.ts）。 */
-/** 高吞吐模式（D178）：本进程实际关闭了内存保护时为真；没见到状态时为 null。顶栏据此持续显示标识。 */
-export const throughput = $state({ active: null as boolean | null });
-
 /** 切换项目时加一（UI-BATCH-2）：切换前发出、切换后才回来的调用，不往新项目推核心提示。 */
 let projectEpoch = 0;
 
+/** 上一次提醒过的坏配置说明（D202）。换了说法（文件改好了、等重启）再提醒一次。 */
+let protectionNotice = "";
+
 function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projectId: string | null = app.currentId): void {
-  // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
+  // 环境变量不生效的提醒随每条命令带回：只在设置的“性能”分区里显示（取自自检），不进提示区。
   const advice = (outcome.advice ?? []).filter((entry) => {
-    if (entry.code === "HIGH_THROUGHPUT_ON") {
-      throughput.active = true;
-      return false;
+    if (entry.code === MEMORY_PROTECTION_UNREADABLE) {
+      // 坏配置按开着保护运行的提示，核心给每条用到库的命令都带上：同一句只提醒一次，关掉了不再冒出来。设置页里一直写着。
+      const seen = protectionNotice === entry.message;
+      protectionNotice = entry.message;
+      return !seen;
     }
-    // 环境变量不生效的提醒也随每条命令带回：只在设置的“性能”分区里显示（取自自检），不进提示区。
-    return entry.code !== "HIGH_THROUGHPUT_ENV";
+    return entry.code !== MEMORY_PROTECTION_ENV;
   });
   // 先放带代码的提示，再放普通文字提示；下一步建议只放界面有按钮的（只有说明的不打扰）
   const shown: PresentedNotice[] = [
