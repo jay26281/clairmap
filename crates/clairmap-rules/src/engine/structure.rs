@@ -1204,6 +1204,15 @@ impl Table {
                         samples.insert(header.block_id.clone(), sample);
                     }
                 }
+                // 原形态继续用于列统计，保留同列真口令原有的置信度。
+                // 说明格自身和同一记录的配对证据，使用与星号占位符相同的形态。
+                let record_shape = if header.label == Label::Password
+                    && crate::noise::is_password_note(&block.text)
+                {
+                    Shape::password("******")
+                } else {
+                    shape
+                };
                 if matches!(
                     header.label,
                     Label::Password
@@ -1216,13 +1225,13 @@ impl Table {
                     records
                         .entry(record)
                         .or_default()
-                        .observe(header.label, shape, block);
+                        .observe(header.label, record_shape, block);
                 }
-                Some(shape)
+                Some((shape, record_shape))
             })
             .collect();
         let mut groups = BTreeMap::new();
-        for (mut block, shape) in pending.into_iter().zip(shapes) {
+        for (mut block, shapes) in pending.into_iter().zip(shapes) {
             if let Some((header, boundary, record, axis)) = layout.field(&block) {
                 let group = groups.entry(record).or_insert_with(|| {
                     bind_group_id(
@@ -1231,7 +1240,8 @@ impl Table {
                         &format!("table:{axis}:{boundary}:{record}"),
                     )
                 });
-                let shape = shape.unwrap_or(Shape::Unknown);
+                let (column_shape, record_shape) =
+                    shapes.unwrap_or((Shape::Unknown, Shape::Unknown));
                 let access = matches!(
                     header.label,
                     Label::Password | Label::Account | Label::AccountOrHost
@@ -1246,13 +1256,13 @@ impl Table {
                     },
                     signals: Signals {
                         exact: header.label.exact(&header.spelling),
-                        shape,
+                        shape: record_shape,
                         column: samples
                             .get(&header.block_id)
-                            .map_or(0.0, |sample| sample.contribution(block.seq, shape)),
+                            .map_or(0.0, |sample| sample.contribution(block.seq, column_shape)),
                         paired: records
                             .get(&record)
-                            .is_some_and(|roles| roles.paired(header.label, shape)),
+                            .is_some_and(|roles| roles.paired(header.label, record_shape)),
                         sheet: access && block.password_sheet,
                         hidden: access && block.hidden.is_some(),
                     },

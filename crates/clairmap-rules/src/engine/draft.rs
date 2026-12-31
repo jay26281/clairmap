@@ -53,6 +53,8 @@ pub(crate) enum Role {
 pub(crate) enum ScopeChoice {
     NotScoped,
     Known(String),
+    /// 旧版用说明格中的文件名作作用域。沿用身份，风险判断时不把它当作目标。
+    KnownFromPasswordNote(String),
     Unknown,
 }
 
@@ -60,7 +62,9 @@ impl ScopeChoice {
     pub(crate) fn scope<'a>(&'a self, document_id: &'a str) -> Scope<'a> {
         match self {
             ScopeChoice::NotScoped => Scope::NotScoped,
-            ScopeChoice::Known(value) => Scope::Known(value),
+            ScopeChoice::Known(value) | ScopeChoice::KnownFromPasswordNote(value) => {
+                Scope::Known(value)
+            }
             ScopeChoice::Unknown => Scope::UnknownInDocument(document_id),
         }
     }
@@ -346,6 +350,24 @@ fn account_key(key: &str) -> bool {
     ]
     .iter()
     .any(|label| key_last_segment(key).eq_ignore_ascii_case(label))
+}
+
+fn is_password_cell(block: &FedBlock) -> bool {
+    block.field.as_ref().and_then(|field| field.key()) == Some("口令")
+}
+
+/// 仅在数字后紧接独立的量词时，把带标签的候选看作数量。
+fn account_quantity(value: &str, after: &str) -> bool {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut rest = after.trim_start().chars();
+    matches!(rest.next(), Some('个' | '条' | '项' | '名' | '位' | '户'))
+        && rest.next().is_none_or(|c| {
+            c.is_whitespace()
+                || c.is_ascii_punctuation()
+                || "，。、；：！？（）【】『』「」《》“”‘’…—".contains(c)
+        })
 }
 
 /// 扁平配置的账号只认同一块、相同键路径前缀下唯一的主机。
@@ -782,6 +804,7 @@ impl ExtractSession<'_> {
                         ScopeChoice::Unknown
                     }
                     None => config_account_system(draft, &anchors, &self.buffer[draft.block].text)
+                        .map(|system| system.map_or(ScopeChoice::Unknown, ScopeChoice::Known))
                         .unwrap_or_else(|| {
                             nearest_anchor(
                                 draft,
@@ -796,9 +819,22 @@ impl ExtractSession<'_> {
                                             || draft.span.end <= anchor.span.start)
                                 },
                             )
-                            .and_then(|anchor| anchors[anchor].system_id.clone())
-                        })
-                        .map_or(ScopeChoice::Unknown, ScopeChoice::Known),
+                            .and_then(|index| {
+                                let anchor = &anchors[index];
+                                let system = anchor.system_id.clone()?;
+                                let block = &self.buffer[anchor.block];
+                                Some(
+                                    if is_password_cell(block)
+                                        && noise::is_password_note(&block.text)
+                                    {
+                                        ScopeChoice::KnownFromPasswordNote(system)
+                                    } else {
+                                        ScopeChoice::Known(system)
+                                    },
+                                )
+                            })
+                            .unwrap_or(ScopeChoice::Unknown)
+                        }),
                 },
                 EntityType::WebPath => {
                     match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
@@ -1001,8 +1037,26 @@ impl ExtractSession<'_> {
                 return Ok(false);
             }
         }
-        // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
-        let mut example = false;
+        if draft.entity_type == EntityType::Account
+            && draft.rule.is_some_and(|index| {
+                self.rs.rules[index].reference == "clairmap.system/sys.account-label"
+            })
+            && text
+                .get(draft.span.end as usize..line_end)
+                .is_some_and(|after| account_quantity(&draft.value, after))
+        {
+            self.stats.suppressed += 1;
+            return Ok(false);
+        }
+        let field_span = draft.parent_id.is_none()
+            && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim());
+        let whole_field = field_span && draft.parts.is_empty();
+        let password_cell =
+            whole_field && draft.entity_type == EntityType::Credential && is_password_cell(block);
+
+        // 降噪过滤器（EXT-008）：口令说明只在已识别的整格口令里判定。
+        let mut example = password_cell
+            && noise::PLACEHOLDER.judge_password_cell(&draft.value) == NoiseVerdict::Example;
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
             let context = NoiseContext {
@@ -1106,9 +1160,6 @@ impl ExtractSession<'_> {
                 && a.name != super::prose::REUSES
                 && !super::confidence::is_internal(&a.name)
         });
-        let field_span = draft.parent_id.is_none()
-            && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim());
-        let whole_field = field_span && draft.parts.is_empty();
         let bound_port = field_span && draft.role == Role::Bound && draft.parts.len() == 1;
         let field = block.field.as_ref().filter(|_| whole_field || bound_port);
         let config = block.config.as_ref().filter(|_| whole_field || bound_port);
@@ -1284,6 +1335,8 @@ impl ExtractSession<'_> {
         if draft.entity_type == EntityType::WebPath && matches!(draft.scope, ScopeChoice::Unknown) {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
         }
+        hint.scope_from_password_note =
+            matches!(draft.scope, ScopeChoice::KnownFromPasswordNote(_));
         support::write(&mut attributes, hint);
         let inserted = self.insert_mention(
             key,

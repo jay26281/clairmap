@@ -1534,3 +1534,150 @@ fn ext_012_account_binding_respects_configuration_records_and_table_rows() {
         assert!(group("demo_writer") != group("demo_reader"));
     }
 }
+
+#[test]
+fn ext_008_account_counts_are_not_account_values() {
+    for text in [
+        "特权账号 156 条",
+        "账号：156 条",
+        "账号：156条，等候复核",
+        "账号：156 个（含停用）",
+        "账号：156 项 (本月)",
+        "账号：156 条。下一部分",
+        "账号：156 条  需复核",
+        "「账号：156 条」已复核",
+    ] {
+        let hits = extract(strict_builtin_rules(), &[paragraph(text)]);
+        assert!(
+            !hits
+                .iter()
+                .any(|hit| hit.entity_type == EntityType::Account),
+            "{text}"
+        );
+    }
+    for text in [
+        "账号：156",
+        "使用账号：156，等候复核",
+        "账号：156 条目下继续核对",
+        "账号：156 个人使用",
+        "账号：156X 条",
+    ] {
+        let hits = extract(strict_builtin_rules(), &[paragraph(text)]);
+        assert!(
+            hits.iter()
+                .any(|hit| hit.entity_type == EntityType::Account),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn ext_008_password_table_notes_are_retained_as_examples() {
+    let rs = strict_builtin_rules();
+    let ledger = |header, password| {
+        extract(
+            rs,
+            &[
+                (table(), ""),
+                (cell(0, 0), "账号"),
+                (cell(0, 1), header),
+                (cell(1, 0), "admin"),
+                (cell(1, 1), password),
+            ],
+        )
+    };
+    let masked = ledger("密码", "******");
+    let masked_account = get(&masked, "block_3", EntityType::Account);
+    for note in [
+        "见密码本",
+        "无",
+        "-",
+        "（IT托管）",
+        "见工单INC20260912",
+        "已交给IT2组",
+        "见密码.xlsx",
+    ] {
+        let hits = ledger("密码", note);
+        let secret = get(&hits, "block_4", EntityType::Credential);
+        assert!(secret.example, "{note}");
+        assert!(secret.confidence <= 0.3, "{note}");
+        assert_eq!(secret.raw, note);
+        let account = get(&hits, "block_3", EntityType::Account);
+        assert_eq!(account.confidence, masked_account.confidence, "{note}");
+        if note == "见密码.xlsx" {
+            // 说明格的文件名不再给高权限账号提供目标证据，账号使用旧身份。
+            let legacy = ledger("备注", note);
+            assert_eq!(
+                account.normalized,
+                get(&legacy, "block_3", EntityType::Account).normalized
+            );
+            assert!(
+                crate::engine::support::read(&account.attributes)
+                    .unwrap()
+                    .scope_from_password_note
+            );
+            assert!(
+                !crate::risk::AccountSupportFact::from_value(
+                    account.normalized.as_deref(),
+                    &account.attributes
+                )
+                .scoped
+            );
+        }
+    }
+    for text in ["密码：无", "密码：见密码本"] {
+        let hits = extract(rs, &[paragraph(text)]);
+        assert!(
+            !hits
+                .iter()
+                .any(|hit| hit.entity_type == EntityType::Credential),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn ext_008_password_notes_preserve_neighboring_real_password_scores() {
+    let rs = strict_builtin_rules();
+    let extract_secret = |value| {
+        let hits = extract(
+            rs,
+            &[
+                (table(), ""),
+                (cell(0, 0), "账号"),
+                (cell(0, 1), "密码"),
+                (cell(1, 0), "root"),
+                (cell(1, 1), value),
+                (cell(2, 0), "admin"),
+                (cell(2, 1), "见密码本"),
+                (cell(3, 0), "operator"),
+                (cell(3, 1), "Demo#RQ27e"),
+                (cell(4, 0), "demo_ops"),
+                (cell(4, 1), "无"),
+            ],
+        );
+        let secret = get(&hits, "block_8", EntityType::Credential);
+        assert!(!secret.example);
+        secret.confidence
+    };
+    // 虚构的工单号和真实口令原先在列统计里都贡献相同的正信号。
+    assert_eq!(
+        extract_secret("见工单INC20260912"),
+        extract_secret("Demo#Yv28t")
+    );
+}
+
+#[test]
+fn ext_006_account_scope_can_use_the_address_after_the_account() {
+    let hits = extract(
+        strict_builtin_rules(),
+        &[paragraph(
+            "维护登录 账号 fixture_maint 来源 192.0.2.18 认证成功",
+        )],
+    );
+    let account = get(&hits, "block_0", EntityType::Account);
+    assert_eq!(
+        account.normalized.as_deref(),
+        Some("fixture_maint@192.0.2.18")
+    );
+}

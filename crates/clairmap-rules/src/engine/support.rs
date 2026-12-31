@@ -19,6 +19,9 @@ pub struct Hint {
     pub ambiguous: bool,
     pub wechat_phone: bool,
     pub low_entropy: bool,
+    /// 账号原有的作用域来自同一记录的说明格，只用于保持身份。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scope_from_password_note: bool,
 }
 
 pub fn is_internal(name: &str) -> bool {
@@ -262,5 +265,6 @@ pub(super) fn from_match(
         ambiguous: false,
         wechat_phone,
         low_entropy,
+        scope_from_password_note: false,
     }
 }

@@ -57,6 +57,149 @@ impl NoiseFilter for Placeholder {
     }
 }
 
+impl Placeholder {
+    /// 只由整格的口令提及调用；原值仍用于归并、定位和处置。
+    pub(crate) fn judge_password_cell(&self, value: &str) -> NoiseVerdict {
+        if is_password_note(value) {
+            NoiseVerdict::Example
+        } else {
+            NoiseVerdict::Keep
+        }
+    }
+}
+
+const PASSWORD_CELL_NOTES: &[&str] = &[
+    "无",
+    "暂无",
+    "-",
+    "--",
+    "—",
+    "——",
+    "/",
+    "已修改",
+    "已更改",
+    "已更换",
+    "已改",
+    "已重置",
+    "已交接",
+    "未启用",
+    "不适用",
+    "走统一登录",
+    "统一登录",
+    "单点登录",
+    "同堡垒机",
+    "同域账号",
+    "动态口令",
+    "动态令牌",
+    "短信验证码",
+];
+
+/// 对整格比较。只剥一对配套的外括号，不改提及原文。
+pub(crate) fn is_password_note(value: &str) -> bool {
+    let value = value.trim();
+    let value = [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')]
+        .into_iter()
+        .find_map(|(open, close)| value.strip_prefix(open)?.strip_suffix(close))
+        .map_or(value, str::trim);
+    if PASSWORD_CELL_NOTES.contains(&value) {
+        return true;
+    }
+    let length = value.chars().take(25).count();
+    if length > 24 || value.contains(['\r', '\n']) {
+        return false;
+    }
+    if let Some(location) = ["见", "详见", "参见", "请见", "存于", "存放于", "保存在"]
+        .into_iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+        && password_note_location(location.trim())
+    {
+        return true;
+    }
+    let recipient = ["已交给", "已移交", "已转交"]
+        .into_iter()
+        .find_map(|prefix| value.strip_prefix(prefix));
+    let responsible = (length <= 12 && value.ends_with("托管"))
+        || (length <= 16 && recipient.is_some_and(|name| !name.trim().is_empty()));
+    responsible && !has_password_token(value)
+}
+
+/// 连写的口令可能含有 @、# 等符号，不能用这些符号拆开字母与数字。
+fn has_password_token(value: &str) -> bool {
+    // 汉字和空白分隔说明文字。全角字母与数字也可能是口令的一部分。
+    static BOUNDARY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Han}\s]").expect("口令说明分隔符"));
+    BOUNDARY.split(value).any(|part| {
+        part.chars().take(6).count() == 6
+            && part.chars().any(char::is_alphabetic)
+            && part.chars().any(char::is_numeric)
+    })
+}
+
+fn password_note_location(value: &str) -> bool {
+    const PLACES: &[&str] = &[
+        "密码本",
+        "密码库",
+        "口令本",
+        "台账",
+        "表",
+        "附件",
+        "附表",
+        "附录",
+        "备注",
+        "文档",
+        "手册",
+        "说明",
+        "工单",
+        "保险柜",
+        "信封",
+        "邮件",
+        "系统",
+        "平台",
+        "堡垒机",
+    ];
+    let location_text = |text: &str| {
+        text.chars()
+            .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+    };
+    if let Some((name, extension)) = value.rsplit_once('.')
+        && !name.is_empty()
+        && location_text(name)
+        && matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "xlsx" | "docx" | "pdf" | "txt"
+        )
+    {
+        return true;
+    }
+    PLACES.iter().any(|place| {
+        value.match_indices(place).any(|(start, _)| {
+            let (before, rest) = value.split_at(start);
+            let suffix = rest[place.len()..].trim();
+            location_text(before)
+                && !has_password_token(before)
+                && (suffix.is_empty() || password_note_number(suffix))
+        })
+    })
+}
+
+fn password_note_number(number: &str) -> bool {
+    let number = number
+        .strip_prefix('（')
+        .and_then(|s| s.strip_suffix('）'))
+        .or_else(|| number.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
+        .map_or(number, str::trim);
+    let Some(digit) = number.find(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    let (prefix, digits) = number.split_at(digit);
+    let prefix = prefix.strip_suffix(['-', '#']).unwrap_or(prefix);
+    prefix.len() <= 8
+        && prefix.bytes().all(|b| b.is_ascii_uppercase())
+        && digits
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// 值里有变量引用：`$host`、`${VAR}`（`$` 后面是字母或 `{`）。
 fn has_variable(value: &str) -> bool {
     value
@@ -271,6 +414,29 @@ mod tests {
             NoiseVerdict::Keep
         );
         assert_eq!(judge(EntityType::Phone, "138****1234"), NoiseVerdict::Keep);
+    }
+
+    #[test]
+    fn ext_008_password_note_limits_preserve_ambiguous_values() {
+        for note in [
+            format!("详见{}密码本", "甲".repeat(22)),
+            format!("{}托管", "甲".repeat(11)),
+            format!("已移交{}", "甲".repeat(14)),
+            "已交给李四Ｋｘ７＠ｍＱ２ｐ".into(),
+            "ЖкЛ456托管".into(),
+            "已交给李四Kx7@mQ2p".into(),
+            "（（见密码本））".into(),
+            "见山是山123".into(),
+            "见面表白520".into(),
+            "见密码本A234bc".into(),
+            "没有".into(),
+            "未设置".into(),
+        ] {
+            assert!(!is_password_note(&note), "{note}");
+        }
+        assert!(is_password_note(&format!("详见{}密码本", "甲".repeat(19))));
+        assert!(is_password_note(&format!("{}托管", "甲".repeat(10))));
+        assert!(is_password_note(&format!("已移交{}", "甲".repeat(13))));
     }
 
     #[test]

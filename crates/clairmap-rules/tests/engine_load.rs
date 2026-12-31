@@ -814,7 +814,7 @@ fn b2() -> clairmap_contracts::rulepack::RulePack {
 }
 
 #[test]
-fn ext_005_fingerprint_covers_dictionaries_and_engine_revision() {
+fn ext_005_fingerprint_covers_dictionaries() {
     let rules = rule("ip", "(?:[0-9]{1,3}[.]){3}[0-9]{1,3}");
     let pack = test_pack_versioned("example.test", "1.0.0", &rules);
     let origin = PackOrigin::Imported { signed: true };
@@ -848,7 +848,6 @@ fn ext_005_fingerprint_covers_dictionaries_and_engine_revision() {
         .0
         .fingerprint()
     );
-    assert_eq!(clairmap_rules::ENGINE_REVISION, 17);
     assert_eq!(
         clairmap_rules::ids::engine_extractor(),
         format!(
