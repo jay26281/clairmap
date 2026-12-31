@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 import zipfile
 
 FIXTURES = Path(__file__).resolve().parents[1] / "testdata/eval/markdown-tables"
@@ -346,10 +347,13 @@ def review_cases(cli, root):
         ("svc_a", "Ab[12]xz", "http://192.0.2.5:8080"),
         ("svc_b", "N9a]b8Zx", "http://192.0.2.6:8080"),
     ), start=1):
+        endpoint = urlsplit(address)
         for col, (kind, value) in enumerate((("account", account), ("credential", secret), ("url", address))):
             mention, = [item for item in mentions if (item["type"], item["raw"]) == (kind, value)]
             cell = blocks[mention["block_id"]]["kind"]
             assert (cell["type"], cell["row"], cell["column"]) == ("table_cell", row, col)
+            if kind == "account":
+                assert mention["normalized"] == f"{account}@{endpoint.hostname}:{endpoint.port}/tcp"
         assert ("uses_credential", account, secret) in relations
         assert any(kind == "served_by" and left == address for kind, left, _ in relations)
 
