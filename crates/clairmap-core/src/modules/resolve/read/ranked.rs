@@ -9,6 +9,8 @@ use super::{
 };
 use crate::modules::graph;
 
+mod page_keys;
+
 const BATCH: u32 = 512;
 const MAX_RANK_BYTES: usize = 64 * 1024 * 1024;
 
@@ -36,7 +38,66 @@ struct Candidate {
     key: Key,
 }
 
+fn descending(sort: Option<EntitySort>) -> bool {
+    matches!(
+        sort,
+        Some(EvidenceDesc | ValueDesc | ConfidenceDesc | DegreeDesc)
+    )
+}
+
+fn sort_candidates(rows: &mut [Candidate], sort: Option<EntitySort>) {
+    rows.sort_unstable_by(|a, b| {
+        (if descending(sort) {
+            b.key.cmp(&a.key)
+        } else {
+            a.key.cmp(&b.key)
+        })
+        .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+fn matches_item(query: Option<&str>, item: &EntitySummary) -> bool {
+    query.is_none_or(|query| {
+        fold(&item.label).contains(query)
+            || item
+                .normalized
+                .as_deref()
+                .is_some_and(|value| fold(value).contains(query))
+    })
+}
+
 pub(crate) fn ranked_entity_page(
+    snap: &Snapshot<'_, '_>,
+    filter: &EntityFilter<'_>,
+    ranking: EntityRanking<'_>,
+    start: &Position,
+    limit: u32,
+    related: bool,
+) -> ReadResult<(Page<EntitySummary>, bool)> {
+    filter.evidence.validate()?;
+    let initially_current = snap.current_supports();
+    if let Some(sort) = ranking.sort
+        && page_keys::supports(filter)
+    {
+        let (page, approximate, used_published_only) =
+            page_keys::page(snap, filter, &ranking, sort, start, limit, related)?;
+        if matches!(sort, DegreeAsc | DegreeDesc)
+            && used_published_only
+            && initially_current
+            && !snap.current_supports()
+        {
+            return page_keys::page(snap, filter, &ranking, sort, start, limit, related)
+                .map(|(page, approximate, _)| (page, approximate));
+        }
+        return Ok((page, approximate));
+    }
+    ranked_entity_page_reference(snap, filter, ranking, start, limit, |item| {
+        graph::enrich_entity_list(snap, item, related)
+    })
+    .map(|page| (page, false))
+}
+
+pub(crate) fn ranked_entity_page_reference(
     snap: &Snapshot<'_, '_>,
     filter: &EntityFilter<'_>,
     ranking: EntityRanking<'_>,
@@ -44,7 +105,6 @@ pub(crate) fn ranked_entity_page(
     limit: u32,
     mut enrich: impl FnMut(&mut EntitySummary) -> ReadResult<()>,
 ) -> ReadResult<Page<EntitySummary>> {
-    filter.evidence.validate()?;
     let state = filter.state.as_ref().and_then(enum_text);
     let types = filter
         .entity_type
@@ -177,18 +237,7 @@ pub(crate) fn ranked_entity_page(
             break;
         }
     }
-    let descending = matches!(
-        sort,
-        Some(EvidenceDesc | ValueDesc | ConfidenceDesc | DegreeDesc)
-    );
-    ranked.sort_unstable_by(|a, b| {
-        let order = if descending {
-            b.key.cmp(&a.key)
-        } else {
-            a.key.cmp(&b.key)
-        };
-        order.then_with(|| a.id.cmp(&b.id))
-    });
+    sort_candidates(&mut ranked, sort);
     let offset = match start.key.as_slice() {
         [] if start.segment == 0 => 0,
         [id] if start.segment == 0 && full_id(id, "ent_") => {
@@ -207,15 +256,7 @@ pub(crate) fn ranked_entity_page(
         |row| {
             let basis = store::basis(snap.view, &row.id)?.ok_or_else(|| SqlError::row_shape(0))?;
             let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?
-                .filter(|item| {
-                    ranking.query.is_none_or(|query| {
-                        fold(&item.label).contains(query)
-                            || item
-                                .normalized
-                                .as_deref()
-                                .is_some_and(|value| fold(value).contains(query))
-                    })
-                });
+                .filter(|item| matches_item(ranking.query, item));
             if let Some(item) = &mut item {
                 if matches!(sort, Some(DegreeAsc | DegreeDesc))
                     && let Key::Metric(count) = row.key

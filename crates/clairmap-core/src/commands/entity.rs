@@ -372,6 +372,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         cursor: p.cursor.as_deref(),
         scope,
     };
+    let mut order_may_differ = false;
     read_with_documents(
         engine,
         request,
@@ -403,7 +404,16 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                     query: query.as_deref(),
                     sort: p.sort,
                 };
-                resolve::ranked_entity_page(snap, &filter, ranking, start, limit, enrich)?
+                let (page, approximate) = resolve::ranked_entity_page(
+                    snap,
+                    &filter,
+                    ranking,
+                    start,
+                    limit,
+                    p.include_related,
+                )?;
+                order_may_differ = approximate;
+                page
             } else {
                 let batch_degrees =
                     p.category.is_some() && limit > 32 && !p.include_related && !p.include_retired;
@@ -430,6 +440,12 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
     )
     .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
+        if order_may_differ {
+            engine.push_advice(CommandAdvice::new(
+                "graph.degree_order_pending",
+                "图谱还在整理，次序可能有出入。",
+            ));
+        }
         Reply::ok(output)
     })
 }

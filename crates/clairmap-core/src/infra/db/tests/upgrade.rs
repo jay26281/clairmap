@@ -767,6 +767,31 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: RESTORED_SEED,
         check: check_restored,
     },
+    FreezePoint {
+        // 实体和关系各加一条分页覆盖索引。
+        name: "entity_page_keys",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_entity_page_keys,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -1360,6 +1385,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("sch", 2),
             ("ers", 1),
             ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
+        "entity_page_keys",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
             ("qa", 1),
             ("nav", 1),
             ("cls", 1),
@@ -4267,7 +4314,29 @@ fn nfr_006_upgrade_from_model_dictionary_sources_keeps_project_data() {
 
 #[test]
 fn nfr_006_upgrade_from_counted_values_keeps_project_data() {
-    run_point("counted_values");
+    run_point_with("counted_values", Some(check_entity_page_keys));
+}
+
+#[test]
+fn nfr_006_upgrade_from_entity_page_keys_keeps_project_data() {
+    run_point("entity_page_keys");
+}
+
+fn check_entity_page_keys(upgraded: &Upgraded) {
+    check_restored(upgraded);
+    let indexes = upgraded
+        .session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT name FROM sqlite_schema WHERE type='index'
+             AND name IN ('ers_entity_page_keys','grf_relation_page_keys') ORDER BY name",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(indexes, ["ers_entity_page_keys", "grf_relation_page_keys"]);
 }
 
 /// 第 8 版带处置与证据的风险结果，升级后原样留着，旧证据行标明还没认过。

@@ -23,6 +23,7 @@ use crate::modules::{extract, ingest, parse};
 use super::*;
 
 mod overview;
+mod rank_pages;
 mod stale_dict;
 mod xref;
 

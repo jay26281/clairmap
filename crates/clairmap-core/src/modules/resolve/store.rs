@@ -549,3 +549,17 @@ pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<S
     }
     Ok(docs.into_iter().collect())
 }
+
+pub(super) fn entities_supported_by(
+    view: &Query<'_>,
+    documents: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT s.effective_entity_id FROM json_each(?1) j
+         CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_document ON s.document_id=j.value
+         WHERE s.deleted=0 AND s.effective_entity_id IS NOT NULL LIMIT ?2",
+        &[documents.into(), limit.into()],
+        |row| row.get_text(0),
+    )
+}

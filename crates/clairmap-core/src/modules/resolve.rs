@@ -27,6 +27,8 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay, value_budget_exceeded,
 };
 pub(crate) use read::entity_stats_page;
+#[cfg(test)]
+pub(crate) use read::ranked_entity_page_reference;
 pub(super) use read::{
     CheckedDocuments, DocumentPass, MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument,
     Support, collect_page, endpoint, full_id, inspect_supports, live_relation_endpoint,
@@ -39,7 +41,9 @@ pub(crate) use read::{
     ranked_entity_page, risk_account_supports, risk_assignments, risk_edited_accounts, risk_label,
     risk_members,
 };
-pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
+pub(in crate::modules) use read::{
+    LocationGroup, LocationGroupKind, entities_at_mention, entities_supported_by,
+};
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
@@ -76,11 +80,18 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("ers_alias", TableClass::D),
         TableSpec::table("ers_arbitration", TableClass::D),
     ],
-    steps: &[Migration {
-        version: 1,
-        name: "entities",
-        sql: include_str!("resolve/migrations/0001_ers.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "entities",
+            sql: include_str!("resolve/migrations/0001_ers.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "page_keys",
+            sql: include_str!("resolve/migrations/0002_page_keys.sql"),
+        },
+    ],
 };
 
 pub(super) fn decision_error(error: DecisionError) -> EntityDecisionError {
