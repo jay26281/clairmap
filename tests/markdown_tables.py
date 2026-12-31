@@ -384,6 +384,8 @@ def review_cases(cli, root):
     case = Case(cli, root / "text-context")
     doc = case.ingest(src)
     detail = case.run("doc", "show", doc, "--content")
+    mentions = case.run("mention", "list", "--doc", doc)["items"]
+    assert sum(m["type"] == "credential" and m["raw"] == "Lantern-RW-9558" for m in mentions) == 1
     assert detail["parse"]["markdown_tables"]["fallback"] == "table_needs_text_context"
     assert all(block["kind"]["type"] == "paragraph" for block in detail["content"]["blocks"])
     assert (

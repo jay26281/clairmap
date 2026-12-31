@@ -441,6 +441,14 @@ fn prs_005_markdown_short_reference_needs_a_document_definition() {
             1
         );
     }
+    assert_link_fallback(
+        r"A | B
+- | -
+[飞书\]内网] | https://relay.test/
+
+[飞书\]内网]: /portal
+",
+    );
     let split_label = "A | B\n- | -\n[控制 | 台]\n\n[控制台]: /path";
     assert_eq!(tables(&blocks(split_label.as_bytes(), "md", 17)), 1);
 }
@@ -465,7 +473,12 @@ fn prs_003_markdown_keeps_context_dependent_rows_in_plain_text() {
     for table in [
         "项目 | 内容\n- | -\n**AccessKeySecret** | sample\n",
         "项目 | 内容\n- | -\nsEcReTiD | sample\n",
-        "用途 | 值\n- | -\n后台密码哈希 | sample\n",
+        "分组 | 用途 | 值\n- | - | -\n生产 | 后台密码哈希 | sample\n",
+        "分组 | 协议 | 参数\n- | - | -\n生产 | SNMPv2c | ro=sample\n",
+        "分组 | 项目 | 内容\n- | - | -\n生产 | access_key_id | sample\n",
+        "账号 | password_hash\n- | -\nops | sample\n",
+        "账号 | 密码\n- | -\nops | 0123456789abcdef0123456789abcdef\n",
+        "平台 | AccessKeyId | AccessKeySecret\n- | - | -\napp | id | secret\n",
         "账号 | SHA-256\n- | -\nops | sample\n",
         "设备 | snmp\n- | -\ncore | ro=sample\n",
         "协议 | 参数\n- | -\nSNMP | ro=sample\n",
@@ -478,9 +491,9 @@ fn prs_003_markdown_keeps_context_dependent_rows_in_plain_text() {
         assert!(run.blocks == blocks(input, "txt", 23));
     }
     for table in [
-        "平台 | AccessKeyId | AccessKeySecret\n- | - | -\napp | id | secret\n",
+        "账号 | 密码 | 变更摘要\n- | - | -\nops | sample | 新建\n",
         "操作 | 条件\n- | -\nSET v='sample' | WHERE k='public'\n",
-        "类别 | 内容\n- | -\nshadow | file\n",
+        "类别 | 内容\n- | -\n类别项 | file\n",
     ] {
         assert_eq!(tables(&blocks(table.as_bytes(), "md", 23)), 1);
     }

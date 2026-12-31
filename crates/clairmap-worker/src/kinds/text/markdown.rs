@@ -211,6 +211,12 @@ impl Plan {
         }
     }
 
+    fn check_text_context(&mut self, row: &str, context: &mut TableContext) {
+        if self.limit.is_none() && cell_ranges(row).any(|cell| context.observe(&row[cell])) {
+            self.limit = Some(MarkdownTableFallback::TableNeedsTextContext);
+        }
+    }
+
     fn report_line(&mut self, number: u32) {
         self.notice.skipped_line_count += 1;
         if self.notice.skipped_lines.len() < MarkdownTableNotice::MAX_LINES {
@@ -270,13 +276,8 @@ impl Plan {
             };
             self.saw_table = true;
             self.check_table_links(header.body);
-            if self.limit.is_none()
-                && head
-                    .iter()
-                    .any(|cell| context_label(&header.body[cell.clone()], false))
-            {
-                self.limit = Some(MarkdownTableFallback::TableNeedsTextContext);
-            }
+            let mut context = TableContext::default();
+            self.check_text_context(header.body, &mut context);
             let sql_columns = head.len() == 2
                 && &header.body[head[0].clone()] == "操作"
                 && &header.body[head[1].clone()] == "条件";
@@ -307,6 +308,7 @@ impl Plan {
                 &mut plain_line,
                 header.scope,
                 sql_columns,
+                &mut context,
                 task,
             )?;
             if self.limit.is_none()
@@ -331,6 +333,7 @@ impl Plan {
         plain_line: &mut u32,
         scope: Option<Scope>,
         sql_columns: bool,
+        context: &mut TableContext,
         task: &Task,
     ) -> Result<u32, ConnError> {
         let mut rows = 1;
@@ -343,6 +346,7 @@ impl Plan {
             *plain_at = line.end;
             *plain_line = line.number + 1;
             self.check_table_links(line.body);
+            self.check_text_context(line.body, context);
             match cells {
                 Cells::TooWide => {
                     self.report_line(line.number);
@@ -358,9 +362,7 @@ impl Plan {
                     if self.limit.is_none() && cells.len() >= 2 {
                         let left = &line.body[cells[0].clone()];
                         let right = &line.body[cells[1].clone()];
-                        if context_label(left, true)
-                            || sql_columns && split_sql_password(left, right)
-                        {
+                        if sql_columns && split_sql_password(left, right) {
                             self.limit = Some(MarkdownTableFallback::TableNeedsTextContext);
                         }
                     }
@@ -379,29 +381,54 @@ impl Plan {
 }
 
 // 等表格能认限定词表头以后，去掉这组保留同一行文字上下文的回退。
-fn context_label(value: &str, left_column: bool) -> bool {
-    value.contains("哈希")
-        || value.contains("摘要")
-        || value.contains("团体名")
-        || value
-            .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .any(|word| {
-                [
-                    "md5", "sha", "sha1", "sha224", "sha256", "sha384", "sha512", "snmp",
-                ]
-                .iter()
-                .any(|label| word.eq_ignore_ascii_case(label))
-                    || left_column
-                        && [
-                            "accesskey",
-                            "accesskeyid",
-                            "accesskeysecret",
-                            "secretid",
-                            "secretkey",
-                        ]
-                        .iter()
-                        .any(|label| word.eq_ignore_ascii_case(label))
-            })
+#[derive(Default)]
+struct TableContext {
+    digest: bool,
+    digest_context: bool,
+}
+
+impl TableContext {
+    fn observe(&mut self, value: &str) -> bool {
+        let normalized: String = value
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '_' | '-'))
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect();
+        if [
+            "accesskey",
+            "secretkey",
+            "secretid",
+            "secretaccess",
+            "snmp",
+            "团体",
+            "community",
+            "md5",
+            "sha1",
+            "sha256",
+            "sha512",
+            "bcrypt",
+            "hash",
+            "哈希",
+            "口令摘要",
+            "密码摘要",
+            "ntlm",
+            "shadow",
+            "指纹",
+        ]
+        .iter()
+        .any(|label| normalized.contains(label))
+        {
+            return true;
+        }
+        // 普通账号口令表仍按格读。通用口令词只与同表中的裸十六进制摘要一起触发。
+        self.digest_context |= ["口令", "密码", "password", "pwd"]
+            .iter()
+            .any(|word| normalized.contains(word));
+        self.digest |= value
+            .split(|ch: char| !ch.is_ascii_hexdigit())
+            .any(|part| matches!(part.len(), 32 | 40 | 64));
+        self.digest && self.digest_context
+    }
 }
 
 fn split_sql_password(left: &str, right: &str) -> bool {
@@ -773,12 +800,7 @@ fn reference_definition(mut line: &str) -> bool {
             break;
         }
     }
-    let Some(body) = line.strip_prefix('[') else {
-        return false;
-    };
-    body.split_once(']').is_some_and(|(label, rest)| {
-        !label.trim().is_empty() && !label.contains('[') && rest.starts_with(':')
-    })
+    line.starts_with('[') && line.contains("]:")
 }
 
 fn may_contain_link(row: &str, has_reference_definition: bool) -> bool {
