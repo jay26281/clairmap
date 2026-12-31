@@ -33,7 +33,7 @@
 `Db::open` 的固定序列（细节与理由见 ADR-0029 第 3 条与 `infra/db/open.rs` 的文档）。进程首次打开文件库之前，先用一个内存连接完成 SQLCipher 的进程级初始化；同时到达的线程等待同一结果。探针检查 `cipher_version` 非空，并确认初始化末尾注册的 SQLCipher 函数可编译，不执行该函数，不接触库文件或密钥。之后写连接与读连接各自走第 1–6 步，再分别配置：
 
 1. 关闭 SQLCipher 自己写到 stderr 的日志。进程先按本机配置选定数据库内存保护策略（D202）。选择开启才在进程级探针里执行 `PRAGMA cipher_memory_security = ON`。每条连接设置密钥前读回此项：选择开启必须读回 1，否则报 `Integrity`。选择关闭时接受 0 或 1，报告实际读回值；
-2. `PRAGMA key = "x'<64 位十六进制>'"`：十六进制文本与拼好的 SQL 放在 `Zeroizing` 里，用后清零，不进日志与错误信息，不进语句缓存。SQLite 编译该语句时可能在一般缓冲区留下临时密钥副本，关闭保护后这一类缓冲不再由该机制覆写；
+2. `PRAGMA key = "x'<64 位十六进制>'"`：十六进制文本与拼好的 SQL 放在 `Zeroizing` 里，用后清零，不进日志与错误信息，不进语句缓存。SQLite 编译该语句时会在一般缓冲区留下临时密钥副本，关闭保护后释放前不覆写；
 3. `PRAGMA temp_store = MEMORY` 并读回为 2（临时表与排序不落盘）；
 4. `PRAGMA recursive_triggers = ON` 并读回为 1：`REPLACE` 冲突解决删除旧行时也要触发 `DELETE` 触发器，审计表的“只追加”才挡得住 `INSERT OR REPLACE`（log-events.md 第 4.4 节）；
 5. 读 `sqlite_master` 验证密钥；

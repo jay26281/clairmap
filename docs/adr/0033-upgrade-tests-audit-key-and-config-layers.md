@@ -197,4 +197,4 @@ Windows 上沙箱挡不住解析进程读写这类卷（Server 2016 与 Windows 
 
 ## 修订（D202：数据库内存保护）
 
-本机设置改用 `performance.database_memory_protection`，默认关，两个键均不进项目层和环境变量层。打开无需确认，关回去才须人工确认。读不出配置时按开启处理并提示。程序保存用旧键反值，使换回库备份时上一包仍能读配置。完整读写和回退规则见 [command-api.md 第 11 节](../specs/command-api.md#11-配置命令arc-013sec-012)。
+命令和界面用正向设置 `performance.database_memory_protection`，文件只认老键 `performance.high_throughput`，默认关闭。两个命令键名均不进项目层和环境变量层。打开无需确认，关回去才须人工确认。读不出配置时按开启处理并提示。完整规则见 [command-api.md 第 11 节](../specs/command-api.md#11-配置命令arc-013sec-012)。
