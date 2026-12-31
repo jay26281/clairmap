@@ -446,3 +446,46 @@ fn ext_005_builtin_relaxed_rules_preserve_strict_fingerprint_and_output() {
                 && entry.mention.rule == "clairmap.credential/cred.relaxed-standalone-token")
     );
 }
+
+fn check_assignment_line(text: &str, count: usize) {
+    let (ruleset, report) = compiled();
+    assert!(report.errors.is_empty(), "内置包加载错误");
+    let start = std::time::Instant::now();
+    let budget = clairmap_rules::engine::Budget {
+        deadline: Some(start + std::time::Duration::from_secs(15)),
+        max_mentions: 10_000,
+    };
+    let result = common::run_budget(
+        &ruleset,
+        &[common::InputBlock::paragraph("blk_password_line", text)],
+        budget,
+    );
+    assert!(!result.truncated);
+    assert_eq!(
+        result
+            .mentions
+            .iter()
+            .filter(|m| m.entity_type == EntityType::Credential)
+            .count(),
+        count
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(15));
+}
+
+#[test]
+fn ext_004_long_password_word_line() {
+    check_assignment_line(&"password password PASSWORD ".repeat(1400), 0);
+}
+
+#[test]
+fn ext_004_long_password_line_with_many_invalid_assignments() {
+    check_assignment_line(
+        &"DB_PASSWORD=get_password() DB_PASSWORD=xxx ".repeat(950),
+        0,
+    );
+}
+
+#[test]
+fn ext_004_long_password_line_with_many_valid_assignments() {
+    check_assignment_line(&"DB_PASSWORD=Fict#Sample2026! ".repeat(1100), 1100);
+}

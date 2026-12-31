@@ -1002,7 +1002,13 @@ impl ExtractSession<'_> {
             }
         }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
-        let mut example = false;
+        let mut example = draft.rule.is_some_and(|index| {
+            super::matching::password_assignment::explicit_example(
+                &self.rs.rules[index].reference,
+                text.get(line_start..draft.span.start as usize)
+                    .unwrap_or_default(),
+            )
+        });
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
             let context = NoiseContext {

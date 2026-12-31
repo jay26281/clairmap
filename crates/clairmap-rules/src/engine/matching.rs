@@ -45,6 +45,8 @@ use super::{Compiled, ExtractError};
 use crate::ids::mention_id;
 use crate::validate;
 
+pub(super) mod password_assignment;
+
 /// 只打标签的规则的一次命中（会话按规则与标签去重后记成文档标签）。
 #[derive(Clone)]
 pub(crate) struct TagHit {
@@ -666,6 +668,8 @@ impl<'a> UnitRun<'a> {
         } else {
             RegexHits::Captures(regex.regex.captures_iter(text))
         };
+        let assignment = password_assignment::regex_rule(&rule.reference);
+        let mut assignment_end = 0;
         for (overall, captures) in hits {
             if overall.start() >= cut || self.relaxed_limit(self.drafts.len())? {
                 break;
@@ -680,7 +684,7 @@ impl<'a> UnitRun<'a> {
                 |captures| Groups::Captures { captures, text },
             );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
-            let value = match captures
+            let mut value = match captures
                 .as_ref()
                 .and_then(|captures| capture(captures, value_group))
             {
@@ -689,6 +693,21 @@ impl<'a> UnitRun<'a> {
             };
             if value.start() >= cut {
                 break;
+            }
+            if assignment {
+                if value.start() < assignment_end {
+                    continue;
+                }
+                let Some(checked) = password_assignment::regex_value(
+                    &rule.reference,
+                    &text[..own],
+                    value,
+                    &self.buffer[k].kind,
+                ) else {
+                    continue;
+                };
+                value = checked;
+                assignment_end = value.end();
             }
             let Some(located) = Located::new(self.buffer, k, text, cut, value.start(), value.end())
             else {
@@ -864,6 +883,16 @@ impl<'a> UnitRun<'a> {
                     return Ok(());
                 };
                 let value = block.text[span.start as usize..span.end as usize].to_string();
+                // 已去引号或转义的结构值，其源区间和当前文本可能长短不同，照旧交给结构规则。
+                if password_assignment::key_value_rule(&rule.reference)
+                    && matches!(block.kind, BlockKind::KeyValue { .. })
+                    && block
+                        .source_span
+                        .is_none_or(|span| (span.end - span.start) as usize == block.text.len())
+                    && !password_assignment::structured_literal(key, &value, &block.kind)
+                {
+                    return Ok(());
+                }
                 let located = Located {
                     block: k,
                     span,

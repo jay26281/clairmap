@@ -131,9 +131,9 @@ fn ext_008_aws_example_key_hit_with_example_tag_and_low_confidence() {
     }
 }
 
-/// 占位符：打示例标记、封顶置信度，但提及保留。
+/// 裸口令赋值的占位符被排除，其他规则仍保留占位符的示例标记。
 #[test]
-fn ext_008_placeholder_marked_example_not_dropped() {
+fn ext_008_password_assignment_placeholders_are_excluded() {
     let ruleset = builtin_ruleset();
     let extraction = run(
         ruleset,
@@ -153,8 +153,13 @@ fn ext_008_placeholder_marked_example_not_dropped() {
         .filter(|mention| mention.example)
         .map(|mention| mention.raw.as_str())
         .collect::<Vec<_>>();
-    assert!(marked.contains(&"<password>"), "模板占位符应保留");
-    assert!(marked.contains(&"${DB_PASSWORD}"), "环境变量占位符应保留");
+    assert!(
+        !extraction
+            .mentions
+            .iter()
+            .any(|mention| matches!(mention.raw.as_str(), "<password>" | "${DB_PASSWORD}")),
+        "正文和结构键值中的裸口令占位符都应排除"
+    );
     assert!(
         marked.contains(&"your_api_key_here"),
         "说明性的占位值应保留"
