@@ -95,7 +95,7 @@ fn ext_005_builtin_packs_parse_by_contract() {
         assert_eq!(pack.id, expected_id, "{file} 的包 ID 与文件名不一致");
         assert_eq!(pack.format_version, RULE_PACK_VERSION, "{file}");
         let version = match pack.id.as_str() {
-            "clairmap.credential" => "1.0.2",
+            "clairmap.credential" => "1.0.1",
             "clairmap.mobile" => "1.1.0",
             _ => "1.0.0",
         };

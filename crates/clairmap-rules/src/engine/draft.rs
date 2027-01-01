@@ -362,6 +362,26 @@ fn account_key(key: &str) -> bool {
     .any(|label| key_last_segment(key).eq_ignore_ascii_case(label))
 }
 
+fn is_password_cell(block: &FedBlock) -> bool {
+    block.field.as_ref().and_then(|field| field.key()) == Some("口令")
+}
+
+/// 仅在数字后紧接独立的量词时，把带标签的候选看作数量。
+fn account_quantity(value: &str, after: &str) -> bool {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut rest = after.trim_start().chars();
+    matches!(rest.next(), Some('个' | '条' | '项' | '名' | '位' | '户'))
+        // 冒号和等号前面的量词也可能是下一个字段的键。
+        && !rest.as_str().trim_start().starts_with([':', '：', '=', '＝'])
+        && rest.next().is_none_or(|c| {
+            c.is_whitespace()
+                || c.is_ascii_punctuation()
+                || "，。、；：！？（）【】『』「」《》“”‘’…—".contains(c)
+        })
+}
+
 /// 扁平配置的账号只认同一块、相同键路径前缀下唯一的主机。
 /// 外层 Option 表示是否确实读到了配置账号键；空的系统标识仍走文档兜底。
 fn config_account_system(
@@ -1105,8 +1125,29 @@ impl ExtractSession<'_> {
             }
         }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
-        let mut example =
-            occurrence.is_some_and(|(start, _)| assignment::explicit_example(&line[..start]));
+        if draft.entity_type == EntityType::Account
+            && draft.rule.is_some_and(|index| {
+                self.rs.rules[index].reference == "clairmap.system/sys.account-label"
+            })
+            && text
+                .get(draft.span.end as usize..line_end)
+                .is_some_and(|after| account_quantity(&draft.value, after))
+        {
+            self.stats.suppressed += 1;
+            return Ok(false);
+        }
+        let field_span = draft.parent_id.is_none()
+            && text.get(draft.span.start as usize..draft.span.end as usize)
+                == Some(block.trimmed());
+        let whole_field = field_span && draft.parts.is_empty();
+        let password_cell =
+            whole_field && draft.entity_type == EntityType::Credential && is_password_cell(block);
+
+        // 降噪过滤器（EXT-008）：口令说明只在已识别的整格口令里判定。
+        let password_note = password_cell
+            && noise::PLACEHOLDER.judge_password_cell(&draft.value) == NoiseVerdict::Example;
+        let mut example = password_note
+            || occurrence.is_some_and(|(start, _)| assignment::explicit_example(&line[..start]));
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
             let context = NoiseContext {
@@ -1136,7 +1177,8 @@ impl ExtractSession<'_> {
         let block_seq = block.seq;
         let block_id = block.block_id.clone();
 
-        let partial = draft.partial;
+        // 文件名里的掩码字符属于说明，整格仍保留为示例。
+        let partial = draft.partial && !password_note;
         let canonical_input: Cow<'_, str> = if draft.entity_type == EntityType::Service {
             Cow::Owned(service_endpoint(&draft.value).to_string())
         } else if draft.entity_type == EntityType::Account
@@ -1209,10 +1251,6 @@ impl ExtractSession<'_> {
                 && !super::confidence::is_internal(&a.name)
                 && a.name != support::BARE_ASSIGNMENT
         });
-        let field_span = draft.parent_id.is_none()
-            && text.get(draft.span.start as usize..draft.span.end as usize)
-                == Some(block.trimmed());
-        let whole_field = field_span && draft.parts.is_empty();
         let bound_port = field_span && draft.role == Role::Bound && draft.parts.len() == 1;
         let field = block.field.as_ref().filter(|_| whole_field || bound_port);
         let config = block.config.as_ref().filter(|_| whole_field || bound_port);
