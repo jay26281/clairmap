@@ -878,13 +878,14 @@ fn prj_001_a_busy_project_database_is_a_retryable_conflict_and_does_not_send_the
     use crate::infra::db::DbError;
     use crate::modules::project::ProjectError;
     let busy = ProjectError::Db(DbError::Busy {
-        path: std::path::PathBuf::from("project.db"),
+        path: std::path::PathBuf::from("fixture-private-directory/project.db"),
     });
     let mapped = project::command_error(busy);
     assert_eq!(mapped.code, ErrorCode::Conflict);
+    assert_eq!(mapped.message, "项目库正忙，等待超时，请稍后重试。");
     let hint = mapped.hint.expect("有建议");
     assert!(
-        hint.contains("另一个进程正在写项目库") && hint.contains("稍后重试"),
+        hint.contains("后台写入") && hint.contains("稍后重试"),
         "{hint}"
     );
     assert!(
@@ -945,4 +946,19 @@ fn prj_006_archive_and_delete_during_a_running_import_are_conflicts_that_say_to_
     op.finish(batch_counts(0, 0, 0)).expect("收尾");
     let archived: ProjectStateResult = ok(&engine, "project.archive", json!({ "project": a.id }));
     assert!(archived.changed);
+}
+
+#[test]
+fn prj_006_lifecycle_lock_timeout_does_not_guess_the_lock_owner_or_expose_its_path() {
+    let mapped = project::command_error(crate::modules::project::ProjectError::LockTimeout {
+        path: std::path::PathBuf::from("fixture-private-directory/project.lock"),
+    });
+    assert_eq!(mapped.code, ErrorCode::Conflict);
+    assert_eq!(
+        mapped.message,
+        "项目管理或后台写入仍在进行，等待超时。这次操作没有完成，请稍后重试。"
+    );
+    let hint = mapped.hint.as_deref().unwrap();
+    assert!(hint.contains("稍后重试"));
+    assert!(!hint.contains("创建或删除"));
 }

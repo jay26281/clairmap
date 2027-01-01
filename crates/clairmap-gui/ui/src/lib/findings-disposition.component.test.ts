@@ -636,6 +636,23 @@ describe("等处置回执时用户又动了手（#282、#283、#285）", () => {
 });
 
 describe("草稿与名单的接线", () => {
+  // REQ: GRF-007
+  test("项目正忙时保留处置备注，再点仍提交原备注", async () => {
+    await start(page(["f1"]));
+    await open("f1");
+    await answer("finding.show", ok(show("f1")));
+    await write(detailPane(), "合成处置备注");
+    await pressKey(detailPane(), "findings.decide.submit.one");
+    await answer("finding.decide", {
+      ok: false, notices: [], suggestions: [],
+      error: { code: "CONFLICT", message: "项目管理或后台写入仍在进行，等待超时。这次操作没有完成，请稍后重试。" },
+    });
+    expect(noteIn(detailPane()).value).toBe("合成处置备注");
+    await pressKey(detailPane(), "findings.decide.submit.one");
+    expect(pending("finding.decide").at(-1)?.params).toMatchObject({ note: "合成处置备注" });
+    await answer("finding.decide", decided("f1"));
+  });
+
   test("换详情：单条的草稿回初始，批量的不动", async () => {
     await start(page(["f1", "f2"]));
     await pick("f1");
