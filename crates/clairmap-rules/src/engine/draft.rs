@@ -1041,7 +1041,8 @@ impl ExtractSession<'_> {
             return Ok(false);
         }
         let common = draft.common_record;
-        if common && self.common_mentions.len() >= self.max_mentions {
+        // 多留一条通过检查的补录，供收尾判断是否截断。
+        if common && self.common_mentions.len() > self.max_mentions {
             return Ok(false);
         }
         if !supplemental && !common && self.mentions.len() >= self.max_mentions {

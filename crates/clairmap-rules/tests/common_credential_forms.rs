@@ -253,20 +253,37 @@ fn ext_008_reviewed_old_fields_are_unchanged() {
 }
 
 #[test]
-fn ext_008_named_candidates_leave_room_for_later_existing_mentions() {
-    let blocks = [
-        InputBlock::paragraph("intro", "name: DB_PASSWORD\nvalue: Haz87!el"),
-        InputBlock::paragraph("closing", "password: Mar47!sh"),
-    ];
-    let budget = clairmap_rules::engine::Budget {
+fn ext_008_named_candidates_report_when_they_do_not_fit() {
+    let existing = InputBlock::paragraph("existing", "password: Mar47!sh");
+    let first = InputBlock::paragraph("first", "name: DB_PASSWORD\nvalue: Haz87!el");
+    let second = InputBlock::paragraph("second", "name: APP_PASSWORD\nvalue: Ced42!ar");
+    let budget = |max_mentions| clairmap_rules::engine::Budget {
         deadline: None,
-        max_mentions: 1,
+        max_mentions,
     };
-    let old = common::run_budget(&LEGACY, &blocks, budget);
-    let new = common::run_budget(&RULES, &blocks, budget);
-    assert_eq!(old.mentions.len(), 1);
-    assert!(new.mentions == old.mentions);
-    assert_eq!(new.truncated, old.truncated);
+    for blocks in [
+        [existing.clone(), first.clone()],
+        [first.clone(), existing.clone()],
+    ] {
+        let old = common::run_budget(&LEGACY, &blocks, budget(1));
+        let full = common::run_budget(&RULES, &blocks, budget(2));
+        let limited = common::run_budget(&RULES, &blocks, budget(1));
+        assert_eq!(old.mentions.len(), 1);
+        assert!(!old.truncated);
+        assert!(full.mentions[..1] == old.mentions);
+        assert_eq!(full.mentions[1].raw, "Haz87!el");
+        assert!(!full.truncated);
+        assert!(limited.mentions == old.mentions);
+        assert!(limited.truncated, "旧规则占满时漏报截断");
+    }
+
+    let named_only = [first, second];
+    let limited = common::run_budget(&RULES, &named_only, budget(1));
+    let full = common::run_budget(&RULES, &named_only, budget(2));
+    assert_eq!(full.mentions.len(), 2);
+    assert!(limited.mentions == full.mentions[..1]);
+    assert!(limited.truncated, "相邻名值自己占满时漏报截断");
+    assert!(!full.truncated);
 }
 
 #[test]

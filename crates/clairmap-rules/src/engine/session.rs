@@ -578,12 +578,16 @@ impl<'r> ExtractSession<'r> {
                 .iter()
                 .map(|mention| mention.id.clone())
                 .collect();
-            self.mentions.extend(
-                self.common_mentions
-                    .into_iter()
-                    .filter(|mention| seen.insert(mention.id.clone()))
-                    .take(self.max_mentions.saturating_sub(self.mentions.len())),
-            );
+            for mention in self.common_mentions {
+                if !seen.insert(mention.id.clone()) {
+                    continue;
+                }
+                if self.mentions.len() == self.max_mentions {
+                    self.truncated = true;
+                    break;
+                }
+                self.mentions.push(mention);
+            }
         }
         Ok((
             Extraction {
