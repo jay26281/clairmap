@@ -1020,6 +1020,10 @@ const TYPE_COUNTS: &str = "SELECT entity_type, count(*) FROM ext_mention \
      WHERE deleted = 0 GROUP BY entity_type ORDER BY entity_type";
 const TYPE_COUNTS_OF_DOCUMENT: &str = "SELECT entity_type, count(*) FROM ext_mention \
      WHERE deleted = 0 AND document_id = ?1 GROUP BY entity_type ORDER BY entity_type";
+const PROJECT_MENTION_COUNTS: &str =
+    "SELECT entity_type, count(*), sum(example), sum(partial), sum(unbound)
+     FROM ext_mention WHERE deleted = 0
+     GROUP BY entity_type ORDER BY entity_type";
 const FLAG_COUNTS: &str = "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
      FROM ext_mention WHERE deleted = 0";
 const FLAG_COUNTS_OF_DOCUMENT: &str = "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
@@ -1052,7 +1056,7 @@ pub(crate) fn count_mentions_by_type(
     })
 }
 
-/// 全项目一起数类型与标记，避免用类型索引逐条回表取标记。
+/// 全项目一起数类型与标记，沿覆盖索引的类型顺序分组。
 pub(crate) fn project_mention_counts(
     view: &Query<'_>,
 ) -> Result<
@@ -1068,19 +1072,13 @@ pub(crate) fn project_mention_counts(
         partial: 0,
         unbound: 0,
     };
-    view.for_each(
-        "SELECT entity_type, count(*), sum(example), sum(partial), sum(unbound)
-         FROM ext_mention NOT INDEXED WHERE deleted = 0
-         GROUP BY entity_type ORDER BY entity_type",
-        &[],
-        |row| {
-            counts.push((row.get_text(0)?, count_of(row.get_i64(1)?)));
-            flags.example += count_of(row.get_i64(2)?);
-            flags.partial += count_of(row.get_i64(3)?);
-            flags.unbound += count_of(row.get_i64(4)?);
-            Ok(true)
-        },
-    )?;
+    view.for_each(PROJECT_MENTION_COUNTS, &[], |row| {
+        counts.push((row.get_text(0)?, count_of(row.get_i64(1)?)));
+        flags.example += count_of(row.get_i64(2)?);
+        flags.partial += count_of(row.get_i64(3)?);
+        flags.unbound += count_of(row.get_i64(4)?);
+        Ok(true)
+    })?;
     Ok((counts, flags))
 }
 
@@ -1317,6 +1315,27 @@ mod tests {
         }
     }
 
+    // REQ: NFR-002
+    #[test]
+    fn project_mention_counts_use_the_covering_index_without_sorting() {
+        let p = crate::modules::ingest::test_support::TestProject::new();
+        let plan = p
+            .session
+            .db
+            .read(|view| {
+                view.query_all(
+                    &format!("EXPLAIN QUERY PLAN {PROJECT_MENTION_COUNTS}"),
+                    &[],
+                    |row| row.get_text(3),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            plan,
+            ["SCAN ext_mention USING COVERING INDEX ext_mention_status_counts"]
+        );
+    }
+
     /// 三条计数分资料与全项目两种口径：墓碑都不算，三种标记分开数，不存在的资料为零。
     // REQ: EXT-001
     #[test]
@@ -1390,6 +1409,9 @@ mod tests {
                 );
                 assert_eq!(flag_counts(view, Some(a))?, (1, 1, 1));
                 assert_eq!(flag_counts(view, None)?, (2, 1, 1));
+                let (counts, flags) = project_mention_counts(view)?;
+                assert_eq!(counts, [pair("host", 1), pair("ip", 3)]);
+                assert_eq!((flags.example, flags.partial, flags.unbound), (2, 1, 1));
                 assert_eq!(
                     tag_counts(view, Some(a))?,
                     [pair("x/one", 1), pair("x/two", 1)]
@@ -1408,10 +1430,10 @@ mod tests {
             .unwrap();
     }
 
-    /// 全项目按类型数提及（`extract status` 用）只读值索引，不逐条回表。
+    /// 只数类型的全项目查询可用任一以类型开头的覆盖索引。
     // REQ: EXT-001
     #[test]
-    fn ext_001_project_type_counts_read_only_the_value_index() {
+    fn ext_001_project_type_counts_read_only_a_covering_index() {
         use crate::modules::ingest::test_support::TestProject;
         let p = TestProject::new();
         let plan = p
@@ -1423,9 +1445,10 @@ mod tests {
                 })
             })
             .unwrap();
-        assert_eq!(
-            plan,
-            ["SCAN ext_mention USING COVERING INDEX ext_mention_value"]
+        assert!(
+            plan == ["SCAN ext_mention USING COVERING INDEX ext_mention_value"]
+                || plan == ["SCAN ext_mention USING COVERING INDEX ext_mention_status_counts"],
+            "{plan:?}"
         );
     }
 }

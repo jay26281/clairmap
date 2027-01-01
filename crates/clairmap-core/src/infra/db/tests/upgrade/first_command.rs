@@ -1732,9 +1732,14 @@ const SHAPES: &[Shape] = &[
         "reading_revision",
     ),
     (
+        "项目库没有提及计数索引",
+        |p| version_in(p.project, "ext") < version_in(latest(), "ext"),
+        "reading_revision_entity_page_keys",
+    ),
+    (
         "最新一版，不用升级",
         |p| p.project == latest(),
-        "reading_revision_entity_page_keys",
+        "mention_status_counts",
     ),
 ];
 
@@ -1771,6 +1776,7 @@ fn nfr_006_the_first_command_works_from_older_versions() {
             _ => assert_works_from(representative, &[ENTRANCES[index % 3]]),
         }
     }
+    assert_works_from("reading_revision_entity_page_keys", &["extract.status"]);
 }
 
 #[test]
