@@ -8,7 +8,9 @@ pub(super) use bulk::{
     Encoded, Updated, encode_drafts, inline_payloads_left, move_inline_payloads, persist_many,
     retire_many, unchanged_ids,
 };
-pub(super) use carry::{History, augment_mention_aliases, mark_absent};
+pub(super) use carry::{
+    History, augment_mention_aliases, mark_absent, retain_password_note_account_ids,
+};
 pub(super) use counted::{CountPlan, apply_count, count_project, forget_document, prepare_count};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,

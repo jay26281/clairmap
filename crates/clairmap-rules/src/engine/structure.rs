@@ -1194,7 +1194,14 @@ impl Table {
             .iter()
             .map(|block| {
                 let (header, _, record, _) = layout.field(block)?;
-                let shape = header.label.shape(&block.text);
+                // 列统计、自身形态和配对证据都按星号占位符计。
+                let shape = if header.label == Label::Password
+                    && crate::noise::is_password_note(&block.text)
+                {
+                    Shape::password("******")
+                } else {
+                    header.label.shape(&block.text)
+                };
                 if shape != Shape::Unknown {
                     if let Some(sample) = samples.get_mut(&header.block_id) {
                         sample.observe(block.seq, shape);
@@ -1204,15 +1211,6 @@ impl Table {
                         samples.insert(header.block_id.clone(), sample);
                     }
                 }
-                // 原形态继续用于列统计，保留同列真口令原有的置信度。
-                // 说明格自身和同一记录的配对证据，使用与星号占位符相同的形态。
-                let record_shape = if header.label == Label::Password
-                    && crate::noise::is_password_note(&block.text)
-                {
-                    Shape::password("******")
-                } else {
-                    shape
-                };
                 if matches!(
                     header.label,
                     Label::Password
@@ -1225,13 +1223,13 @@ impl Table {
                     records
                         .entry(record)
                         .or_default()
-                        .observe(header.label, record_shape, block);
+                        .observe(header.label, shape, block);
                 }
-                Some((shape, record_shape))
+                Some(shape)
             })
             .collect();
         let mut groups = BTreeMap::new();
-        for (mut block, shapes) in pending.into_iter().zip(shapes) {
+        for (mut block, shape) in pending.into_iter().zip(shapes) {
             if let Some((header, boundary, record, axis)) = layout.field(&block) {
                 let group = groups.entry(record).or_insert_with(|| {
                     bind_group_id(
@@ -1240,8 +1238,7 @@ impl Table {
                         &format!("table:{axis}:{boundary}:{record}"),
                     )
                 });
-                let (column_shape, record_shape) =
-                    shapes.unwrap_or((Shape::Unknown, Shape::Unknown));
+                let shape = shape.unwrap_or(Shape::Unknown);
                 let access = matches!(
                     header.label,
                     Label::Password | Label::Account | Label::AccountOrHost
@@ -1256,13 +1253,13 @@ impl Table {
                     },
                     signals: Signals {
                         exact: header.label.exact(&header.spelling),
-                        shape: record_shape,
+                        shape,
                         column: samples
                             .get(&header.block_id)
-                            .map_or(0.0, |sample| sample.contribution(block.seq, column_shape)),
+                            .map_or(0.0, |sample| sample.contribution(block.seq, shape)),
                         paired: records
                             .get(&record)
-                            .is_some_and(|roles| roles.paired(header.label, record_shape)),
+                            .is_some_and(|roles| roles.paired(header.label, shape)),
                         sheet: access && block.password_sheet,
                         hidden: access && block.hidden.is_some(),
                     },

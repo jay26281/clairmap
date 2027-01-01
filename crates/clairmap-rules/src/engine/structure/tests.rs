@@ -1555,17 +1555,21 @@ fn ext_008_account_counts_are_not_account_values() {
             "{text}"
         );
     }
-    for text in [
-        "账号：156",
-        "使用账号：156，等候复核",
-        "账号：156 条目下继续核对",
-        "账号：156 个人使用",
-        "账号：156X 条",
+    for (text, account) in [
+        ("账号：156", "156"),
+        ("使用账号：156，等候复核", "156"),
+        ("账号：156 条目下继续核对", "156"),
+        ("账号：156 个人使用", "156"),
+        ("账号：156X 条", "156X"),
+        ("账号：156　名：小明", "156"),
+        ("账号：156 条:小明", "156"),
+        ("账号：156 个 = 小明", "156"),
+        ("账号：156 项　＝小明", "156"),
     ] {
         let hits = extract(strict_builtin_rules(), &[paragraph(text)]);
         assert!(
             hits.iter()
-                .any(|hit| hit.entity_type == EntityType::Account),
+                .any(|hit| hit.entity_type == EntityType::Account && hit.raw == account),
             "{text}"
         );
     }
@@ -1604,25 +1608,11 @@ fn ext_008_password_table_notes_are_retained_as_examples() {
         assert_eq!(secret.raw, note);
         let account = get(&hits, "block_3", EntityType::Account);
         assert_eq!(account.confidence, masked_account.confidence, "{note}");
+        assert_eq!(account.normalized, masked_account.normalized, "{note}");
         if note == "见密码.xlsx" {
-            // 说明格的文件名不再给高权限账号提供目标证据，账号使用旧身份。
-            let legacy = ledger("备注", note);
-            assert_eq!(
-                account.normalized,
-                get(&legacy, "block_3", EntityType::Account).normalized
-            );
-            assert!(
-                crate::engine::support::read(&account.attributes)
-                    .unwrap()
-                    .scope_from_password_note
-            );
-            assert!(
-                !crate::risk::AccountSupportFact::from_value(
-                    account.normalized.as_deref(),
-                    &account.attributes
-                )
-                .scoped
-            );
+            assert!(crate::engine::support::removed_password_note_scope(
+                &account.attributes
+            ));
         }
     }
     for text in ["密码：无", "密码：见密码本"] {
@@ -1637,9 +1627,9 @@ fn ext_008_password_table_notes_are_retained_as_examples() {
 }
 
 #[test]
-fn ext_008_password_notes_preserve_neighboring_real_password_scores() {
+fn ext_008_password_notes_count_as_masks_in_column_consistency() {
     let rs = strict_builtin_rules();
-    let extract_secret = |value| {
+    let column_consistency = |value| {
         let hits = extract(
             rs,
             &[
@@ -1658,13 +1648,20 @@ fn ext_008_password_notes_preserve_neighboring_real_password_scores() {
         );
         let secret = get(&hits, "block_8", EntityType::Credential);
         assert!(!secret.example);
-        secret.confidence
+        crate::engine::confidence::read(&secret.attributes)
+            .unwrap()
+            .contributions
+            .into_iter()
+            .find(|part| {
+                part.signal == clairmap_contracts::extract_cmd::ConfidenceSignal::ColumnConsistency
+            })
+            .unwrap()
+            .delta
     };
-    // 虚构的工单号和真实口令原先在列统计里都贡献相同的正信号。
-    assert_eq!(
-        extract_secret("见工单INC20260912"),
-        extract_secret("Demo#Yv28t")
-    );
+    let masked = column_consistency("******");
+    assert!((masked - (-0.4)).abs() < 1e-6);
+    assert_eq!(column_consistency("见工单INC20260912"), masked);
+    assert!(column_consistency("Demo#Yv28t") > masked);
 }
 
 #[test]

@@ -24,12 +24,28 @@ pub struct Hint {
     pub scope_from_password_note: bool,
 }
 
+const REMOVED_PASSWORD_NOTE_SCOPE: &str = "_clairmap_removed_password_note_scope";
+
 pub fn is_internal(name: &str) -> bool {
-    name == SUPPORT
+    matches!(name, SUPPORT | REMOVED_PASSWORD_NOTE_SCOPE)
+}
+
+/// 旧作用域会改变发现编号。重抽只留这一个线索，供风险模块核对原有处置。
+pub(super) fn mark_removed_password_note_scope(attributes: &mut Vec<AttributePair>) {
+    attributes.push(AttributePair {
+        name: REMOVED_PASSWORD_NOTE_SCOPE.into(),
+        value: "true".into(),
+    });
+}
+
+pub fn removed_password_note_scope(attributes: &[AttributePair]) -> bool {
+    attributes
+        .iter()
+        .any(|attr| attr.name == REMOVED_PASSWORD_NOTE_SCOPE && attr.value == "true")
 }
 
 pub fn read(attributes: &[AttributePair]) -> Option<Hint> {
-    let record = attributes.iter().find(|a| is_internal(&a.name))?;
+    let record = attributes.iter().find(|a| a.name == SUPPORT)?;
     if record.value.len() > MAX_BYTES {
         return None;
     }
@@ -106,7 +122,7 @@ pub fn model_table_record(
 }
 
 pub(super) fn write(attributes: &mut Vec<AttributePair>, hint: Hint) {
-    attributes.retain(|a| !is_internal(&a.name));
+    attributes.retain(|a| a.name != SUPPORT);
     if hint != Hint::default()
         && let Ok(value) = serde_json::to_string(&hint)
     {

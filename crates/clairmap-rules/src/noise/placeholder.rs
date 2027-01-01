@@ -92,35 +92,54 @@ const PASSWORD_CELL_NOTES: &[&str] = &[
     "动态口令",
     "动态令牌",
     "短信验证码",
+    "已移交",
+    "已转交",
 ];
 
 /// 对整格比较。只剥一对配套的外括号，不改提及原文。
 pub(crate) fn is_password_note(value: &str) -> bool {
-    let value = value.trim();
-    let value = [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')]
-        .into_iter()
-        .find_map(|(open, close)| value.strip_prefix(open)?.strip_suffix(close))
-        .map_or(value, str::trim);
+    let value = note_without_wrapper(value.trim());
     if PASSWORD_CELL_NOTES.contains(&value) {
         return true;
     }
-    let length = value.chars().take(25).count();
-    if length > 24 || value.contains(['\r', '\n']) {
-        return false;
-    }
+    let single_line = !value.contains(['\r', '\n']);
     if let Some(location) = ["见", "详见", "参见", "请见", "存于", "存放于", "保存在"]
         .into_iter()
         .find_map(|prefix| value.strip_prefix(prefix))
-        && password_note_location(location.trim())
+        && password_note_location(
+            location,
+            single_line && value.chars().take(25).count() <= 24,
+        )
     {
         return true;
     }
-    let recipient = ["已交给", "已移交", "已转交"]
+    if !single_line {
+        return false;
+    }
+    if let Some(holder) = value.strip_suffix("托管")
+        && is_short_responsibility_note(holder, 10)
+    {
+        return true;
+    }
+    ["已交给", "已移交", "已转交"].into_iter().any(|prefix| {
+        value.strip_prefix(prefix).is_some_and(|recipient| {
+            !note_without_wrapper(recipient.trim()).is_empty()
+                && is_short_responsibility_note(recipient, 13)
+        })
+    })
+}
+
+fn note_without_wrapper(value: &str) -> &str {
+    [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')]
         .into_iter()
-        .find_map(|prefix| value.strip_prefix(prefix));
-    let responsible = (length <= 12 && value.ends_with("托管"))
-        || (length <= 16 && recipient.is_some_and(|name| !name.trim().is_empty()));
-    responsible && !has_password_token(value)
+        .find_map(|(open, close)| value.strip_prefix(open)?.strip_suffix(close))
+        .map_or(value, str::trim)
+}
+
+fn is_short_responsibility_note(value: &str, max_length: usize) -> bool {
+    // 姓名或单位两端的括号不属于处理说明正文。
+    let value = note_without_wrapper(value);
+    value.chars().take(max_length + 1).count() <= max_length && !has_password_token(value)
 }
 
 /// 连写的口令可能含有 @、# 等符号，不能用这些符号拆开字母与数字。
@@ -135,13 +154,13 @@ fn has_password_token(value: &str) -> bool {
     })
 }
 
-fn password_note_location(value: &str) -> bool {
+fn password_note_location(value: &str, within_length_limit: bool) -> bool {
     const PLACES: &[&str] = &[
         "密码本",
         "密码库",
         "口令本",
+        "口令库",
         "台账",
-        "表",
         "附件",
         "附表",
         "附录",
@@ -156,48 +175,71 @@ fn password_note_location(value: &str) -> bool {
         "系统",
         "平台",
         "堡垒机",
+        "登记表",
+        "账号表",
+        "密码表",
+        "口令表",
+        "资产表",
+        "信息表",
+        "明细表",
+        "汇总表",
+        "交接表",
+        "权限表",
+        "总表",
     ];
-    let location_text = |text: &str| {
-        text.chars()
-            .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
-    };
-    if let Some((name, extension)) = value.rsplit_once('.')
-        && !name.is_empty()
-        && location_text(name)
+    // 文件名按扩展名判，地点和编号的限制只适用于普通引用。
+    if let Some((_, extension)) = value.rsplit_once('.')
         && matches!(
             extension.to_ascii_lowercase().as_str(),
-            "xlsx" | "docx" | "pdf" | "txt"
+            "xlsx" | "xls" | "docx" | "doc" | "pdf" | "txt" | "csv"
         )
     {
         return true;
     }
-    PLACES.iter().any(|place| {
-        value.match_indices(place).any(|(start, _)| {
-            let (before, rest) = value.split_at(start);
-            let suffix = rest[place.len()..].trim();
-            location_text(before)
-                && !has_password_token(before)
-                && (suffix.is_empty() || password_note_number(suffix))
-        })
-    })
+    within_length_limit
+        && (value.strip_prefix("表").is_some_and(password_note_number)
+            || PLACES.iter().any(|place| {
+                value.match_indices(place).any(|(start, found)| {
+                    let middle = &value[..start];
+                    let suffix = &value[start + found.len()..];
+                    let suffix = if middle.contains('《') {
+                        suffix.strip_prefix('》').unwrap_or(suffix)
+                    } else if middle.contains('〈') {
+                        suffix.strip_prefix('〉').unwrap_or(suffix)
+                    } else {
+                        suffix
+                    };
+                    password_note_middle(middle) && password_note_number(suffix)
+                })
+            }))
 }
 
-fn password_note_number(number: &str) -> bool {
-    let number = number
+fn password_note_middle(middle: &str) -> bool {
+    static ALLOWED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{Han}《》〈〉 　A-Za-z0-9０-９]*$").expect("口令说明的地点修饰")
+    });
+    let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+    ALLOWED.is_match(middle)
+        && !middle.chars().zip(middle.chars().skip(1)).any(|(a, b)| {
+            (a.is_ascii_alphabetic() && digit(b)) || (digit(a) && b.is_ascii_alphabetic())
+        })
+}
+
+fn password_note_number(suffix: &str) -> bool {
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(?:[A-Z]{1,4}|[a-z]{1,4})[-#]?)?[0-9０-９]{1,12}(?:-[0-9０-９]+)?$")
+            .expect("口令说明编号")
+    });
+    let suffix = suffix.trim();
+    if suffix.is_empty() {
+        return true;
+    }
+    let number = suffix
         .strip_prefix('（')
         .and_then(|s| s.strip_suffix('）'))
-        .or_else(|| number.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
-        .map_or(number, str::trim);
-    let Some(digit) = number.find(|c: char| c.is_ascii_digit()) else {
-        return false;
-    };
-    let (prefix, digits) = number.split_at(digit);
-    let prefix = prefix.strip_suffix(['-', '#']).unwrap_or(prefix);
-    prefix.len() <= 8
-        && prefix.bytes().all(|b| b.is_ascii_uppercase())
-        && digits
-            .split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .or_else(|| suffix.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
+        .map_or(suffix, str::trim);
+    NUMBER.is_match(number)
 }
 
 /// 值里有变量引用：`$host`、`${VAR}`（`$` 后面是字母或 `{`）。
@@ -429,6 +471,22 @@ mod tests {
             "见山是山123".into(),
             "见面表白520".into(),
             "见密码本A234bc".into(),
+            "见手表520".into(),
+            "见面送你手表520".into(),
+            "见代表2024".into(),
+            "见OA2026密码本".into(),
+            "见3F保险柜".into(),
+            "见OA２０２６密码本".into(),
+            "见OA-密码本".into(),
+            "见IT部_密码本".into(),
+            "见工单@123".into(),
+            "见表QWERTY#123-456".into(),
+            "见密码本PASSWORD#1234".into(),
+            "见工单Abc12345".into(),
+            "见附件Kx7mQ2p9".into(),
+            "见工单1234567890123".into(),
+            "见工单INC2026-09-12".into(),
+            "见工单-123".into(),
             "没有".into(),
             "未设置".into(),
         ] {

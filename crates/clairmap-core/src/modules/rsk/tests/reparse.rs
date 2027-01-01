@@ -2257,21 +2257,25 @@ fn grf_008_split_before_calculation_then_merged_back_reminds_once_more() {
 }
 
 fn stage_password_table(world: &World, doc: &str, generation: u32, rows: &[(&str, &str)]) {
+    let cells: Vec<_> = std::iter::once(["账号", "密码"])
+        .chain(rows.iter().map(|&(user, password)| [user, password]))
+        .collect();
+    stage_risk_table(world, doc, generation, &cells);
+}
+
+fn stage_risk_table<const N: usize>(world: &World, doc: &str, generation: u32, rows: &[[&str; N]]) {
     use clairmap_contracts::ir::BlockKind;
 
     let mut blocks = vec![(
         None,
         BlockKind::Table {
-            rows: rows.len() as u32 + 1,
-            columns: 2,
+            rows: rows.len() as u32,
+            columns: N as u32,
         },
         "",
     )];
-    for (row, (user, password)) in std::iter::once(("账号", "密码"))
-        .chain(rows.iter().copied())
-        .enumerate()
-    {
-        for (column, text) in [user, password].into_iter().enumerate() {
+    for (row, fields) in rows.iter().enumerate() {
+        for (column, &text) in fields.iter().enumerate() {
             blocks.push((
                 Some(0),
                 BlockKind::TableCell {
@@ -2381,6 +2385,42 @@ fn grf_002_password_table_notes_match_the_masked_example() {
         "见2026年度生产环境密码本",
         "已交给IT2组",
         "  （\u{3000}无\u{3000}）  ",
+        "已移交",
+        "已转交",
+        "见口令库",
+        "见OA系统",
+        "见IT部密码本",
+        "见2026年台账",
+        "见《应急交接表》",
+        "见交接用登记表3",
+        "见交接用账号表",
+        "见交接用密码表",
+        "见交接用口令表",
+        "见交接用资产表",
+        "见交接用信息表",
+        "见交接用明细表",
+        "见交接用汇总表",
+        "见交接用交接表",
+        "见交接用权限表",
+        "见交接用总表",
+        "见工单inc20260912",
+        "见表３",
+        "见工单（AB-123-456）",
+        "见工单(ab#123-456)",
+        "见密码本123456789012",
+        "见表1-1234567890123",
+        "见最新管理项目交接清单2026年第三次修订最终确认版.xlsx",
+        "见server01.xlsx",
+        "见Kx7mQ2p.xlsx",
+        "见交接.v2.xlsx",
+        "存于交接.xls",
+        "参见交接.doc",
+        "保存在交接.csv",
+        "已交给(IT-2)",
+        "(IT-2)托管",
+        "Ab12龙Cd34托管",
+        "已交给李四Ab12龙Cd34",
+        "已交给李四123456",
     ];
     let docs: Vec<_> = cases
         .iter()
@@ -2423,8 +2463,12 @@ fn grf_002_password_table_notes_match_the_masked_example() {
         "说明格对照 {} 组，最大分差 {max_score_delta:.6}",
         cases.len()
     );
+}
 
-    // 不同说明分开归并。六种说明超过凭据集中存放的计数门槛，也都不应计入。
+#[test]
+fn grf_002_confirmed_password_notes_do_not_count_as_bulk_credentials() {
+    // 不同说明分开归并。六种已确认的说明超过集中存放的计数门槛。
+    let world = World::new();
     let different = [
         ("root", "见密码本"),
         ("admin", "无"),
@@ -2436,6 +2480,26 @@ fn grf_002_password_table_notes_match_the_masked_example() {
     let doc = world.add("虚构的混排口令台账");
     stage_password_table(&world, &doc, 1, &different);
     world.settle();
+    let page = command(
+        &world.engine,
+        "entity.list",
+        json!({"doc":doc,"type":["credential"]}),
+    );
+    let entities = page["items"].as_array().unwrap();
+    assert_eq!(entities.len(), different.len());
+    for entity in entities {
+        command(&world.engine, "entity.confirm", json!({"id":entity["id"]}));
+    }
+    world.settle();
+    let confirmed = command(
+        &world.engine,
+        "entity.list",
+        json!({"doc":doc,"type":["credential"],"state":"confirmed"}),
+    );
+    assert_eq!(
+        confirmed["items"].as_array().unwrap().len(),
+        different.len()
+    );
     let findings = password_findings(&world, &doc);
     assert_eq!(
         findings
@@ -2448,4 +2512,93 @@ fn grf_002_password_table_notes_match_the_masked_example() {
         x.0.as_str(),
         "plaintext_credential" | "privileged_account_exposure"
     )));
+}
+
+#[test]
+fn grf_002_password_note_column_matches_ten_masked_cells() {
+    let world = World::new();
+    let masked = world.add("星号口令列");
+    let notes = world.add("工单说明列");
+    for (doc, value) in [(&masked, "******"), (&notes, "见工单INC20260912")] {
+        let rows: Vec<_> = std::iter::once(["登录密码"])
+            .chain(std::iter::repeat_n([value], 10))
+            .collect();
+        stage_risk_table(&world, doc, 1, &rows);
+    }
+    world.settle();
+    let left = password_findings(&world, &masked);
+    let right = password_findings(&world, &notes);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left.len(), right.len());
+    assert_eq!(
+        (&left[0].0, &left[0].1, left[0].2, left[0].3),
+        (&right[0].0, &right[0].1, right[0].2, right[0].3)
+    );
+    assert!(
+        (left[0].4 - right[0].4).abs() <= 0.2,
+        "{} != {}",
+        left[0].4,
+        right[0].4
+    );
+    eprintln!(
+        "十格口令列的分数，星号 {:.6}，说明 {:.6}",
+        left[0].4, right[0].4
+    );
+}
+
+#[test]
+fn grf_002_password_note_file_keeps_two_accounts_and_dispositions() {
+    let world = World::new();
+    let doc = world.add("两台机器的虚构台账");
+    let table = |value| {
+        [
+            ["账号", "密码", "管理地址"],
+            ["root", value, "10.0.0.1"],
+            ["root", value, "10.0.0.2"],
+        ]
+    };
+    stage_risk_table(&world, &doc, 1, &table("******"));
+    world.settle();
+    let masked = password_findings(&world, &doc);
+    let privileged = || {
+        command(&world.engine, "finding.list", json!({"doc":doc}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "privileged_account_exposure")
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let ids = privileged();
+    assert_eq!(ids.len(), 2);
+    let decisions: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            world.decide_full(
+                id,
+                "false_positive",
+                Some("not_secret"),
+                Some("已核对原记录"),
+                None,
+            );
+            let history = world.show(id)["decisions"].clone();
+            assert!(history.to_string().contains("已核对原记录"));
+            history
+        })
+        .collect();
+    stage_risk_table(&world, &doc, 2, &table("见密码.xlsx"));
+    world.settle();
+    assert_eq!(privileged(), ids);
+    let current = password_findings(&world, &doc);
+    assert_eq!(masked.len(), current.len());
+    for (a, b) in masked.iter().zip(&current) {
+        assert_eq!((&a.0, &a.1, a.2, a.3), (&b.0, &b.1, b.2, b.3));
+        assert!((a.4 - b.4).abs() <= 0.2);
+    }
+    eprintln!("同名账号各自保留发现，{} 条高权限发现", ids.len());
+    for (id, history) in ids.iter().zip(decisions) {
+        let shown = world.show(id);
+        assert_eq!(shown["finding"]["state"], "false_positive");
+        assert_eq!(shown["decisions"], history);
+    }
 }

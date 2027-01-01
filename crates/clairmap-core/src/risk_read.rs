@@ -1019,6 +1019,19 @@ fn eligible_mention(
 }
 
 impl RiskSnapshot {
+    pub(crate) fn accounts_with_removed_password_note_scope(&self) -> BTreeSet<&str> {
+        self.mentions
+            .iter()
+            .filter(|mention| {
+                mention.row.entity_type == EntityType::Account
+                    && clairmap_rules::engine::support::removed_password_note_scope(
+                        &mention.row.attributes,
+                    )
+            })
+            .map(|mention| mention.row.id.as_str())
+            .collect()
+    }
+
     pub fn load(
         view: &Query<'_>,
         global: &Query<'_>,
