@@ -469,6 +469,7 @@ macro_rules! doc_params {
         $(#[$meta:meta])* $query:ident, $display:ident {
             $($(#[$field_meta:meta])* pub $field:ident: $ty:ty,)*
         }
+        $(display { $($(#[$display_meta:meta])* pub $extra:ident: $extra_ty:ty,)* })?
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -485,6 +486,7 @@ macro_rules! doc_params {
             /// 仅本次开启遮挡；不会关闭配置中已开启的遮挡。
             #[serde(default)]
             pub mask: bool,
+            $($($(#[$display_meta])* pub $extra: $extra_ty,)*)?
         }
 
         impl $display {
@@ -647,6 +649,14 @@ DocShowParams, DocShowDisplayParams {
     /// 跳过前面的若干块（分页）。只与 `content` 一起有意义。
     #[serde(default)]
     pub offset: Option<u32>,
+}
+display {
+    /// 列出导入时的位置，包含多层容器。
+    #[serde(default)]
+    pub places: bool,
+    /// 跳过前面的若干处导入位置，只与 `places` 一起使用。
+    #[serde(default)]
+    pub place_offset: Option<u64>,
 }
 }
 
@@ -1083,6 +1093,9 @@ pub struct DocumentDetail {
     /// 所在位置（ADR-0036 D61 第 7 点，切片 5 新增）：本文档是从容器里展开出来的子文件时才有；磁盘上导入的文件与随手记没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<DocumentLocation>,
+    /// 请求 `--places` 时给出一页导入位置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_places: Option<ImportPlaces>,
     /// 给用户的提示（切片 5 新增）：等待口令（D63 第 5 点）或已暂缓（D62 第 3 点）；都没有时不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hints: Option<DocumentHints>,
@@ -1096,6 +1109,19 @@ pub struct DocumentDetail {
     /// 用户指定的读法（D201）：能否指定、已存的选择与当前生效的读法。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::DocReadAs>,
+}
+
+/// 一页仍保留的文件出处，路径记录于导入时。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ImportPlaces {
+    /// 未核全时为已核到的处数下界。
+    pub place_count: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub places_incomplete: bool,
+    #[schemars(extend("x-untrusted" = true))]
+    pub places: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
 }
 
 /// `doc show` 中引用此文档的一个笔记版本。
@@ -1115,12 +1141,11 @@ pub struct DocumentNote {
 /// `doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。
 ///
 /// 展示写成 `外层.zip › a/内层.rar › b/c.txt`：`containers` 从外到内，最后一项之后是本文档自己的 `member_name`。
-/// 至多 8 层，与容器层数的上限一致（sandbox.md 第 10 节）。同一个内容出现在多处时（同一个压缩包导入两次、或同一个成员
+/// 已登记的容器链可跨批次。备用数据流的登记路径直接放在 `member_name`，容器链为空。同一个内容出现在多处时（同一个压缩包导入两次、或同一个成员
 /// 出现在两个压缩包里）取最早一条成员出处，其余的处数记在 `other_occurrences`。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentLocation {
-    /// 容器链，从外到内，1–8 项：第一项是磁盘上的文件，最后一项是本文档的直接容器。
-    #[schemars(length(min = 1, max = 8))]
+    /// 容器链，从外到内：第一项是磁盘上的文件，最后一项是本文档的直接容器。
     pub containers: Vec<LocationStep>,
     /// 本文档在直接容器里的名字（成员路径或流名，untrusted：来自资料，显示前须转义）；只给展示形式。
     pub member_name: String,
@@ -1926,6 +1951,7 @@ mod tests {
             chain: None,
             content: None,
             location: None,
+            import_places: None,
             hints: None,
             extraction: None,
             notes: None,

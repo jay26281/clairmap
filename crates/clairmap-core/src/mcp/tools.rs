@@ -164,6 +164,21 @@ pub(super) fn list() -> Value {
             _ => description.to_owned(),
         };
         let mut data = schema(output);
+        if matches!(name.as_str(), "get_findings" | "finding_show") {
+            // 导入位置为本地字段，工具 Schema 与实际回执都只保留原有文件名。
+            for pointer in [
+                "/$defs/FindingItem/properties",
+                "/$defs/FindingDetails/properties",
+            ] {
+                if let Some(fields) = data.pointer_mut(pointer).and_then(Value::as_object_mut) {
+                    fields.remove("document_places");
+                    fields.remove("places_incomplete");
+                }
+            }
+            if let Some(definitions) = data["$defs"].as_object_mut() {
+                definitions.remove("FindingDocumentPlaces");
+            }
+        }
         embed(&mut data, "/properties/data");
         let mut output = schema("mcp.tool-output");
         output["properties"]["data"] = data;

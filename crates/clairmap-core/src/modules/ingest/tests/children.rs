@@ -15,8 +15,9 @@ use crate::infra::vault::{Expect, StagedObject, Vault};
 use crate::modules::ingest::store;
 use crate::modules::ingest::{
     ChildInput, ChildRecorded, ChildSpec, ContentContext, ExpandBatch, FileOrigin, IngestError,
-    Prepared, ProvenanceKind, count_children, document_location, finish_expand_batch,
-    list_children, member_provenance_id, prepare_bytes, record_children, record_content,
+    Prepared, ProvenanceKind, count_children, document_detail, document_location,
+    finish_expand_batch, list_children, member_provenance_id, prepare_bytes, record_children,
+    record_content,
 };
 use crate::modules::project::ProjectSession;
 
@@ -792,7 +793,7 @@ fn ing_009_doc_list_parent_and_doc_show_location_go_through_the_read_queries() {
         limit: None,
         offset: None,
     };
-    let detail = report::document_detail(session, &show(&recorded[1].document_id)).expect("详情");
+    let detail = document_detail(session, &show(&recorded[1].document_id)).expect("详情");
     let location = detail.location.expect("子文件有所在位置");
     assert_eq!(location.containers.len(), 1);
     assert_eq!(location.containers[0].document_id, outer.document_id);
@@ -802,7 +803,7 @@ fn ing_009_doc_list_parent_and_doc_show_location_go_through_the_read_queries() {
     assert_eq!(location.member_name, "dir/b.txt");
     assert_eq!(location.other_occurrences, 0);
     assert!(detail.hints.is_none(), "提示由命令层填");
-    let container = report::document_detail(session, &show(&outer.document_id)).expect("详情");
+    let container = document_detail(session, &show(&outer.document_id)).expect("详情");
     assert!(container.location.is_none(), "磁盘上的文件没有所在位置");
     // 成员出处也出现在 `doc provenance` 里（容器与关系随行）。
     let provenance = report::document_provenance(

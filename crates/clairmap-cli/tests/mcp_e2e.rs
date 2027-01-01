@@ -266,6 +266,13 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             tool["outputSchema"]["properties"]["untrusted"]["const"],
             true
         );
+        if matches!(tool["name"].as_str(), Some("get_findings" | "finding_show")) {
+            let schema = &tool["outputSchema"]["properties"]["data"];
+            assert!(schema["$defs"]["FindingSubject"].is_object());
+            assert!(!schema.to_string().contains("document_places"));
+            assert!(!schema.to_string().contains("FindingDocumentPlaces"));
+            assert!(!schema.to_string().contains("places_incomplete"));
+        }
     }
     let projects = client.data("list_projects", json!({"destroyed":true}));
     assert_matches_schema("cli.project-list", &projects);
@@ -347,6 +354,66 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
     assert!(events.iter().any(|event| event["outcome"] == "failure"
         && event["detail"]["tool"] == "unregistered"));
     sandbox.run(&["log", "verify", "--json"]).success();
+}
+
+#[test]
+fn mcp_006_findings_keep_paths_local_in_actual_replies() {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
+        eprintln!("跳过：未设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("mcp-finding-places", std::path::Path::new(&worker));
+    let (project, _) = setup(&sandbox);
+    enable(&sandbox);
+    let body = "[portal]\nuser=portal_operator\npassword=Lp6!Dvz-summer\n";
+    for name in ["a.ini", "b.ini"] {
+        write_file(&sandbox.src(), name, body.as_bytes());
+    }
+    sandbox.json_data(&[
+        "import",
+        "--project",
+        &project,
+        "--until",
+        "graph",
+        "--on-duplicate",
+        "append",
+        &common::path_arg(&sandbox.src()),
+    ]);
+    sandbox.json_data(&["finding", "run", "--all", "--project", &project]);
+    let local = sandbox.json_data(&["finding", "list", "--project", &project]);
+    let found = local["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["document_places"][0]["place_count"] == 2)
+        .expect("本机有多出处发现");
+    let id = &found["id"];
+    let mut client = Client::start(&sandbox, PROFILE, false);
+    assert_eq!(client.handshake()["result"]["protocolVersion"], LEGACY);
+    let list = client.data("get_findings", json!({"project":project}));
+    assert!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == *id)
+    );
+    let detail = client.data("finding_show", json!({"project":project,"id":id}));
+    assert_eq!(detail["finding"]["id"], *id);
+    let root_json = json!(sandbox.src()).to_string();
+    for result in [&list, &detail] {
+        let text = result.to_string();
+        for key in [
+            "document_places",
+            "places_incomplete",
+            "place_count",
+            "import_places",
+        ] {
+            assert!(!text.contains(key));
+        }
+        assert!(!text.contains(root_json.trim_matches('"')));
+    }
+    client.finish();
 }
 
 #[test]

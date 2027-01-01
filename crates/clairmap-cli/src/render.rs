@@ -1860,6 +1860,34 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
     if let Some(location) = &detail.location {
         text.push_str(&format!("所在位置：{}\n", location_text(location)));
     }
+    if let Some(places) = &detail.import_places {
+        let qualifier = if places.places_incomplete {
+            "至少"
+        } else {
+            "共"
+        };
+        text.push_str(&format!(
+            "导入时的位置（{qualifier} {} 处）\n",
+            places.place_count
+        ));
+        if places.places_incomplete {
+            text.push_str("位置没有核全。\n");
+        }
+        for path in &places.places {
+            text.push_str(&format!("  {}\n", safe_display(path)));
+        }
+        if let Some(offset) = places.next_offset {
+            let lower = if places.places_incomplete {
+                "至少"
+            } else {
+                ""
+            };
+            text.push_str(&format!(
+                "{lower}还有 {} 处，下一页加 --place-offset {offset}\n",
+                places.place_count - offset
+            ));
+        }
+    }
     text.push_str(&format!(
         "全部出处：clairmap doc provenance {}\n",
         document.document_id

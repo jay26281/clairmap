@@ -83,6 +83,13 @@ export type FindingSubject =
   | { kind: "project" }
   | { kind: "target"; target_key: string; label: string };
 
+export interface FindingDocumentPlaces {
+  document_id: string;
+  project_id: string;
+  filename: string;
+  place_count: number;
+}
+
 export interface FindingItem {
   id: string;
   type: FindingType;
@@ -98,6 +105,8 @@ export interface FindingItem {
   subject: FindingSubject;
   evidence_count: number;
   document_count: number;
+  document_places?: FindingDocumentPlaces[];
+  places_incomplete?: boolean;
   impact_count: number;
   first_seen: FindingTime;
   last_seen: FindingTime;
@@ -252,6 +261,8 @@ export interface FindingShow {
 
 export interface FindingDecideResult {
   items: { operation_id: string; id: string; state: FindingState }[];
+  remaining_places?: { document: FindingDocumentPlaces; places: string[]; places_incomplete?: boolean }[];
+  place_check_incomplete?: boolean;
 }
 
 export interface FindingRunResult {

@@ -11,8 +11,9 @@ pub(super) use bulk::{
 pub(super) use carry::{History, augment_mention_aliases, mark_absent};
 pub(super) use counted::{CountPlan, apply_count, count_project, forget_document, prepare_count};
 pub(super) use query::{
-    Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
-    identities, marks, page, related, since, stale, stale_documents, unplaced, with_new_evidence,
+    Boundary, Count, Finding, affected, counts, envelopes, evidence, evidence_documents, finding,
+    finding_dependencies, findings, identities, marks, page, related, since, stale,
+    stale_documents, unplaced, with_new_evidence,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -82,6 +82,8 @@ pub(crate) use lifecycle::{
     origin_retired_at, origin_retired_since,
 };
 pub(crate) use search_facts::*;
+mod places;
+pub(crate) use places::ImportPlaceIndex;
 #[cfg(test)]
 mod tests;
 mod walk;
@@ -501,7 +503,15 @@ pub(crate) fn document_detail(
     session: &ProjectSession,
     params: &DocShowParams,
 ) -> Result<DocumentDetail, IngestError> {
-    report::document_detail(session, params)
+    report::document_detail(session, params, None)
+}
+
+pub(crate) fn document_detail_with_places(
+    session: &ProjectSession,
+    params: &DocShowParams,
+    offset: u64,
+) -> Result<DocumentDetail, IngestError> {
+    report::document_detail(session, params, Some(offset))
 }
 
 /// 一个文档的全部出处（只读）。
