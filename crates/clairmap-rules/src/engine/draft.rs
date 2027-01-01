@@ -28,7 +28,9 @@ use super::matching::password_assignment as assignment;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
 use super::support;
-use super::util::{hidden_reason_name, key_last_segment, key_prefix};
+use super::util::{
+    ceil_char_boundary, floor_char_boundary, hidden_reason_name, key_last_segment, key_prefix,
+};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
 use crate::canon::{self, CanonError, Scope};
 use crate::ids::mention_id;
@@ -81,6 +83,8 @@ pub(crate) struct Draft {
     pub entity_type: EntityType,
     pub attributes: Vec<AttributePair>,
     pub description: Option<Box<super::xref::AccountDescription>>,
+    /// 补充写法已核对的局部记录起点（块内字节）。
+    pub common_record: bool,
     /// 父草稿在单元里的下标；父提及没有留下来时嵌套提及也不留。
     pub parent: Option<usize>,
     /// 父提及的 ID。
@@ -906,6 +910,7 @@ impl ExtractSession<'_> {
                 entity_type: EntityType::Service,
                 attributes,
                 description: None,
+                common_record: false,
                 parent: None,
                 parent_id: None,
                 role: Role::Bound,
@@ -1035,7 +1040,11 @@ impl ExtractSession<'_> {
         if supplemental && (draft.partial || self.supplemental.len() > self.max_mentions) {
             return Ok(false);
         }
-        if !supplemental && self.mentions.len() >= self.max_mentions {
+        let common = draft.common_record;
+        if common && self.common_mentions.len() >= self.max_mentions {
+            return Ok(false);
+        }
+        if !supplemental && !common && self.mentions.len() >= self.max_mentions {
             self.truncated = true;
             self.stopped = Stop::Truncated;
             return Ok(false);
@@ -1043,7 +1052,16 @@ impl ExtractSession<'_> {
         self.stats.candidates += 1;
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
-        let (line_start, line_end) = block.line_range(draft.span.start as usize);
+        let from = (draft.span.start as usize).min(text.len());
+        let (line_start, line_end) = block.line_range(from);
+        let (line_start, line_end) = if common {
+            // 新写法已在匹配时核对边界，后续降噪只取值附近，避免一行很多处时反复扫描整行。
+            let start = ceil_char_boundary(text, from.saturating_sub(256));
+            let end = floor_char_boundary(text, (draft.span.end as usize).saturating_add(256));
+            (line_start.max(start), line_end.min(end))
+        } else {
+            (line_start, line_end)
+        };
         let (line, occurrence) = if supplemental {
             let start = draft.span.start as usize;
             let left = super::util::ceil_char_boundary(
@@ -1061,7 +1079,18 @@ impl ExtractSession<'_> {
         } else {
             (&text[line_start..line_end], None)
         };
-        let prose = if !supplemental
+        let prose = if common {
+            Some(super::prose::Evidence {
+                role: if draft.entity_type == EntityType::Account {
+                    "account"
+                } else {
+                    "credential"
+                },
+                anchor: from.saturating_sub(line_start),
+                system: None,
+                reuse_anchor: None,
+            })
+        } else if !supplemental
             && matches!(block.kind, BlockKind::Paragraph)
             && draft.role == Role::Main
             && draft.parts.is_empty()
@@ -1085,6 +1114,7 @@ impl ExtractSession<'_> {
         };
         if let Some(record) = &prose
             && draft.entity_type == EntityType::Account
+            && !draft.common_record
         {
             draft.scope = record.scope();
         }
@@ -1283,7 +1313,16 @@ impl ExtractSession<'_> {
                     &format!("prose:{}", line_start + at),
                 )
             };
-            push_attribute(&mut attributes, RECORD_GROUP, &group(record.anchor));
+            let id = if common {
+                super::matching::bind_group_id(
+                    &self.document_id,
+                    Some(&block_id),
+                    &format!("credential:{}", from),
+                )
+            } else {
+                group(record.anchor)
+            };
+            push_attribute(&mut attributes, RECORD_GROUP, &id);
             push_attribute(&mut attributes, RECORD_ROLE, record.role);
             if let Some(at) = record.reuse_anchor {
                 push_attribute(&mut attributes, super::prose::REUSES, &group(at));
@@ -1436,16 +1475,11 @@ impl ExtractSession<'_> {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
         }
         support::write(&mut attributes, hint);
-        let supplemental_id = supplemental.then(|| {
-            mention_id(
-                &key.block_id,
-                draft.span,
-                &draft_parts(&key.parts),
-                draft.entity_type,
-            )
-        });
         let parent_id = draft.parent_id.clone();
-        let build = |id, rule| CandidateMention {
+        let extra_id = (supplemental || common)
+            .then(|| mention_id(&block_id, draft.span, &parts, draft.entity_type));
+        let pending = pending_key.then(|| (canonical_input.into_owned(), draft.scope.clone()));
+        let build = move |id, rule| CandidateMention {
             id,
             block_id,
             span: draft.span,
@@ -1464,8 +1498,12 @@ impl ExtractSession<'_> {
             unbound: draft.unbound,
             parent: draft.parent_id.take(),
         };
-        if let Some(id) = supplemental_id {
-            self.supplemental.push(build(id, rule));
+        if let Some(id) = extra_id {
+            if supplemental {
+                self.supplemental.push(build(id, rule));
+            } else {
+                self.common_mentions.push(build(id, rule));
+            }
             return Ok(true);
         }
         let inserted = self.insert_mention(
@@ -1483,15 +1521,15 @@ impl ExtractSession<'_> {
             build,
         );
         if let Some(at) = inserted {
-            if pending_key {
+            if let Some((value, scope)) = pending {
                 // 这条留下了（新插入，或者替换了同一 ID 的旧提及）：它待算的规范值登记在会话结束时处理。
                 // 同一下标可能登记多次（替换），不去重：结束时取最后一次，比每次登记都扫一遍登记表便宜。
                 self.pending_keys.push(PendingKey {
                     mention: at,
                     block_seq,
                     entity_type: draft.entity_type,
-                    value: canonical_input.into_owned(),
-                    scope: draft.scope.clone(),
+                    value,
+                    scope,
                 });
             }
             Ok(true)
