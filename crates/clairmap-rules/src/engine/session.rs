@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use clairmap_contracts::common::Span;
@@ -51,14 +52,39 @@ pub(crate) struct FedBlock {
     pub(super) config: Option<ConfigField>,
     pub(super) apk_role: Option<(EntityType, &'static str)>,
     pub text: String,
+    pub(super) lines: OnceLock<super::util::LineIndex>,
+    pub(super) urls: OnceLock<super::util::UrlIndex>,
+    pub(super) trimmed: OnceLock<(usize, usize)>,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
     pub(super) source_line: Option<u32>,
+    pub(super) source_line_end: Option<u32>,
+    pub(super) continues_line: bool,
     pub(super) password_continuation: bool,
     pub hidden: Option<HiddenReason>,
     pub(super) password_sheet: bool,
     pub origin: TextOrigin,
     pub confidence: Option<f32>,
+}
+
+impl FedBlock {
+    pub(super) fn lines(&self) -> &super::util::LineIndex {
+        self.lines
+            .get_or_init(|| super::util::LineIndex::new(&self.text))
+    }
+
+    pub(super) fn trimmed(&self) -> &str {
+        let &(start, end) = self.trimmed.get_or_init(|| {
+            let after_start = self.text.trim_start();
+            let start = self.text.len() - after_start.len();
+            (start, start + after_start.trim_end().len())
+        });
+        &self.text[start..end]
+    }
+
+    pub(super) fn line_range(&self, at: usize) -> (usize, usize) {
+        self.lines().range(at.min(self.text.len()), self.text.len())
+    }
 }
 
 /// 会话为什么停了。
@@ -170,6 +196,8 @@ pub struct ExtractSession<'r> {
     id_order: VecDeque<u32>,
     open: Option<Unit>,
     pub(crate) mentions: Vec<CandidateMention>,
+    pub(crate) supplemental: Vec<CandidateMention>,
+    pub(crate) common_mentions: Vec<CandidateMention>,
     pub(crate) index: HashMap<MentionKey, usize>,
     pub(crate) stats: ExtractStats,
     pub(crate) stopped: Stop,
@@ -218,6 +246,8 @@ impl<'r> ExtractSession<'r> {
             id_order: VecDeque::new(),
             open: None,
             mentions: Vec::new(),
+            supplemental: Vec::new(),
+            common_mentions: Vec::new(),
             index: HashMap::new(),
             stats: ExtractStats::default(),
             stopped: Stop::Running,
@@ -313,8 +343,13 @@ impl<'r> ExtractSession<'r> {
             config,
             apk_role: self.apk_metadata.then(|| apk_role(block)).flatten(),
             text: block.text.to_string(),
+            lines: OnceLock::new(),
+            urls: OnceLock::new(),
+            trimmed: OnceLock::new(),
             source_span: block.locator.source_span,
             source_line: block.locator.line_start,
+            source_line_end: block.locator.line_end.or(block.locator.line_start),
+            continues_line: false,
             password_continuation: false,
             hidden: block.hidden,
             password_sheet: block.locator.sheet.as_deref().is_some_and(|name| {
@@ -385,6 +420,28 @@ impl<'r> ExtractSession<'r> {
                             tail.contains("口令") || tail.contains("密码")
                         }
                 });
+        }
+        // 这个定位必须在处理上一单元之前写入：匹配时后一块可能还没入缓冲。
+        if let Some(previous) = self.buffer.last_mut()
+            && previous.seq.checked_add(1) == Some(block.seq)
+            && previous.parent_seq == block.parent_seq
+            && (matches!(
+                previous.kind,
+                BlockKind::Paragraph | BlockKind::TextLine | BlockKind::Code { .. }
+            ) && matches!(
+                block.kind,
+                BlockKind::Paragraph | BlockKind::TextLine | BlockKind::Code { .. }
+            ) || previous.kind == block.kind)
+            && !previous.text.ends_with(['\n', '\r'])
+            && !block.text.starts_with(['\n', '\r'])
+        {
+            previous.continues_line = match previous.source_line_end.zip(block.source_line) {
+                Some((end, start)) => end == start,
+                None => previous
+                    .source_span
+                    .zip(block.source_span)
+                    .is_some_and(|(end, start)| end.end == start.start),
+            };
         }
         let key = block.config.as_ref().map_or_else(
             || unit_key(&block.kind, block.parent_seq),
@@ -475,6 +532,7 @@ impl<'r> ExtractSession<'r> {
                 value: external_ref_kind_name(r.kind).to_string(),
             }],
             description: None,
+            common_record: false,
             parent: None,
             parent_id: None,
             role: Role::Ref,
@@ -510,6 +568,27 @@ impl<'r> ExtractSession<'r> {
         }
         self.resolve_pending_keys();
         super::xref::finish_accounts(&mut self.mentions, self.truncated);
+        let remaining = self.max_mentions.saturating_sub(self.mentions.len());
+        self.truncated |= self.supplemental.len() > remaining;
+        self.mentions
+            .extend(self.supplemental.into_iter().take(remaining));
+        if !self.common_mentions.is_empty() && !self.truncated {
+            let mut seen: HashSet<_> = self
+                .mentions
+                .iter()
+                .map(|mention| mention.id.clone())
+                .collect();
+            for mention in self.common_mentions {
+                if !seen.insert(mention.id.clone()) {
+                    continue;
+                }
+                if self.mentions.len() == self.max_mentions {
+                    self.truncated = true;
+                    break;
+                }
+                self.mentions.push(mention);
+            }
+        }
         Ok((
             Extraction {
                 mentions: self.mentions,
@@ -559,12 +638,41 @@ impl<'r> ExtractSession<'r> {
         self.stats.dropped_invalid += run.stats.dropped_invalid;
         let UnitRun {
             drafts,
+            supplemental,
+            common_drafts,
             tag_hits,
             truncated,
             ..
         } = run;
         self.record_tags(tag_hits);
+        let first = self.mentions.len();
         self.finalize_drafts(drafts, &range, &neighbors)?;
+        let first_supplemental = self.supplemental.len();
+        self.finish_supplemental(supplemental, first)?;
+        if !common_drafts.is_empty() {
+            let bare = &self.supplemental[first_supplemental..];
+            let mut spans: HashMap<&str, Vec<Span>> = HashMap::new();
+            for mention in bare {
+                spans
+                    .entry(&mention.block_id)
+                    .or_default()
+                    .push(mention.span);
+            }
+            // 裸值补录按块内起点依次收尾，留下的区间互不重叠。
+            let mut common_drafts = common_drafts;
+            common_drafts.retain(|draft| {
+                let block = self.buffer[draft.block].block_id.as_str();
+                !spans.get(block).is_some_and(|ranges| {
+                    let at = ranges.partition_point(|span| span.end <= draft.span.start);
+                    ranges
+                        .get(at)
+                        .is_some_and(|span| span.start < draft.span.end)
+                })
+            });
+            for draft in common_drafts {
+                self.emit_draft(draft)?;
+            }
+        }
         if truncated {
             self.truncated = true;
             self.stopped = Stop::Truncated;

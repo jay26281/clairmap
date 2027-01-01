@@ -23,6 +23,7 @@
 //! - 关键词规则的词条先做全半角归一，最左最长（模式按长度降序排好后用 `LeftmostFirst`），`whole_word` 按 ASCII 字母数字与下划线判断。
 
 pub mod arbitration;
+mod common_forms;
 mod compile;
 pub mod confidence;
 mod draft;
@@ -57,6 +58,7 @@ use crate::pack::{LoadLimits, LoadReport, PackOrigin};
 
 use examples::ExampleRanges;
 use gate::Gate;
+pub use matching::password_assignment::UNQUOTED_PASSWORD_RULE;
 pub use required::RequiredWords;
 use rule::CompiledRule;
 pub use session::ExtractSession;
@@ -95,6 +97,7 @@ pub(crate) struct Compiled {
     pub(crate) gated: Vec<usize>,
     /// 键值规则。
     pub(crate) key_value: Vec<usize>,
+    common_forms: Vec<(usize, common_forms::Form)>,
     pub(crate) examples: Arc<ExampleRanges>,
     pub(crate) yara_digest: Option<[u8; 32]>,
     pub(crate) yara: Vec<YaraRuleRef>,
@@ -355,11 +358,16 @@ impl RelaxedSession<'_> {
         Ok(())
     }
 
-    /// 结束放宽会话。传入同一文档的严格提及，按提及 ID 去重，严格提及优先、其次保留最低级别。
+    /// 结束放宽会话。按提及 ID 去重，原有严格提及优先、其次保留最低级别。
+    /// 正文裸口令留到提交时与有效的历史判真仲裁。
     /// 严格结果若已截断，调用方应跳过放宽；放宽某级截断后，不再使用更高一级的结果。
     /// 超时则放宽结果整份舍弃；不会修改严格提及或其统计。
     pub fn finish(self, strict: &[CandidateMention]) -> Result<RelaxedExtraction, ExtractError> {
-        let mut seen: HashSet<String> = strict.iter().map(|mention| mention.id.clone()).collect();
+        let mut seen: HashSet<String> = strict
+            .iter()
+            .filter(|mention| mention.rule != UNQUOTED_PASSWORD_RULE)
+            .map(|mention| mention.id.clone())
+            .collect();
         let mut result = RelaxedExtraction::default();
         for (level, session) in self.layers {
             let layer = session.finish()?;

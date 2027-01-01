@@ -234,6 +234,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, exclusions: &[ExclusionEntry]) -> NoiseVerdict {
         EXCLUSION_TABLE.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line: value,

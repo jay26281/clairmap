@@ -14,7 +14,7 @@
 //! 的摘要记法处理，这里不重复。只看凭据、访问密钥与口令哈希。
 
 use super::hash_like_commit::is_secret_type;
-use super::util::{any_occurrence, ends_with_ignore_case, tail};
+use super::util::{ends_with_ignore_case, tail};
 use super::{NoiseContext, NoiseFilter, NoiseVerdict, suppress};
 
 pub(crate) static LOCKFILE_HASH: LockfileHash = LockfileHash;
@@ -46,7 +46,7 @@ impl NoiseFilter for LockfileHash {
             .iter()
             .any(|prefix| lower.starts_with(prefix) && is_base64(&value[prefix.len()..]));
         let go_sum_value = lower.starts_with("h1:") && is_go_sum_line(ctx.line);
-        let in_context = any_occurrence(ctx.line, value, |occurrence| {
+        let in_context = ctx.any_occurrence(value, |occurrence| {
             let before = tail(occurrence.before, BEFORE_WINDOW);
             (SRI_PREFIXES
                 .iter()
@@ -94,6 +94,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, line: &str) -> NoiseVerdict {
         LOCKFILE_HASH.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line,

@@ -54,19 +54,66 @@ pub(crate) fn ceil_char_boundary(text: &str, index: usize) -> usize {
     at
 }
 
-/// `pos` 所在的那一行在 `text` 里的字节区间（不含行结束符）；`pos` 夹在文本范围内。
-/// “同一行”是近邻绑定与降噪过滤器的最小范围。
-pub(crate) fn line_range(text: &str, pos: usize) -> (usize, usize) {
-    let pos = pos.min(text.len());
-    let start = match text[..pos].rfind('\n') {
-        Some(newline) => newline + 1,
-        None => 0,
-    };
-    let end = match text[pos..].find('\n') {
-        Some(newline) => pos + newline,
-        None => text.len(),
-    };
-    (start, end)
+/// 每块只建一次行界。
+pub(super) struct LineIndex {
+    newlines: Vec<usize>,
+}
+
+impl LineIndex {
+    pub(super) fn new(text: &str) -> Self {
+        Self {
+            newlines: text
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .filter_map(|(at, &byte)| (byte == b'\n').then_some(at))
+                .collect(),
+        }
+    }
+
+    pub(super) fn range(&self, at: usize, len: usize) -> (usize, usize) {
+        let row = self.newlines.partition_point(|&end| end < at);
+        let start = row
+            .checked_sub(1)
+            .map_or(0, |previous| self.newlines[previous] + 1);
+        let end = self.newlines.get(row).copied().unwrap_or(len);
+        (start, end)
+    }
+}
+
+/// 查同一行里最后一个 URL 协议分隔符，以及其后是否还在用户信息段。
+pub(super) struct UrlIndex {
+    authorities: Vec<usize>,
+    breaks: Vec<usize>,
+}
+
+impl UrlIndex {
+    pub(super) fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        Self {
+            authorities: bytes
+                .windows(3)
+                .enumerate()
+                .filter_map(|(at, w)| (w == b"://").then_some(at + 3))
+                .collect(),
+            breaks: bytes
+                .iter()
+                .enumerate()
+                .filter_map(|(at, &b)| matches!(b, b'/' | b'@').then_some(at))
+                .collect(),
+        }
+    }
+
+    pub(super) fn authority_start(&self, line_start: usize, at: usize) -> Option<usize> {
+        let i = self.authorities.partition_point(|&end| end <= at);
+        let end = *self.authorities.get(i.checked_sub(1)?)?;
+        (end - 3 >= line_start).then_some(end)
+    }
+
+    pub(super) fn has_authority_break(&self, authority: usize, end: usize) -> bool {
+        let i = self.breaks.partition_point(|&at| at < authority);
+        self.breaks.get(i).is_some_and(|&at| at < end)
+    }
 }
 
 /// 去掉首尾空白之后的区间；全是空白时没有区间。
@@ -176,11 +223,12 @@ mod tests {
     #[test]
     fn engine_util_line_ranges_and_boundaries() {
         let text = "第一行 192.0.2.1\n第二行\t8080\n\n第四行";
-        assert_eq!(line_range(text, 0), (0, 19));
-        assert_eq!(line_range(text, 19), (0, 19), "行结束符属于前一行");
-        assert_eq!(line_range(text, 20), (20, 34));
-        assert_eq!(line_range(text, 35), (35, 35), "空行");
-        assert_eq!(line_range(text, usize::MAX), (36, 45));
+        let index = LineIndex::new(text);
+        assert_eq!(index.range(0, text.len()), (0, 19));
+        assert_eq!(index.range(19, text.len()), (0, 19), "行结束符属于前一行");
+        assert_eq!(index.range(20, text.len()), (20, 34));
+        assert_eq!(index.range(35, text.len()), (35, 35), "空行");
+        assert_eq!(index.range(text.len(), text.len()), (36, 45));
         assert_eq!(floor_char_boundary(text, 1), 0);
         assert_eq!(floor_char_boundary(text, 3), 3);
         assert_eq!(ceil_char_boundary(text, 1), 3);

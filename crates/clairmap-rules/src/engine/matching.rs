@@ -14,6 +14,7 @@
 //! `bind_siblings` 的同级键提及。草稿交给会话在单元里收尾（近邻作用域、裸端口绑定、降噪、规范化、去重）。
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -44,6 +45,8 @@ use super::xref::{AccountDescription, DescriptionSlot, account_class};
 use super::{Compiled, ExtractError};
 use crate::ids::mention_id;
 use crate::validate;
+
+pub(super) mod password_assignment;
 
 /// 只打标签的规则的一次命中（会话按规则与标签去重后记成文档标签）。
 #[derive(Clone)]
@@ -131,8 +134,15 @@ pub(crate) struct UnitRun<'a> {
     pub truncated: bool,
     pub document_id: &'a str,
     pub drafts: Vec<Draft>,
+    pub supplemental: Vec<Draft>,
+    bare_rule: Option<usize>,
+    password_starts: HashSet<(usize, usize)>,
     pub tag_hits: Vec<TagHit>,
     pub stats: RunStats,
+    /// 现有凭据规则认出的区间，保留到补充写法核对结束。
+    pub(crate) common_drafts: Vec<Draft>,
+    prior_credentials: BTreeMap<usize, Vec<Range<usize>>>,
+    collect_claims: bool,
     /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
     join_cache: Option<(usize, usize, String, usize)>,
 }
@@ -212,6 +222,12 @@ fn key_matches(key_value: &CompiledKeyValue, key: &Key<'_>) -> Option<Option<Cap
 struct Key<'a> {
     path: &'a str,
     last: String,
+}
+
+#[derive(Default)]
+struct CommonClaims {
+    prior: BTreeMap<usize, Vec<Range<usize>>>,
+    added: BTreeMap<(usize, usize), usize>,
 }
 
 impl<'a> Key<'a> {
@@ -335,6 +351,23 @@ fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
     }
 }
 
+fn merge_claims(by_block: &mut BTreeMap<usize, Vec<Range<usize>>>) {
+    for ranges in by_block.values_mut() {
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for range in ranges.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && last.end > range.start
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
+        }
+        *ranges = merged;
+    }
+}
+
 impl<'a> UnitRun<'a> {
     pub(crate) fn new(rs: &'a Compiled, buffer: &'a [FedBlock], unit: Range<usize>) -> Self {
         Self {
@@ -347,6 +380,12 @@ impl<'a> UnitRun<'a> {
             truncated: false,
             document_id: "",
             drafts: Vec::new(),
+            supplemental: Vec::new(),
+            bare_rule: rs.rule_by_reference(password_assignment::UNQUOTED_PASSWORD_RULE),
+            password_starts: HashSet::new(),
+            common_drafts: Vec::new(),
+            prior_credentials: BTreeMap::new(),
+            collect_claims: false,
             tag_hits: Vec::new(),
             stats: RunStats::default(),
             join_cache: None,
@@ -507,7 +546,16 @@ impl<'a> UnitRun<'a> {
                 full.push(hits);
             }
         }
+        let bare = self.bare_rule.filter(|&rule| self.selected(rule));
+        self.bare_rule = bare;
+        let mut bare_blocks = Vec::new();
         let needs_normalized = self.rs.has_keywords;
+        self.collect_claims = self.rs.common_forms.iter().any(|&(index, _)| {
+            self.selected(index)
+                && (full.is_empty()
+                    || matches!(self.rs.rules[index].gate, super::rule::RuleGate::None)
+                    || full.iter().any(|hits| hits.literal_hit(index)))
+        });
 
         // 第二遍：逐块跑规则。
         for k in start..end {
@@ -544,7 +592,11 @@ impl<'a> UnitRun<'a> {
                         .as_ref()
                         .is_none_or(|present| self.mandatory_present(rule, present))
                 {
-                    self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+                    if Some(rule) == bare {
+                        bare_blocks.push(k);
+                    } else {
+                        self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+                    }
                 }
             }
             if !self.rs.gated.is_empty() {
@@ -572,7 +624,11 @@ impl<'a> UnitRun<'a> {
                         if required && !here.required_hit(rule) {
                             continue;
                         }
-                        self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+                        if Some(rule) == bare {
+                            bare_blocks.push(k);
+                        } else {
+                            self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
+                        }
                     }
                 }
             }
@@ -609,7 +665,182 @@ impl<'a> UnitRun<'a> {
                 }
             }
         }
+        let run_common = std::mem::take(&mut self.collect_claims);
+        let old_count = self.drafts.len();
+        if let Some(index) = bare {
+            for k in bare_blocks {
+                let text = &self.buffer[k].text;
+                self.run_rule(index, k, text, 0, None)?;
+            }
+        }
+        self.supplemental = self.drafts.split_off(old_count);
+        if run_common && !self.truncated {
+            let old = self.drafts.len();
+            self.run_common_forms(&full)?;
+            self.common_drafts = self.drafts.split_off(old);
+        }
         Ok(self)
+    }
+
+    /// 补充写法靠现有规则认过的区间避让，早于收尾的降噪、归一化与去重。
+    fn run_common_forms(&mut self, full: &[GateHits]) -> Result<(), ExtractError> {
+        let mut claims = None;
+        for k in self.unit.clone() {
+            let block = &self.buffer[k];
+            let previous = k
+                .checked_sub(1)
+                .and_then(|i| self.buffer.get(i))
+                .filter(|previous| {
+                    previous.parent_seq == block.parent_seq
+                        && previous.seq.checked_add(1) == Some(block.seq)
+                });
+            for &(index, form) in &self.rs.common_forms {
+                if !self.selected(index) {
+                    continue;
+                }
+                let rule = &self.rs.rules[index];
+                let Matcher::Regex(regex) = &rule.matcher else {
+                    continue;
+                };
+                let allow_previous = matches!(block.kind, BlockKind::KeyValue { .. });
+                let former = previous.filter(|_| allow_previous).and_then(|previous| {
+                    let previous = if matches!(previous.kind, BlockKind::Paragraph) {
+                        k.checked_sub(2)
+                            .and_then(|i| self.buffer.get(i))
+                            .filter(|name| {
+                                name.parent_seq == previous.parent_seq
+                                    && name.seq.checked_add(1) == Some(previous.seq)
+                                    && name.source_line == previous.source_line
+                                    // YAML 解析器为行尾注释保留源码位置，正文不带井号。
+                                    && (previous.text.trim_start().starts_with('#')
+                                        || (previous.source_line_end.is_none_or(|end| {
+                                            Some(end) == previous.source_line
+                                        }) && name.source_span.zip(previous.source_span).is_some_and(
+                                            |(scalar, comment)| scalar.end < comment.start,
+                                        )))
+                            })
+                            .unwrap_or(previous)
+                    } else {
+                        previous
+                    };
+                    form.structured(block, previous)
+                });
+                if let Some(hit) = former {
+                    let claims = claims.get_or_insert_with(|| self.common_claims());
+                    self.accept_common_once(rule, k, hit.value.start, hit, claims)?;
+                }
+                if matches!(rule.gate, super::rule::RuleGate::Literals)
+                    && full
+                        .get(k - self.unit.start)
+                        .is_some_and(|hits| !hits.literal_hit(index))
+                {
+                    continue;
+                }
+                for anchor in regex.regex.find_iter(&block.text) {
+                    self.check_deadline()?;
+                    let Some(hit) = form.read(
+                        &block.text,
+                        anchor.start()..anchor.end(),
+                        previous
+                            .filter(|previous| {
+                                stitch_kind(&previous.kind) && stitch_kind(&block.kind)
+                            })
+                            .and_then(|previous| previous.text.lines().next_back()),
+                    ) else {
+                        continue;
+                    };
+                    let claims = claims.get_or_insert_with(|| self.common_claims());
+                    self.accept_common_once(rule, k, anchor.start(), hit, claims)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn common_claims(&mut self) -> CommonClaims {
+        let mut claims = CommonClaims {
+            prior: std::mem::take(&mut self.prior_credentials),
+            ..CommonClaims::default()
+        };
+        for draft in &self.drafts {
+            let start = draft.span.start as usize;
+            let end = draft.span.end as usize;
+            match draft.entity_type {
+                EntityType::Credential | EntityType::PasswordHash => {
+                    claims
+                        .prior
+                        .entry(draft.block)
+                        .or_default()
+                        .push(start..end);
+                }
+                _ => {}
+            }
+        }
+        merge_claims(&mut claims.prior);
+        claims
+    }
+
+    fn accept_common_once(
+        &mut self,
+        rule: &CompiledRule,
+        k: usize,
+        label: usize,
+        hit: super::common_forms::Hit,
+        claims: &mut CommonClaims,
+    ) -> Result<(), ExtractError> {
+        let block = &self.buffer[k];
+        if block.continues_line && hit.value.end == block.text.len() {
+            return Ok(());
+        }
+        if claims.prior.get(&k).is_some_and(|ranges| {
+            let i = ranges.partition_point(|r| r.end <= label);
+            ranges.get(i).is_some_and(|r| r.start < hit.value.end)
+        }) || claims
+            .added
+            .range((k, 0)..(k, hit.value.end))
+            .next_back()
+            .is_some_and(|(_, end)| *end > hit.value.start)
+        {
+            return Ok(());
+        }
+        claims.added.insert((k, hit.value.start), hit.value.end);
+        self.accept_common(rule, k, hit)
+    }
+
+    fn accept_common(
+        &mut self,
+        rule: &CompiledRule,
+        k: usize,
+        hit: super::common_forms::Hit,
+    ) -> Result<(), ExtractError> {
+        let block = &self.buffer[k];
+        let Some(located) = Located::new(
+            self.buffer,
+            k,
+            &block.text,
+            block.text.len(),
+            hit.value.start,
+            hit.value.end,
+        ) else {
+            return Ok(());
+        };
+        let before = self.drafts.len();
+        self.accept(
+            rule,
+            located,
+            rule.base_confidence(),
+            None,
+            None,
+            &[AttributePair {
+                name: "credential_kind".into(),
+                value: hit.subtype.into(),
+            }],
+            Vec::new(),
+        )?;
+        if let Some(draft) = self.drafts.get_mut(before) {
+            draft.common_record = true;
+        }
+        Ok(())
     }
 
     fn run_rule(
@@ -640,6 +871,19 @@ impl<'a> UnitRun<'a> {
         ctx_text: &str,
         shift: usize,
     ) -> Result<(), ExtractError> {
+        if Some(rule.index) == self.bare_rule {
+            let text = &self.buffer[k].text;
+            return self.run_regex_on(
+                rule,
+                regex,
+                k,
+                ctx_text,
+                shift,
+                text,
+                text.len(),
+                text.len(),
+            );
+        }
         let (text, cut, own) = self.joined(k, rule.max_len);
         let result = self.run_regex_on(rule, regex, k, ctx_text, shift, &text, cut, own);
         self.cache_joined(k, rule.max_len, text, cut);
@@ -666,7 +910,18 @@ impl<'a> UnitRun<'a> {
         } else {
             RegexHits::Captures(regex.regex.captures_iter(text))
         };
-        for (overall, captures) in hits {
+        let bare = Some(rule.index) == self.bare_rule;
+        let block = &self.buffer[k];
+        let continued = bare
+            && self.stitchable(k)
+            && !text.ends_with(['\r', '\n'])
+            && !self.buffer[k + 1].text.starts_with(['\r', '\n'])
+            && !self.buffer[k + 1].text.is_empty()
+            && separator(block, &self.buffer[k + 1]).is_empty();
+        for (index, (overall, captures)) in hits.enumerate() {
+            if bare && index % 256 == 0 {
+                self.check_deadline()?;
+            }
             if overall.start() >= cut || self.relaxed_limit(self.drafts.len())? {
                 break;
             }
@@ -680,7 +935,7 @@ impl<'a> UnitRun<'a> {
                 |captures| Groups::Captures { captures, text },
             );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
-            let value = match captures
+            let mut value = match captures
                 .as_ref()
                 .and_then(|captures| capture(captures, value_group))
             {
@@ -689,6 +944,42 @@ impl<'a> UnitRun<'a> {
             };
             if value.start() >= cut {
                 break;
+            }
+            if bare {
+                if self.password_starts.contains(&(k, value.start())) {
+                    continue;
+                }
+                let Some(end) =
+                    password_assignment::value_end_for_match(text, value.start(), &block.kind)
+                else {
+                    continue;
+                };
+                // 值或单、双引号正好顶到切口时，本块不足以判定右边界。
+                if continued && (end == own || matches!(&text[end..], "\"" | "'")) {
+                    continue;
+                }
+                value = Match::new(value.pattern(), value.start()..end);
+            } else if self.bare_rule.is_some() {
+                self.record_password_start(
+                    rule.produces,
+                    &rule.attributes,
+                    Some(&groups),
+                    None,
+                    k,
+                    value.start(),
+                );
+                for nested in &rule.nested {
+                    if let Some(group) = captures.as_ref().and_then(|c| capture(c, nested.group)) {
+                        self.record_password_start(
+                            Some(nested.entity_type),
+                            &nested.attributes,
+                            Some(&groups),
+                            None,
+                            k,
+                            group.start(),
+                        );
+                    }
+                }
             }
             let Some(located) = Located::new(self.buffer, k, text, cut, value.start(), value.end())
             else {
@@ -858,6 +1149,7 @@ impl<'a> UnitRun<'a> {
             None => (ctx_text, shift),
         };
         let base = rule.base_confidence();
+        let key_groups = key_groups(key_captures.as_ref(), key);
         match &key_value.value_pattern {
             None => {
                 let Some(span) = trimmed_span(&block.text) else {
@@ -871,6 +1163,16 @@ impl<'a> UnitRun<'a> {
                     raw: value.clone(),
                     value,
                 };
+                if self.bare_rule.is_some() {
+                    self.record_password_start(
+                        rule.produces,
+                        &rule.attributes,
+                        None,
+                        key_groups.as_ref(),
+                        k,
+                        span.start as usize,
+                    );
+                }
                 let Some(confidence) = self.key_value_confidence(
                     rule,
                     ctx_text,
@@ -881,7 +1183,6 @@ impl<'a> UnitRun<'a> {
                 ) else {
                     return Ok(());
                 };
-                let key_groups = key_groups(key_captures.as_ref(), key);
                 self.accept(
                     rule,
                     located,
@@ -925,6 +1226,20 @@ impl<'a> UnitRun<'a> {
                     ) else {
                         continue;
                     };
+                    let groups = Groups::Captures {
+                        captures: &captures,
+                        text: value_text,
+                    };
+                    if self.bare_rule.is_some() {
+                        self.record_password_start(
+                            rule.produces,
+                            &rule.attributes,
+                            Some(&groups),
+                            key_groups.as_ref(),
+                            k,
+                            offset + value.start(),
+                        );
+                    }
                     let Some(confidence) = self.key_value_confidence(
                         rule,
                         ctx_text,
@@ -935,11 +1250,7 @@ impl<'a> UnitRun<'a> {
                     ) else {
                         continue;
                     };
-                    let groups = Groups::Captures {
-                        captures: &captures,
-                        text: value_text,
-                    };
-                    let key_groups = key_groups(key_captures.as_ref(), key);
+
                     self.accept(
                         rule,
                         located,
@@ -1073,6 +1384,30 @@ impl<'a> UnitRun<'a> {
         })
     }
 
+    /// 原有口令规则的捕获先登记；上下文、排除与后续收尾都不能撤掉这个占位。
+    fn record_password_start(
+        &mut self,
+        kind: Option<EntityType>,
+        attributes: &[super::rule::CompiledAttribute],
+        captures: Option<&Groups<'_, '_>>,
+        key: Option<&Groups<'_, '_>>,
+        block: usize,
+        start: usize,
+    ) {
+        if kind == Some(EntityType::Credential)
+            && attributes.iter().any(|attr| {
+                attr.name == "credential_kind"
+                    && match &attr.source {
+                        AttributeSource::Static(value) => value == "password",
+                        group => attribute_value(group, captures, key)
+                            .is_some_and(|value| value == "password"),
+                    }
+            })
+        {
+            self.password_starts.insert((block, start));
+        }
+    }
+
     /// 一次命中过 `max_len`、`exclude`、掩码、校验器与熵值下限后产出草稿：主提及、子提及与同级键的提及。
     #[allow(clippy::too_many_arguments)]
     fn accept(
@@ -1085,6 +1420,19 @@ impl<'a> UnitRun<'a> {
         extra_attributes: &[AttributePair],
         children: Vec<(&CompiledNested, Located)>,
     ) -> Result<(), ExtractError> {
+        if self.bare_rule.is_some()
+            && Some(rule.index) != self.bare_rule
+            && !matches!(rule.matcher, Matcher::Regex(_))
+        {
+            self.record_password_start(
+                rule.produces,
+                &rule.attributes,
+                value_captures,
+                key_captures,
+                located.block,
+                located.span.start as usize,
+            );
+        }
         let Some(entity_type) = rule.produces else {
             self.tag_hits.push(TagHit {
                 rule: rule.index,
@@ -1093,6 +1441,29 @@ impl<'a> UnitRun<'a> {
             });
             return Ok(());
         };
+        if self.collect_claims {
+            for (kind, value) in std::iter::once((entity_type, &located)).chain(
+                children
+                    .iter()
+                    .map(|(child, value)| (child.entity_type, value)),
+            ) {
+                if matches!(
+                    kind,
+                    EntityType::Credential | EntityType::PasswordHash | EntityType::AccessKey
+                ) {
+                    self.prior_credentials
+                        .entry(value.block)
+                        .or_default()
+                        .push(value.span.start as usize..value.span.end as usize);
+                    if let Some(part) = value.parts.first() {
+                        self.prior_credentials
+                            .entry(value.block + 1)
+                            .or_default()
+                            .push(part.span.start as usize..part.span.end as usize);
+                    }
+                }
+            }
+        }
         if located.value.len() > rule.max_len {
             self.stats.dropped_oversize += 1;
             return Ok(());
@@ -1200,6 +1571,7 @@ impl<'a> UnitRun<'a> {
             entity_type,
             attributes,
             description,
+            common_record: false,
             parent: None,
             parent_id: None,
             role: Role::Main,
@@ -1238,6 +1610,7 @@ impl<'a> UnitRun<'a> {
                 entity_type: nested.entity_type,
                 attributes,
                 description: None,
+                common_record: false,
                 parent: Some(main),
                 parent_id: Some(parent_id.clone()),
                 role: Role::Child,
@@ -1297,6 +1670,7 @@ impl<'a> UnitRun<'a> {
                         entity_type: binding.entity_type,
                         attributes,
                         description: None,
+                        common_record: false,
                         parent: Some(main),
                         parent_id: Some(parent_id.clone()),
                         role: Role::Sibling,

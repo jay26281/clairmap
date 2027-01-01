@@ -343,6 +343,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, line: &str) -> NoiseVerdict {
         VERSION_LIKE_IP.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line,
@@ -452,6 +453,7 @@ mod tests {
         };
         assert_eq!(
             VERSION_LIKE_IP.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::Ip,
                 value: "2.3.1.4",
                 line: "2.3.1.4",
@@ -462,6 +464,7 @@ mod tests {
         );
         assert_eq!(
             VERSION_LIKE_IP.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::Ip,
                 value: "2.3.1.4",
                 line: "2.3.1.4",
@@ -543,6 +546,7 @@ mod tests {
         };
         assert_eq!(
             VERSION_LIKE_IP.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::Ip,
                 value: "2.3.1.4",
                 line: "2.3.1.4-SNAPSHOT",

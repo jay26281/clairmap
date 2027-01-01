@@ -1326,7 +1326,26 @@ fn commit_batch(
             &context.replay.words,
             &extraction.mentions,
         )?;
-        let rule_mentions = super::derived_keys::prepare(rule_mentions, &context.ids);
+        let mut rule_mentions = super::derived_keys::prepare(rule_mentions, &context.ids);
+        // 严格结果完整才重放放宽判断。保存前让有效的旧判真占回同一坐标。
+        let complete = !extraction.truncated
+            && rule_mentions
+                .iter()
+                .all(|m| m.raw.len() <= store::MENTION_RAW_MAX_BYTES);
+        let scan = store::relaxed::Scan {
+            doc: document_id,
+            generation,
+            fp: &context.fingerprint,
+            task: &claimed.task_id,
+        };
+        let publish_replayed = relaxed::replace_scan(
+            tx,
+            &scan,
+            if complete { relaxed.candidates() } else { &[] },
+            &mut rule_mentions,
+            &context.replay.revisions,
+            &context.replay.words,
+        )?;
         let mentions =
             store::write_rule_mentions(tx, document_id, &rule_mentions, keep_column_scores)?;
         if keep_column_scores {
@@ -1350,21 +1369,6 @@ fn commit_batch(
                 truncated: extraction.truncated,
                 task_id: &claimed.task_id,
             },
-        )?;
-        // 只提交整组候选。L0、放宽失败或任一扫描截断时以空集合收回旧一轮的放宽结果。
-        let complete = !extraction.truncated && mentions.dropped == 0;
-        let scan = store::relaxed::Scan {
-            doc: document_id,
-            generation,
-            fp: &context.fingerprint,
-            task: &claimed.task_id,
-        };
-        let publish_replayed = relaxed::replace_scan(
-            tx,
-            &scan,
-            if complete { relaxed.candidates() } else { &[] },
-            &context.replay.revisions,
-            &context.replay.words,
         )?;
         let rejected = extraction.stats.dropped_oversize + extraction.stats.dropped_invalid;
         commit::notify(

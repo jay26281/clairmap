@@ -253,6 +253,8 @@ impl GraphMention {
             && !self.partial
             && !self.retired
             && self.record_role().is_none()
+            // 补录的裸口令不参与原有邻近关系的唯一性判定。
+            && !clairmap_rules::engine::support::is_bare_password_assignment(&self.attributes)
     }
 }
 

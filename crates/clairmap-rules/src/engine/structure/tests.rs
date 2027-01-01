@@ -1534,3 +1534,86 @@ fn ext_012_account_binding_respects_configuration_records_and_table_rows() {
         assert!(group("demo_writer") != group("demo_reader"));
     }
 }
+
+#[test]
+fn ext_008_account_counts_are_not_account_values() {
+    for text in [
+        "特权账号 156 条",
+        "账号：156 条",
+        "账号：156条，等候复核",
+        "账号：156 个（含停用）",
+        "账号：156 项 (本月)",
+        "账号：156 条。下一部分",
+        "账号：156 条  需复核",
+        "「账号：156 条」已复核",
+    ] {
+        let hits = extract(strict_builtin_rules(), &[paragraph(text)]);
+        assert!(
+            !hits
+                .iter()
+                .any(|hit| hit.entity_type == EntityType::Account),
+            "{text}"
+        );
+    }
+    for (text, account) in [
+        ("账号：156", "156"),
+        ("使用账号：156，等候复核", "156"),
+        ("账号：156 条目下继续核对", "156"),
+        ("账号：156 个人使用", "156"),
+        ("账号：156X 条", "156X"),
+        ("账号：156　名：小明", "156"),
+        ("账号：156 条:小明", "156"),
+        ("账号：156 个 = 小明", "156"),
+        ("账号：156 项　＝小明", "156"),
+    ] {
+        let hits = extract(strict_builtin_rules(), &[paragraph(text)]);
+        assert!(
+            hits.iter()
+                .any(|hit| hit.entity_type == EntityType::Account && hit.raw == account),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn ext_008_password_table_notes_are_retained_as_examples() {
+    let rs = strict_builtin_rules();
+    let ledger = |header, password| {
+        extract(
+            rs,
+            &[
+                (table(), ""),
+                (cell(0, 0), "账号"),
+                (cell(0, 1), header),
+                (cell(1, 0), "admin"),
+                (cell(1, 1), password),
+            ],
+        )
+    };
+    for note in [
+        "见密码本",
+        "无",
+        "-",
+        "（IT托管）",
+        "见工单",
+        "已交给IT2组",
+        "见密码.xlsx",
+        "见××××密码表.xlsx",
+    ] {
+        let hits = ledger("密码", note);
+        let secret = get(&hits, "block_4", EntityType::Credential);
+        assert!(secret.example, "{note}");
+        assert!(secret.confidence <= 0.3, "{note}");
+        assert_eq!(secret.raw, note);
+        assert!(!secret.partial, "{note}");
+    }
+    for text in ["密码：无", "密码：见密码本"] {
+        let hits = extract(rs, &[paragraph(text)]);
+        assert!(
+            !hits
+                .iter()
+                .any(|hit| hit.entity_type == EntityType::Credential),
+            "{text}"
+        );
+    }
+}

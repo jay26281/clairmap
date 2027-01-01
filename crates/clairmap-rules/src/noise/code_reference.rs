@@ -23,7 +23,6 @@
 use clairmap_contracts::ontology::EntityType;
 
 use super::hash_like_commit::is_secret_type;
-use super::util::any_occurrence;
 use super::{NoiseContext, NoiseFilter, NoiseVerdict, suppress};
 
 pub(crate) static CODE_REFERENCE: CodeReference = CodeReference;
@@ -66,7 +65,7 @@ impl NoiseFilter for CodeReference {
             return NoiseVerdict::Keep;
         }
         let access_key = ctx.entity_type == EntityType::AccessKey;
-        let reference = any_occurrence(ctx.line, value, |occurrence| {
+        let reference = ctx.any_occurrence(value, |occurrence| {
             let quoted = occurrence.before.ends_with(['"', '\'', '`'])
                 && occurrence.after.starts_with(['"', '\'', '`']);
             !quoted && is_reference(value, occurrence.after, access_key)
@@ -163,6 +162,7 @@ mod tests {
 
     fn judge(value: &str, line: &str) -> NoiseVerdict {
         CODE_REFERENCE.judge(&NoiseContext {
+            occurrence: None,
             entity_type: EntityType::Credential,
             value,
             line,
@@ -218,6 +218,7 @@ mod tests {
         // 访问密钥不按调用与下标判
         assert_eq!(
             CODE_REFERENCE.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::AccessKey,
                 value: "LTAI5tDemoKey2026Abcd",
                 line: "AccessKey ID: LTAI5tDemoKey2026Abcd(主账号)",
@@ -228,6 +229,7 @@ mod tests {
         );
         assert_eq!(
             CODE_REFERENCE.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::AccessKey,
                 value: "access_key_id",
                 line: "AccessKey ID: access_key_id(x)",

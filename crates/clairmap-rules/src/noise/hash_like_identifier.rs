@@ -208,6 +208,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str, line: &str) -> NoiseVerdict {
         HASH_LIKE_IDENTIFIER.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line,

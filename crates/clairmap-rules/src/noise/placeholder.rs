@@ -34,10 +34,10 @@ impl NoiseFilter for Placeholder {
             EntityType::Credential
             | EntityType::AccessKey
             | EntityType::PasswordHash
-            | EntityType::Account => is_placeholder_token(value),
+            | EntityType::Account => is_placeholder_token(value, ctx.occurrence.is_none()),
             EntityType::ConnectionString => connection_placeholder(value),
             EntityType::Webhook => {
-                value.len() <= 8 && is_placeholder_token(value)
+                value.len() <= 8 && is_placeholder_token(value, true)
                     || value.contains("${")
                     || value.contains("{{")
                     || (value.contains('<') && value.contains('>'))
@@ -57,6 +57,146 @@ impl NoiseFilter for Placeholder {
     }
 }
 
+impl Placeholder {
+    /// 只由整格的口令提及调用；原值仍用于归并、定位和处置。
+    pub(crate) fn judge_password_cell(&self, value: &str) -> NoiseVerdict {
+        if is_password_note(value) {
+            NoiseVerdict::Example
+        } else {
+            NoiseVerdict::Keep
+        }
+    }
+}
+
+const PASSWORD_CELL_NOTES: &[&str] = &[
+    "无",
+    "暂无",
+    "-",
+    "--",
+    "—",
+    "——",
+    "/",
+    "已修改",
+    "已更改",
+    "已更换",
+    "已改",
+    "已重置",
+    "已交接",
+    "未启用",
+    "不适用",
+    "走统一登录",
+    "统一登录",
+    "单点登录",
+    "同堡垒机",
+    "同域账号",
+    "动态口令",
+    "动态令牌",
+    "短信验证码",
+    "已移交",
+    "已转交",
+];
+
+/// 对整格比较。只剥一对配套的外括号，不改提及原文。
+fn is_password_note(value: &str) -> bool {
+    let value = note_without_wrapper(value.trim());
+    if PASSWORD_CELL_NOTES.contains(&value) {
+        return true;
+    }
+    let single_line = !value.contains(['\r', '\n']);
+    if let Some(location) = ["见", "详见", "参见", "请见", "存于", "存放于", "保存在"]
+        .into_iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+        && password_note_location(location)
+    {
+        return true;
+    }
+    if !single_line {
+        return false;
+    }
+    if let Some(holder) = value.strip_suffix("托管")
+        && is_short_responsibility_note(holder, 10)
+    {
+        return true;
+    }
+    ["已交给", "已移交", "已转交"].into_iter().any(|prefix| {
+        value.strip_prefix(prefix).is_some_and(|recipient| {
+            !note_without_wrapper(recipient.trim()).is_empty()
+                && is_short_responsibility_note(recipient, 13)
+        })
+    })
+}
+
+fn note_without_wrapper(value: &str) -> &str {
+    [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')]
+        .into_iter()
+        .find_map(|(open, close)| value.strip_prefix(open)?.strip_suffix(close))
+        .map_or(value, str::trim)
+}
+
+fn is_short_responsibility_note(value: &str, max_length: usize) -> bool {
+    // 姓名或单位两端的括号不属于处理说明正文。
+    let value = note_without_wrapper(value.trim());
+    value.chars().take(max_length + 1).count() <= max_length && !has_password_token(value)
+}
+
+/// 连写的口令可能含有 @、# 等符号，不能用这些符号拆开字母与数字。
+fn has_password_token(value: &str) -> bool {
+    // 汉字和空白分隔说明文字。全角字母与数字也可能是口令的一部分。
+    static BOUNDARY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Han}\s]").expect("口令说明分隔符"));
+    BOUNDARY.split(value).any(|part| {
+        part.chars().take(6).count() == 6
+            && part.chars().any(char::is_alphabetic)
+            && part.chars().any(char::is_numeric)
+    })
+}
+
+fn password_note_location(value: &str) -> bool {
+    const PLACES: &[&str] = &[
+        "表",
+        "密码本",
+        "密码库",
+        "口令本",
+        "口令库",
+        "台账",
+        "附件",
+        "附表",
+        "附录",
+        "备注",
+        "文档",
+        "手册",
+        "说明",
+        "工单",
+        "保险柜",
+        "信封",
+        "邮件",
+        "系统",
+        "平台",
+        "堡垒机",
+        "登记表",
+        "账号表",
+        "密码表",
+        "口令表",
+        "资产表",
+        "信息表",
+        "明细表",
+        "汇总表",
+        "交接表",
+        "权限表",
+        "总表",
+    ];
+    // 文件名按扩展名判，地点和编号的限制只适用于普通引用。
+    if let Some((_, extension)) = value.rsplit_once('.')
+        && matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "xlsx" | "xls" | "docx" | "doc" | "pdf" | "txt" | "csv"
+        )
+    {
+        return true;
+    }
+    PLACES.contains(&value)
+}
+
 /// 值里有变量引用：`$host`、`${VAR}`（`$` 后面是字母或 `{`）。
 fn has_variable(value: &str) -> bool {
     value
@@ -66,14 +206,16 @@ fn has_variable(value: &str) -> bool {
 }
 
 /// 整个值是占位符。
-fn is_placeholder_token(word: &str) -> bool {
+fn is_placeholder_token(word: &str, legacy_template_prefix: bool) -> bool {
     if word.is_empty() {
         return false;
     }
-    if (word.starts_with('<') && word.ends_with('>'))
-        || ["${", "$(", "{{", "{%", "%{", "%(", "@{", "<%", "%["]
-            .iter()
-            .any(|open| word.starts_with(open))
+    // 裸值规则已核过完整模板，单凭形状相似不再把它标成示例。
+    if legacy_template_prefix
+        && ((word.starts_with('<') && word.ends_with('>'))
+            || ["${", "$(", "{{", "{%", "%{", "%(", "@{", "<%", "%["]
+                .iter()
+                .any(|open| word.starts_with(open)))
     {
         return true;
     }
@@ -146,7 +288,7 @@ fn connection_placeholder(value: &str) -> bool {
 /// 连接串口令位置上的占位词。
 fn pass_placeholder(word: &str) -> bool {
     let lower = word.to_ascii_lowercase();
-    is_placeholder_token(word)
+    is_placeholder_token(word, true)
         || matches!(
             lower.as_str(),
             "pass"
@@ -169,6 +311,7 @@ mod tests {
 
     fn judge(entity_type: EntityType, value: &str) -> NoiseVerdict {
         PLACEHOLDER.judge(&NoiseContext {
+            occurrence: None,
             entity_type,
             value,
             line: value,
@@ -271,6 +414,64 @@ mod tests {
             NoiseVerdict::Keep
         );
         assert_eq!(judge(EntityType::Phone, "138****1234"), NoiseVerdict::Keep);
+    }
+
+    #[test]
+    fn ext_008_password_note_limits_preserve_ambiguous_values() {
+        for note in [
+            format!("详见{}密码本", "甲".repeat(22)),
+            format!("{}托管", "甲".repeat(11)),
+            format!("已移交{}", "甲".repeat(14)),
+            "已交给李四Ｋｘ７＠ｍＱ２ｐ".into(),
+            "ЖкЛ456托管".into(),
+            "已交给李四Kx7@mQ2p".into(),
+            "（（见密码本））".into(),
+            "见山是山123".into(),
+            "见面表白520".into(),
+            "见密码本A234bc".into(),
+            "见附件\troot#2026".into(),
+            "见附件 root#2026".into(),
+            "见OA系统".into(),
+            "见2026年台账".into(),
+            "见表3".into(),
+            "见工单INC20260912".into(),
+            "见《交接表》".into(),
+            "见手表520".into(),
+            "见面送你手表520".into(),
+            "见代表2024".into(),
+            "见OA2026密码本".into(),
+            "见3F保险柜".into(),
+            "见OA２０２６密码本".into(),
+            "见OA-密码本".into(),
+            "见IT部_密码本".into(),
+            "见工单@123".into(),
+            "见表QWERTY#123-456".into(),
+            "见密码本PASSWORD#1234".into(),
+            "见工单Abc12345".into(),
+            "见附件Kx7mQ2p9".into(),
+            "见工单1234567890123".into(),
+            "见工单INC2026-09-12".into(),
+            "见工单-123".into(),
+            "没有".into(),
+            "未设置".into(),
+        ] {
+            assert!(!is_password_note(&note), "{note}");
+        }
+        assert!(is_password_note("详见密码本"));
+        for name in [
+            "见××××密码表.xlsx",
+            "详见交接.xls",
+            "参见口令.docx",
+            "请见交接.doc",
+            "存于备份.pdf",
+            "存放于账号.txt",
+            "保存在交接.csv",
+        ] {
+            assert!(is_password_note(name), "{name}");
+        }
+        assert!(is_password_note("已交给 (IT-2)"));
+        assert!(is_password_note(&format!("{}托管", "甲".repeat(10))));
+        assert!(is_password_note(&format!("已移交{}", "甲".repeat(13))));
     }
 
     #[test]

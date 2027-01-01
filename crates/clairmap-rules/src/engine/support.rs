@@ -8,6 +8,13 @@ use super::util::{floor_char_boundary, key_last_segment};
 
 const SUPPORT: &str = "_clairmap_arbitration_v1";
 const MAX_BYTES: usize = 512;
+pub(super) const BARE_ASSIGNMENT: &str = "_clairmap_bare_password_assignment";
+
+pub fn is_bare_password_assignment(attributes: &[AttributePair]) -> bool {
+    attributes
+        .iter()
+        .any(|a| a.name == BARE_ASSIGNMENT && a.value == "true")
+}
 
 /// 只存枚举化线索，不存键名、上下文原文或身份值。冲突的合并载荷不可推导。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

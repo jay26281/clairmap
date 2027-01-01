@@ -68,6 +68,7 @@ fn judge(
     block_kind: &BlockKind,
 ) -> NoiseVerdict {
     let context = NoiseContext {
+        occurrence: None,
         entity_type,
         value,
         line,

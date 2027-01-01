@@ -83,7 +83,7 @@ fn email_lookalike(ctx: &NoiseContext<'_>) -> bool {
         return false;
     };
     if VCS_USERS.contains(&local.to_ascii_lowercase().as_str())
-        && any_occurrence(ctx.line, ctx.value, |at| at.after.starts_with(':'))
+        && ctx.any_occurrence(ctx.value, |at| at.after.starts_with(':'))
     {
         return true;
     }
@@ -108,6 +108,7 @@ mod tests {
 
     fn judge(value: &str, line: &str) -> NoiseVerdict {
         FILENAME_LIKE_DOMAIN.judge(&NoiseContext {
+            occurrence: None,
             entity_type: EntityType::Domain,
             value,
             line,
@@ -211,6 +212,7 @@ mod tests {
         let kind = BlockKind::Paragraph;
         let judge_email = |value: &str, line: &str| {
             FILENAME_LIKE_DOMAIN.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::Email,
                 value,
                 line,

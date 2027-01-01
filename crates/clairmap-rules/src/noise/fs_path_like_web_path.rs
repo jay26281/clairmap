@@ -174,6 +174,7 @@ mod tests {
 
     fn judge(value: &str, line: &str) -> NoiseVerdict {
         FS_PATH_LIKE_WEB_PATH.judge(&NoiseContext {
+            occurrence: None,
             entity_type: EntityType::WebPath,
             value,
             line,
@@ -251,6 +252,7 @@ mod tests {
         );
         assert_eq!(
             FS_PATH_LIKE_WEB_PATH.judge(&NoiseContext {
+                occurrence: None,
                 entity_type: EntityType::WebPath,
                 value: "/etc/passwd",
                 line: "/etc/passwd",

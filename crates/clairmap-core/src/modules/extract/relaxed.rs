@@ -1,7 +1,10 @@
 //! D122：放宽层候选独立保管；判断不接受模型提供的原值、坐标或 ID。
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use clairmap_contracts::{
     extract_cmd::{RelaxedItem, RelaxedList, RelaxedView},
@@ -10,7 +13,8 @@ use clairmap_contracts::{
 };
 use clairmap_rules::{
     engine::{
-        CONTEXTUAL_PASSWORD_RULE, CandidateMention, RelaxedCandidate, RequiredWords, confidence,
+        CONTEXTUAL_PASSWORD_RULE, CandidateMention, RelaxedCandidate, RequiredWords,
+        UNQUOTED_PASSWORD_RULE, confidence,
     },
     ids::mention_id_with,
 };
@@ -139,6 +143,7 @@ pub(super) fn replace_scan(
     tx: &mut Tx<'_>,
     scan: &Scan<'_>,
     candidates: &[RelaxedCandidate],
+    strict: &mut Cow<'_, [CandidateMention]>,
     revisions: &[String],
     words: &Arc<RequiredWords>,
 ) -> Result<bool, SqlError> {
@@ -165,12 +170,30 @@ pub(super) fn replace_scan(
             words,
         )?
     };
+    let bare: HashMap<_, _> = strict
+        .iter()
+        .filter(|m| m.rule == UNQUOTED_PASSWORD_RULE)
+        .map(|m| ((m.block_id.as_str(), m.span.start), m.id.as_str()))
+        .collect();
+    let mut superseded = HashSet::new();
     let mut publish = false;
     for candidate in candidates {
         if !admissible(candidate) {
             return Err(SqlError::row_shape(0));
         }
         let m = &candidate.mention;
+        let replayed = blocks
+            .get(&m.block_id)
+            .and_then(|block| cache.get(block, &m.raw, m.span, &m.rule, revisions));
+        if m.entity_type == EntityType::Credential
+            && let Some(&strict_id) = bare.get(&(m.block_id.as_str(), m.span.start))
+        {
+            // 同一坐标只有一个出口。有效的判真优先，否则用本轮严格结果。
+            if !matches!(replayed, Some((RelaxVerdict::True, _))) {
+                continue;
+            }
+            superseded.insert(strict_id.to_owned());
+        }
         let level = i64::from(u8::from(candidate.level));
         let mut payload = serde_json::to_value(Payload {
             raw: m.raw.clone(),
@@ -199,13 +222,15 @@ pub(super) fn replace_scan(
                 payload: payload.to_string(),
             },
         )?;
-        if let Some((verdict, judge_task)) = blocks
-            .get(&m.block_id)
-            .and_then(|block| cache.get(block, &m.raw, m.span, &m.rule, revisions))
-        {
+        if let Some((verdict, judge_task)) = replayed {
             relaxed::update(tx, scan, &id, verdict.name(), judge_task)?;
             publish |= verdict == RelaxVerdict::True;
         }
+    }
+    if !superseded.is_empty() {
+        strict.to_mut().retain(|mention| {
+            mention.rule != UNQUOTED_PASSWORD_RULE || !superseded.contains(mention.id.as_str())
+        });
     }
     Ok(publish)
 }
