@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Outcome};
 use sha2::{Digest, Sha256};
@@ -933,7 +933,9 @@ fn ensure_backup_possible(core: &Core, backup: &BackupLocation<'_>) -> Result<()
         .map_err(|(_, source)| failed(source))?;
     drop(file);
     // 同时在升级的另一个进程可能先一步把它当成残留清掉了。
-    remove_if_present(&path).map_err(&failed)?;
+    #[cfg(test)]
+    pause_at(PausePoint::BeforeProbeRemoval);
+    remove_backup_probe(&path).map_err(&failed)?;
 
     // 查不出剩余空间的盘不拦，复制时写不下再停。
     let Ok(free) = free_space(&backup.dir) else {
@@ -973,23 +975,53 @@ fn unfinished_backups(backup: &BackupLocation<'_>) -> io::Result<Vec<(PathBuf, u
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(&prefix)
-            && name.ends_with(BACKUP_TEMP_SUFFIX)
-            && entry.file_type()?.is_file()
-        {
-            // 列出来以后又没了的，是同时在升级的另一个进程自己清掉的。
-            let bytes = entry.metadata().map_or(0, |meta| meta.len());
-            found.push((entry.path(), bytes));
+        if !name.starts_with(&prefix) || !name.ends_with(BACKUP_TEMP_SUFFIX) {
+            continue;
         }
+        // 列目录之后，另一个打开者可能已经清掉了这份临时文件。
+        let file_type = match retry_backup_access_denied(|| entry.file_type()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let bytes = match retry_backup_access_denied(|| entry.metadata()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // 无法估计大小时仍保留这个路径供清理，只把可回收空间按零算。
+            result => result.map_or(0, |meta| meta.len()),
+        };
+        found.push((entry.path(), bytes));
     }
     Ok(found)
 }
 
-fn remove_if_present(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+fn remove_backup_probe(path: &Path) -> io::Result<()> {
+    let removed = retry_backup_access_denied(|| {
+        #[cfg(test)]
+        if TEST_PROBE_DELETE_DENIED.take() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        fs::remove_file(path)
+    });
+    match removed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
     }
+}
+
+/// Windows 上文件已标记删除、句柄尚未关闭时，访问同名路径可能暂时报拒绝访问。
+/// 每隔 10 毫秒重试一次，最多五次。仍被拒绝就返回实际的错误，其余错误当场返回。
+fn retry_backup_access_denied<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..5 {
+        match operation() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    operation()
 }
 
 fn free_space(dir: &Path) -> io::Result<u64> {
@@ -1004,6 +1036,8 @@ fn free_space(dir: &Path) -> io::Result<u64> {
 thread_local! {
     /// 测试：假装备份所在的盘只剩这么多字节。
     pub(in crate::infra::db) static TEST_FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// 测试：模拟另一个打开者已标记删除、试写线程第一次删除时收到拒绝访问。
+    pub(in crate::infra::db) static TEST_PROBE_DELETE_DENIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 测试：下一次复制备份写到最后才失败。
     pub(in crate::infra::db) static TEST_COPY_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1074,8 +1108,11 @@ fn backup_before_migration(
                     path: backup.dir.clone(),
                     source,
                 })?;
-                // 写锁在自己手里，没有别的进程在复制：临时名字的都是上次没写完的残留，清不掉也不耽误留备份。
-                for (path, _) in unfinished_backups(backup).unwrap_or_default() {
+                // 写锁内没有别的进程在复制。可以清掉旧残留和并发试写的临时文件，清不掉也继续留备份。
+                let leftovers = unfinished_backups(backup).unwrap_or_default();
+                #[cfg(test)]
+                pause_at(PausePoint::BeforeBackupCleanup);
+                for (path, _) in leftovers {
                     let _ = fs::remove_file(path);
                 }
                 let stamp = compact_utc(now_unix_ms());
@@ -1194,11 +1231,12 @@ fn create_unique(
 ) -> Result<(fs::File, PathBuf), (PathBuf, io::Error)> {
     for attempt in 1u32..10_000 {
         let target = dir.join(backup_name(file_name, stamp, attempt, suffix));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
+        match retry_backup_access_denied(|| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+        }) {
             Ok(file) => return Ok((file, target)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(source) => return Err((target, source)),
@@ -1328,6 +1366,23 @@ mod tests {
     use crate::infra::db::default_backup_dir;
     use crate::infra::db::tests::{Env, TST_V2};
     use crate::modules::audit::SqlAuditor;
+
+    #[test]
+    fn nfr_006_backup_access_retries_only_permission_denied_and_is_bounded() {
+        for (kind, expected_attempts) in [
+            (io::ErrorKind::PermissionDenied, 6),
+            (io::ErrorKind::StorageFull, 1),
+        ] {
+            let mut attempts = 0;
+            let error = retry_backup_access_denied(|| -> io::Result<()> {
+                attempts += 1;
+                Err(kind.into())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(attempts, expected_attempts);
+        }
+    }
 
     #[test]
     fn arc_005_backup_files_never_overwrite_each_other() {

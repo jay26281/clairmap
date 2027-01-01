@@ -39,6 +39,8 @@ const CRASH_EXIT: i32 = 42;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PausePoint {
     BeforeBackup,
+    BeforeProbeRemoval,
+    BeforeBackupCleanup,
     /// 备份已经写进临时文件，还没有改成正式名字。
     BackupUnpublished,
     BetweenSteps,
@@ -293,6 +295,45 @@ fn nfr_006_concurrent_migration_connections_keep_one_backup() {
     second.join().unwrap();
     assert_one_old_backup(&env, &frozen);
     assert_two_steps_once(&db, true);
+}
+
+#[test]
+fn nfr_006_concurrent_cleanup_can_remove_the_other_openers_backup_probe() {
+    let (env, frozen) = old_database();
+    let (ready, wait_ready) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    let dir = env.dir.path().to_path_buf();
+    let probing = thread::spawn(move || {
+        upgrade_paused(
+            &dir,
+            OTHER_CLIENT,
+            PausePoint::BeforeProbeRemoval,
+            move || {
+                ready.send(()).unwrap();
+                wait_resume.recv_timeout(WAIT).unwrap();
+                super::super::migrate::TEST_PROBE_DELETE_DENIED.set(true);
+            },
+        )
+    });
+    wait_ready.recv_timeout(WAIT).unwrap();
+    let files: Vec<_> = fs::read_dir(env.path("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "此时只有试写文件");
+    let probe = files[0].clone();
+    let listed = probe.clone();
+    let db = upgrade_paused(
+        env.dir.path(),
+        CLIENT,
+        PausePoint::BeforeBackupCleanup,
+        move || assert!(listed.is_file(), "开始清理之前试写文件仍在"),
+    );
+    assert!(!probe.try_exists().unwrap(), "另一个打开者清掉了试写文件");
+    resume.send(()).unwrap();
+    assert_two_steps_once(&probing.join().unwrap(), true);
+    assert_two_steps_once(&db, true);
+    assert_one_old_backup(&env, &frozen);
 }
 
 #[test]
