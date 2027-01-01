@@ -610,6 +610,7 @@ mod tests {
                 json!({"rows":mode}),
             );
             let rows = csv_fixture_records(&output);
+            let id = rows[0].iter().position(|cell| cell == "id").unwrap();
             let place_count = rows[0]
                 .iter()
                 .position(|cell| cell == "place_count")
@@ -617,7 +618,16 @@ mod tests {
             assert_eq!(rows.len(), expected + 1);
             for row in &rows[1..] {
                 assert_eq!(row[place_count], "");
-                assert!(row[place_count + 1].contains("位置没有核全，至少 "));
+                let count = if mode == "finding" && row[id] == finding {
+                    2
+                } else {
+                    1
+                };
+                let hint = row[place_count + 1].lines().last().unwrap();
+                assert!(
+                    hint.starts_with(&format!("位置没有核全，至少 {count} 处。")),
+                    "{mode} CSV 应提示至少 {count} 处，实际为 {hint:?}"
+                );
             }
         }
         let decided = command(

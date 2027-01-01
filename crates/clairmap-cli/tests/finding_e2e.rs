@@ -945,7 +945,7 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
         let note = note["note_id"].as_str().unwrap();
         let history = sandbox.json_data(&["note", "history", note]);
         let version = history["versions"][0]["version_id"].as_str().unwrap();
-        sandbox
+        let edited = sandbox
             .run_stdin(
                 &[
                     "note",
@@ -955,15 +955,36 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
                     version,
                     "--text",
                     "-",
+                    "--no-parse",
                     "--json",
                 ],
                 "测试样本·虚拟数据 A 改版：本条不再记录任何账号。\n".as_bytes(),
             )
-            .success();
-        // 改完只解析了新版本，抽取与图谱还排着。推到图谱为止，风险留给下面那次增量来算。
-        for segment in ["extract", "graph"] {
-            sandbox.json_data(&["pipeline", "run", "--segment", segment]);
+            .success()
+            .data();
+        // 编辑命令的自动推进有时限。显式完成上游，风险留给下面那次增量来算。
+        let upstream = sandbox.json_data(&[
+            "pipeline",
+            "run",
+            "--segment",
+            "parse",
+            "--segment",
+            "extract",
+            "--segment",
+            "graph",
+        ]);
+        for segment in ["parse", "extract", "graph"] {
+            let row = upstream["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["segment"] == segment)
+                .unwrap();
+            assert_eq!(row["remaining"], 0, "{row}");
+            assert_eq!(row["failed"], 0, "{row}");
         }
+        let current = sandbox.json_data(&["doc", "show", edited["document_id"].as_str().unwrap()]);
+        assert_eq!(current["parse"]["state"], "current");
     } else {
         sandbox.json_data(&["doc", "delete", &a, "--yes"]);
     }
