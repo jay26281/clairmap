@@ -4,12 +4,20 @@
 
 use super::*;
 use crate::commands::{CommandError, CommandReply, Effect};
-use crate::runtime::{DB_BACKUP_FAILED, DB_DAMAGED, DB_NEWER};
+use crate::runtime::{DB_BACKUP_FAILED, DB_DAMAGED, DB_NEWER, DB_UPGRADE_WAIT};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::infra::db::tests::migration_backup::{
+    PausePoint, wait_for_signal_for, with_migration_pause,
+};
+use crate::infra::db::upgrade_lock::lock_path;
 
 /// 发布过的旧版里，风险模块刚有第一步迁移的那一版。
 const OLD: &str = "graph_xref";
@@ -1139,10 +1147,76 @@ fn nfr_006_an_impossible_global_upgrade_explains_itself() {
 
 const FIRST_OPEN_ROOT: &str = "CLAIRMAP_TEST_FIRST_OPEN";
 const FIRST_OPEN_PROJECT: &str = "CLAIRMAP_TEST_FIRST_PROJECT";
-const FIRST_OPEN_FENCE_READY: &str = "CLAIRMAP_TEST_FIRST_FENCE_READY";
+const FIRST_OPEN_READY: &str = "CLAIRMAP_TEST_FIRST_OPEN_READY";
+const FIRST_OPEN_RESUME: &str = "CLAIRMAP_TEST_FIRST_OPEN_RESUME";
+const FIRST_OPEN_MODE: &str = "CLAIRMAP_TEST_FIRST_OPEN_MODE";
 const FIRST_OPEN_VIA_GUI: &str = "CLAIRMAP_TEST_FIRST_OPEN_GUI";
 
-fn first_open_child(data: &Data, ready: Option<&std::path::Path>, via: Via) -> std::process::Child {
+// 协调还要包括真实迁移、备份和进程退出。整组并跑时单个同类用例实测超过 60 秒，
+// 给子进程四倍命令开库预算；产品的超时用例另有短期限。
+const FIRST_OPEN_PROCESS_WAIT: Duration = Duration::from_secs(4 * 30);
+
+fn wait_for_signal(path: &Path) {
+    wait_for_signal_for(path, FIRST_OPEN_PROCESS_WAIT);
+}
+
+struct FirstOpenChild {
+    mode: &'static str,
+    process: Child,
+}
+
+impl FirstOpenChild {
+    fn wait(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + FIRST_OPEN_PROCESS_WAIT;
+        loop {
+            if let Some(status) = self.process.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "打开旧库的子进程（{}）超过测试时限",
+                self.mode
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn assert_succeeded(mut self) {
+        let status = self.wait();
+        if !status.success() {
+            let mut output = String::new();
+            self.process
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut output)
+                .unwrap();
+            panic!("打开旧库的子进程（{}）失败：{output}", self.mode);
+        }
+    }
+
+    fn kill(mut self) {
+        self.process.kill().unwrap();
+        assert!(!self.wait().success());
+    }
+}
+
+impl Drop for FirstOpenChild {
+    fn drop(&mut self) {
+        if self.process.try_wait().ok().flatten().is_none() {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+}
+
+fn first_open_child(
+    data: &Data,
+    via: Via,
+    mode: &'static str,
+    ready: Option<&Path>,
+    resume: Option<&Path>,
+) -> FirstOpenChild {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -1151,66 +1225,119 @@ fn first_open_child(data: &Data, ready: Option<&std::path::Path>, via: Via) -> s
         ])
         .env(FIRST_OPEN_ROOT, data.env.root())
         .env(FIRST_OPEN_PROJECT, &data.project)
+        .env(FIRST_OPEN_MODE, mode)
         .stdout(std::process::Stdio::piped());
     if let Some(ready) = ready {
-        command.env(FIRST_OPEN_FENCE_READY, ready);
+        command.env(FIRST_OPEN_READY, ready);
+    }
+    if let Some(resume) = resume {
+        command.env(FIRST_OPEN_RESUME, resume);
     }
     if via == Via::Gui {
         command.env(FIRST_OPEN_VIA_GUI, "1");
     }
-    command.spawn().unwrap()
+    FirstOpenChild {
+        mode,
+        process: command.spawn().unwrap(),
+    }
 }
 
-fn assert_first_open_succeeded(child: std::process::Child) {
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+fn hold_upgrade_lock(data: &Data) -> fs::File {
+    let path = lock_path(&data.project_file());
+    let file = fs::File::create(path).unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+fn test_upgrade_child(root: PathBuf) {
+    let (via, command) = if std::env::var_os(FIRST_OPEN_VIA_GUI).is_some() {
+        (Via::Gui, "project.stats")
+    } else {
+        (Via::Cli, "pipeline.status")
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let engine = crate::Engine::with_overrides(crate::paths::PathOverrides {
+        key_dir: Some(root.join("keys")),
+        data_dir: Some(root.join("data")),
+    })
+    .with_env(EnvSource::fixed([]))
+    .with_via(via)
+    .with_interrupt(Arc::clone(&cancel));
+    let project = std::env::var(FIRST_OPEN_PROJECT).unwrap();
+    let run = || engine.run_command(command, json!({"project": project}));
+    let mode = std::env::var(FIRST_OPEN_MODE).unwrap();
+    let point = match mode.as_str() {
+        "normal" => {
+            run().unwrap();
+            return;
+        }
+        "queue" | "held-open" | "timeout" | "cancel" => PausePoint::SearchFenceWaiting,
+        "exclusive" => PausePoint::SearchFenceExclusive,
+        "acquired" => PausePoint::SearchFenceAcquired,
+        "late" => PausePoint::BeforeInitialOpenWait,
+        "between" => PausePoint::BetweenSteps,
+        _ => panic!("不认识的子进程模式 {mode}"),
+    };
+    let ready = std::env::var_os(FIRST_OPEN_READY).unwrap();
+    let resume = std::env::var_os(FIRST_OPEN_RESUME);
+    let should_cancel = mode == "cancel";
+    // 先打开全局库，项目开库才开始使用下面的预算。
+    let _ = engine.runtime().unwrap();
+    let wait_budget = match mode.as_str() {
+        "timeout" => Some(Duration::from_secs(2)),
+        // SQLite 自己的初次等待结束后，两个入口都要到达文件锁同步点。
+        "late" | "queue" => Some(Duration::from_secs(30)),
+        // 这个用例故意在同步点等第一条连接做完真实升级。
+        "held-open" => Some(FIRST_OPEN_PROCESS_WAIT),
+        _ => None,
+    };
+    let _wait =
+        wait_budget.map(|budget| crate::infra::db::OpenWaitScope::until(Instant::now() + budget));
+    let result = with_migration_pause(
+        point,
+        move || {
+            fs::write(ready, []).unwrap();
+            if let Some(resume) = resume {
+                wait_for_signal(Path::new(&resume));
+            }
+            if should_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+        run,
     );
+    match mode.as_str() {
+        "timeout" | "cancel" => {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+            assert_eq!(error.advice.as_ref().unwrap().code, DB_UPGRADE_WAIT);
+            let expected = if should_cancel {
+                "已取消等待"
+            } else {
+                "另一个 clairmap 正在升级这个项目，等它做完再开"
+            };
+            assert!(error.message.contains(expected), "{error:?}");
+        }
+        _ => {
+            result.unwrap();
+        }
+    }
 }
 
 /// 两个进程同时头一次打开旧的全局库：都成功，步骤只做一遍，留得下升级前的那份备份。
 #[test]
 fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
     if let Some(root) = std::env::var_os(FIRST_OPEN_ROOT) {
-        let root = PathBuf::from(root);
-        let (via, command) = if std::env::var_os(FIRST_OPEN_VIA_GUI).is_some() {
-            (Via::Gui, "project.stats")
-        } else {
-            (Via::Cli, "pipeline.status")
-        };
-        let engine = crate::Engine::with_overrides(crate::paths::PathOverrides {
-            key_dir: Some(root.join("keys")),
-            data_dir: Some(root.join("data")),
-        })
-        .with_env(EnvSource::fixed([]))
-        .with_via(via);
-        let project = std::env::var(FIRST_OPEN_PROJECT).unwrap();
-        let run = || {
-            engine
-                .run_command(command, json!({"project": project}))
-                .unwrap()
-        };
-        if let Some(ready) = std::env::var_os(FIRST_OPEN_FENCE_READY) {
-            use crate::infra::db::tests::migration_backup::{PausePoint, with_migration_pause};
-            with_migration_pause(
-                PausePoint::SearchFenceWaiting,
-                move || fs::write(ready, []).unwrap(),
-                run,
-            );
-        } else {
-            run();
-        }
+        test_upgrade_child(PathBuf::from(root));
         return;
     }
     let data = Old::at("first_commit", None).copy();
     let old_file = fs::read(data.global_file()).unwrap();
     for child in [
-        first_open_child(&data, None, Via::Cli),
-        first_open_child(&data, None, Via::Cli),
+        first_open_child(&data, Via::Cli, "normal", None, None),
+        first_open_child(&data, Via::Cli, "normal", None, None),
     ] {
-        assert_first_open_succeeded(child);
+        child.assert_succeeded();
     }
     // 完整的备份恰好一份，就是升级前的那个文件；后到的进程至多另留一份标着半成品的。
     let start = FREEZE_POINTS
@@ -1238,18 +1365,17 @@ fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
 
 #[test]
 fn nfr_006_two_old_project_openers_queue_before_the_exclusive_connection() {
-    use crate::infra::db::tests::migration_backup::wait_for_signal;
-
-    let data = Old::at("first_commit", None).copy();
+    let data = Old::at("m2_llm_adaptation", None).copy();
+    drop(data.env.open_parts());
     let old_file = fs::read(data.project_file()).unwrap();
-    let queue = crate::infra::db::migrate::lock_search_fence(&data.project_file()).unwrap();
+    let queue = hold_upgrade_lock(&data);
     let ready = [
         data.env.root().join("first-queued"),
         data.env.root().join("second-queued"),
     ];
     let children = [
-        first_open_child(&data, Some(&ready[0]), Via::Gui),
-        first_open_child(&data, Some(&ready[1]), Via::Cli),
+        first_open_child(&data, Via::Gui, "queue", Some(&ready[0]), None),
+        first_open_child(&data, Via::Cli, "queue", Some(&ready[1]), None),
     ];
     // 让两边都读到旧版本并排队，再让其中一个真正做升级。
     for signal in &ready {
@@ -1258,7 +1384,7 @@ fn nfr_006_two_old_project_openers_queue_before_the_exclusive_connection() {
     assert_eq!(fs::read(data.project_file()).unwrap(), old_file);
     drop(queue);
     for child in children {
-        assert_first_open_succeeded(child);
+        child.assert_succeeded();
     }
     let backups = data.backups(&data.project);
     assert_eq!(backups.len(), 1, "{backups:?}");
@@ -1275,6 +1401,179 @@ fn nfr_006_two_old_project_openers_queue_before_the_exclusive_connection() {
             .unwrap()
             .is_clean()
     );
+}
+
+#[test]
+fn nfr_006_opening_a_current_project_compiles_the_usual_statements() {
+    use crate::infra::db::authorizer::{compiled_queries, compiled_transactions};
+
+    let data = Old::at("first_commit", None).copy();
+    drop(data.open_at(&data.project, latest()));
+    let (queries, transactions) = (compiled_queries(), compiled_transactions());
+    data.run("project.stats").unwrap();
+    assert_eq!(
+        (
+            compiled_queries() - queries,
+            compiled_transactions() - transactions
+        ),
+        (39, 24),
+        "普通开库编译的查询和事务语句数应与主线相同"
+    );
+}
+
+/// Windows 的手工检查项，也可在其他平台运行。SQLite 文件锁在 1 GiB 附近，项目必须超过它。
+#[test]
+#[ignore = "手工验证大库独占升级，至少需要 4 GiB 可用空间"]
+fn nfr_006_exclusive_upgrade_over_one_gibibyte_has_a_whole_backup() {
+    let data = Old::at("first_commit", None).copy();
+    let versions = FREEZE_POINTS[0].project;
+    let db = data.open_at(&data.project, versions);
+    for part in 0..20 {
+        db.tamper_for_tests(&format!(
+            "INSERT INTO sys_meta(key,value) VALUES ('backup_padding_{part}', printf('%.*c', 64000000, 'x'));
+             PRAGMA wal_checkpoint(TRUNCATE);"
+        ))
+        .unwrap();
+    }
+    drop(db);
+    let original = data.env.root().join("before.db");
+    let path = data.project_file();
+    assert!(fs::metadata(&path).unwrap().len() > 1 << 30);
+    fs::copy(&path, &original).unwrap();
+
+    data.run("project.stats").unwrap();
+    let backups = data.backups(&data.project);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let backup = data.dir(&data.project).join("backups").join(&backups[0]);
+    assert!(crate::infra::db::migrate::same_content(&original, &backup).unwrap());
+}
+
+#[test]
+fn nfr_006_upgrade_queue_deadline_and_cancel_leave_the_project_unchanged() {
+    let data = Old::at("first_commit", None).copy();
+    drop(data.env.open_parts());
+    let before = data.files(&data.project_file());
+    let lock = hold_upgrade_lock(&data);
+    for mode in ["timeout", "cancel"] {
+        let ready = data.env.root().join(mode);
+        let child = first_open_child(&data, Via::Gui, mode, Some(&ready), None);
+        child.assert_succeeded();
+        assert!(ready.exists());
+        assert_eq!(data.files(&data.project_file()), before);
+        assert!(data.no_backup_files(&data.dir(&data.project)));
+    }
+    drop(lock);
+    data.run("project.stats").unwrap();
+}
+
+#[test]
+fn nfr_006_queued_upgrade_rechecks_while_the_first_opener_remains_connected() {
+    let data = Old::at("m2_llm_adaptation", None).copy();
+    drop(data.env.open_parts());
+    let lock = hold_upgrade_lock(&data);
+    let ready = data.env.root().join("queued");
+    let resume = data.env.root().join("resume");
+    let waiter = first_open_child(&data, Via::Gui, "held-open", Some(&ready), Some(&resume));
+    wait_for_signal(&ready);
+    drop(lock);
+    let first = data.open_at(&data.project, latest());
+    fs::write(resume, []).unwrap();
+    waiter.assert_succeeded();
+    assert_eq!(data.backups(&data.project).len(), 1);
+    drop(first);
+}
+
+#[test]
+fn nfr_006_late_open_waits_for_exclusive_upgrade_or_recovers_after_owner_dies() {
+    let source = Old::at("m2_llm_adaptation", None);
+    for (holder_mode, waiter_mode, via, kill) in [
+        ("exclusive", "late", Via::Cli, false),
+        ("exclusive", "late", Via::Gui, true),
+        ("acquired", "queue", Via::Gui, true),
+    ] {
+        let data = source.copy();
+        drop(data.env.open_parts());
+        let before = fs::read(data.project_file()).unwrap();
+        let root = data.env.root();
+        let holding = root.join("holding");
+        let release = root.join("release");
+        let late = root.join("late");
+        let holder = first_open_child(&data, Via::Gui, holder_mode, Some(&holding), Some(&release));
+        wait_for_signal(&holding);
+        let waiter = first_open_child(&data, via, waiter_mode, Some(&late), None);
+        wait_for_signal(&late);
+        if kill {
+            holder.kill();
+        } else {
+            fs::write(release, []).unwrap();
+            holder.assert_succeeded();
+        }
+        waiter.assert_succeeded();
+        let found = data.backups(&data.project);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            fs::read(data.dir(&data.project).join("backups").join(&found[0])).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn nfr_006_search_reports_the_upgrade_lock_storage_error() {
+    use crate::infra::db::upgrade_lock::TEST_LOCK_OPEN_ERROR;
+    use std::io;
+
+    let data = Old::at("first_commit", None).copy();
+    drop(data.env.open_parts());
+    let before = data.files(&data.project_file());
+    for kind in [
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::StorageFull,
+        io::ErrorKind::Unsupported,
+    ] {
+        TEST_LOCK_OPEN_ERROR.set(Some(kind));
+        let error = data.run("search.index-run").unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal, "{error:?}");
+        assert!(error.message.contains("项目升级锁读写失败"), "{error:?}");
+        assert!(
+            error.message.contains(&io::Error::from(kind).to_string()),
+            "{error:?}"
+        );
+        let hint = error.hint.as_deref().unwrap();
+        for word in ["权限", "空间", "文件系统"] {
+            assert!(hint.contains(word), "{error:?}");
+        }
+        assert_eq!(data.files(&data.project_file()), before);
+    }
+    data.run("search.index-run").unwrap();
+}
+
+#[test]
+fn nfr_006_resuming_after_a_kill_reports_backup_failure_without_promising_rollback() {
+    let data = Old::at("first_commit", None).copy();
+    drop(data.env.open_parts());
+    let root = data.env.root();
+    let ready = root.join("step-committed");
+    let resume = root.join("resume");
+    let holder = first_open_child(&data, Via::Gui, "between", Some(&ready), Some(&resume));
+    wait_for_signal(&ready);
+    holder.kill();
+
+    let dir = data.dir(&data.project);
+    let saved = dir.join("backups-saved");
+    fs::rename(dir.join("backups"), &saved).unwrap();
+    let restore = block_backup(&dir, "目录");
+    let before = data.files(&data.project_file());
+    let error = data.run("project.stats").unwrap_err();
+    let advice = error.advice.unwrap();
+    assert_eq!(advice.code, DB_BACKUP_FAILED);
+    assert!(advice.message.contains("本次没有改动"));
+    assert!(advice.message.contains("再用新版程序继续升级"));
+    assert!(!advice.message.contains("旧版程序照常能用"));
+    assert_eq!(data.files(&data.project_file()), before);
+    restore();
+    fs::rename(saved, dir.join("backups")).unwrap();
+    data.run("project.stats").unwrap();
 }
 
 /// 前提做不出来：这个账号不受权限限制。检查机器上算没过，跳过了就等于没测；别处打印一行。

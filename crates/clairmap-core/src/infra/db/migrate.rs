@@ -569,34 +569,6 @@ pub(super) fn needs_search_fence(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(!applied.is_empty() && !applied.contains_key("sch"))
 }
 
-/// 同一个旧库只让一个新版打开者争取 SQLite 的主文件独占锁。
-/// 必须在关闭普通连接后调用。锁文件不删除，排队者才能一直锁同一个文件。
-pub(super) fn lock_search_fence(path: &Path) -> Result<fs::File, DbError> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".upgrade.lock");
-    let path = PathBuf::from(name);
-    let failed = |source| DbError::Io {
-        path: path.clone(),
-        source,
-    };
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(&failed)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
-            #[cfg(test)]
-            pause_at(PausePoint::SearchFenceWaiting);
-            file.lock().map_err(&failed)?;
-        }
-        Err(fs::TryLockError::Error(source)) => return Err(failed(source)),
-    }
-    Ok(file)
-}
-
 /// 本次打开提交的模块键与版本。
 pub(super) type AppliedMigration = (&'static str, u32);
 
@@ -1001,14 +973,22 @@ fn unfinished_backups(backup: &BackupLocation<'_>) -> io::Result<Vec<(PathBuf, u
             continue;
         }
         // 列目录之后，另一个打开者可能已经清掉了这份临时文件。
-        let file_type = match retry_backup_access_denied(|| entry.file_type()) {
+        let file_type = match retry_backup_access_denied(|| {
+            #[cfg(test)]
+            inject_backup_access_error(BackupAccess::FileType)?;
+            entry.file_type()
+        }) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             result => result?,
         };
         if !file_type.is_file() {
             continue;
         }
-        let bytes = match retry_backup_access_denied(|| entry.metadata()) {
+        let bytes = match retry_backup_access_denied(|| {
+            #[cfg(test)]
+            inject_backup_access_error(BackupAccess::Metadata)?;
+            entry.metadata()
+        }) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             // 无法估计大小时仍保留这个路径供清理，只把可回收空间按零算。
             result => result.map_or(0, |meta| meta.len()),
@@ -1021,9 +1001,7 @@ fn unfinished_backups(backup: &BackupLocation<'_>) -> io::Result<Vec<(PathBuf, u
 fn remove_backup_probe(path: &Path) -> io::Result<()> {
     let removed = retry_backup_access_denied(|| {
         #[cfg(test)]
-        if TEST_PROBE_DELETE_DENIED.take() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        inject_backup_access_error(BackupAccess::RemoveProbe)?;
         fs::remove_file(path)
     });
     match removed {
@@ -1058,10 +1036,30 @@ fn free_space(dir: &Path) -> io::Result<u64> {
 thread_local! {
     /// 测试：假装备份所在的盘只剩这么多字节。
     pub(in crate::infra::db) static TEST_FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-    /// 测试：模拟另一个打开者已标记删除、试写线程第一次删除时收到拒绝访问。
-    pub(in crate::infra::db) static TEST_PROBE_DELETE_DENIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 模拟 Windows 文件待删除时收到拒绝访问。注入点在实际文件操作内。
+    pub(in crate::infra::db) static TEST_BACKUP_ACCESS: std::cell::Cell<Option<(BackupAccess, usize)>> = const { std::cell::Cell::new(None) };
     /// 测试：下一次复制备份写到最后才失败。
     pub(in crate::infra::db) static TEST_COPY_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::infra::db) enum BackupAccess {
+    Create,
+    FileType,
+    Metadata,
+    RemoveProbe,
+}
+
+#[cfg(test)]
+fn inject_backup_access_error(at: BackupAccess) -> io::Result<()> {
+    if let Some((operation, remaining)) = TEST_BACKUP_ACCESS.get()
+        && at == operation
+    {
+        TEST_BACKUP_ACCESS.set((remaining > 1).then_some((operation, remaining - 1)));
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
 }
 
 /// 迁移前备份：把 WAL 并入主文件后复制密文文件，不产生明文（NFR-006）。
@@ -1254,6 +1252,8 @@ fn create_unique(
     for attempt in 1u32..10_000 {
         let target = dir.join(backup_name(file_name, stamp, attempt, suffix));
         match retry_backup_access_denied(|| {
+            #[cfg(test)]
+            inject_backup_access_error(BackupAccess::Create)?;
             fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -1306,7 +1306,7 @@ fn with_database_file<R>(
 }
 
 /// 库文件与一份备份的内容是否逐字节相同。
-fn same_content(database: &Path, backup: &Path) -> io::Result<bool> {
+pub(super) fn same_content(database: &Path, backup: &Path) -> io::Result<bool> {
     with_database_file(database, |left| {
         same_bytes(left, &mut fs::File::open(backup)?)
     })
@@ -1404,6 +1404,37 @@ mod tests {
             assert_eq!(error.kind(), kind);
             assert_eq!(attempts, expected_attempts);
         }
+    }
+
+    #[test]
+    fn nfr_006_backup_creation_retries_access_denied_on_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        TEST_BACKUP_ACCESS.set(Some((BackupAccess::Create, 1)));
+        let (_, file) =
+            create_unique(dir.path(), "project.db", "stamp", BACKUP_TEMP_SUFFIX).unwrap();
+        assert_eq!(file, dir.path().join("project.db.stamp.pre-migrate.tmp"));
+    }
+
+    #[test]
+    fn nfr_006_backup_listing_retries_access_denied_reading_entry_type() {
+        check_unfinished_backup(BackupAccess::FileType);
+    }
+
+    #[test]
+    fn nfr_006_backup_listing_retries_access_denied_reading_entry_size() {
+        check_unfinished_backup(BackupAccess::Metadata);
+    }
+
+    fn check_unfinished_backup(access: BackupAccess) {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = BackupLocation {
+            dir: dir.path().to_path_buf(),
+            file_name: "project.db".into(),
+        };
+        let file = dir.path().join("project.db.stamp.pre-migrate.tmp");
+        fs::write(&file, b"unfinished").unwrap();
+        TEST_BACKUP_ACCESS.set(Some((access, 1)));
+        assert_eq!(unfinished_backups(&backup).unwrap(), [(file, 10)]);
     }
 
     #[test]

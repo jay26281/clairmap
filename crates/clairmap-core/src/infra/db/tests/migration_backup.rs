@@ -40,6 +40,9 @@ const CRASH_EXIT: i32 = 42;
 pub(crate) enum PausePoint {
     BeforeBackup,
     SearchFenceWaiting,
+    SearchFenceAcquired,
+    SearchFenceExclusive,
+    BeforeInitialOpenWait,
     BeforeProbeRemoval,
     BeforeBackupCleanup,
     /// 备份已经写进临时文件，还没有改成正式名字。
@@ -190,9 +193,17 @@ fn assert_two_steps_once(db: &Db, backed_up: bool) {
 }
 
 pub(in crate::infra::db) fn wait_for_signal(path: &Path) {
-    let deadline = Instant::now() + WAIT;
+    wait_for_signal_for(path, WAIT);
+}
+
+pub(in crate::infra::db) fn wait_for_signal_for(path: &Path, limit: Duration) {
+    let deadline = Instant::now() + limit;
     while !path.try_exists().expect("检查测试信号") {
-        assert!(Instant::now() < deadline, "等待测试同步信号超时");
+        assert!(
+            Instant::now() < deadline,
+            "等待测试同步信号 {} 超时",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -299,6 +310,31 @@ fn nfr_006_concurrent_migration_connections_keep_one_backup() {
 }
 
 #[test]
+fn nfr_006_persistent_backup_probe_denial_stops_the_upgrade() {
+    use super::super::migrate::{BackupAccess, TEST_BACKUP_ACCESS};
+
+    let (env, frozen) = old_database();
+    let path = env.path("project.db");
+    let before = fs::read(&path).unwrap();
+    TEST_BACKUP_ACCESS.set(Some((BackupAccess::RemoveProbe, 6)));
+    let kind = Env::project_kind();
+    let result = Db::open(
+        &path,
+        &KEY,
+        OpenOptions::new(kind.clone(), CLIENT),
+        Arc::new(SqlAuditor::new()),
+        &[crate::modules::audit::migrations(&kind), &TST_V3],
+    );
+    assert!(matches!(result, Err(DbError::BackupFailed { source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied));
+    assert!(TEST_BACKUP_ACCESS.take().is_none());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let upgraded = upgrade(env.dir.path(), CLIENT);
+    assert_two_steps_once(&upgraded, true);
+    assert_one_old_backup(&env, &frozen);
+}
+
+#[test]
 fn nfr_006_concurrent_cleanup_can_remove_the_other_openers_backup_probe() {
     let (env, frozen) = old_database();
     let (ready, wait_ready) = mpsc::channel();
@@ -312,7 +348,8 @@ fn nfr_006_concurrent_cleanup_can_remove_the_other_openers_backup_probe() {
             move || {
                 ready.send(()).unwrap();
                 wait_resume.recv_timeout(WAIT).unwrap();
-                super::super::migrate::TEST_PROBE_DELETE_DENIED.set(true);
+                use super::super::migrate::{BackupAccess, TEST_BACKUP_ACCESS};
+                TEST_BACKUP_ACCESS.set(Some((BackupAccess::RemoveProbe, 1)));
             },
         )
     });

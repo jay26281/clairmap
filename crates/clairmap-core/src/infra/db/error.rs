@@ -447,6 +447,10 @@ pub(crate) enum DbError {
         #[allow(dead_code, reason = "保留给调试与测试，不显示在超时提示里")]
         path: PathBuf,
     },
+    /// 等待另一个打开者完成独占升级，本次尚未动库。
+    UpgradeWait { cancelled: bool },
+    /// 项目升级锁文件的存储错误，保留操作系统原因。
+    UpgradeLockStorage { path: PathBuf, source: io::Error },
     /// 存储层失败：磁盘读写错误、磁盘已满、介质只读、无法启用 WAL。`reason` 是写死的文字。
     Storage { path: PathBuf, reason: &'static str },
     /// 长操作的登记已不存在：它已被另一个进程当作崩溃恢复并记了失败事件，本次收尾没有记账。
@@ -501,6 +505,13 @@ impl fmt::Display for DbError {
                 Ok(())
             }
             Self::Busy { .. } => f.write_str("数据库正忙，等待超时，请稍后重试。"),
+            Self::UpgradeWait { cancelled: true } => f.write_str("已取消等待项目升级"),
+            Self::UpgradeWait { cancelled: false } => {
+                f.write_str("另一个 clairmap 正在升级这个项目，等它做完再开")
+            }
+            Self::UpgradeLockStorage { path, source } => {
+                write!(f, "项目升级锁 {} 读写失败：{source}", path.display())
+            }
             Self::Storage { path, reason } => {
                 write!(f, "数据库 {} 所在的存储不可用：{reason}", path.display())
             }
@@ -541,7 +552,7 @@ impl std::error::Error for DbError {
             Self::Audit(err) => Some(err),
             Self::Hlc(err) => Some(err),
             Self::Id(err) => Some(err),
-            Self::Io { source, .. } => Some(source),
+            Self::Io { source, .. } | Self::UpgradeLockStorage { source, .. } => Some(source),
             _ => None,
         }
     }

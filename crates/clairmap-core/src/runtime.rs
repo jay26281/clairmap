@@ -279,7 +279,9 @@ fn db_error_code(error: &DbError) -> ErrorCode {
             MigrationError::TooNew { .. } | MigrationError::UnknownModule { .. },
         ) => ErrorCode::Conflict,
         // 被别的进程占着：暂时的，稍后重试即可，是冲突而不是内部错误。
-        DbError::Busy { .. } | DbError::OpConflict => ErrorCode::Conflict,
+        DbError::Busy { .. } | DbError::OpConflict | DbError::UpgradeWait { .. } => {
+            ErrorCode::Conflict
+        }
         DbError::Migration(MigrationError::StepFailed { source, .. }) => {
             if source.kind() == SqlErrorKind::Busy {
                 ErrorCode::Conflict
@@ -298,6 +300,7 @@ pub(crate) const DB_NEWER: &str = "database.newer";
 pub(crate) const DB_BEHIND: &str = "database.behind";
 pub(crate) const DB_BACKUP_FAILED: &str = "database.backup_failed";
 pub(crate) const DB_DAMAGED: &str = "database.damaged";
+pub(crate) const DB_UPGRADE_WAIT: &str = "database.upgrade_wait";
 
 /// 库比程序新的说明。`what` 是“全局库”或“项目库”。
 pub(crate) fn newer_database(what: &str) -> CommandError {
@@ -344,7 +347,10 @@ pub(crate) fn database_damaged(error: &DbError) -> bool {
 pub(crate) fn fixed_database_error(error: &DbError, damaged: &str, other: &str) -> CommandError {
     match error {
         // 会顺带升级的命令：比程序新、备份没留成、升级停下了，各有各的说法。
-        DbError::Migration(_) | DbError::BackupFailed { .. } => database_error(error, "项目库"),
+        DbError::Migration(_)
+        | DbError::BackupFailed { .. }
+        | DbError::UpgradeWait { .. }
+        | DbError::UpgradeLockStorage { .. } => database_error(error, "项目库"),
         DbError::OpenEngine { stage, .. } => unreadable("数据库", stage),
         _ if database_damaged(error) => CommandError::new(ErrorCode::Integrity, damaged),
         _ => match error.environment() {
@@ -378,7 +384,7 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
         .with_advice(CommandAdvice::new(
             DB_BACKUP_FAILED,
             format!(
-                "{what}没有升级，里面的内容也没有改动，旧版程序照常能用。备份放在 {}，约需 {} MB：腾出空间，确认目录可以写，再运行一次",
+                "本次没有改动{what}里的内容。备份放在 {}，约需 {} MB：腾出空间，确认目录可以写，再用新版程序继续升级",
                 dir.display(),
                 (needed >> 20) + 1
             ),
@@ -405,6 +411,13 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
             CommandError::new(code, error.to_string())
                 .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT))
         }
+        DbError::UpgradeWait { .. } => CommandError::new(code, error.to_string()).with_advice(
+            CommandAdvice::new(DB_UPGRADE_WAIT, "本次打开没有改动项目库"),
+        ),
+        DbError::UpgradeLockStorage { source, .. } => CommandError::new(
+            code,
+            format!("项目升级锁读写失败：{source}"),
+        ).with_hint("检查项目目录和 project.db.upgrade.lock 的读写权限、磁盘剩余空间，以及文件系统是否支持文件锁，再重试"),
         DbError::Busy { .. } => CommandError::new(code, format!("{what}正忙，等待超时，请稍后重试。"))
             .with_hint("等后台写入或占用数据库的其他操作结束，稍后重试"),
         DbError::Migration(MigrationError::StepFailed { .. }) if code == ErrorCode::Conflict => {
