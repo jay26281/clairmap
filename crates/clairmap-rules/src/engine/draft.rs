@@ -114,7 +114,6 @@ struct Anchor {
     entity_type: EntityType,
     /// `account` 的系统标识（host_key 或 service 的规范值）。
     system_id: Option<String>,
-    password_note: bool,
     /// `web_path` 的站点键。
     site: Option<String>,
     /// 纯文本配置中，这个值所属端点键的路径前缀。
@@ -381,7 +380,6 @@ fn config_account_system(draft: &Draft, anchors: &[Anchor], text: &str) -> Optio
     let mut system = None;
     for anchor in anchors.iter().filter(|anchor| {
         anchor.block == draft.block
-            && !anchor.password_note
             && anchor
                 .config_prefix
                 .as_deref()
@@ -726,9 +724,6 @@ impl ExtractSession<'_> {
             if assignment.is_some_and(|(_, value)| (draft.span.start as usize) < line.0 + value) {
                 continue;
             }
-            // 说明格的提及仍保留，账号只从实际目标中取作用域。
-            let password_note =
-                need_system && is_password_cell(block) && noise::is_password_note(&block.text);
             let config_prefix = assignment
                 .filter(|(key, _)| need_system && endpoint_key(key))
                 .map(|(key, _)| Box::<str>::from(key_prefix(key)));
@@ -779,7 +774,6 @@ impl ExtractSession<'_> {
                 span: draft.span,
                 entity_type: draft.entity_type,
                 system_id,
-                password_note,
                 site,
                 config_prefix,
             });
@@ -808,39 +802,23 @@ impl ExtractSession<'_> {
                         ScopeChoice::Unknown
                     }
                     None => config_account_system(draft, &anchors, &self.buffer[draft.block].text)
-                        .map(|system| system.map_or(ScopeChoice::Unknown, ScopeChoice::Known))
                         .unwrap_or_else(|| {
-                            let nearest = |skip_notes: bool| {
-                                nearest_anchor(
-                                    draft,
-                                    &anchors,
-                                    unit,
-                                    neighbors,
-                                    &self.buffer,
-                                    |anchor| {
-                                        (!skip_notes || !anchor.password_note)
-                                            && anchor.system_id.is_some()
-                                            && (anchor.block != draft.block
-                                                || anchor.span.end <= draft.span.start
-                                                || draft.span.end <= anchor.span.start)
-                                    },
-                                )
-                            };
-                            let selected = match nearest(false) {
-                                Some(index) if anchors[index].password_note => {
-                                    let actual = nearest(true);
-                                    support::mark_removed_password_note_scope(
-                                        &mut draft.attributes,
-                                    );
-                                    actual
-                                }
-                                index => index,
-                            };
-                            selected
-                                .and_then(|index| anchors[index].system_id.clone())
-                                .map(ScopeChoice::Known)
-                                .unwrap_or(ScopeChoice::Unknown)
-                        }),
+                            nearest_anchor(
+                                draft,
+                                &anchors,
+                                unit,
+                                neighbors,
+                                &self.buffer,
+                                |anchor| {
+                                    anchor.system_id.is_some()
+                                        && (anchor.block != draft.block
+                                            || anchor.span.end <= draft.span.start
+                                            || draft.span.end <= anchor.span.start)
+                                },
+                            )
+                            .and_then(|anchor| anchors[anchor].system_id.clone())
+                        })
+                        .map_or(ScopeChoice::Unknown, ScopeChoice::Known),
                 },
                 EntityType::WebPath => {
                     match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
@@ -1043,6 +1021,7 @@ impl ExtractSession<'_> {
                 return Ok(false);
             }
         }
+        // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
         if draft.entity_type == EntityType::Account
             && draft.rule.is_some_and(|index| {
                 self.rs.rules[index].reference == "clairmap.system/sys.account-label"
@@ -1061,8 +1040,9 @@ impl ExtractSession<'_> {
             whole_field && draft.entity_type == EntityType::Credential && is_password_cell(block);
 
         // 降噪过滤器（EXT-008）：口令说明只在已识别的整格口令里判定。
-        let mut example = password_cell
+        let password_note = password_cell
             && noise::PLACEHOLDER.judge_password_cell(&draft.value) == NoiseVerdict::Example;
+        let mut example = password_note;
         let mut annotations: Vec<AttributePair> = Vec::new();
         for filter in noise::filters() {
             let context = NoiseContext {
@@ -1091,7 +1071,8 @@ impl ExtractSession<'_> {
         let block_seq = block.seq;
         let block_id = block.block_id.clone();
 
-        let partial = draft.partial;
+        // 文件名里的掩码字符属于说明，整格仍保留为示例。
+        let partial = draft.partial && !password_note;
         let canonical_input: Cow<'_, str> = if draft.entity_type == EntityType::Service {
             Cow::Owned(service_endpoint(&draft.value).to_string())
         } else if draft.entity_type == EntityType::Account

@@ -1194,14 +1194,7 @@ impl Table {
             .iter()
             .map(|block| {
                 let (header, _, record, _) = layout.field(block)?;
-                // 列统计、自身形态和配对证据都按星号占位符计。
-                let shape = if header.label == Label::Password
-                    && crate::noise::is_password_note(&block.text)
-                {
-                    Shape::password("******")
-                } else {
-                    header.label.shape(&block.text)
-                };
+                let shape = header.label.shape(&block.text);
                 if shape != Shape::Unknown {
                     if let Some(sample) = samples.get_mut(&header.block_id) {
                         sample.observe(block.seq, shape);

@@ -52,7 +52,7 @@ pub(crate) use hash_like_identifier::{HASH_LIKE_IDENTIFIER, is_signing_fingerpri
 pub(crate) use java_package::JAVA_PACKAGE;
 pub(crate) use lockfile_hash::LOCKFILE_HASH;
 pub(crate) use openapi_example::OPENAPI_EXAMPLE;
-pub(crate) use placeholder::{PLACEHOLDER, is_password_note};
+pub(crate) use placeholder::PLACEHOLDER;
 pub(crate) use sequential_value::SEQUENTIAL_VALUE;
 pub(crate) use template_reference::TEMPLATE_REFERENCE;
 pub(crate) use time_like_port::TIME_LIKE_PORT;

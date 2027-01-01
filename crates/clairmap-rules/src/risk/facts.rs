@@ -110,9 +110,7 @@ impl<'a> AccountSupportFact<'a> {
     pub fn from_value(value: Option<&'a str>, attributes: &[AttributePair]) -> Self {
         Self {
             username: value.map(super::graph::username),
-            scoped: value.is_some_and(|value| !value.starts_with("?doc:") && value.contains('@'))
-                && !crate::engine::support::read(attributes)
-                    .is_some_and(|hint| hint.scope_from_password_note),
+            scoped: value.is_some_and(|value| !value.starts_with("?doc:") && value.contains('@')),
             privileged: attr(attributes, "privileged") == Some("true"),
             cloud_console: attr(attributes, "account_kind") == Some("cloud_console"),
         }

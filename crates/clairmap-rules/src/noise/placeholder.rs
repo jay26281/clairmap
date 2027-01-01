@@ -97,7 +97,7 @@ const PASSWORD_CELL_NOTES: &[&str] = &[
 ];
 
 /// 对整格比较。只剥一对配套的外括号，不改提及原文。
-pub(crate) fn is_password_note(value: &str) -> bool {
+fn is_password_note(value: &str) -> bool {
     let value = note_without_wrapper(value.trim());
     if PASSWORD_CELL_NOTES.contains(&value) {
         return true;
@@ -106,10 +106,7 @@ pub(crate) fn is_password_note(value: &str) -> bool {
     if let Some(location) = ["见", "详见", "参见", "请见", "存于", "存放于", "保存在"]
         .into_iter()
         .find_map(|prefix| value.strip_prefix(prefix))
-        && password_note_location(
-            location,
-            single_line && value.chars().take(25).count() <= 24,
-        )
+        && password_note_location(location)
     {
         return true;
     }
@@ -138,7 +135,7 @@ fn note_without_wrapper(value: &str) -> &str {
 
 fn is_short_responsibility_note(value: &str, max_length: usize) -> bool {
     // 姓名或单位两端的括号不属于处理说明正文。
-    let value = note_without_wrapper(value);
+    let value = note_without_wrapper(value.trim());
     value.chars().take(max_length + 1).count() <= max_length && !has_password_token(value)
 }
 
@@ -154,8 +151,9 @@ fn has_password_token(value: &str) -> bool {
     })
 }
 
-fn password_note_location(value: &str, within_length_limit: bool) -> bool {
+fn password_note_location(value: &str) -> bool {
     const PLACES: &[&str] = &[
+        "表",
         "密码本",
         "密码库",
         "口令本",
@@ -196,50 +194,7 @@ fn password_note_location(value: &str, within_length_limit: bool) -> bool {
     {
         return true;
     }
-    within_length_limit
-        && (value.strip_prefix("表").is_some_and(password_note_number)
-            || PLACES.iter().any(|place| {
-                value.match_indices(place).any(|(start, found)| {
-                    let middle = &value[..start];
-                    let suffix = &value[start + found.len()..];
-                    let suffix = if middle.contains('《') {
-                        suffix.strip_prefix('》').unwrap_or(suffix)
-                    } else if middle.contains('〈') {
-                        suffix.strip_prefix('〉').unwrap_or(suffix)
-                    } else {
-                        suffix
-                    };
-                    password_note_middle(middle) && password_note_number(suffix)
-                })
-            }))
-}
-
-fn password_note_middle(middle: &str) -> bool {
-    static ALLOWED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^[\p{Han}《》〈〉 　A-Za-z0-9０-９]*$").expect("口令说明的地点修饰")
-    });
-    let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
-    ALLOWED.is_match(middle)
-        && !middle.chars().zip(middle.chars().skip(1)).any(|(a, b)| {
-            (a.is_ascii_alphabetic() && digit(b)) || (digit(a) && b.is_ascii_alphabetic())
-        })
-}
-
-fn password_note_number(suffix: &str) -> bool {
-    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^(?:(?:[A-Z]{1,4}|[a-z]{1,4})[-#]?)?[0-9０-９]{1,12}(?:-[0-9０-９]+)?$")
-            .expect("口令说明编号")
-    });
-    let suffix = suffix.trim();
-    if suffix.is_empty() {
-        return true;
-    }
-    let number = suffix
-        .strip_prefix('（')
-        .and_then(|s| s.strip_suffix('）'))
-        .or_else(|| suffix.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
-        .map_or(suffix, str::trim);
-    NUMBER.is_match(number)
+    PLACES.contains(&value)
 }
 
 /// 值里有变量引用：`$host`、`${VAR}`（`$` 后面是字母或 `{`）。
@@ -471,6 +426,13 @@ mod tests {
             "见山是山123".into(),
             "见面表白520".into(),
             "见密码本A234bc".into(),
+            "见附件\troot#2026".into(),
+            "见附件 root#2026".into(),
+            "见OA系统".into(),
+            "见2026年台账".into(),
+            "见表3".into(),
+            "见工单INC20260912".into(),
+            "见《交接表》".into(),
             "见手表520".into(),
             "见面送你手表520".into(),
             "见代表2024".into(),
@@ -492,7 +454,19 @@ mod tests {
         ] {
             assert!(!is_password_note(&note), "{note}");
         }
-        assert!(is_password_note(&format!("详见{}密码本", "甲".repeat(19))));
+        assert!(is_password_note("详见密码本"));
+        for name in [
+            "见××××密码表.xlsx",
+            "详见交接.xls",
+            "参见口令.docx",
+            "请见交接.doc",
+            "存于备份.pdf",
+            "存放于账号.txt",
+            "保存在交接.csv",
+        ] {
+            assert!(is_password_note(name), "{name}");
+        }
+        assert!(is_password_note("已交给 (IT-2)"));
         assert!(is_password_note(&format!("{}托管", "甲".repeat(10))));
         assert!(is_password_note(&format!("已移交{}", "甲".repeat(13))));
     }

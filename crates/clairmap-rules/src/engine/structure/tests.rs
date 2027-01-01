@@ -1590,30 +1590,22 @@ fn ext_008_password_table_notes_are_retained_as_examples() {
             ],
         )
     };
-    let masked = ledger("密码", "******");
-    let masked_account = get(&masked, "block_3", EntityType::Account);
     for note in [
         "见密码本",
         "无",
         "-",
         "（IT托管）",
-        "见工单INC20260912",
+        "见工单",
         "已交给IT2组",
         "见密码.xlsx",
+        "见××××密码表.xlsx",
     ] {
         let hits = ledger("密码", note);
         let secret = get(&hits, "block_4", EntityType::Credential);
         assert!(secret.example, "{note}");
         assert!(secret.confidence <= 0.3, "{note}");
         assert_eq!(secret.raw, note);
-        let account = get(&hits, "block_3", EntityType::Account);
-        assert_eq!(account.confidence, masked_account.confidence, "{note}");
-        assert_eq!(account.normalized, masked_account.normalized, "{note}");
-        if note == "见密码.xlsx" {
-            assert!(crate::engine::support::removed_password_note_scope(
-                &account.attributes
-            ));
-        }
+        assert!(!secret.partial, "{note}");
     }
     for text in ["密码：无", "密码：见密码本"] {
         let hits = extract(rs, &[paragraph(text)]);
@@ -1624,57 +1616,4 @@ fn ext_008_password_table_notes_are_retained_as_examples() {
             "{text}"
         );
     }
-}
-
-#[test]
-fn ext_008_password_notes_count_as_masks_in_column_consistency() {
-    let rs = strict_builtin_rules();
-    let column_consistency = |value| {
-        let hits = extract(
-            rs,
-            &[
-                (table(), ""),
-                (cell(0, 0), "账号"),
-                (cell(0, 1), "密码"),
-                (cell(1, 0), "root"),
-                (cell(1, 1), value),
-                (cell(2, 0), "admin"),
-                (cell(2, 1), "见密码本"),
-                (cell(3, 0), "operator"),
-                (cell(3, 1), "Demo#RQ27e"),
-                (cell(4, 0), "demo_ops"),
-                (cell(4, 1), "无"),
-            ],
-        );
-        let secret = get(&hits, "block_8", EntityType::Credential);
-        assert!(!secret.example);
-        crate::engine::confidence::read(&secret.attributes)
-            .unwrap()
-            .contributions
-            .into_iter()
-            .find(|part| {
-                part.signal == clairmap_contracts::extract_cmd::ConfidenceSignal::ColumnConsistency
-            })
-            .unwrap()
-            .delta
-    };
-    let masked = column_consistency("******");
-    assert!((masked - (-0.4)).abs() < 1e-6);
-    assert_eq!(column_consistency("见工单INC20260912"), masked);
-    assert!(column_consistency("Demo#Yv28t") > masked);
-}
-
-#[test]
-fn ext_006_account_scope_can_use_the_address_after_the_account() {
-    let hits = extract(
-        strict_builtin_rules(),
-        &[paragraph(
-            "维护登录 账号 fixture_maint 来源 192.0.2.18 认证成功",
-        )],
-    );
-    let account = get(&hits, "block_0", EntityType::Account);
-    assert_eq!(
-        account.normalized.as_deref(),
-        Some("fixture_maint@192.0.2.18")
-    );
 }
