@@ -704,15 +704,20 @@ impl<'a> UnitRun<'a> {
                 };
                 let allow_previous = matches!(block.kind, BlockKind::KeyValue { .. });
                 let former = previous.filter(|_| allow_previous).and_then(|previous| {
-                    let same_line_comment = matches!(previous.kind, BlockKind::Paragraph)
-                        && previous.text.trim_start().starts_with('#');
-                    let previous = if same_line_comment {
+                    let previous = if matches!(previous.kind, BlockKind::Paragraph) {
                         k.checked_sub(2)
                             .and_then(|i| self.buffer.get(i))
                             .filter(|name| {
                                 name.parent_seq == previous.parent_seq
                                     && name.seq.checked_add(1) == Some(previous.seq)
                                     && name.source_line == previous.source_line
+                                    // YAML 解析器为行尾注释保留源码位置，正文不带井号。
+                                    && (previous.text.trim_start().starts_with('#')
+                                        || (previous.source_line_end.is_none_or(|end| {
+                                            Some(end) == previous.source_line
+                                        }) && name.source_span.zip(previous.source_span).is_some_and(
+                                            |(scalar, comment)| scalar.end < comment.start,
+                                        )))
                             })
                             .unwrap_or(previous)
                     } else {

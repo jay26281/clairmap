@@ -7,6 +7,22 @@ use clairmap_contracts::ontology::EntityType;
 
 use super::{InputBlock, LEGACY, RULES, run};
 
+const RELEASE_NAMES: &[&str] = &[
+    "REDIS_PASS",
+    "db-pass",
+    "redisPassword",
+    "redisPass",
+    "dbPasswd",
+    "cachePwd",
+    "mysqlRootPassword",
+    "apiSecret",
+    "authToken",
+    "PGPASSWORD",
+    "SSHPASS",
+    "MYSQLPASSWORD",
+    "RSYNCPASSWORD",
+];
+
 struct Random(u64);
 
 impl Random {
@@ -147,6 +163,37 @@ fn ext_008_random_non_credentials() {
 }
 
 #[test]
+fn ext_008_random_named_release_non_credentials() {
+    let mut random = Random(0xf62b_8091_ca64_787d);
+    let mut samples = BTreeSet::new();
+    for i in 0..20_000 {
+        let name = random.pick(RELEASE_NAMES);
+        let suffix = random.below(900_000) + 100_000;
+        let value = match i % 5 {
+            0 => format!("/srv/secret/{suffix}"),
+            1 => format!("${{ENV_{suffix}}}"),
+            2 => format!("ticket INC-{suffix}"),
+            3 => format!("v1.4.{suffix}"),
+            _ => format!("'{suffix}ms'"),
+        };
+        let text = format!("- name: {name} # 当前配置\n  value: {value} # 参考");
+        let block = input(random.below(5), &text);
+        let old = run(&LEGACY, std::slice::from_ref(&block));
+        let new = run(&RULES, &[block]);
+        assert!(old.mentions == new.mentions, "{text}");
+        assert!(
+            new.mentions
+                .iter()
+                .all(|hit| hit.entity_type != EntityType::Credential),
+            "{text}"
+        );
+        samples.insert(text);
+    }
+    assert!(samples.len() >= 19_000);
+    println!("20,000 named non-credentials, {} unique", samples.len());
+}
+
+#[test]
 fn ext_008_random_chinese_and_named_non_credentials() {
     let mut random = Random(0xc352_9c42_02d5_f1a9);
     for _ in 0..300 {
@@ -272,10 +319,11 @@ fn ext_008_random_credentials_keep_the_exact_span() {
             }
             3 => {
                 bare += usize::from(unquoted);
+                let name = RELEASE_NAMES[i / 8 % RELEASE_NAMES.len()];
                 text = if unquoted {
-                    format!("name: APP_PASSWORD\nvalue: {first}")
+                    format!("name: {name}\nvalue: {first}")
                 } else {
-                    format!("name: APP_PASSWORD\nvalue: '{first}'")
+                    format!("name: {name}\nvalue: '{first}'")
                 };
                 expected = vec![first.as_str()];
                 vec![input(i / 8 % 5, &text)]

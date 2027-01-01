@@ -115,6 +115,88 @@ fn ext_008_named_credential_requires_the_adjacent_value() {
 }
 
 #[test]
+fn ext_008_named_release_aliases() {
+    for name in [
+        "REDIS_PASS",
+        "db-pass",
+        "redisPassword",
+        "redisPass",
+        "dbPasswd",
+        "cachePwd",
+        "mysqlRootPassword",
+        "apiSecret",
+        "PGPASSWORD",
+        "SSHPASS",
+        "MYSQLPASSWORD",
+        "RSYNCPASSWORD",
+    ] {
+        exact(
+            &format!("name: {name}\nvalue: Qt76!Aw"),
+            "Qt76!Aw",
+            "password",
+        );
+    }
+    exact("name: authToken\nvalue: Qt76!Aw", "Qt76!Aw", "token");
+    for (name, value) in [
+        ("MAX_LOGIN_PASS", "5"),
+        ("TEST_PASS", "120"),
+        ("REDIS_PASS", "ABCDEFG"),
+        ("REDIS_PASS", "586243"),
+        ("SSHPASS", "586243"),
+        ("BYPASS", "Qt76!Aw"),
+        ("FIRST_PASS", "Qt76!Aw"),
+        ("firstPass", "Qt76!Aw"),
+        ("ONE_PASS_MODE", "Qt76!Aw"),
+        ("passwordPolicy", "Qt76!Aw"),
+        ("resetPasswordUrl", "Qt76!Aw"),
+        ("tokenType", "Qt76!Aw"),
+        ("SERVICEPASSWORD", "Qt76!Aw"),
+        ("password", "Qt76!Aw"),
+        ("PASSWORD", "Qt76!Aw"),
+    ] {
+        let text = format!("name: {name}\nvalue: {value}");
+        assert_no_credential(&text);
+    }
+    assert_no_credential("INFO item=REDIS_PASS value=\"Qt76!Aw\" feature=demo");
+}
+
+#[test]
+fn ext_008_named_release_yaml_inline_comments() {
+    // YAML worker 把注释正文放在独立段落里，去掉井号，保留源码区间。
+    let mut key = InputBlock::key_value("name", "[0].name", "DB_PASSWORD").source_span(8, 19);
+    key.locator.line_start = Some(1);
+    let mut key_comment = InputBlock::paragraph("name-comment", "库").source_span(24, 27);
+    key_comment.locator.line_start = Some(1);
+    let mut value = InputBlock::key_value("value", "[0].value", "Qt76!Aw").source_span(37, 44);
+    value.locator.line_start = Some(2);
+    let mut value_comment = InputBlock::paragraph("value-comment", "值").source_span(47, 50);
+    value_comment.locator.line_start = Some(2);
+
+    for blocks in [
+        vec![key.clone(), value.clone(), value_comment.clone()],
+        vec![key.clone(), key_comment.clone(), value.clone()],
+        vec![
+            key.clone(),
+            key_comment.clone(),
+            value.clone(),
+            value_comment,
+        ],
+    ] {
+        let hits = mentions(&blocks, EntityType::Credential);
+        assert_eq!(hits.len(), 1, "块数 {}", blocks.len());
+        assert_eq!(hits[0].block_id, "value");
+        assert_eq!(hits[0].raw, "Qt76!Aw");
+        assert_eq!(hits[0].normalized.as_deref(), Some("Qt76!Aw"));
+        assert_eq!((hits[0].span.start, hits[0].span.end), (0, 7));
+    }
+
+    value.locator.line_start = Some(3);
+    assert!(mentions(&[key.clone(), value.clone()], EntityType::Credential).is_empty());
+    key_comment.locator.line_start = Some(2);
+    assert!(mentions(&[key, key_comment, value], EntityType::Credential).is_empty());
+}
+
+#[test]
 fn ext_008_named_credential_uses_config_blocks_without_reparse() {
     let mut key = InputBlock::key_value("name", "spec.env[3].name", "DB_PASSWORD");
     key.locator.line_start = Some(3);

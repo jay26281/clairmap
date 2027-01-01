@@ -6,7 +6,7 @@ use super::super::session::FedBlock;
 use super::super::util::{key_last_segment, key_prefix};
 use super::{Hit, Shape, horizontal, token_range};
 
-fn subtype(name: &str) -> Option<&'static str> {
+fn name_shape(name: &str, adjacent: bool) -> Option<(&'static str, Shape)> {
     if name.is_empty()
         || name.len() > 128
         || !name
@@ -15,28 +15,60 @@ fn subtype(name: &str) -> Option<&'static str> {
     {
         return None;
     }
-    let (prefix, last) = name.rsplit_once(['.', '_', '-'])?;
-    if prefix.is_empty() {
+    if let Some((prefix, last)) = name.rsplit_once(['.', '_', '-']) {
+        if prefix.is_empty() {
+            return None;
+        }
+        if adjacent && last.eq_ignore_ascii_case("pass") {
+            // “第一遍”是步骤名称，其他 PASS 字段只接受字母与数字混合的值。
+            return (!prefix.eq_ignore_ascii_case("first")).then_some(("password", Shape::Mixed));
+        }
+        if last.eq_ignore_ascii_case("token") {
+            return Some(("token", Shape::Mixed));
+        }
+        if ["password", "passwd", "pwd", "secret"]
+            .iter()
+            .any(|word| last.eq_ignore_ascii_case(word))
+        {
+            return Some(("password", Shape::NamedPassword));
+        }
+    }
+    if !adjacent {
         return None;
     }
-    match last.to_ascii_lowercase().as_str() {
-        "password" | "passwd" | "pwd" | "secret" => Some("password"),
-        "token" => Some("token"),
-        _ => None,
+    match name {
+        "PGPASSWORD" | "MYSQLPASSWORD" | "RSYNCPASSWORD" => {
+            return Some(("password", Shape::NamedPassword));
+        }
+        "SSHPASS" => return Some(("password", Shape::Mixed)),
+        _ => {}
     }
+    [
+        ("Password", "password", Shape::NamedPassword),
+        ("Passwd", "password", Shape::NamedPassword),
+        ("Pwd", "password", Shape::NamedPassword),
+        ("Pass", "password", Shape::Mixed),
+        ("Secret", "password", Shape::NamedPassword),
+        ("Token", "token", Shape::Mixed),
+    ]
+    .into_iter()
+    .find_map(|(word, subtype, shape)| {
+        let prefix = name.strip_suffix(word)?;
+        (prefix
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && (word != "Pass" || !prefix.eq_ignore_ascii_case("first")))
+        .then_some((subtype, shape))
+    })
 }
 
 fn hit(name: &str, value: &str, start: usize, single: bool) -> Option<Hit> {
-    let subtype = subtype(name)?;
+    let (subtype, shape) = name_shape(name, single)?;
     if single && value.starts_with(['*', '!']) {
         // YAML 的别名和标签不能作明文值。
         return None;
     }
-    let shape = if subtype == "password" {
-        Shape::NamedPassword
-    } else {
-        Shape::Mixed
-    };
     let span = token_range(value, shape, None)?;
     let close = if span.start > 0 {
         value[span.end..].chars().next()?.len_utf8()
