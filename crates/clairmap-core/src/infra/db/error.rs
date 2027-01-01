@@ -458,7 +458,10 @@ pub(crate) enum DbError {
         code: Option<i32>,
     },
     /// 数据库被另一个进程或连接占用，等待超时：暂时的，稍后重试或关闭占用它的程序（备份、杀毒软件等）。
-    Busy { path: PathBuf },
+    Busy {
+        #[allow(dead_code, reason = "保留给调试与测试，不显示在超时提示里")]
+        path: PathBuf,
+    },
     /// 存储层失败：磁盘读写错误、磁盘已满、介质只读、无法启用 WAL。`reason` 是写死的文字。
     Storage { path: PathBuf, reason: &'static str },
     /// 长操作的登记已不存在：它已被另一个进程当作崩溃恢复并记了失败事件，本次收尾没有记账。
@@ -512,11 +515,7 @@ impl fmt::Display for DbError {
                 }
                 Ok(())
             }
-            Self::Busy { path } => write!(
-                f,
-                "数据库 {} 正被其他进程或连接占用，等待超时：请稍后重试，或关闭占用它的程序",
-                path.display()
-            ),
+            Self::Busy { .. } => f.write_str("数据库正忙，等待超时，请稍后重试。"),
             Self::Storage { path, reason } => {
                 write!(f, "数据库 {} 所在的存储不可用：{reason}", path.display())
             }

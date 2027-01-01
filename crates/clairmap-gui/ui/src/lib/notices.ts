@@ -69,12 +69,23 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
     case "llm.provide_key":
     case "llm.configure_self_hosted":
       return { key: advice.code, text: advice.message, sticky: true, action: { kind: "models", config } };
-    case "entity.split_reassigned_id":
+    case "entity.split_reassigned_id": {
+      const project = text(advice, "project");
+      const requested = text(advice, "requested_entity_id");
+      const scope = project ? ` --project ${project}` : "";
+      const find = t("notice.entity_split.find");
+      const recover = requested
+        ? t("notice.entity_split.recover", { command: `clairmap entity show ${requested}${scope}` })
+        : find;
       return {
-        key: `entity.split:${text(advice, "project") ?? ""}:${text(advice, "requested_entity_id") ?? ""}`,
-        text: advice.message,
+        key: `entity.split:${project ?? ""}:${requested ?? ""}`,
+        text: advice.message
+          .replace(/请按 entity show 的提示选|请到实体清单里按名称找；找不到，用 entity show 看这个编号怎么找回/, () => recover)
+          .replace("请到实体清单里按名称找", () => find)
+          .replace(/(clairmap entity split [^。]+? --mention <提及 ID>)(?=（)/, (command) => command + scope),
         sticky: true,
       };
+    }
     case "extract.retry_failed":
       return { key: "extract", text: advice.message, sticky: false, action: { kind: "retry_failed" } };
     case "extract.continue":
