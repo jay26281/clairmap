@@ -993,20 +993,12 @@ impl ExtractSession<'_> {
                 || accepted_end
                     .get(&block)
                     .is_some_and(|&end| end > draft.span.start)
-                || draft
-                    .parts
-                    .iter()
-                    .any(|part| overlaps(&part.block_id, part.span))
             {
                 continue;
             }
-            let span = draft.span;
-            let parts = draft.parts.clone();
+            let end = draft.span.end;
             if self.emit_draft(draft)? {
-                accepted_end.insert(block, span.end);
-                for part in parts {
-                    accepted_end.insert(part.block_id, part.span.end);
-                }
+                accepted_end.insert(block, end);
             }
         }
         Ok(())
@@ -1019,7 +1011,8 @@ impl ExtractSession<'_> {
         let supplemental = draft.rule.is_some_and(|index| {
             self.rs.rules[index].reference == assignment::UNQUOTED_PASSWORD_RULE
         });
-        if supplemental && (draft.partial || self.supplemental.len() >= self.max_mentions) {
+        // 多留一条，让单独达到上限的补录也能在汇总时报告截断。
+        if supplemental && (draft.partial || self.supplemental.len() > self.max_mentions) {
             return Ok(false);
         }
         if !supplemental && self.mentions.len() >= self.max_mentions {

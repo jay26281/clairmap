@@ -668,6 +668,19 @@ impl<'a> UnitRun<'a> {
         ctx_text: &str,
         shift: usize,
     ) -> Result<(), ExtractError> {
+        if Some(rule.index) == self.bare_rule {
+            let text = &self.buffer[k].text;
+            return self.run_regex_on(
+                rule,
+                regex,
+                k,
+                ctx_text,
+                shift,
+                text,
+                text.len(),
+                text.len(),
+            );
+        }
         let (text, cut, own) = self.joined(k, rule.max_len);
         let result = self.run_regex_on(rule, regex, k, ctx_text, shift, &text, cut, own);
         self.cache_joined(k, rule.max_len, text, cut);
@@ -695,6 +708,13 @@ impl<'a> UnitRun<'a> {
             RegexHits::Captures(regex.regex.captures_iter(text))
         };
         let bare = Some(rule.index) == self.bare_rule;
+        let block = &self.buffer[k];
+        let continued = bare
+            && self.stitchable(k)
+            && !text.ends_with(['\r', '\n'])
+            && !self.buffer[k + 1].text.starts_with(['\r', '\n'])
+            && !self.buffer[k + 1].text.is_empty()
+            && separator(block, &self.buffer[k + 1]).is_empty();
         for (index, (overall, captures)) in hits.enumerate() {
             if bare && index % 256 == 0 {
                 self.check_deadline()?;
@@ -726,18 +746,15 @@ impl<'a> UnitRun<'a> {
                 if self.password_starts.contains(&(k, value.start())) {
                     continue;
                 }
-                let block = &self.buffer[k];
-                let text =
-                    if cut < text.len() && password_assignment::starts_assignment(&text[cut..]) {
-                        &text[..own]
-                    } else {
-                        text
-                    };
                 let Some(end) =
                     password_assignment::value_end_for_match(text, value.start(), &block.kind)
                 else {
                     continue;
                 };
+                // 值或单、双引号正好顶到切口时，本块不足以判定右边界。
+                if continued && (end == own || matches!(&text[end..], "\"" | "'")) {
+                    continue;
+                }
                 value = Match::new(value.pattern(), value.start()..end);
             } else if self.bare_rule.is_some() {
                 self.record_password_start(

@@ -166,12 +166,9 @@ fn llm_006_ext_006_reextract_keeps_cached_relaxed_password_and_account() {
         "2A",
     ]);
     let bare = "clairmap.credential/cred.assignment-password-unquoted";
+    let contents = "账号 svc_stage；口令记录，DB_PASSWORD = Birch#Hill75\n";
     sandbox.json_data(&["rule", "disable", bare]);
-    let fixture = common::write_file(
-        &sandbox.src(),
-        "cached.txt",
-        "账号 svc_stage；口令记录，DB_PASSWORD = Birch#Hill75\n".as_bytes(),
-    );
+    let fixture = common::write_file(&sandbox.src(), "cached.txt", contents.as_bytes());
     let imported = sandbox.import_ok(&[&fixture], &["--no-ocr", "--until", "graph"]);
     assert_eq!(imported["parse"]["done"], 1);
     let doc = imported["items"][0]["document_id"].as_str().unwrap();
@@ -194,8 +191,17 @@ fn llm_006_ext_006_reextract_keeps_cached_relaxed_password_and_account() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|row| row["raw"] == "Birch#Hill75" && row["type"] == "credential")
-            .map(|row| json!([row["id"], row["rule"], row["confidence"], row["span"]]))
+            .filter(|row| row["type"] == "credential")
+            .map(|row| {
+                json!([
+                    row["id"],
+                    row["rule"],
+                    row["confidence"],
+                    row["span"],
+                    row["raw"],
+                    row["parts"]
+                ])
+            })
             .collect();
         let relations = sandbox.json_data(&["relation", "list", "--doc", doc]);
         let uses_credential: Vec<_> = relations["items"]
@@ -213,13 +219,51 @@ fn llm_006_ext_006_reextract_keeps_cached_relaxed_password_and_account() {
                 ])
             })
             .collect();
-        (password, uses_credential)
+        assert_eq!(
+            sandbox.json_data(&["finding", "run", "--all"])["caught_up"],
+            true
+        );
+        let listed = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        let findings: Vec<_> = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| {
+                let id = finding["id"].as_str().unwrap();
+                let detail = sandbox.json_data(&["finding", "show", id]);
+                let mut subjects = Vec::new();
+                for evidence in detail["evidence"].as_array().unwrap() {
+                    if evidence["role"] == "subject"
+                        && evidence["retired"] == false
+                        && evidence["unavailable"] == false
+                    {
+                        let mut reference = evidence["reference"].clone();
+                        reference.as_object_mut().unwrap().remove("revision");
+                        subjects.push(reference);
+                    }
+                }
+                json!([id, finding["subkind"], finding["confidence"], subjects])
+            })
+            .collect();
+        (password, uses_credential, findings)
     };
     let before = snapshot();
     assert_eq!(before.0.len(), 1);
     assert_eq!(before.0[0][1], "clairmap.credential/cred.password-near-cn");
     assert!(before.0[0][2].as_f64().unwrap() > 0.65);
+    assert_eq!(before.0[0][4], "Birch#Hill75");
     assert_eq!(before.1.len(), 1);
+    assert_eq!(before.2.len(), 1);
+    assert_eq!(before.2[0][1], "password");
+    assert_eq!(before.2[0][3].as_array().unwrap().len(), 1);
+    assert_eq!(before.2[0][3][0]["mention_id"], before.0[0][0]);
     let asked = model.seen().len();
     assert!(asked > 0);
 
@@ -227,4 +271,25 @@ fn llm_006_ext_006_reextract_keeps_cached_relaxed_password_and_account() {
     sandbox.json_data(&["extract", "run", "--doc", doc]);
     assert_eq!(snapshot(), before);
     assert_eq!(model.seen().len(), asked);
+
+    let clean = Sandbox::with_worker(
+        "hit-judge-bare-password-uncached",
+        std::path::Path::new(&worker),
+    );
+    clean.init();
+    let source = common::write_file(&clean.src(), "cached.txt", contents.as_bytes());
+    let imported = clean.import_ok(&[&source], &["--no-ocr", "--until", "graph"]);
+    assert_eq!(imported["parse"]["done"], 1);
+    let doc = imported["items"][0]["document_id"].as_str().unwrap();
+    let uncached = clean.json_data(&["mention", "list", "--doc", doc]);
+    let mut credentials = uncached["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["type"] == "credential");
+    let password = credentials.next().expect("没有判真缓存时由裸值规则找到");
+    assert_eq!(password["rule"], bare);
+    assert_eq!(password["raw"], "Birch#Hill75");
+    assert_eq!(password["span"], before.0[0][3]);
+    assert!(credentials.next().is_none());
 }

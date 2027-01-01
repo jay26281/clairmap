@@ -521,14 +521,44 @@ fn ext_008_grf_002_reviewed_password_boundaries_and_bulk_count() {
         "--type",
         "bulk_credential_exposure",
     ]);
-    assert!(
-        !hits["items"].as_array().unwrap().is_empty(),
-        "五条带前缀口令达到集中存放门槛"
-    );
-    assert!(
-        credentials(&sandbox, &bulk)
-            .iter()
-            .all(|row| row["confidence"].as_f64().unwrap() >= 0.50)
+    let risks = hits["items"].as_array().unwrap();
+    assert_eq!(risks.len(), 1, "五条带前缀口令达到集中存放门槛");
+    assert_eq!(risks[0]["confidence"].as_f64(), Some(f64::from(0.70_f32)));
+    assert_eq!(risks[0]["score"].as_f64(), Some(f64::from(5.30_f32)));
+    let detail = sandbox.json_data(&["finding", "show", risks[0]["id"].as_str().unwrap()]);
+    let counted: u64 = detail["evidence_counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, 5);
+    let mentions = credentials(&sandbox, &bulk);
+    let mut subjects: Vec<_> = detail["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["role"] == "subject" && row["retired"] == false && row["unavailable"] == false
+        })
+        .map(|row| {
+            let reference = &row["reference"];
+            assert_eq!(reference["document_id"], bulk);
+            let mention = mentions
+                .iter()
+                .find(|m| m["id"] == reference["mention_id"])
+                .unwrap();
+            assert_eq!(
+                mention["confidence"].as_f64(),
+                Some(f64::from(0.65_f32 - 0.10_f32))
+            );
+            mention["normalized"].as_str().unwrap()
+        })
+        .collect();
+    subjects.sort_unstable();
+    assert_eq!(
+        subjects,
+        ["Alder!71", "Aspen!74", "Birch!72", "Cedar!73", "Larch!75"]
     );
 }
 
@@ -542,7 +572,10 @@ fn grf_008_bare_password_reextract_does_not_merge_a_trailing_period() {
     let doc = document(
         &sandbox,
         "start.sh",
-        "password=Lake83 DB_PASSWORD=Lake83. ./run.sh\n",
+        concat!(
+            "password=Lake83 DB_PASSWORD=Lake83. ./run.sh\n",
+            "env \"DB_PASSWORD=Lake83\". ./run.sh\n",
+        ),
     );
     let before = credentials(&sandbox, &doc);
     assert_eq!(before.len(), 1);
@@ -571,5 +604,24 @@ fn grf_008_bare_password_reextract_does_not_merge_a_trailing_period() {
             .as_u64()
             .unwrap_or(0),
         0
+    );
+
+    let control = production("password-period-upgrade-control").unwrap();
+    let doc = document(
+        &control,
+        "start.sh",
+        concat!(
+            "password=Lake83 DB_PASSWORD=Lake83 ./run.sh\n",
+            "env \"DB_PASSWORD=Lake83\" ./run.sh\n",
+        ),
+    );
+    let mentions = credentials(&control, &doc);
+    assert_eq!(mentions.len(), 3);
+    assert_eq!(
+        mentions
+            .iter()
+            .filter(|row| row["rule"] == bare && row["raw"] == "Lake83")
+            .count(),
+        2
     );
 }

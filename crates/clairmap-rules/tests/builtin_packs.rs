@@ -9,7 +9,7 @@ use clairmap_contracts::dictionary::{Dictionary, PlatformRegistry, Vocabulary};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rulepack::{Matcher, RULE_PACK_VERSION, RelaxLevel, RulePack};
 use clairmap_rules::builtin;
-use clairmap_rules::engine::{Ruleset, RulesetInput, compile, compile_with_level};
+use clairmap_rules::engine::{Budget, Ruleset, RulesetInput, compile, compile_with_level};
 use clairmap_rules::pack::{LoadLimits, LoadReport, PackOrigin, parse_pack};
 
 mod common;
@@ -46,11 +46,19 @@ fn builtin_dictionaries() -> Vec<Dictionary> {
 
 /// 编译全部内置包（与核心的加载路径一致：内置来源、无停用项）。
 fn compiled_at(max_level: RelaxLevel) -> (Ruleset, LoadReport) {
+    compiled_with(parsed_packs(), &BTreeSet::new(), max_level)
+}
+
+fn compiled_with(
+    packs: Vec<(RulePack, PackOrigin)>,
+    disabled: &BTreeSet<String>,
+    max_level: RelaxLevel,
+) -> (Ruleset, LoadReport) {
     let vocabulary = builtin_vocabulary();
     compile_with_level(
         RulesetInput {
-            packs: parsed_packs(),
-            disabled: &BTreeSet::new(),
+            packs,
+            disabled,
             dictionaries: builtin_dictionaries(),
             registry: Some(builtin_registry()),
             vocabulary: &vocabulary,
@@ -492,38 +500,162 @@ fn ext_004_long_password_line_with_many_valid_assignments() {
 }
 
 #[test]
-fn ext_008_bare_password_retains_both_original_segments() {
+fn ext_008_bare_password_stays_in_its_block() {
     let (ruleset, report) = compiled();
     assert!(report.errors.is_empty());
-    let first = "DB_PASSWORD=Oak72";
-    let second = "West8 next=yes";
-    let boundary = first.len() as u32;
-    let result = common::run(
-        &ruleset,
-        &[
-            common::InputBlock::paragraph("blk_password_left", first).source_span(0, boundary),
-            common::InputBlock::paragraph("blk_password_right", second)
-                .source_span(boundary, boundary + second.len() as u32),
-        ],
-    );
-    let credentials: Vec<_> = result
-        .mentions
-        .iter()
-        .filter(|row| row.entity_type == EntityType::Credential)
-        .collect();
-    assert_eq!(credentials.len(), 1);
-    let row = credentials[0];
-    assert_eq!(row.raw, "Oak72\tWest8");
-    assert_eq!(row.normalized.as_deref(), Some("Oak72West8"));
-    assert_eq!((row.span.start, row.span.end), (12, boundary));
-    assert_eq!(row.parts.len(), 1);
-    assert_eq!(row.parts[0].block_id, "blk_password_right");
-    assert_eq!((row.parts[0].span.start, row.parts[0].span.end), (0, 5));
+    for (left, right, gap, expected) in [
+        ("DB_PASSWORD=Oak72", "West8 next=yes", 0, None),
+        ("DB_PASSWORD=Lake83", "West=9", 0, None),
+        ("DB_PASSWORD=Ash", "Oak83 口令记录", 0, None),
+        ("DB_PASSWORD=", "Oak72", 0, None),
+        ("\"DB_PASSWORD=Lake83\"", "x", 0, None),
+        ("DB_PASSWORD=Oak72\n", "next=yes", 0, Some("Oak72")),
+        ("DB_PASSWORD=Oak72", "\nnext=yes", 0, Some("Oak72")),
+        ("DB_PASSWORD=Oak72", "next=yes", 1, Some("Oak72")),
+        ("DB_PASSWORD=Oak72 ", "next=yes", 0, Some("Oak72")),
+    ] {
+        let cut = left.len() as u32;
+        let start = cut + gap;
+        let result = common::run(
+            &ruleset,
+            &[
+                common::InputBlock::paragraph("left", left).source_span(0, cut),
+                common::InputBlock::paragraph("right", right)
+                    .source_span(start, start + right.len() as u32),
+            ],
+        );
+        let mut credentials = result
+            .mentions
+            .iter()
+            .filter(|row| row.rule.ends_with("/cred.assignment-password-unquoted"));
+        assert_eq!(
+            credentials.next().map(|row| {
+                assert!(row.parts.is_empty());
+                row.raw.as_str()
+            }),
+            expected,
+            "{left:?} / {right:?}"
+        );
+        assert!(credentials.next().is_none());
+    }
+}
+
+#[test]
+fn ext_008_supplemental_password_limit_reports_overflow() {
+    let (ruleset, _) = compiled();
+    for count in [1000, 1001] {
+        let text: String = (0..count)
+            .map(|i| format!("DB_PASSWORD=Oak!{i:04}\n"))
+            .collect();
+        let result = common::run_budget(
+            &ruleset,
+            &[common::InputBlock::paragraph("passwords", &text)],
+            Budget {
+                deadline: None,
+                max_mentions: 1000,
+            },
+        );
+        assert_eq!(result.mentions.len(), 1000);
+        assert!(
+            result
+                .mentions
+                .iter()
+                .all(|row| row.rule.ends_with("/cred.assignment-password-unquoted"))
+        );
+        assert_eq!(result.truncated, count > 1000);
+    }
+}
+
+#[test]
+fn ext_008_legacy_password_capture_reserves_its_start_before_exclusion() {
+    let legacy = "clairmap.credential/cred.password-en";
+    let input = [common::InputBlock::paragraph(
+        "passwords",
+        "login_failed password=Elm!30",
+    )];
+    let (stock, _) = compiled();
     assert!(
-        row.attributes.iter().any(|attribute| {
-            attribute.name == "credential_kind" && attribute.value == "password"
-        })
+        common::run(&stock, &input)
+            .mentions
+            .iter()
+            .any(|row| row.rule == legacy && row.raw == "Elm!30")
     );
+
+    let mut packs = parsed_packs();
+    let old = packs
+        .iter_mut()
+        .flat_map(|(pack, _)| &mut pack.rules)
+        .find(|rule| rule.id == "cred.password-en")
+        .unwrap();
+    old.exclude.push("^Elm!30$".into());
+    let (excluded, report) = compiled_with(packs.clone(), &BTreeSet::new(), RelaxLevel::L0);
+    assert!(report.errors.is_empty());
+    assert!(common::run(&excluded, &input).mentions.is_empty());
+
+    let (disabled, report) =
+        compiled_with(packs, &BTreeSet::from([legacy.to_owned()]), RelaxLevel::L0);
+    assert!(report.errors.is_empty());
+    assert!(common::run(&disabled, &input).mentions.iter().any(|row| {
+        row.rule.ends_with("/cred.assignment-password-unquoted") && row.raw == "Elm!30"
+    }));
+}
+
+#[test]
+fn ext_008_bare_assignment_rejects_pipes_quote_tails_and_batch_parameters() {
+    let (ruleset, _) = compiled();
+    for (text, language, expected) in [
+        ("DB_PASSWORD=admin| cat", None, None),
+        ("DB_PASSWORD=admin|cat", Some("shell"), None),
+        ("user=alice|DB_PASSWORD=Birch7|host=west", None, None),
+        (r#""DB_PASSWORD=Ab|12cd""#, None, Some("Ab|12cd")),
+        (r#""DB_PASSWORD=Lake83". ./run.sh"#, Some("shell"), None),
+        (r#""DB_PASSWORD=Lake83"x"#, None, None),
+        (r#""DB_PASSWORD=Lake83"7"#, None, None),
+        (r#""DB_PASSWORD=Lake83"/log"#, None, None),
+        (r#""DB_PASSWORD=Lake83"'y'"#, None, None),
+        (r#"["DB_PASSWORD=Lake83", "A=b"]"#, None, Some("Lake83")),
+        (r#""DB_PASSWORD=Lake83","#, Some("yaml"), Some("Lake83")),
+        (r#""DB_PASSWORD=Lake83","#, Some("json"), Some("Lake83")),
+        (r#""DB_PASSWORD=Lake83","#, Some("shell"), None),
+        ("'DB_PASSWORD=Lake83')", Some("bash"), Some("Lake83")),
+        (r#""DB_PASSWORD=Lake83"；场地"#, None, Some("Lake83")),
+        (r#""DB_PASSWORD=Lake83"场地"#, None, Some("Lake83")),
+        ("`DB_PASSWORD=Lake83`.", None, Some("Lake83")),
+        ("set DB_PASSWORD=%*", Some("batch"), None),
+        ("set DB_PASSWORD=%~1", Some("batch"), None),
+        ("DB_PASSWORD=Oak%1", Some("batch"), Some("Oak%1")),
+    ] {
+        let mut input = common::InputBlock::paragraph("password", text);
+        if let Some(language) = language {
+            input = input.kind(clairmap_contracts::ir::BlockKind::Code {
+                language: Some(language.into()),
+            });
+        }
+        let result = common::run(&ruleset, &[input]);
+        let values: Vec<_> = result
+            .mentions
+            .iter()
+            .filter(|row| row.rule.ends_with("/cred.assignment-password-unquoted"))
+            .map(|row| row.raw.as_str())
+            .collect();
+        assert_eq!(values, expected.into_iter().collect::<Vec<_>>(), "{text}");
+    }
+    for number in 1..=9 {
+        let text = format!("set DB_PASSWORD=%{number}");
+        assert!(
+            common::lines(&ruleset, &[&text]).mentions.is_empty(),
+            "{text}"
+        );
+    }
+    for suffix in [' ', ';', ')', ']', '}', '|', '&', '<', '>', '。'] {
+        let text = format!("'DB_PASSWORD=Lake83'{suffix}next");
+        let result = common::lines(&ruleset, &[&text]);
+        assert!(
+            result.mentions.iter().any(|row| row.raw == "Lake83"
+                && row.rule.ends_with("/cred.assignment-password-unquoted")),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -590,19 +722,6 @@ fn ext_008_bare_assignment_keeps_only_unclaimed_literals() {
             );
         }
     }
-    let result = common::run(
-        &ruleset,
-        &[common::InputBlock::paragraph(
-            "blk_rejected_old",
-            "login_failed password=Elm!30&next=1",
-        )],
-    );
-    assert!(
-        !result
-            .mentions
-            .iter()
-            .any(|row| row.rule.ends_with("/cred.assignment-password-unquoted"))
-    );
     let source = common::InputBlock::paragraph("blk_shell", "echo 'DB_PASSWORD=Oak72|West8'").kind(
         clairmap_contracts::ir::BlockKind::Code {
             language: Some("shell".into()),
@@ -612,6 +731,12 @@ fn ext_008_bare_assignment_keeps_only_unclaimed_literals() {
     assert!(result.mentions.iter().any(|row| row.raw == "Oak72|West8"));
 
     for (language, text, expected) in [
+        ("javascript", "dbPassword = cachedValue7", None),
+        (
+            "javascript",
+            "echo('dbPassword = cachedValue7')",
+            Some("cachedValue7"),
+        ),
         ("rust", r#"format!("?APP_PASSWORD={}", fixture);"#, None),
         (
             "powershell",
@@ -671,7 +796,7 @@ fn ext_008_bare_assignment_keeps_only_unclaimed_literals() {
         .map(|row| row.raw.as_str())
         .collect::<Vec<_>>();
     values.sort_unstable();
-    assert_eq!(values, ["Elm72", "Lake83"]);
+    assert_eq!(values, ["Lake83"]);
 }
 
 #[test]

@@ -25,16 +25,22 @@ fn lhs(before: &str) -> Option<(&str, &str, char)> {
     (start < lhs.len()).then(|| (&lhs[..start], &lhs[start..], operator))
 }
 
-fn source_code(kind: &BlockKind) -> bool {
-    matches!(kind, BlockKind::Code { language: Some(language) } if !matches!(
+fn script(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Code { language: Some(language) } if matches!(
         language.as_str(),
         "shell" | "sh" | "bash" | "zsh" | "fish" | "powershell" | "batch" | "bat" | "cmd"
-            | "dockerfile" | "docker" | "compose" | "yaml" | "yml" | "env" | "dotenv"
-            | "properties" | "ini" | "toml" | "text" | "txt" | "plain" | "plaintext"
     ))
 }
 
-/// 只收值完整、后缀无歧义的赋值。值完全落在下一块仍由匹配器的块起点约束。
+fn source_code(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Code { language: Some(language) } if !matches!(
+        language.as_str(),
+        "dockerfile" | "docker" | "compose" | "yaml" | "yml" | "env" | "dotenv"
+            | "properties" | "ini" | "toml" | "text" | "txt" | "plain" | "plaintext"
+    )) && !script(kind)
+}
+
+/// 只在当前块收值完整、后缀无歧义的赋值。
 pub(super) fn value_end_for_match(text: &str, start: usize, kind: &BlockKind) -> Option<usize> {
     let left = super::super::util::ceil_char_boundary(text, start.saturating_sub(CONTEXT_LIMIT));
     let before = text[left..start].rsplit(['\r', '\n']).next()?;
@@ -84,10 +90,13 @@ pub(super) fn value_end_for_match(text: &str, start: usize, kind: &BlockKind) ->
     if raw.ends_with(['.', ':', '?']) || operator == ':' && raw.starts_with(':') {
         return None;
     }
-    match quote {
-        Some(quote) if !suffix.starts_with(quote) => return None,
-        None if source_code(kind) || !valid_suffix(suffix) => return None,
-        _ => {}
+    if let Some(quote) = quote {
+        let after = suffix.strip_prefix(quote)?;
+        if quote != '`' && !valid_quoted_suffix(after, kind) {
+            return None;
+        }
+    } else if raw.contains('|') || source_code(kind) || !valid_suffix(suffix) {
+        return None;
     }
     literal(key, raw, suffix, prefix, operator, kind).then_some(start + end)
 }
@@ -118,13 +127,16 @@ fn valid_suffix(suffix: &str) -> bool {
             .is_empty()
 }
 
-pub(super) fn starts_assignment(text: &str) -> bool {
-    let text = text.trim_start_matches([' ', '\t']);
-    text.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
-        && text
-            .trim_start_matches(key_char)
-            .trim_start_matches([' ', '\t'])
-            .starts_with(['=', ':', '：'])
+fn valid_quoted_suffix(suffix: &str, kind: &BlockKind) -> bool {
+    suffix.chars().next().is_none_or(|ch| {
+        ch.is_whitespace()
+            || matches!(ch, ';' | ')' | ']' | '}' | '|' | '&' | '<' | '>')
+            || matches!(ch, '\u{3001}'..='\u{3030}' | '\u{3400}'..='\u{4dbf}'
+                | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+                | '\u{20000}'..='\u{323af}' | '，' | '；' | '：' | '！' | '？' | '）' | '（'
+                | '“' | '”' | '‘' | '’' | '…' | '—' | '－' | '．')
+            || ch == ',' && !script(kind)
+    })
 }
 
 fn url_query(prefix: &str) -> bool {
@@ -223,6 +235,7 @@ fn reference(raw: &str) -> bool {
         || raw.strip_prefix('%').is_some_and(|value| {
             value.strip_suffix('%').is_some_and(identifier)
                 || matches!(value, "s" | "d" | "i" | "u" | "f" | "x" | "X" | "v")
+                || matches!(value.as_bytes(), [b'*' | b'1'..=b'9'] | [b'~', b'1'..=b'9'])
         })
         || raw.strip_prefix([':', '@']).is_some_and(bind_parameter)
         || rooted_path
