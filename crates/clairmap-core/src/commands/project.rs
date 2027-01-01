@@ -43,7 +43,7 @@ pub(super) const GROUPS: &[Group] = &[Group {
     summary: "项目：新建、查看、切换当前项目、修改属性、归档与彻底删除",
 }];
 
-/// 等待生命周期锁的最长时间：另一个进程正在创建或删除项目时等它做完。配置命令的读-改-写也用同一个时限。
+/// 等待生命周期锁的最长时间。配置命令的读-改-写也用同一个时限。
 pub(super) const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 const LIST_ARGS: &[ArgSpec] = &[ArgSpec::flag(
@@ -485,7 +485,7 @@ pub(super) fn command_error(error: ProjectError) -> CommandError {
         ProjectError::Invalid { .. } | ProjectError::NothingToChange | ProjectError::Config(_) => {
             "运行 clairmap <命令> -h 查看用法与示例"
         }
-        ProjectError::LockTimeout { .. } => "等另一个正在创建或删除项目的命令结束后重试",
+        ProjectError::LockTimeout { .. } => "等当前的项目管理或写入操作结束，稍后重试",
         ProjectError::ImportRunning { .. } => {
             "等导入结束后重试，或确认导入进程已退出（运行 clairmap batch list 看批次是否仍在运行）"
         }
