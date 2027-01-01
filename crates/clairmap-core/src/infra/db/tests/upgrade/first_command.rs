@@ -1724,9 +1724,17 @@ const SHAPES: &[Shape] = &[
         "counted_values",
     ),
     (
+        "项目库没有实体或关系分页索引",
+        |p| {
+            version_in(p.project, "ers") < version_in(latest(), "ers")
+                || version_in(p.project, "grf") < version_in(latest(), "grf")
+        },
+        "reading_revision",
+    ),
+    (
         "最新一版，不用升级",
         |p| p.project == latest(),
-        "reading_revision",
+        "reading_revision_entity_page_keys",
     ),
 ];
 

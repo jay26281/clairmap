@@ -916,6 +916,26 @@ pub(super) fn status(
     Ok((generation, status))
 }
 
+/// 扫描水位和规则相同，才能用已登记资料限定核验范围。
+pub(super) fn degree_page_waiting(
+    view: &Query<'_>,
+    status: ProjectionStatus,
+    limit: u32,
+) -> Result<Option<Vec<String>>, SqlError> {
+    if status.pending.is_none_or(|n| n >= u64::from(limit))
+        || !checkpoint(view)?.scan_complete
+        || super::xref::due(view)?
+    {
+        return Ok(None);
+    }
+    let docs = view.query_all(
+        "SELECT document_id FROM grf_doc_projection WHERE state='pending' LIMIT ?1",
+        &[limit.into()],
+        |row| row.get_text(0),
+    )?;
+    Ok((docs.len() < limit as usize).then_some(docs))
+}
+
 fn settled(tx: &mut Tx<'_>, item: &Work) -> Result<(), SqlError> {
     let input = &item.observed.input;
     let next = if input.removed {

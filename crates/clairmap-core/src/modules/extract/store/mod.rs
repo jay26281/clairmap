@@ -33,7 +33,7 @@ pub(super) use self::dict::{
     legacy_dictionary_source_documents, legacy_model_publication_paths, legacy_model_publications,
     model_term_removals, model_term_statuses, retire_model_sources, unknown_model_term_count,
     unknown_model_terms_to_stop, upgrade_stop_notice_keys, upgrade_stopped_model_terms,
-    upsert_dict, upsert_model_source,
+    upsert_dict, upsert_model_source, visit_dictionaries,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::mention::write_mentions;
@@ -42,10 +42,11 @@ pub(super) use self::mention::{
     MENTION_RAW_MAX_BYTES, MentionDelta, MentionDetailRows, PageQuery, RULE_HIT_LIMIT,
     StoredMention, TagDelta, YaraTag, active_for_document, children_of, column_score_rows,
     count_mentions_by_type, duplicate_model_hosts, flag_counts, independent_credential,
-    mention_by_id, mention_detail_rows, mention_page, retire_duplicate_host, retire_mentions,
-    retire_model_column, retire_tags, retired_model_headers_since, rule_hit_counts, rule_hit_rows,
-    same_span_candidates, set_column_score, tag_counts, write_doc_tags, write_mention_partition,
-    write_rule_mentions, write_yara_tags,
+    mention_by_id, mention_detail_rows, mention_page, project_mention_counts,
+    retire_duplicate_host, retire_mentions, retire_model_column, retire_tags,
+    retired_model_headers_since, rule_hit_counts, rule_hit_rows, same_span_candidates,
+    set_column_score, tag_counts, write_doc_tags, write_mention_partition, write_rule_mentions,
+    write_yara_tags,
 };
 pub(super) use self::rules::{
     ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,

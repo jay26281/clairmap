@@ -419,25 +419,43 @@ fn extract_status(
     params: &ExtractStatusParams,
 ) -> Result<ExtractStatus, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
-    let options = ruleset_options(&runtime)?;
     let archived = project::registry_state(&runtime.project_env(), &session.id)
         .map_err(super::project::command_error)?
         == project::ProjectState::Archived;
     let nested = session.db.read(|project| {
         Ok(runtime.global.read(|global| {
-            let mut status = extract::status_configured(project, global, options, archived)?;
-            if params.outdated_judgements {
-                status.outdated_judgement_list = Some(extract::outdated_judgement_list(
-                    project, global, options, archived,
-                )?);
-            }
-            Ok(status)
+            Ok((|| {
+                let options = RulesetOptions {
+                    model_dictionary: true,
+                    relax_level: crate::modules::llm::read_relaxation_level(global)
+                        .map_err(|error| global_status_failure(error.into()))?,
+                };
+                let mut status = extract::status_configured(project, global, options, archived)
+                    .map_err(|error| store_failure(error.into()))?;
+                if params.outdated_judgements {
+                    status.outdated_judgement_list = Some(
+                        extract::outdated_judgement_list(project, global, options, archived)
+                            .map_err(|error| store_failure(error.into()))?,
+                    );
+                }
+                Ok(status)
+            })())
         }))
     });
     match nested {
-        Ok(Ok(status)) => Ok(status),
-        Ok(Err(error)) | Err(error) => Err(store_failure(error)),
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => Err(global_status_failure(error)),
+        Err(error) => Err(store_failure(error)),
     }
+}
+
+fn global_status_failure(error: DbError) -> CommandError {
+    if let DbError::Sql(sql) = &error
+        && let Some(problem) = crate::runtime::query_problem(sql, "全局库")
+    {
+        return problem;
+    }
+    crate::runtime::fixed_database_error(&error, "全局库的完整性检查失败", "全局库读写错误")
 }
 
 /// 装配参数只由命令层决定；`extract` 不读取 `llm` 配置或发起网络请求。

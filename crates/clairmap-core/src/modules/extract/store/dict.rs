@@ -5,7 +5,7 @@
 //! 是一段固定的文本，语句缓存照常起作用。词典原文（项目词典常含客户的系统名与人名、弱口令表的词条是口令）
 //! 只存在加密库里，不进审计、日志与错误信息（LOG-004）。
 
-use crate::infra::db::{Param, Query, SqlError, Tx};
+use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 
 /// 两张词典表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,13 +44,27 @@ const COLUMNS: &str = "dict_id, version, kind, digest, source, signed, enabled";
 
 /// 未墓碑的词典，按词典 ID 升序。
 pub(crate) fn dictionaries(view: &Query<'_>, table: DictTable) -> Result<Vec<DictRow>, SqlError> {
-    view.query_all(
+    let mut rows = Vec::new();
+    visit_dictionaries(view, table, |row| {
+        rows.push(row_of(row)?);
+        Ok(true)
+    })?;
+    Ok(rows)
+}
+
+/// 逐行核对与完整装配读取相同的词典字段。
+pub(crate) fn visit_dictionaries(
+    view: &Query<'_>,
+    table: DictTable,
+    visit: impl FnMut(&Row<'_>) -> Result<bool, SqlError>,
+) -> Result<(), SqlError> {
+    view.for_each(
         &format!(
             "SELECT {COLUMNS} FROM {} WHERE deleted = 0 ORDER BY dict_id",
             table.name()
         ),
         &[],
-        row_of,
+        visit,
     )
 }
 

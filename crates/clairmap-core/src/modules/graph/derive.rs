@@ -1885,7 +1885,9 @@ mod tests {
         let a = mention(1, E::Ip, "198.51.100.10").id;
         let b = mention(2, E::Ip, "198.51.100.11").id;
         let attrs = |kind, ports| [value("ports", ports), value("kind", kind)];
-        let id = relation_id(R::MapsTo, &a, &b, &mut attrs("dnat", "443")).unwrap();
+        let mut stored = attrs("dnat", "443");
+        let id = relation_id(R::MapsTo, &a, &b, &mut stored).unwrap();
+        assert_eq!(stored, [value("kind", "dnat"), value("ports", "443")]);
         assert_eq!(
             Some(id.clone()),
             relation_id(

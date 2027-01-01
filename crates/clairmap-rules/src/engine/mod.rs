@@ -28,7 +28,7 @@ mod compile;
 pub mod confidence;
 mod draft;
 mod examples;
-mod fingerprint;
+pub(crate) mod fingerprint;
 mod gate;
 pub(crate) mod matching;
 mod normalize;

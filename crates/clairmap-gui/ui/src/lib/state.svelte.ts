@@ -897,6 +897,8 @@ export function withProject<T extends object>(params: T): T & { project?: string
 
 /** 要实体总数的一处页面。 */
 export interface TotalsReader {
+  /** 首页是否走高优先。省略时沿用原来的首页与从头重试策略。 */
+  urgentFirst?: boolean;
   /** 后台还在往下做，数还会变：头 `STATS_ENOUGH` 个就够了，做完了由页面再要一次。 */
   moving?: () => boolean;
   /** 页面还在不在：要这个数的页面都走了，就不再往下翻。 */
@@ -942,7 +944,10 @@ export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTot
   let failed = false;
   const read = async (limit: number, cursor?: string): Promise<EntityStats | null> => {
     const params = withProject({ limit, ...(cursor ? { cursor } : {}) });
-    const outcome = await (cursor ? callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, true) : callUrgent<EntityStats>("entity.stats", params));
+    const urgent = !cursor && (reader.urgentFirst === undefined || (reader.urgentFirst && asked === 0));
+    const outcome = await (urgent
+      ? callUrgent<EntityStats>("entity.stats", params)
+      : callWith<EntityStats>("entity.stats", params, undefined, false, false, undefined, Boolean(cursor)));
     failed = !outcome.ok;
     asked += outcome.ok ? limit : 0;
     return outcome.ok ? (outcome.data ?? null) : null;
@@ -956,8 +961,8 @@ export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTot
         if (stop(gone())) {
           return null;
         }
-        // 后台还在做：图谱一变，下一页就读不成，第一页就取够
-        return read(!cursor && !readers.some(wanted) ? STATS_ENOUGH : STATS_PAGE, cursor);
+        // 概览首读先取够可显示的数。后台还在做时也先取够，免得图谱一变就翻不下去。
+        return read(!cursor && (reader.urgentFirst || !readers.some(wanted)) ? STATS_ENOUGH : STATS_PAGE, cursor);
       },
       undefined,
       (soFar) => {
@@ -1240,7 +1245,7 @@ export function retryOpening(): Promise<void> {
 }
 
 /** 重新取当前项目的统计（概览与左栏的待处理数）。命令不可用或取不到时为 null。 */
-export async function refreshStats(): Promise<void> {
+export async function refreshStats(urgent = false): Promise<void> {
   let seen: Promise<void>;
   do {
     seen = opening;
@@ -1251,7 +1256,7 @@ export async function refreshStats(): Promise<void> {
     app.stats = null;
     return;
   }
-  const outcome = await call<ProjectStats>("project.stats", withProject({}));
+  const outcome = await (urgent ? callUrgent : call)<ProjectStats>("project.stats", withProject({}));
   // 等的时候换了项目：旧项目的数字不盖过去。
   if (app.currentId === id) {
     app.stats = outcome.data ?? null;

@@ -9,6 +9,8 @@ use super::{
 };
 use crate::modules::graph;
 
+mod page_keys;
+
 const BATCH: u32 = 512;
 const MAX_RANK_BYTES: usize = 64 * 1024 * 1024;
 
@@ -36,7 +38,90 @@ struct Candidate {
     key: Key,
 }
 
+fn descending(sort: Option<EntitySort>) -> bool {
+    matches!(
+        sort,
+        Some(EvidenceDesc | ValueDesc | ConfidenceDesc | DegreeDesc)
+    )
+}
+
+fn compare_candidates(a: &Candidate, b: &Candidate, reversed: bool) -> std::cmp::Ordering {
+    (if reversed {
+        b.key.cmp(&a.key)
+    } else {
+        a.key.cmp(&b.key)
+    })
+    .then_with(|| a.id.cmp(&b.id))
+}
+
+fn sort_candidates(rows: &mut [Candidate], sort: Option<EntitySort>) {
+    rows.sort_unstable_by(|a, b| compare_candidates(a, b, descending(sort)));
+}
+
+fn matches_item(query: Option<&str>, item: &EntitySummary) -> bool {
+    query.is_none_or(|query| {
+        fold(&item.label).contains(query)
+            || item
+                .normalized
+                .as_deref()
+                .is_some_and(|value| fold(value).contains(query))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static USE_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_reference_entity_rank<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            USE_REFERENCE.set(self.0);
+        }
+    }
+    let _restore = Restore(USE_REFERENCE.replace(true));
+    f()
+}
+
 pub(crate) fn ranked_entity_page(
+    snap: &Snapshot<'_, '_>,
+    filter: &EntityFilter<'_>,
+    ranking: EntityRanking<'_>,
+    start: &Position,
+    limit: u32,
+    related: bool,
+) -> ReadResult<(Page<EntitySummary>, bool)> {
+    filter.evidence.validate()?;
+    let limit = if ranking.sort.is_some() {
+        limit.min(64)
+    } else {
+        limit
+    };
+    #[cfg(test)]
+    let fast_path = !USE_REFERENCE.get();
+    #[cfg(not(test))]
+    let fast_path = true;
+    if let Some(sort) = ranking.sort
+        && fast_path
+        && page_keys::supports(filter)
+        && let Some(page) = page_keys::page(snap, filter, &ranking, sort, start, limit, related)?
+    {
+        return Ok(page);
+    }
+    let ranked = ranking.sort.is_some();
+    let order_may_differ = ranked && graph::ranked_page_may_be_stale(snap)?;
+    let page = ranked_entity_page_reference(snap, filter, ranking, start, limit, |item| {
+        graph::enrich_entity_list(snap, item, related)
+    })?;
+    Ok((
+        page,
+        order_may_differ || (ranked && !snap.current_supports()),
+    ))
+}
+
+pub(crate) fn ranked_entity_page_reference(
     snap: &Snapshot<'_, '_>,
     filter: &EntityFilter<'_>,
     ranking: EntityRanking<'_>,
@@ -44,7 +129,6 @@ pub(crate) fn ranked_entity_page(
     limit: u32,
     mut enrich: impl FnMut(&mut EntitySummary) -> ReadResult<()>,
 ) -> ReadResult<Page<EntitySummary>> {
-    filter.evidence.validate()?;
     let state = filter.state.as_ref().and_then(enum_text);
     let types = filter
         .entity_type
@@ -124,6 +208,11 @@ pub(crate) fn ranked_entity_page(
             Default::default()
         };
         let degrees = if matches!(sort, Some(DegreeAsc | DegreeDesc)) {
+            // 关系数排序的候选只有固定大小的排序键和 ID；本批必定装不下时，先报预算。
+            let batch_bytes: usize = ids.iter().map(|id| size_of::<Candidate>() + id.len()).sum();
+            if batch_bytes > MAX_RANK_BYTES - bytes {
+                return Err(ReadError::Budget);
+            }
             graph::list_degrees(snap, &ids)?
         } else {
             Default::default()
@@ -172,18 +261,7 @@ pub(crate) fn ranked_entity_page(
             break;
         }
     }
-    let descending = matches!(
-        sort,
-        Some(EvidenceDesc | ValueDesc | ConfidenceDesc | DegreeDesc)
-    );
-    ranked.sort_unstable_by(|a, b| {
-        let order = if descending {
-            b.key.cmp(&a.key)
-        } else {
-            a.key.cmp(&b.key)
-        };
-        order.then_with(|| a.id.cmp(&b.id))
-    });
+    sort_candidates(&mut ranked, sort);
     let offset = match start.key.as_slice() {
         [] if start.segment == 0 => 0,
         [id] if start.segment == 0 && full_id(id, "ent_") => {
@@ -202,21 +280,8 @@ pub(crate) fn ranked_entity_page(
         |row| {
             let basis = store::basis(snap.view, &row.id)?.ok_or_else(|| SqlError::row_shape(0))?;
             let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?
-                .filter(|item| {
-                    ranking.query.is_none_or(|query| {
-                        fold(&item.label).contains(query)
-                            || item
-                                .normalized
-                                .as_deref()
-                                .is_some_and(|value| fold(value).contains(query))
-                    })
-                });
+                .filter(|item| matches_item(ranking.query, item));
             if let Some(item) = &mut item {
-                if matches!(sort, Some(DegreeAsc | DegreeDesc))
-                    && let Key::Metric(count) = row.key
-                {
-                    item.degree = Some(count);
-                }
                 enrich(item)?;
             }
             Ok((Position::new(0, vec![row.id]), item))

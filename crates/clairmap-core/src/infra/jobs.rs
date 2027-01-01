@@ -2079,6 +2079,28 @@ pub(crate) fn pipeline_counts(
     pipeline_counts_for(view, kinds, None)
 }
 
+/// 抽取读端的权威提交由调用模块给出。只读任务状态，沿队列索引找未完成项，按同一主体的最新代核对提交 ID。
+pub(crate) fn rule_extractions_waiting(
+    view: &Query<'_>,
+    committed: &'static str,
+) -> Result<bool, SqlError> {
+    let sql = format!(
+        "WITH committed AS ({committed})
+         SELECT EXISTS (
+             SELECT 1 FROM job_task t INDEXED BY job_task_queue
+             WHERE t.kind='extract' AND t.state IN ('queued','running','failed','held','blocked')
+               AND {CURRENT_GENERATION}
+         ) OR EXISTS (
+             SELECT 1 FROM committed c WHERE c.task_id IS NOT (
+                 SELECT CASE WHEN t.state='done' THEN t.task_id END FROM job_task t
+                 WHERE t.kind='extract' AND t.subject_id=c.document_id
+                 ORDER BY t.generation DESC LIMIT 1
+             )
+         )"
+    );
+    Ok(view.query_i64(&sql, &[])? != 0)
+}
+
 /// 当前代次有抽取或分类任务不是做完的资料：在排队、在做、失败、在等，或已退役。
 pub(crate) fn pipeline_unsettled_extractions(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     extractions_in(

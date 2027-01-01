@@ -182,11 +182,10 @@ fn ers_002_grf_001_entity_list_related_endpoints_preserve_account_scope() {
     });
     let plain = ok(&engine, "entity.list", json!({"type":"credential"}));
     assert!(plain["items"][0].get("related").is_none());
-    let reply = ok(
-        &engine,
-        "entity.list",
-        json!({"type":"credential","include_related":true}),
-    );
+    let params = json!({"type":"credential","include_related":true,"sort":"degree_desc"});
+    let reply = ok(&engine, "entity.list", params.clone());
+    let reference = resolve::with_reference_entity_rank(|| ok(&engine, "entity.list", params));
+    assert!(reply == reference, "已核对的凭据邻接字段和主线一致");
     let item = &reply["items"][0];
     assert_eq!(item["degree"], 5);
     let related = &item["related"];
@@ -1174,5 +1173,78 @@ fn grf_005_graph_paging_works_while_index_and_qa_hold_locks() {
             assert_ne!(next, first);
             op.finish(crate::infra::db::AuditDetail::new()).unwrap();
         }
+    }
+}
+
+#[test]
+fn ers_002_sorted_rows_keep_adjacency_group_limits_during_pending() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let add = |start: u32, end: u32| {
+        write_tx(&f.p.session, |tx| {
+            for ordinal in start..end {
+                clone_relation(
+                    tx,
+                    &format!("rel_bbbb{ordinal:028x}"),
+                    EDGE,
+                    "has_service",
+                    &f.ip,
+                    &f.service,
+                )?;
+            }
+            Ok::<_, SqlError>(())
+        });
+    };
+    add(0, 128);
+    write_tx(&f.p.session, |tx| {
+        tx.execute(
+            "UPDATE grf_projection_state SET phase='pending',reason='queued' WHERE key='project'",
+            &[],
+        )?;
+        // 无证边自成一组，不能算进显示数字。
+        tx.execute(
+            "UPDATE grf_relation SET relation_type='maps_to' WHERE id=?1",
+            &[UNSUPPORTED.into()],
+        )?;
+        Ok::<_, SqlError>(())
+    });
+    let params = json!({"type":"ip","sort":"degree_desc"});
+    let result = ok(&engine, "entity.list", params.clone());
+    assert_eq!(result["items"][0]["degree"], 1);
+    assert!(
+        engine
+            .take_advice()
+            .iter()
+            .any(|a| a.code == "graph.degree_order_pending")
+    );
+    add(128, 256);
+    let err =
+        crate::commands::with_test_read_budget(None, || engine.run_command("entity.list", params))
+            .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert_eq!(err.message, "资料太多，这种排法算不完，先换一种排法");
+}
+
+#[test]
+fn ers_002_rank_reports_damaged_relationship_attributes() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    write_tx(&f.p.session, |tx| {
+        tx.execute(
+            "UPDATE grf_relation SET attributes_json='[' WHERE id=?1",
+            &[EDGE.into()],
+        )?;
+        Ok::<_, SqlError>(())
+    });
+    for sort in ["degree_desc", "evidence_desc"] {
+        let read = || {
+            crate::commands::with_test_read_budget(None, || {
+                engine.run_command("entity.list", json!({"type":"ip","sort":sort}))
+            })
+        };
+        let checked = read().unwrap_err();
+        let reference = resolve::with_reference_entity_rank(read).unwrap_err();
+        assert_eq!(checked.code, reference.code);
+        assert_eq!(checked.message, reference.message);
     }
 }

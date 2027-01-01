@@ -25,6 +25,7 @@
     available,
     availableAll,
     call,
+    callUrgent,
     entityTotals,
     entityType,
     navigate,
@@ -39,7 +40,7 @@
   let detail = $state<ProjectDetail | null>(null);
   let batches = $state<BatchList | null>(null);
   let extract = $state<ExtractStatus | null>(null);
-  // extract.status 在调试构建下要几秒：这期间先放一张占位卡片（走查时卡片迟迟不出现）。
+  // 抽取状态回来前先放一张占位卡片。
   let extractLoading = $state(untrack(() => available("extract.status")));
   // 每一块读过没有：读过却没有结果，就在那一块写“没读到”，不整块不见。
   let extractRead = $state(false);
@@ -56,48 +57,49 @@
     alive = false;
   });
 
-  /**
-   * 同时只能读一条，所以排个次序：别的几块（`blocks`）→ 实体总数的头一批 → 抽取状态（要好几秒）→ 剩下的总数。
-   * 抽取状态与总数只记下要读，前面的都回来了才发；要了几次也只读一次。
-   */
+  // 实体总数等首批高优先读取。抽取状态、模型队列和后台重读走普通通道，不挡首批。
   const blocks = new Set<Promise<unknown>>();
-  let totalsDue = false;
-  let extractDue = false;
-  /** 正在数头一批。 */
-  let heading = false;
-  function readNext(): void {
-    if (!alive || blocks.size > 0) {
-      return;
-    }
-    if (totalsDue) {
-      totalsDue = false;
-      void countEntities();
-    }
-    if (extractDue && !heading) {
-      extractDue = false;
-      void loadExtract();
+  let totalsDue: boolean | null = null;
+  function countEntitiesWhenReady(): void {
+    if (alive && totalsDue !== null && blocks.size === 0) {
+      const urgentFirst = totalsDue;
+      totalsDue = null;
+      void countEntities(urgentFirst);
     }
   }
   function tracked<T>(read: Promise<T>): Promise<T> {
     blocks.add(read);
     const back = (): void => {
       blocks.delete(read);
-      readNext();
+      countEntitiesWhenReady();
     };
     read.then(back, back);
     return read;
   }
-  function extractLast(): void {
+  let extractDue = false;
+  let readingExtract = false;
+  async function refreshExtract(): Promise<void> {
+    if (!alive || !available("extract.status")) {
+      return;
+    }
     extractDue = true;
-    readNext();
-  }
-
-  async function loadExtract(): Promise<void> {
-    if (available("extract.status")) {
-      extractLoading = true;
-      try {
-        extract = (await call<ExtractStatus>("extract.status", withProject({}))).data ?? null;
-      } finally {
+    if (readingExtract) {
+      return;
+    }
+    readingExtract = true;
+    extractLoading = true;
+    try {
+      // 读到就显示。在途的请求只留一个补读标记，串行返回，旧结果不会盖住新的。
+      while (alive && extractDue) {
+        extractDue = false;
+        const result = await call<ExtractStatus>("extract.status", withProject({}));
+        if (alive) {
+          extract = result.data ?? null;
+        }
+      }
+    } finally {
+      readingExtract = false;
+      if (alive) {
         extractLoading = false;
         extractRead = true;
       }
@@ -109,7 +111,7 @@
     if (outcome && !outcome.ok) {
       error = outcome.error ?? null;
     }
-    await loadExtract();
+    await refreshExtract();
   }
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
 
@@ -141,7 +143,7 @@
   let findingsMark = $state<number | null>(null);
   let findingsSent = 0;
   let findingsLanded = 0;
-  async function loadFindings(): Promise<void> {
+  async function loadFindings(urgent = false): Promise<void> {
     if (!findingsShown) {
       return;
     }
@@ -150,7 +152,7 @@
     const mine = (findingsSent += 1);
     try {
       // 重读没读到时留着上一次的，不退回“统计中”
-      const outcome = await call<FindingStats>("finding.stats", withProject({}));
+      const outcome = await (urgent ? callUrgent : call)<FindingStats>("finding.stats", withProject({}));
       if (mine < findingsLanded) {
         // 晚发的已经读到了：早发的这时才回来，读没读到都不算
         return;
@@ -169,31 +171,37 @@
   // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
   // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
   const follow = followRisk(async () => {
-    // 抽取状态与实体总数排在后面，不等它们：等着的话，这一趟重读一直不算完，风险那块会一直写还在做
-    const read = tracked(loadFindings());
+    if (!alive) {
+      return;
+    }
+    // 风险那块只等自己的结果。抽取状态和实体总数也发普通读取。
+    const read = loadFindings();
+    void refreshExtract();
     loadEntities();
-    extractLast();
     await read;
   }, () => findingsMark, () => findingsFailed);
   const findingsText = $derived(overviewFindingsText(findings, { extracting: follow.extracting, hand: follow.hand, left: follow.left, halted: follow.halt?.why ?? null, archived, unfinished: unfinishedLeft(currentStatus()), paused: anyPaused() }));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
-    const shown = await call<ProjectDetail>("project.show", withProject({}));
+    const shown = await callUrgent<ProjectDetail>("project.show", withProject({}));
+    if (!alive) {
+      return;
+    }
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
-    await loadStats();
-    await loadBatches();
+    await loadStats(true);
+    await loadBatches(true);
   }
 
-  async function loadStats(): Promise<void> {
-    await refreshStats();
+  async function loadStats(urgent = false): Promise<void> {
+    await refreshStats(urgent);
     statsRead = true;
   }
 
-  async function loadBatches(): Promise<void> {
-    if (available("batch.list")) {
-      batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
+  async function loadBatches(urgent = false): Promise<void> {
+    if (alive && available("batch.list")) {
+      batches = (await (urgent ? callUrgent : call)<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
       batchesRead = true;
     }
   }
@@ -203,21 +211,17 @@
   const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
-  function loadEntities(): void {
+  function loadEntities(urgentFirst = false): void {
     // 卡片先占位（走查时指标卡从 3 张跳成 4 张），别的几块都回来了才开始数
     entitiesLoading = true;
-    totalsDue = true;
-    readNext();
+    totalsDue = urgentFirst || totalsDue === true;
+    countEntitiesWhenReady();
   }
 
-  async function countEntities(): Promise<void> {
-    heading = true;
-    const headed = (): void => {
-      heading = false;
-      readNext();
-    };
+  async function countEntities(urgentFirst: boolean): Promise<void> {
     try {
       const totals = await entityTotals({
+        urgentFirst,
         moving: entitiesMoving,
         alive: () => alive,
         partial: (soFar) => {
@@ -225,7 +229,6 @@
           if (!entities || entities.counting) {
             entities = soFar;
           }
-          headed();
         },
       });
       if (alive) {
@@ -233,7 +236,6 @@
       }
     } finally {
       entitiesLoading = false;
-      headed();
     }
   }
 
@@ -253,27 +255,31 @@
   const defaultModel = $derived(models?.configs.find((config) => config.is_default) ?? null);
   const queued = $derived(queue ? queueProgress(queue.jobs) : null);
 
-  async function loadModels(): Promise<void> {
+  async function loadModels(urgent = false): Promise<void> {
     if (!available("llm.config-list")) {
       return;
     }
-    models = (await call<LlmConfigList>("llm.config-list", {})).data ?? null;
+    models = (await (urgent ? callUrgent : call)<LlmConfigList>("llm.config-list", {})).data ?? null;
     modelsRead = true;
-    if (models && models.configs.length > 0 && available("llm.queue")) {
-      queue = (await call<LlmQueueReport>("llm.queue", withProject({}))).data ?? null;
-      queueRead = true;
+    if (alive && models && models.configs.length > 0 && available("llm.queue")) {
+      void loadModelQueue();
     }
+  }
+
+  async function loadModelQueue(): Promise<void> {
+    queue = (await call<LlmQueueReport>("llm.queue", withProject({}))).data ?? null;
+    queueRead = true;
   }
 
   async function pick(kind: "files" | "folders"): Promise<void> {
     stage(await pickPaths(kind));
   }
 
-  void tracked(loadFindings());
+  void refreshExtract();
+  void tracked(loadFindings(true));
   void tracked(load());
-  void tracked(loadModels());
-  loadEntities();
-  extractLast();
+  void tracked(loadModels(true));
+  loadEntities(true);
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
@@ -571,7 +577,7 @@
     {:else if extractRead}
       <section class="card">
         <div class="card-head"><h2>{t("overview.extract")}</h2></div>
-        {@render unread(loadExtract)}
+        {@render unread(refreshExtract)}
       </section>
     {/if}
   {/if}

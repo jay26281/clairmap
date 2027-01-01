@@ -4,9 +4,10 @@ import { mount, tick, unmount } from "svelte";
 import { beforeEach, expect, test, vi } from "vitest";
 import Overview from "./Overview.svelte";
 
-const { app, call, entityTotals, refreshStats } = vi.hoisted(() => ({
+const { app, call, callUrgent, entityTotals, refreshStats } = vi.hoisted(() => ({
   app: { currentId: "project", stats: null as unknown, job: null, projects: [] },
   call: vi.fn(),
+  callUrgent: vi.fn(),
   entityTotals: vi.fn(),
   refreshStats: vi.fn(),
 }));
@@ -15,6 +16,7 @@ vi.mock("../lib/state.svelte", () => ({
   available: () => true,
   availableAll: () => true,
   call,
+  callUrgent,
   currentRules: () => ({ names: [], content: [] }),
   entityTotals,
   entityType: (id: string) => ({ id, name: id, category: "", secret: false }),
@@ -38,6 +40,7 @@ vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePendin
 const stats = { project_id: "project", documents: 2, files: 2, notes: 0, total_size: 10, batches: 1, parse: [], attention: {} };
 const failure = { ok: false, error: { code: "CONFLICT", message: "项目库版本不匹配" } };
 const findings = { by_severity: [{ code: "high", count: 3 }], by_state: [], by_type: [], by_band: [] };
+const extracted = (count: number) => ({ ok: true, data: { documents_extracted: count, documents_stale: 0, tasks: [], mentions: [] } });
 
 function elements(root: Node): HTMLElement[] {
   return Array.from(root.childNodes).flatMap((child) => [...(child instanceof Element ? [child as HTMLElement] : []), ...elements(child)]);
@@ -70,6 +73,7 @@ async function show(check: (root: HTMLElement) => Promise<void>): Promise<void> 
 beforeEach(() => {
   vi.clearAllMocks();
   app.stats = stats;
+  callUrgent.mockImplementation((name, params) => call(name, params));
 });
 
 test("prj_004 各块读失败时仍在原处，写没读到", async () => {
@@ -242,7 +246,7 @@ test("grf_001 停在概览不动：解析做完、只剩索引，实体总数自
   setStatus(null);
 });
 
-test("nfr_002 次序是别的几块、总数的头一批、抽取状态、剩下的总数；刚开窗时后台状态到了引起的重读也不插队", async () => {
+test("nfr_002 抽取走普通通道先发，其他块首读走高优先，实体总数等首批读取", async () => {
   const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
   const open: { name: string; back: (outcome: unknown) => void }[] = [];
   const sent: string[] = [];
@@ -253,6 +257,9 @@ test("nfr_002 次序是别的几块、总数的头一批、抽取状态、剩下
   entityTotals.mockImplementation(() => new Promise(() => {}));
   setStatus(null);
   await show(async (root) => {
+    expect(sent[0]).toBe("extract.status");
+    expect(sent).toEqual(expect.arrayContaining(["project.show", "extract.status"]));
+    expect(entityTotals).not.toHaveBeenCalled();
     const settle = async (): Promise<void> => {
       for (let turn = 0; turn < 60; turn += 1) {
         await Promise.resolve();
@@ -266,32 +273,77 @@ test("nfr_002 次序是别的几块、总数的头一批、抽取状态、剩下
     const back = async (name: string): Promise<void> => {
       const at = open.findIndex((each) => each.name === name);
       expect(at, name).toBeGreaterThanOrEqual(0);
-      open.splice(at, 1)[0]!.back(name === "finding.stats" ? { ok: true, data: findings } : { ok: true, data: name === "llm.config-list" ? { configs: [] } : null });
+      open.splice(at, 1)[0]!.back(name === "finding.stats" ? { ok: true, data: findings } : { ok: true, data: name === "llm.config-list" ? { configs: [{}] } : null });
       await settle();
     };
-    for (const name of ["finding.stats", "finding.stats", "project.show", "llm.config-list", "batch.list"]) {
+    for (const name of ["finding.stats", "project.show", "llm.config-list", "batch.list"]) {
       expect(entityTotals, name).not.toHaveBeenCalled();
       await back(name);
     }
-    expect(entityTotals, "别的都回来了，才数总数，只数一次").toHaveBeenCalledTimes(1);
+    expect(callUrgent.mock.calls.map(([name]) => name)).toEqual(["finding.stats", "project.show", "llm.config-list", "batch.list"]);
+    expect(refreshStats).toHaveBeenCalledExactlyOnceWith(true);
+    expect(entityTotals, "首批回来了才数总数，只数一次").toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ urgentFirst: true }));
     expect(block(root, "实体")?.textContent, "先占着位子").toContain("统计");
-    expect(sent, "头一批还没数完").not.toContain("extract.status");
-    // 头一批一数完，当场就发抽取状态，不等翻页接着往下翻
-    entityTotals.mock.calls[0]![0].partial({ total: 1000, byType: new Map(), complete: false, counting: true });
-    expect(open.map((each) => each.name), "只读一条").toEqual(["extract.status"]);
-    await tick();
-    expect(block(root, "实体")?.textContent).toContain(`${(1000).toLocaleString()}+`);
+    await back("finding.stats");
+    await back("llm.queue");
+    expect(open.map((each) => each.name), "在读时合并重读要求").toEqual(["extract.status"]);
+    open.shift()!.back(extracted(3));
+    await settle();
+    expect(open.map((each) => each.name), "读完再补一次").toEqual(["extract.status"]);
+    expect(block(root, "抽取")?.textContent).toContain("已抽取 3 份");
+    open.shift()!.back(extracted(4));
+    await settle();
+    expect(block(root, "抽取")?.textContent).toContain("已抽取 4 份");
   });
   setStatus(null);
 });
 
-test("nfr_002 总数一次就数完或没读到时，接着读抽取状态", async () => {
-  for (const totals of [{ total: 7, byType: new Map(), complete: true }, null]) {
-    call.mockReset();
-    call.mockResolvedValue(failure);
-    entityTotals.mockResolvedValue(totals);
-    await show(async () => {
-      expect(call.mock.calls.filter(([name]) => name === "extract.status")).toHaveLength(1);
+test("nfr_002 实体总数卡住时，抽取卡仍能显示并随后台更新", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const risk = (pending: number) => ({ caught_up: pending === 0, segments: [{ segment: "risk", state: pending ? "running" : "idle", total: 2, done: 2 - pending, running: 0, pending, failed: 0 }] });
+  let count = 3;
+  call.mockImplementation((name: string) => Promise.resolve(name === "extract.status" ? extracted(count) : name === "finding.stats" ? { ok: true, data: findings } : failure));
+  entityTotals.mockReturnValue(new Promise(() => {}));
+  setStatus(risk(1));
+  try {
+    await show(async (root) => {
+      expect(entityTotals).toHaveBeenCalledTimes(1);
+      expect(block(root, "实体")?.textContent).toContain("统计");
+      expect(block(root, "抽取")?.textContent).toContain("已抽取 3 份");
+      count = 4;
+      call.mockClear();
+      callUrgent.mockClear();
+      entityTotals.mockClear();
+      setStatus(risk(0));
+      await vi.waitFor(() => expect(block(root, "抽取")?.textContent).toContain("已抽取 4 份"));
+      expect(call.mock.calls.map(([name]) => name)).toEqual(["finding.stats", "extract.status"]);
+      expect(callUrgent).not.toHaveBeenCalled();
+      expect(entityTotals).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ urgentFirst: false }));
     });
+  } finally {
+    setStatus(null);
+  }
+});
+
+test("nfr_002 离开概览后，在途的抽取状态读完也不再补读", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const asked = (command: string) => call.mock.calls.filter(([name]) => name === command).length;
+  let finish!: (outcome: unknown) => void;
+  call.mockImplementation((name: string) => name === "extract.status"
+    ? new Promise((resolve) => { finish = resolve; })
+    : Promise.resolve(name === "finding.stats" ? { ok: true, data: findings } : failure));
+  entityTotals.mockResolvedValue(null);
+  setStatus(null);
+  try {
+    await show(async () => {
+      setStatus({ caught_up: true, segments: [] });
+      await vi.waitFor(() => expect(asked("finding.stats")).toBe(2));
+      expect(asked("extract.status")).toBe(1);
+    });
+    finish(extracted(3));
+    await tick();
+    expect(asked("extract.status")).toBe(1);
+  } finally {
+    setStatus(null);
   }
 });

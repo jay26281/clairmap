@@ -144,6 +144,19 @@ pub(crate) fn hit_judge_ready(global: &Query<'_>) -> Result<bool, SqlError> {
     Ok(route::choose_for_scope(&configs, LlmTask::HitJudge, None, None, false).is_ok())
 }
 
+/// 从状态查询已经固定的全局快照选放宽级别，与发起抽取时用同样的路由。
+pub(crate) fn read_relaxation_level(
+    global: &Query<'_>,
+) -> Result<clairmap_contracts::rulepack::RelaxLevel, SqlError> {
+    use clairmap_contracts::llm_cmd::LlmTask;
+    let configs = store::global::list(global)?;
+    let policy = RELAXATION_ADMITTED
+        .then(|| route::choose_for_scope(&configs, LlmTask::HitJudge, None, None, false).ok())
+        .flatten()
+        .and_then(|config| route::relaxation(config.tier, config.resource_level));
+    Ok(policy.map(|(level, _)| level).unwrap_or_default())
+}
+
 /// 命中判断试过多轮仍答不出的资料，见 [`gaps::unanswered`]。
 pub(crate) fn unanswered_documents(
     view: &Query<'_>,

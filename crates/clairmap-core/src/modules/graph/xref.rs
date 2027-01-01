@@ -473,6 +473,17 @@ pub(super) fn due(view: &Query<'_>) -> Result<bool, SqlError> {
     if !crate::infra::db::has_migration(view, "grf", 3)? || rules_changed(view)? {
         return Ok(false);
     }
+    unfinished(view)
+}
+
+/// 评分换版后仍有待办时，旧跨文件边可能影响名单排序。
+pub(super) fn unfinished_after_scoring_change(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(crate::infra::db::has_migration(view, "grf", 3)?
+        && rules_changed(view)?
+        && unfinished(view)?)
+}
+
+fn unfinished(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(maintenance::xref_backfill_due(view)?
         || recalculated_elsewhere(view)?
         || view.query_i64(
