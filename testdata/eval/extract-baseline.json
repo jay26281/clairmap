@@ -3,9 +3,9 @@
   "overall": {
     "hits": 8512,
     "matched": 14386,
-    "mentions": 103403,
+    "mentions": 103400,
     "planted": 13776,
-    "precision": 13.912555728557198,
+    "precision": 13.912959381044487,
     "recall": 61.78861788617886
   },
   "types": [
@@ -21,9 +21,9 @@
     {
       "hits": 704,
       "matched": 1047,
-      "mentions": 2229,
+      "mentions": 2226,
       "planted": 1526,
-      "precision": 46.97173620457604,
+      "precision": 47.03504043126684,
       "recall": 46.13368283093054,
       "type": "account"
     },
