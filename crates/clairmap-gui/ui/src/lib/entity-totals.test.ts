@@ -11,7 +11,7 @@ const PAGES = 257;
 /** 数到 1,000 个要几页。 */
 const ENOUGH = 4;
 /** 各条读取自己要做多久。 */
-const TOOK: Record<string, number> = { "entity.stats": PAGE_MS, "finding.stats": 400 };
+const TOOK: Record<string, number> = { "entity.stats": PAGE_MS, "finding.stats": 400, "project.stats": 100 };
 
 interface Job {
   name: string;
@@ -48,7 +48,7 @@ function answer(name: string, params: { cursor?: string; limit?: number }): unkn
 
 vi.mock("./ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./ipc")>()),
-  commandManifest: () => Promise.resolve(["project.list", "entity.stats", "finding.stats"].map((name): ManifestEntry => ({ name, effect: "read_only", scope: "project", password_input: false }))),
+  commandManifest: () => Promise.resolve(["project.list", "entity.stats", "finding.stats", "project.stats"].map((name): ManifestEntry => ({ name, effect: "read_only", scope: "project", password_input: false }))),
   displayRules: () => Promise.resolve({ names: [[0, 31]], content: [[0, 8]] }),
 }));
 vi.mock("./commands", async (importOriginal) => ({
@@ -133,6 +133,24 @@ describe("实体总数翻页", () => {
       expect(totals).toMatchObject({ total: 64_007, complete: true });
     }
     expect(totalPages()).toBe(PAGES);
+  });
+
+  it("nfr_002 可指定首读的优先级，续页都走普通通道", async () => {
+    pages = 2;
+    for (const urgentFirst of [true, false]) {
+      calls = [];
+      const totals = state.entityTotals({ urgentFirst });
+      await pass((PAGE_MS + 500) * pages);
+      expect(await totals).toMatchObject({ total: 257, complete: true });
+      expect(calls.map(({ urgent }) => urgent)).toEqual([urgentFirst, false]);
+    }
+  });
+
+  it("nfr_002 项目统计可走高优先，缺省仍走普通通道", async () => {
+    const both = [state.refreshStats(), state.refreshStats(true)];
+    await pass(1000);
+    await Promise.all(both);
+    expect(calls.map(({ name, urgent }) => [name, urgent])).toEqual([["project.stats", false], ["project.stats", true]]);
   });
 
   it("grf_001 后台还在做：第一页就取 1,000 个，取完就停，写成至少；做完以后再要就是准数", async () => {

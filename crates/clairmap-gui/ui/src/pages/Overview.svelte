@@ -25,6 +25,7 @@
     available,
     availableAll,
     call,
+    callUrgent,
     entityTotals,
     entityType,
     navigate,
@@ -56,13 +57,14 @@
     alive = false;
   });
 
-  // 实体总数等项目详情、发现和模型这些块读完再数。抽取状态独立读取。
+  // 实体总数等首批高优先读取。抽取状态、模型队列和后台重读走普通通道，不挡首批。
   const blocks = new Set<Promise<unknown>>();
-  let totalsDue = false;
+  let totalsDue: boolean | null = null;
   function countEntitiesWhenReady(): void {
-    if (alive && totalsDue && blocks.size === 0) {
-      totalsDue = false;
-      void countEntities();
+    if (alive && totalsDue !== null && blocks.size === 0) {
+      const urgentFirst = totalsDue;
+      totalsDue = null;
+      void countEntities(urgentFirst);
     }
   }
   function tracked<T>(read: Promise<T>): Promise<T> {
@@ -141,7 +143,7 @@
   let findingsMark = $state<number | null>(null);
   let findingsSent = 0;
   let findingsLanded = 0;
-  async function loadFindings(): Promise<void> {
+  async function loadFindings(urgent = false): Promise<void> {
     if (!findingsShown) {
       return;
     }
@@ -150,7 +152,7 @@
     const mine = (findingsSent += 1);
     try {
       // 重读没读到时留着上一次的，不退回“统计中”
-      const outcome = await call<FindingStats>("finding.stats", withProject({}));
+      const outcome = await (urgent ? callUrgent : call)<FindingStats>("finding.stats", withProject({}));
       if (mine < findingsLanded) {
         // 晚发的已经读到了：早发的这时才回来，读没读到都不算
         return;
@@ -172,8 +174,8 @@
     if (!alive) {
       return;
     }
-    // 风险那块只等自己的结果。抽取状态立即重读，实体总数照常排队。
-    const read = tracked(loadFindings());
+    // 风险那块只等自己的结果。抽取状态和实体总数也发普通读取。
+    const read = loadFindings();
     void refreshExtract();
     loadEntities();
     await read;
@@ -182,21 +184,24 @@
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
-    const shown = await call<ProjectDetail>("project.show", withProject({}));
+    const shown = await callUrgent<ProjectDetail>("project.show", withProject({}));
+    if (!alive) {
+      return;
+    }
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
-    await loadStats();
-    await loadBatches();
+    await loadStats(true);
+    await loadBatches(true);
   }
 
-  async function loadStats(): Promise<void> {
-    await refreshStats();
+  async function loadStats(urgent = false): Promise<void> {
+    await refreshStats(urgent);
     statsRead = true;
   }
 
-  async function loadBatches(): Promise<void> {
-    if (available("batch.list")) {
-      batches = (await call<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
+  async function loadBatches(urgent = false): Promise<void> {
+    if (alive && available("batch.list")) {
+      batches = (await (urgent ? callUrgent : call)<BatchList>("batch.list", withProject({ limit: 5 }))).data ?? null;
       batchesRead = true;
     }
   }
@@ -206,16 +211,17 @@
   const entitiesCounted = $derived(availableAll(["entity.list", "entity.show", "entity.stats"]));
   let entitiesLoading = $state(untrack(() => entitiesCounted));
 
-  function loadEntities(): void {
+  function loadEntities(urgentFirst = false): void {
     // 卡片先占位（走查时指标卡从 3 张跳成 4 张），别的几块都回来了才开始数
     entitiesLoading = true;
-    totalsDue = true;
+    totalsDue = urgentFirst || totalsDue === true;
     countEntitiesWhenReady();
   }
 
-  async function countEntities(): Promise<void> {
+  async function countEntities(urgentFirst: boolean): Promise<void> {
     try {
       const totals = await entityTotals({
+        urgentFirst,
         moving: entitiesMoving,
         alive: () => alive,
         partial: (soFar) => {
@@ -249,27 +255,31 @@
   const defaultModel = $derived(models?.configs.find((config) => config.is_default) ?? null);
   const queued = $derived(queue ? queueProgress(queue.jobs) : null);
 
-  async function loadModels(): Promise<void> {
+  async function loadModels(urgent = false): Promise<void> {
     if (!available("llm.config-list")) {
       return;
     }
-    models = (await call<LlmConfigList>("llm.config-list", {})).data ?? null;
+    models = (await (urgent ? callUrgent : call)<LlmConfigList>("llm.config-list", {})).data ?? null;
     modelsRead = true;
-    if (models && models.configs.length > 0 && available("llm.queue")) {
-      queue = (await call<LlmQueueReport>("llm.queue", withProject({}))).data ?? null;
-      queueRead = true;
+    if (alive && models && models.configs.length > 0 && available("llm.queue")) {
+      void loadModelQueue();
     }
+  }
+
+  async function loadModelQueue(): Promise<void> {
+    queue = (await call<LlmQueueReport>("llm.queue", withProject({}))).data ?? null;
+    queueRead = true;
   }
 
   async function pick(kind: "files" | "folders"): Promise<void> {
     stage(await pickPaths(kind));
   }
 
-  void tracked(loadFindings());
-  void tracked(load());
   void refreshExtract();
-  void tracked(loadModels());
-  loadEntities();
+  void tracked(loadFindings(true));
+  void tracked(load());
+  void tracked(loadModels(true));
+  loadEntities(true);
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 

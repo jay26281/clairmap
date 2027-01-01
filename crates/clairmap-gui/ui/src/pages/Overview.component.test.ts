@@ -4,9 +4,10 @@ import { mount, tick, unmount } from "svelte";
 import { beforeEach, expect, test, vi } from "vitest";
 import Overview from "./Overview.svelte";
 
-const { app, call, entityTotals, refreshStats } = vi.hoisted(() => ({
+const { app, call, callUrgent, entityTotals, refreshStats } = vi.hoisted(() => ({
   app: { currentId: "project", stats: null as unknown, job: null, projects: [] },
   call: vi.fn(),
+  callUrgent: vi.fn(),
   entityTotals: vi.fn(),
   refreshStats: vi.fn(),
 }));
@@ -15,6 +16,7 @@ vi.mock("../lib/state.svelte", () => ({
   available: () => true,
   availableAll: () => true,
   call,
+  callUrgent,
   currentRules: () => ({ names: [], content: [] }),
   entityTotals,
   entityType: (id: string) => ({ id, name: id, category: "", secret: false }),
@@ -71,6 +73,7 @@ async function show(check: (root: HTMLElement) => Promise<void>): Promise<void> 
 beforeEach(() => {
   vi.clearAllMocks();
   app.stats = stats;
+  callUrgent.mockImplementation((name, params) => call(name, params));
 });
 
 test("prj_004 各块读失败时仍在原处，写没读到", async () => {
@@ -243,7 +246,7 @@ test("grf_001 停在概览不动：解析做完、只剩索引，实体总数自
   setStatus(null);
 });
 
-test("nfr_002 抽取状态与项目详情一起发，实体总数仍等其他块", async () => {
+test("nfr_002 抽取走普通通道先发，其他块首读走高优先，实体总数等首批读取", async () => {
   const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
   const open: { name: string; back: (outcome: unknown) => void }[] = [];
   const sent: string[] = [];
@@ -254,6 +257,7 @@ test("nfr_002 抽取状态与项目详情一起发，实体总数仍等其他块
   entityTotals.mockImplementation(() => new Promise(() => {}));
   setStatus(null);
   await show(async (root) => {
+    expect(sent[0]).toBe("extract.status");
     expect(sent).toEqual(expect.arrayContaining(["project.show", "extract.status"]));
     expect(entityTotals).not.toHaveBeenCalled();
     const settle = async (): Promise<void> => {
@@ -269,15 +273,19 @@ test("nfr_002 抽取状态与项目详情一起发，实体总数仍等其他块
     const back = async (name: string): Promise<void> => {
       const at = open.findIndex((each) => each.name === name);
       expect(at, name).toBeGreaterThanOrEqual(0);
-      open.splice(at, 1)[0]!.back(name === "finding.stats" ? { ok: true, data: findings } : { ok: true, data: name === "llm.config-list" ? { configs: [] } : null });
+      open.splice(at, 1)[0]!.back(name === "finding.stats" ? { ok: true, data: findings } : { ok: true, data: name === "llm.config-list" ? { configs: [{}] } : null });
       await settle();
     };
-    for (const name of ["finding.stats", "finding.stats", "project.show", "llm.config-list", "batch.list"]) {
+    for (const name of ["finding.stats", "project.show", "llm.config-list", "batch.list"]) {
       expect(entityTotals, name).not.toHaveBeenCalled();
       await back(name);
     }
-    expect(entityTotals, "别的都回来了，才数总数，只数一次").toHaveBeenCalledTimes(1);
+    expect(callUrgent.mock.calls.map(([name]) => name)).toEqual(["finding.stats", "project.show", "llm.config-list", "batch.list"]);
+    expect(refreshStats).toHaveBeenCalledExactlyOnceWith(true);
+    expect(entityTotals, "首批回来了才数总数，只数一次").toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ urgentFirst: true }));
     expect(block(root, "实体")?.textContent, "先占着位子").toContain("统计");
+    await back("finding.stats");
+    await back("llm.queue");
     expect(open.map((each) => each.name), "在读时合并重读要求").toEqual(["extract.status"]);
     open.shift()!.back(extracted(3));
     await settle();
@@ -303,8 +311,14 @@ test("nfr_002 实体总数卡住时，抽取卡仍能显示并随后台更新", 
       expect(block(root, "实体")?.textContent).toContain("统计");
       expect(block(root, "抽取")?.textContent).toContain("已抽取 3 份");
       count = 4;
+      call.mockClear();
+      callUrgent.mockClear();
+      entityTotals.mockClear();
       setStatus(risk(0));
       await vi.waitFor(() => expect(block(root, "抽取")?.textContent).toContain("已抽取 4 份"));
+      expect(call.mock.calls.map(([name]) => name)).toEqual(["finding.stats", "extract.status"]);
+      expect(callUrgent).not.toHaveBeenCalled();
+      expect(entityTotals).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ urgentFirst: false }));
     });
   } finally {
     setStatus(null);
