@@ -807,6 +807,9 @@ pub struct IrHeadFormat {
     /// 文本类文档的字符编码（ING-010）；二进制没有这一项。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<TextEncoding>,
+    /// Markdown 表格读法的提示，与正文截断统计独立。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_tables: Option<crate::parse_cmd::MarkdownTableNotice>,
 }
 
 /// `ir-blocks`：一批块（规范第 8.5 节）。
@@ -1522,6 +1525,7 @@ mod tests {
                 detected: "docx".into(),
                 extension_mismatch: false,
                 encoding: None,
+                markdown_tables: None,
             },
             parser: ParserInfo {
                 id: "clairmap.test".into(),

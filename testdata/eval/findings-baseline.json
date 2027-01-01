@@ -4,11 +4,11 @@
       "no_ocr": true,
       "total": {
         "example_only": 42,
-        "expected": 3369,
-        "matched": 1845,
-        "precision": 0.9169980119284294,
-        "predicted": 2012,
-        "recall": 0.5476402493321461
+        "expected": 3370,
+        "matched": 1847,
+        "precision": 0.9170804369414102,
+        "predicted": 2014,
+        "recall": 0.5480712166172107
       },
       "types": {
         "bulk_pii_exposure": {
@@ -61,11 +61,11 @@
         },
         "privileged_account_exposure": {
           "example_only": 0,
-          "expected": 522,
-          "matched": 181,
-          "precision": 0.8116591928251121,
-          "predicted": 223,
-          "recall": 0.34674329501915707
+          "expected": 523,
+          "matched": 183,
+          "precision": 0.8133333333333334,
+          "predicted": 225,
+          "recall": 0.34990439770554493
         },
         "sensitive_hidden_content": {
           "example_only": 0,

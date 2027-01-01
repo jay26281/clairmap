@@ -1,0 +1,33 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-reparse-changed-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "after": {
+      "default": null,
+      "description": "从这个完整资料编号之后接着列；该资料可以已离开名单。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ReparseChangedParams",
+  "type": "object"
+}

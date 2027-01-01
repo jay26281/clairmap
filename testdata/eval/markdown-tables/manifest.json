@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "ledger.md",
+      "format": "md",
+      "planted": [
+        {
+          "type": "account",
+          "value": "svc_inventory"
+        },
+        {
+          "type": "credential",
+          "value": "Invent!ory6kJ9"
+        },
+        {
+          "type": "host",
+          "value": "ops-vault-01"
+        },
+        {
+          "type": "account",
+          "value": "svc_dispatch"
+        },
+        {
+          "type": "credential",
+          "value": "Dispat#ch7mT2"
+        },
+        {
+          "type": "host",
+          "value": "edge-store-02"
+        }
+      ]
+    },
+    {
+      "path": "vertical.md",
+      "format": "md",
+      "planted": [
+        {
+          "type": "account",
+          "value": "svc_inventory"
+        },
+        {
+          "type": "credential",
+          "value": "Invent!ory6kJ9"
+        }
+      ]
+    },
+    {
+      "path": "chat-note.md",
+      "format": "md",
+      "planted": [
+        {
+          "type": "account",
+          "value": "svc_clinic"
+        },
+        {
+          "type": "credential",
+          "value": "Clinic#041x"
+        },
+        {
+          "type": "host",
+          "value": "care-gateway-09"
+        },
+        {
+          "type": "account",
+          "value": "svc_archive"
+        },
+        {
+          "type": "credential",
+          "value": "Archive!42y"
+        },
+        {
+          "type": "host",
+          "value": "care-storage-12"
+        }
+      ]
+    },
+    {
+      "path": "manufacturing.md",
+      "format": "md",
+      "planted": [
+        {
+          "type": "account",
+          "value": "svc_line_a"
+        },
+        {
+          "type": "credential",
+          "value": "Line#26Arc"
+        },
+        {
+          "type": "host",
+          "value": "press-edge-01"
+        },
+        {
+          "type": "account",
+          "value": "svc_line_b"
+        },
+        {
+          "type": "credential",
+          "value": "Line|Shift#27"
+        },
+        {
+          "type": "host",
+          "value": "press-edge-02"
+        }
+      ]
+    },
+    {
+      "path": "glossary.md",
+      "format": "md",
+      "planted": []
+    },
+    {
+      "path": "vertical-typed.md",
+      "format": "md",
+      "planted": [
+        {
+          "type": "account",
+          "value": "svc_inventory"
+        },
+        {
+          "type": "credential",
+          "value": "Invent!ory6kJ9"
+        }
+      ]
+    }
+  ],
+  "labeled_lines": {
+    "ledger.md": {
+      "true": [
+        6,
+        7
+      ],
+      "false": [
+        8,
+        9
+      ]
+    },
+    "vertical.md": {
+      "true": [
+        3,
+        4
+      ],
+      "false": []
+    },
+    "chat-note.md": {
+      "true": [
+        5,
+        6
+      ],
+      "false": [
+        7,
+        11
+      ]
+    },
+    "manufacturing.md": {
+      "true": [
+        5,
+        6
+      ],
+      "false": [
+        7,
+        8
+      ]
+    },
+    "glossary.md": {
+      "true": [],
+      "false": [
+        5,
+        6,
+        7,
+        10,
+        11,
+        12,
+        15,
+        16
+      ]
+    },
+    "vertical-typed.md": {
+      "true": [
+        1,
+        3
+      ],
+      "false": []
+    }
+  }
+}

@@ -607,3 +607,21 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     expect(shownSegments(null)).toEqual([]);
   });
 });
+
+// REQ: ACC-413
+it("只剩读法更新时显示名单份数，不再把流水线标成处理中", () => {
+  const reparse_changed = { checking: false, counts: { documents: 27 } };
+  const parse = seg({ segment: "parse", state: "idle" });
+  const reading = overall({ caught_up: false, segments: [parse], reparse_changed });
+  expect(reading.active).toBe(false);
+  expect(overallMessage(reading, false)).toEqual({ key: "readingUpdates.count", vars: { count: "27" } });
+  expect(afterRun(true, { caught_up: false, segments: [], reparse_changed })).toBe("idle");
+  const checking = overall({ caught_up: false, segments: [parse], reparse_changed: { checking: true } });
+  expect(overallMessage(checking, false).key).toBe("readingUpdates.checking");
+});
+
+it("旧版抽了等口令的结果时说明按最后成功的结果重抽", () => {
+  expect(reextractText({
+    rules_changed: 1, parse_generation_changed: 1, missing_model_terms: 0, waiting_risk: 0,
+  })).toBe("有 1 份资料要用最后读成功的结果重抽。");
+});

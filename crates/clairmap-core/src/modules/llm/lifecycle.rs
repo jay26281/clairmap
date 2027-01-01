@@ -23,7 +23,7 @@ impl Input {
         let Some(epoch) = ingest::location_document(view, doc)? else {
             return Ok(None);
         };
-        let Some(head) = parse::current_ir(view, doc)? else {
+        let Some(head) = parse::extraction_ir(view, doc)? else {
             return Ok(None);
         };
         Ok(Some(Self {
@@ -41,10 +41,9 @@ impl Input {
         if ingest::location_document(view, doc)?.as_ref() != Some(&self.epoch) {
             return Ok(Some("stale_document"));
         }
-        Ok(
-            (!parse::current_ir(view, doc)?.is_some_and(|head| head.generation == self.generation))
-                .then_some("stale_ir"),
-        )
+        Ok((!parse::extraction_ir(view, doc)?
+            .is_some_and(|head| head.generation == self.generation))
+        .then_some("stale_ir"))
     }
 
     /// 队列可跨进程消费；用既有内部版本键，不改变迁移。只存两个修订标识，不存内容。

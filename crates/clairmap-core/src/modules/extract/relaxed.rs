@@ -113,7 +113,7 @@ impl Payload {
 }
 
 fn snapshot(view: &Query<'_>, doc: &str) -> Result<Option<RelaxSnapshot>, SqlError> {
-    let Some(head) = parse::current_ir(view, doc)? else {
+    let Some(head) = parse::extraction_ir(view, doc)? else {
         return Ok(None);
     };
     let Some((task, fp)) = super::graph_read::complete_rule_input(view, doc, head.generation)?

@@ -76,6 +76,7 @@ mod lane;
 mod ocr_cache;
 mod passwords;
 pub(crate) mod read_as;
+pub(crate) mod reading_revision;
 mod run;
 mod store;
 #[cfg(test)]
@@ -160,6 +161,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 4,
             name: "read_as",
             sql: include_str!("migrations/0004_read_as.sql"),
+        },
+        Migration {
+            version: 5,
+            name: "reading_revision",
+            sql: include_str!("migrations/0005_reading_revision.sql"),
         },
     ],
 };
@@ -412,7 +418,7 @@ pub(crate) fn run_parse<'v, D: Dispatcher<'v>>(
 /// 4. 把上一代（代次小于本代、状态 `current` 的那一行）改成 `superseded` 并**删掉它的块与外部引用**（D54 第 5 点）；
 ///    上一代的 `unsupported` 行同样让位（删掉，它没有块）；`superseded` 的更旧各行不动。
 ///
-/// 不改任务表：那由 `jobs::finish_with_budget` 在同一事务的前面做了。本函数不读 `ing_` / `job_` 表（排抽取任务只写 `job_` 表）。
+/// 任务状态由 `jobs::finish_with_budget` 在同一事务的前面提交。读法提示写入这次尝试的告警记录。
 ///
 /// `read_as_table` 是派发时的快照：用户指定按表格读（D201）。读法摘要与 IR 在同一事务写下。
 pub(crate) fn commit_staged_read_as(
@@ -430,6 +436,15 @@ pub(crate) fn commit_staged_read_as(
         read_as_table,
     )?;
     let cells = write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
+    reading_revision::record(
+        tx,
+        &claimed.subject_id,
+        claimed.generation,
+        &ir.head.parser.id,
+    )?;
+    if let Some(notice) = &ir.head.markdown_tables {
+        jobs::save_markdown_table_notice(tx, &claimed.attempt_id, notice)?;
+    }
     let content = (read_as_table && ir.head.detected == "tsv").then(|| cells.content());
     if read_as_table || from.is_some() {
         store::set_read_as(
@@ -728,6 +743,12 @@ pub(crate) fn detail_parts(
         Some(row) => format_stats(view, document_id, row)?,
         None => None,
     };
+    let markdown_tables = match latest.as_ref() {
+        Some(row) if row.state == RESULT_CURRENT && row.detected.as_deref() == Some("md") => {
+            jobs::markdown_table_notice(view, &row.task_id)?
+        }
+        _ => None,
+    };
     let parse = latest.clone().map(|row| DocDetailParse {
         generation: row.generation,
         state: row.state,
@@ -750,6 +771,7 @@ pub(crate) fn detail_parts(
         failure_reason: task.as_ref().and_then(|task| task.error_class),
         members,
         stats,
+        markdown_tables,
     });
     let attempts = jobs::attempts_for_subject(
         view,
@@ -1220,6 +1242,8 @@ pub(crate) struct IrHead {
     pub(crate) parser_version: Option<String>,
     /// 这一代落库的块数。
     pub(crate) blocks: u64,
+    pub(crate) task_id: String,
+    pub(crate) partial: bool,
 }
 
 /// 抽取用的一块 IR。
@@ -1262,12 +1286,43 @@ pub(crate) struct IrExternalRef {
     pub(crate) block_seq: Option<u32>,
 }
 
-/// 文档当前（最新成功）的那一代：`prs_result` 里状态为 `current` 的最大代次；没有生效的结果行为 `None`。
+/// 最新的解析结果，包括等口令时写下的半份。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<IrHead>, SqlError> {
+    ir_head(view, document_id, "state='current'")
+}
+
+const EXTRACTABLE_IR: &str =
+    "state='current' AND coalesce(quality,'') NOT LIKE '%\"password_required\"%'";
+
+/// 抽取和图谱的输入取最后读成功的生效结果。
+pub(crate) fn extraction_ir(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<IrHead>, SqlError> {
+    ir_head(view, document_id, EXTRACTABLE_IR)
+}
+
+/// 最近一次解析的结论仍是当前结果；不支持的结论可以与更早的生效代并存。
+pub(crate) fn latest_result_is_current(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<bool, SqlError> {
+    Ok(store::latest_result(view, document_id)?
+        .is_some_and(|result| result.state == RESULT_CURRENT))
+}
+
+fn ir_head(
+    view: &Query<'_>,
+    document_id: &str,
+    predicate: &str,
+) -> Result<Option<IrHead>, SqlError> {
     view.query_opt(
-        "SELECT generation, parser_id, parser_version, blocks FROM prs_result \
-         WHERE document_id = ?1 AND state = 'current' ORDER BY generation DESC LIMIT 1",
+        &format!(
+            "SELECT generation,parser_id,parser_version,blocks,task_id,
+                    omitted_blocks<>0 OR omitted_bytes<>0 OR coalesce(quality,'') LIKE '%\"truncated\"%'
+             FROM prs_result WHERE document_id=?1 AND {predicate} ORDER BY generation DESC LIMIT 1"
+        ),
         &[crate::infra::db::Param::from(document_id)],
         |row| {
             Ok(IrHead {
@@ -1275,6 +1330,8 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
                 parser_id: row.get_opt_text(1)?,
                 parser_version: row.get_opt_text(2)?,
                 blocks: store::to_u64(row.get_i64(3)?),
+                task_id: row.get_text(4)?,
+                partial: row.get_i64(5)? != 0,
             })
         },
     )
@@ -1326,37 +1383,55 @@ pub(crate) fn reparse_pending(
         .map(|task| task.state))
 }
 
-/// 图谱与决定现在依据的那一代：最新的结果；最新的一代在等口令时是它之前的那一代。
+/// 图谱与决定现在依据的最后成功代。
 pub(crate) fn settled_generation(
     view: &Query<'_>,
     document_id: &str,
 ) -> Result<Option<u32>, SqlError> {
-    let Some(current) = current_ir(view, document_id)? else {
-        return Ok(None);
-    };
-    let blocked = jobs::latest_task(view, document_id)?.is_some_and(|task| {
-        task.state == TaskState::Blocked && task.generation == current.generation
-    });
-    if !blocked {
-        return Ok(Some(current.generation));
-    }
     view.query_opt(
-        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current' AND generation<?2 \
-         ORDER BY generation DESC LIMIT 1",
-        &[document_id.into(), i64::from(current.generation).into()],
+        &format!(
+            "SELECT generation FROM prs_result WHERE document_id=?1 AND {EXTRACTABLE_IR}
+                  ORDER BY generation DESC LIMIT 1"
+        ),
+        &[document_id.into()],
         |row| Ok(store::to_u32(row.get_i64(0)?)),
     )
 }
 
-/// 每份资料最新的结果是哪一代。
+/// 各份资料最后读成功的解析代。历史半份不参与决定重放。
 pub(crate) fn settled_generations(
     view: &Query<'_>,
 ) -> Result<std::collections::BTreeMap<String, u32>, SqlError> {
     Ok(view
         .query_all(
-            "SELECT document_id,max(generation) FROM prs_result WHERE state='current' GROUP BY document_id",
+            &format!(
+                "SELECT document_id,max(generation) FROM prs_result WHERE {EXTRACTABLE_IR}
+                  GROUP BY document_id"
+            ),
             &[],
             |row| Ok((row.get_text(0)?, store::to_u32(row.get_i64(1)?))),
+        )?
+        .into_iter()
+        .collect())
+}
+
+/// 旧程序可能抽过等口令的半份。给这些资料的最后成功代，首次等口令的仍没有成功代。
+pub(crate) fn awaiting_password_generations(
+    view: &Query<'_>,
+) -> Result<std::collections::HashMap<String, Option<u32>>, SqlError> {
+    if jobs::blocked_count(view, None)? == 0 {
+        return Ok(Default::default());
+    }
+    Ok(view
+        .query_all(
+            &format!(
+                "SELECT waiting.document_id, (SELECT max(generation) FROM prs_result
+                WHERE document_id=waiting.document_id AND {EXTRACTABLE_IR})
+             FROM (SELECT DISTINCT document_id FROM prs_result
+                   WHERE state='current' AND quality LIKE '%\"password_required\"%') waiting"
+            ),
+            &[],
+            |row| Ok((row.get_text(0)?, row.get_opt_i64(1)?.map(store::to_u32))),
         )?
         .into_iter()
         .collect())
@@ -1368,7 +1443,7 @@ pub(crate) fn block_from_ocr(
     document_id: &str,
     block_id: &str,
 ) -> Result<bool, SqlError> {
-    let Some(head) = current_ir(view, document_id)? else {
+    let Some(head) = extraction_ir(view, document_id)? else {
         return Ok(false);
     };
     Ok(view.query_i64(
@@ -1638,7 +1713,8 @@ pub(crate) fn replaced_risk_generations(
         "SELECT json_extract(j.value,'$[0]') FROM json_each(?1) j
          WHERE NOT EXISTS (SELECT 1 FROM prs_result p
            WHERE p.document_id=json_extract(j.value,'$[0]')
-             AND p.generation=json_extract(j.value,'$[1]') AND p.state='current')",
+             AND p.generation=json_extract(j.value,'$[1]') AND p.state='current'
+             AND coalesce(p.quality,'') NOT LIKE '%\"password_required\"%')",
         &[inputs.as_str().into()],
         |row| row.get_text(0),
     )
@@ -1652,8 +1728,10 @@ pub(crate) fn documents_with_ir(
     limit: u32,
 ) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' \
-         AND document_id > ?1 ORDER BY document_id LIMIT ?2",
+        &format!(
+            "SELECT DISTINCT document_id FROM prs_result WHERE {EXTRACTABLE_IR}
+                   AND document_id>?1 ORDER BY document_id LIMIT ?2"
+        ),
         &[
             crate::infra::db::Param::from(after.unwrap_or("")),
             crate::infra::db::Param::from(i64::from(limit)),
@@ -1969,6 +2047,7 @@ pub(crate) struct TextBlock {
 }
 
 /// 文档当前代次（`current`）的前 `limit` 个块，按块序号；文档还没解析出 `current` 结果（没解析、不支持、被阻塞）时为 `None`。
+#[cfg(test)]
 pub(crate) fn current_text_blocks(
     view: &Query<'_>,
     document_id: &str,
@@ -1988,7 +2067,7 @@ pub(crate) fn current_text_blocks(
     )?))
 }
 
-/// 指定解析代次的同一文本投影，供旧词表升级核对仍可能参与收词的输入。
+/// 指定解析代次的文本投影，用于正文与结果头必须来自同一代的读取。
 pub(crate) fn text_blocks_at(
     view: &Query<'_>,
     document_id: &str,
@@ -2034,14 +2113,14 @@ pub(crate) fn seed_stable_current_text(
     store::seed_current_text(tx, document_id, blocks, true)
 }
 
-/// 最近一次解析的结论是不支持的文档；[`current_text_blocks`] 对它们返回空，即使更早的解析结果还在。
+/// 最近一次解析的结论是不支持的文档；[`latest_result_is_current`] 对它们返回假，即使更早的解析结果还在。
 pub(crate) fn unsupported_documents(
     view: &Query<'_>,
 ) -> Result<std::collections::HashSet<String>, SqlError> {
     store::unsupported_documents(view)
 }
 
-/// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。
+/// 有当前解析结果的文档（给 `llm run --all`）。逐份取正文时还会核对最新结果。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
     store::current_documents(view, limit)
 }

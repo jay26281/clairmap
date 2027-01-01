@@ -251,7 +251,7 @@ pub(crate) fn replace_source_mentions(
     } = input;
     let view = tx.query_view();
     if !crate::modules::ingest::search_document(&view, document_id)?
-        || !parse::current_ir(&view, document_id)?
+        || !parse::extraction_ir(&view, document_id)?
             .is_some_and(|head| head.generation == parse_generation)
     {
         return Ok(false);
@@ -592,7 +592,7 @@ pub(crate) fn revoke_model_column(
     if !crate::modules::ingest::search_document(&tx.query_view(), doc)? {
         return Ok(0);
     }
-    let Some(head) = parse::current_ir(&tx.query_view(), doc)? else {
+    let Some(head) = parse::extraction_ir(&tx.query_view(), doc)? else {
         return Ok(0);
     };
     let stamps = super::commit::revisions(&tx.query_view(), doc)?;
@@ -764,7 +764,7 @@ mod tests {
         let (generation, candidates, replayed) = session
             .db
             .read(|view| {
-                let generation = parse::current_ir(view, doc)?.expect("解析代").generation;
+                let generation = parse::extraction_ir(view, doc)?.expect("解析代").generation;
                 let blocks = parse::current_text_blocks(view, doc, 16)?.expect("表格");
                 let candidates =
                     crate::modules::llm::run::replay_dictionary_headers(&blocks, "person");
@@ -829,7 +829,7 @@ mod tests {
         let (generation, block_id) = session
             .db
             .read(|view| {
-                let head = parse::current_ir(view, doc)?.expect("IR");
+                let head = parse::extraction_ir(view, doc)?.expect("IR");
                 let blocks = parse::ir_blocks_after(view, doc, head.generation, None, 1)?;
                 Ok((head.generation, blocks[0].block_id.clone()))
             })

@@ -665,7 +665,7 @@ pub(crate) fn test_document(
     target: &str,
 ) -> Result<RuleTestResult, RuleAdminError> {
     let rules = document_rules(global, target)?;
-    let head = parse::current_ir(project, document_id)?.ok_or(RuleAdminError::NoIr)?;
+    let head = parse::extraction_ir(project, document_id)?.ok_or(RuleAdminError::NoIr)?;
     let refs = parse::ir_external_refs(project, document_id, head.generation)?;
     rules.run(project, document_id, head.generation, &refs, false)
 }
@@ -685,7 +685,7 @@ pub(crate) fn prepare_document_trial(
     document_id: String,
     target: &str,
 ) -> Result<DocumentTrial, RuleAdminError> {
-    let head = parse::current_ir(project, &document_id)?.ok_or(RuleAdminError::NoIr)?;
+    let head = parse::extraction_ir(project, &document_id)?.ok_or(RuleAdminError::NoIr)?;
     if head.blocks > TRIAL_MAX_BLOCKS {
         return Err(RuleAdminError::TrialOverBudget);
     }
@@ -716,7 +716,7 @@ impl DocumentTrial {
     /// 在受审计事务的只读快照内重验固定的文档和代次，再生成本次结果。代次变了不沿用原有外链。
     pub(crate) fn run(self, project: &Query<'_>) -> Result<RuleTestResult, RuleAdminError> {
         if ingest::document_origin(project, &self.document_id)?.is_none()
-            || parse::current_ir(project, &self.document_id)?
+            || parse::extraction_ir(project, &self.document_id)?
                 .is_none_or(|head| head.generation != self.generation)
         {
             return Err(RuleAdminError::DocumentChanged);

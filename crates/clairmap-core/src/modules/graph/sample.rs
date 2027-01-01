@@ -180,6 +180,7 @@ fn stage_sample_text(
     let block_count = blocks.len() as u32;
     let mut staged = StagedIr {
         head: AcceptedHead {
+            markdown_tables: None,
             sha256: sha,
             size: body.len() as u64,
             detected: "text".into(),

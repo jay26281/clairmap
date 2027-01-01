@@ -3,6 +3,7 @@
 // REQ: EXT-010、NTE-003、PLT-019
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectSummary } from "./commands";
+import { lossOf } from "./registered";
 
 const project: ProjectSummary = {
   id: "p-a",
@@ -96,6 +97,19 @@ describe("重新解析的回执", () => {
     expect(state.foregroundBusy()).toBe(false);
   });
 
+  it("从读法更新名单逐份确认后返回原名单和后台任务面板", async () => {
+    state.openOverlay("activity");
+    state.openOverlay("reading-updates");
+    next = held;
+    await state.call("doc.reparse", { document: "doc_1", until: "none" });
+    expect(state.app.overlay).toBe("registered");
+    expect(state.readingUpdatesOpen()).toBe(true);
+    state.closeOverlay();
+    expect(state.app.overlay).toBe("reading-updates");
+    state.closeOverlay();
+    expect(state.app.overlay).toBe("activity");
+  });
+
   it("先是都还在，后台推进时另一份真有人失效：要提示，点开列得出是谁", async () => {
     next = kept;
     await state.call("doc.reparse", { document: "doc_1" });
@@ -149,5 +163,18 @@ describe("重新解析的回执", () => {
     await state.callBackground("pipeline.run", {});
     await state.callBackground("pipeline.run", {});
     expect(notices("没能显示出来").length).toBeLessThanOrEqual(2);
+  });
+
+  it("只有候选选定失效也通知，两次后台回执合并后仍可点开", async () => {
+    for (const mention_id of ["men_1", "men_2"]) {
+      next = { ok: true, data: { registered_loss: { total: 0, selections: [{ mention_id, document_id: "doc_1" }] } } };
+      await state.callBackground("pipeline.run", {});
+    }
+    expect(lossOf({ registered_loss: state.registeredView.loss })?.selections?.map((item) => item.mention_id)).toEqual(["men_1", "men_2"]);
+    const alert = notices("2 处候选选定失效");
+    expect(alert).toHaveLength(1);
+    const action = alert[0]?.action;
+    if (action && "run" in action) action.run();
+    expect(state.app.overlay).toBe("registered");
   });
 });

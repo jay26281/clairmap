@@ -1522,6 +1522,7 @@ worker 怎样结束（两个平台相同）：
 | `parser.id`、`parser.version` | 必须是核心登记里该种类的某个解析器及其版本 |
 
 - `ir-head` 不含 `declared_extension`（由核心填写）、`quality`（在 `done` 里）、块与引用。
+- `format.markdown_tables` 是 `clairmap.text` 读出 `md` 时可带的读法提示。只收总数、从 1 起递增的前十个行号和有界的回退原因。发布 IR 时在同一事务写进该次解析的告警记录，资料详情按生效代次读取。这个字段不参与截断、告警计数和图谱发布判定。
 
 `ir-blocks`：
 
@@ -1852,7 +1853,7 @@ worker 的义务：
 | `children`、`child_bytes` | 子文件个数与字节 | 核心计数 |
 | `truncated` | 0 或 1 | 核心按 `done` 判定 |
 | `omitted_blocks`、`omitted_children` | 略去的数量 | `done.stats`（有界整数） |
-| `warnings` | 告警分类计数的 JSON 对象，键固定 | `done.warnings`（有界整数） |
+| `warnings` | 告警计数和可选读法提示的 JSON 对象 | `done.warnings` 的四项有界整数。成功发布 Markdown IR 时可附加 `markdown_tables` |
 | `stderr_bytes` | 标准错误的字节数 | 核心计数 |
 | `exit` | `exited`、`signaled`、`killed`（核心强杀）及退出码或信号号 | 核心 |
 

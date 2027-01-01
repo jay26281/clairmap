@@ -4224,6 +4224,12 @@
         },
         {
           "type": "account",
+          "value": "root",
+          "where": "环境与数据库表 local 行",
+          "note": "本地容器管理员账号"
+        },
+        {
+          "type": "account",
           "value": "order_rw",
           "where": "表格 prod 行"
         },
@@ -4241,7 +4247,8 @@
       "risks": [
         "plaintext_credential",
         "password_reuse",
-        "default_or_weak_password"
+        "default_or_weak_password",
+        "privileged_account_exposure"
       ]
     },
     {

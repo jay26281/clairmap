@@ -1033,7 +1033,7 @@ impl Run<'_> {
                 let has_ir = self
                     .session
                     .db
-                    .read(|view| Ok(parse::current_ir(view, &document_id)?.is_some()))?;
+                    .read(|view| Ok(parse::extraction_ir(view, &document_id)?.is_some()))?;
                 if has_ir {
                     self.write(|tx| {
                         jobs::enqueue_next(tx, JobKind::Extract, &document_id)?;
@@ -1072,14 +1072,18 @@ impl Run<'_> {
                         let last = page
                             .last()
                             .filter(|_| page.len() as u32 == ENQUEUE_PAGE)
-                            .map(|(doc, _, _)| doc.clone());
+                            .map(|(doc, _, _, _)| doc.clone());
                         let mut out = Vec::new();
-                        for (doc, fingerprint, revision) in page {
-                            let stale = fingerprint != self.context.fingerprint
+                        for (doc, fingerprint, revision, generation) in page {
+                            let Some(head) = parse::extraction_ir(view, &doc)? else {
+                                continue;
+                            };
+                            let stale = head.generation != generation
+                                || fingerprint != self.context.fingerprint
                                 || super::commit::revisions(view, &doc)?
                                     .get(&FactProducer::Rules)
                                     .is_some_and(|stamp| stamp.revision != revision);
-                            if stale && parse::current_ir(view, &doc)?.is_some() {
+                            if stale {
                                 out.push(doc);
                             }
                         }
@@ -1304,7 +1308,7 @@ fn commit_batch(
             continue; // 没有当前 IR：尝试记 done，不写任何东西
         };
         let generation = *generation;
-        if !parse::current_ir(&tx.query_view(), document_id)?
+        if !parse::extraction_ir(&tx.query_view(), document_id)?
             .is_some_and(|head| head.generation == generation)
             || store::state_of(&tx.query_view(), document_id)?
                 .is_some_and(|state| state.extract_generation > claimed.generation)
@@ -1526,7 +1530,7 @@ fn match_document(
     document_id: &str,
 ) -> DocOutcome {
     let deadline = Instant::now() + request.doc_timeout;
-    let head = match reader.read(|view| parse::current_ir(view, document_id)) {
+    let head = match reader.read(|view| parse::extraction_ir(view, document_id)) {
         Ok(Some(head)) => head,
         Ok(None) => {
             return DocOutcome::Matched {
@@ -1820,6 +1824,7 @@ mod tests {
     ) {
         let mut ir = StagedIr {
             head: AcceptedHead {
+                markdown_tables: None,
                 sha256: sha_of(document_id),
                 size: 4096,
                 detected: "text".to_string(),
@@ -3671,7 +3676,7 @@ mod tests {
                 .expect("待抽取");
                 assert_eq!(claimed.subject_id, doc);
                 assert_eq!(
-                    parse::current_ir(&tx.query_view(), doc)?.map(|head| head.generation),
+                    parse::extraction_ir(&tx.query_view(), doc)?.map(|head| head.generation),
                     Some(0)
                 );
                 commit_batch(

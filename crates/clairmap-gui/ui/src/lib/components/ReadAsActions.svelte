@@ -11,6 +11,7 @@
 
   const REFRESH_MS = 5000;
   let reading = $state<DocDetail["read_as"]>(null);
+  let tableFallback = $state<string | null>(null);
   let round = $state(0);
   let shownFor = "";
   $effect(() => {
@@ -21,6 +22,7 @@
     if (shownFor !== id) {
       shownFor = id;
       reading = null;
+      tableFallback = null;
     }
     const load = async (read: typeof call): Promise<void> => {
       const outcome = await read<DocDetail>("doc.show", withProject({ document: id }));
@@ -29,6 +31,7 @@
       }
       if (outcome.data) {
         reading = outcome.data.read_as ?? null;
+        tableFallback = outcome.data.parse?.markdown_tables?.fallback ?? null;
       }
       if (reading?.waiting === "queued" || reading?.waiting === "running" || (reading?.applied && reading.over_limit?.certain === false)) {
         timer = setTimeout(() => void load(callBackground), REFRESH_MS);
@@ -75,4 +78,10 @@
 {/if}
 {#if reading?.over_limit}
   <p class="hint">{t(reading.over_limit.certain ? "docs.read.over_limit" : "docs.read.over_limit.possible")}{reading.over_limit.holds_others ? t("docs.read.over_limit.holding") : ""}{t("docs.read.over_limit.revert")}{splitText(reading.over_limit.split)}</p>
+{/if}
+
+{#if tableFallback === "table_has_links"}
+  <p class="hint" role="status">{t("docs.read.table_has_links")}</p>
+{:else if tableFallback === "table_needs_text_context"}
+  <p class="hint" role="status">{t("docs.read.table_needs_text_context")}</p>
 {/if}
