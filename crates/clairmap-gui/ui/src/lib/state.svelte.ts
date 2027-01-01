@@ -961,8 +961,8 @@ export async function entityTotals(reader: TotalsReader = {}): Promise<EntityTot
         if (stop(gone())) {
           return null;
         }
-        // 后台还在做：图谱一变，下一页就读不成，第一页就取够
-        return read(!cursor && !readers.some(wanted) ? STATS_ENOUGH : STATS_PAGE, cursor);
+        // 概览首读先取够可显示的数。后台还在做时也先取够，免得图谱一变就翻不下去。
+        return read(!cursor && (reader.urgentFirst || !readers.some(wanted)) ? STATS_ENOUGH : STATS_PAGE, cursor);
       },
       undefined,
       (soFar) => {

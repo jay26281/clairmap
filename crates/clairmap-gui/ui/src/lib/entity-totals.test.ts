@@ -11,7 +11,7 @@ const PAGES = 257;
 /** 数到 1,000 个要几页。 */
 const ENOUGH = 4;
 /** 各条读取自己要做多久。 */
-const TOOK: Record<string, number> = { "entity.stats": PAGE_MS, "finding.stats": 400, "project.stats": 100 };
+const TOOK: Record<string, number> = { "entity.stats": PAGE_MS, "finding.stats": 400, "project.stats": 100, "extract.status": 2000 };
 
 interface Job {
   name: string;
@@ -48,7 +48,7 @@ function answer(name: string, params: { cursor?: string; limit?: number }): unkn
 
 vi.mock("./ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./ipc")>()),
-  commandManifest: () => Promise.resolve(["project.list", "entity.stats", "finding.stats", "project.stats"].map((name): ManifestEntry => ({ name, effect: "read_only", scope: "project", password_input: false }))),
+  commandManifest: () => Promise.resolve(["project.list", ...Object.keys(TOOK)].map((name): ManifestEntry => ({ name, effect: "read_only", scope: "project", password_input: false }))),
   displayRules: () => Promise.resolve({ names: [[0, 31]], content: [[0, 8]] }),
 }));
 vi.mock("./commands", async (importOriginal) => ({
@@ -136,14 +136,28 @@ describe("实体总数翻页", () => {
   });
 
   it("nfr_002 可指定首读的优先级，续页都走普通通道", async () => {
-    pages = 2;
+    pages = 5;
     for (const urgentFirst of [true, false]) {
       calls = [];
       const totals = state.entityTotals({ urgentFirst });
       await pass((PAGE_MS + 500) * pages);
-      expect(await totals).toMatchObject({ total: 257, complete: true });
-      expect(calls.map(({ urgent }) => urgent)).toEqual([urgentFirst, false]);
+      expect(await totals).toMatchObject({ total: 1007, complete: true });
+      expect(calls.map(({ urgent }) => urgent)).toEqual(urgentFirst ? [true, false] : Array(pages).fill(false));
     }
+  });
+
+  it("nfr_002 高优先首页一次取 1,000 个，抽取状态未回来也交出数", async () => {
+    let extractDone = false;
+    void state.call("extract.status", {}).then(() => { extractDone = true; });
+    const seen: number[] = [];
+    void state.entityTotals({ urgentFirst: true, partial: (soFar) => seen.push(soFar.total) });
+    await pass(PAGE_MS + 100);
+
+    expect(extractDone).toBe(false);
+    expect(seen).toEqual([1000]);
+    expect(calls.filter(({ name }) => name === "entity.stats")).toMatchObject([
+      { limit: 1000, urgent: true },
+    ]);
   });
 
   it("nfr_002 项目统计可走高优先，缺省仍走普通通道", async () => {
