@@ -185,8 +185,6 @@ fn ext_008_common_forms_do_not_accept_same_line_block_tail_fragments() {
     }
 }
 
-// 单独运行，进程的 CPU 时间不会计入同机其他开发线的编译。
-#[cfg(target_os = "linux")]
 const NON_CREDENTIAL_VALUES: [&str; 8] = [
     "~/vault2028",
     "~ops01/key",
