@@ -1210,6 +1210,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "doc.reparse-changed.limit",
             "doc.show.limit",
             "doc.show.offset",
+            "doc.show.place_offset",
             "entity.list.limit",
             "entity.show.limit",
             "entity.stats.limit",

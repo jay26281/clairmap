@@ -128,21 +128,17 @@ impl Fixture {
     }
 
     fn assert_csv(&self, unavailable: bool) {
-        let csv = self.export("evidence.csv", &[]);
-        let mut lines = csv.lines();
-        let header = lines.next().expect("CSV 表头");
-        let row = lines
-            .find(|line| {
-                line.starts_with(&format!("\"{}\",", self.finding)) && line.contains(&self.id)
-            })
+        let records = csv_records(&self.export("evidence.csv", &[]));
+        let (header, rows) = records.split_first().expect("CSV 表头");
+        let row = rows
+            .iter()
+            .find(|row| row[0] == self.finding && row.iter().any(|field| field.contains(&self.id)))
             .expect("CSV 应包含该提及");
-        // 该夹具的块坐标之前只有机器标识、数字、枚举与简单文件名。引用 JSON 在后面。
-        let location = row
-            .split(',')
-            .skip(14)
-            .take(3)
-            .map(|field| field.trim_matches('"'))
-            .collect::<Vec<_>>();
+        // 按列名取，后面再添列也不影响这里。
+        let column = |name: &str| {
+            let at = header.iter().position(|field| field == name);
+            at.map(|at| row[at].as_str())
+        };
         let start = self.span["start"].to_string();
         let end = self.span["end"].to_string();
         let expected_location: [&str; 3] = if unavailable {
@@ -150,15 +146,15 @@ impl Fixture {
         } else {
             [&self.block, &start, &end]
         };
-        let has_unavailable_column = header.rsplit(',').next() == Some("\"unavailable\"");
         assert_eq!(
-            (has_unavailable_column, location == expected_location),
-            (true, true),
-            "CSV 应明示可用性，失效证据须清空导航坐标"
+            ["block_id", "span_start", "span_end"].map(column),
+            expected_location.map(Some),
+            "失效证据须清空导航坐标，有效的照给"
         );
         assert_eq!(
-            row.rsplit(',').next(),
-            Some(if unavailable { "\"true\"" } else { "\"false\"" })
+            column("unavailable"),
+            Some(if unavailable { "true" } else { "false" }),
+            "CSV 应明示可用性"
         );
     }
 
@@ -188,6 +184,34 @@ impl Fixture {
             .json_data(&["doc", "reparse", &self.doc, "--until", until]);
         assert_eq!(result["done"], 1);
     }
+}
+
+/// 把导出的 CSV 拆成行与字段：字段都带引号，里面可以有逗号、换行和成对的引号。
+fn csv_records(text: &str) -> Vec<Vec<String>> {
+    let (mut records, mut record, mut field) = (Vec::new(), Vec::new(), String::new());
+    let mut quoted = false;
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => record.push(std::mem::take(&mut field)),
+            '\n' if !quoted => {
+                record.push(std::mem::take(&mut field));
+                records.push(std::mem::take(&mut record));
+            }
+            '\r' if !quoted => {}
+            c => field.push(c),
+        }
+    }
+    if !field.is_empty() || !record.is_empty() {
+        record.push(field);
+        records.push(record);
+    }
+    records
 }
 
 #[test]

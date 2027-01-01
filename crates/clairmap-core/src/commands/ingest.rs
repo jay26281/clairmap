@@ -292,6 +292,9 @@ const DOC_SHOW_ARGS: &[ArgSpec] = &[
     )
     .required(),
     PROJECT_ARG,
+    ArgSpec::flag("places", "列出导入时的位置，包含多层容器"),
+    ArgSpec::option("place_offset", "处数", "跳过前面的若干处导入位置，与 --places 一起用")
+        .integer(),
     ArgSpec::flag(
         "content",
         "按解析结果渲染内容（每块前面是定位，如 L12-18；表格画成网格；隐藏内容与字符串兜底的块有标注）；没有解析结果时说明原因",
@@ -1389,10 +1392,23 @@ pub(super) fn project_stats(
 const CONTENT_PAGE_CAP: u32 = 10_000;
 
 fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDetail, CommandError> {
+    if params.place_offset.is_some() && !params.places {
+        return Err(CommandError::usage("--place-offset 要与 --places 一起使用"));
+    }
+    if params.places && !super::human_entry(engine.via) {
+        return Err(CommandError::usage("导入位置只在命令行和桌面显示"));
+    }
+    let places = params
+        .places
+        .then(|| params.place_offset.unwrap_or_default());
     let (params, force_mask) = params.into_parts();
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, force_mask)?;
-    let mut detail = ingest::document_detail(&session, &params).map_err(ingest_error)?;
+    let mut detail = match places {
+        Some(offset) => ingest::document_detail_with_places(&session, &params, offset),
+        None => ingest::document_detail(&session, &params),
+    }
+    .map_err(ingest_error)?;
     // 解析摘要、处理链、可选内容页（D55 第 5 点）：内容按块分页，缺省 200，上限 10000。
     let imported_at = detail
         .first_provenance
@@ -1470,6 +1486,11 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
             mask_text(&mut location.member_name);
             for container in &mut location.containers {
                 mask_text(&mut container.name);
+            }
+        }
+        if let Some(import_places) = &mut detail.import_places {
+            for path in &mut import_places.places {
+                mask_text(path);
             }
         }
         if let Some(parse) = &mut detail.parse {

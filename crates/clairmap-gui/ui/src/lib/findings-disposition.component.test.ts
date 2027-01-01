@@ -263,6 +263,129 @@ afterEach(async () => {
 const batchSubmit = (count: number): Promise<void> => pressKey(batchBar()!, "findings.decide.submit.batch", { count });
 const decided = (...ids: string[]): Reply => ok({ items: ids.map((id) => ({ operation_id: `op-${id}`, id, state: "confirmed" })) } satisfies FindingDecideResult);
 
+// REQ: GRF-002
+// REQ: ING-009
+test("清单与详情能展开导入时的全部位置", async () => {
+  const doc = { document_id: "d1", project_id: "project", filename: "handoff.ini", place_count: 3 };
+  const paths = ["/dept/a.ini", "/dept/b.ini", "/dept/archive.zip › old/handoff.ini"];
+  await start(page([item("f1", { document_places: [doc] }), "f2"]));
+  expect(listPane().textContent).toContain("共 3 处");
+  expect(all((el) => el.tagName === "DETAILS", listPane())).toHaveLength(1);
+  await open("f1");
+  await answer("finding.show", ok(show("f1", { finding: { document_places: [doc] } })));
+  holdNames = true;
+  for (const panel of [listPane(), detailPane()]) {
+    const toggle = only(all((el) => el.tagName === "DETAILS", panel), "导入位置") as HTMLDetailsElement;
+    toggle.open = true;
+    toggle.dispatchEvent(new Event("toggle"));
+    await settle();
+    expect(pending("doc.show")[0]?.params).toEqual({ document: "d1", project: "project", places: true, place_offset: 0 });
+    await answer("doc.show", ok({ import_places: { place_count: 3, places: paths } }));
+    expect(toggle.textContent).toContain(t("findings.places.imported"));
+    for (const path of paths) expect(toggle.textContent).toContain(path);
+  }
+});
+
+// REQ: GRF-007
+test("记录已从资料里删掉的处置后，列出其余需要核对的导入位置", async () => {
+  await start(page(["f1"]));
+  await pick("f1");
+  await press(batchBar()!, label("finding.action", "fixed"));
+  const selector = only(all((el) => el.tagName === "SELECT", batchBar()!), "处置原因") as HTMLSelectElement;
+  selector.value = "removed";
+  selector.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  await batchSubmit(1);
+  expect(pending("finding.decide")[0]?.params.reason).toBe("removed");
+  const document = { document_id: "d1", project_id: "project", filename: "handoff.ini", place_count: 2 };
+  const places = ["/dept/a.ini", "/dept/archive.zip › old/handoff.ini"];
+  await answer("finding.decide", ok({
+    items: [{ operation_id: "op", id: "f1", state: "fixed" }],
+    remaining_places: [{ document, places }],
+  } satisfies FindingDecideResult));
+  expect(listPane().textContent).toContain(t("findings.places.removed"));
+  for (const path of places) expect(listPane().textContent).toContain(path);
+});
+
+// REQ: GRF-007
+test("批量处置按各自的核全状态写至少或共几处", async () => {
+  await start(page(["f1", "f2"]));
+  await pick("f1");
+  await pick("f2");
+  await press(batchBar()!, label("finding.action", "fixed"));
+  const selector = only(all((el) => el.tagName === "SELECT", batchBar()!), "处置原因") as HTMLSelectElement;
+  selector.value = "removed";
+  selector.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  await batchSubmit(2);
+  await answer("finding.decide", ok({
+    items: ["f1", "f2"].map((id) => ({ operation_id: id, id, state: "fixed" })),
+    place_check_incomplete: true,
+    remaining_places: [
+      { document: { document_id: "d1", project_id: "project", filename: "partial.ini", place_count: 1 }, places: ["/a.ini"], places_incomplete: true },
+      { document: { document_id: "d2", project_id: "project", filename: "exact.ini", place_count: 3 }, places: ["/b.ini", "/c.ini", "/d.ini"] },
+    ],
+  } satisfies FindingDecideResult));
+  expect(listPane().textContent).toContain("位置没有核全");
+  expect(listPane().textContent).toContain("至少 1 处");
+  expect(listPane().textContent).toContain("共 3 处");
+});
+
+// REQ: GRF-002
+// REQ: ING-009
+test("位置没有核全时，清单和详情按至少几处显示", async () => {
+  const doc = { document_id: "d1", project_id: "project", filename: "handoff.ini", place_count: 1 };
+  const finding = { document_places: [doc], places_incomplete: true };
+  await start(page([item("f1", finding)]));
+  await open("f1");
+  await answer("finding.show", ok(show("f1", { finding })));
+  for (const panel of [listPane(), detailPane()]) {
+    expect(panel.textContent).toContain("位置没有核全");
+    expect(panel.textContent).toContain("至少 1 处");
+  }
+});
+
+// REQ: GRF-002
+// REQ: ING-009
+test("重读后展开的位置重新从第一页取，丢掉已注销位置和迟到的旧续页", async () => {
+  const doc = { document_id: "d1", project_id: "project", filename: "handoff.ini", place_count: 3 };
+  const listWith = (place_count: number) => page([item("f1", { document_places: [{ ...doc, place_count }] })]);
+  const detailWith = (place_count: number) => show("f1", { finding: { document_places: [{ ...doc, place_count }] } });
+  const detailsIn = (panel: HTMLElement) => only(all((el) => el.tagName === "DETAILS", panel), "导入位置") as HTMLDetailsElement;
+  holdNames = true;
+  await start(listWith(3));
+  await open("f1");
+  await answer("finding.show", ok(detailWith(3)));
+  const panels = [listPane(), detailPane()];
+  for (const panel of panels) {
+    const details = detailsIn(panel);
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    await settle();
+    await answer("doc.show", ok({ import_places: { place_count: 3, places: ["/old/archived.ini"] } }));
+  }
+  await pressKey(detailsIn(panels[0]!), "findings.places.next");
+  const late = pending("doc.show")[0]!;
+  expect(late.params.place_offset).toBe(1);
+  await leaveAndReturn();
+  await answer("finding.list", ok(listWith(2)));
+  await answer("finding.stats", ok(stats(1)));
+  await answer("finding.show", ok(detailWith(2)));
+  const fresh = pending("doc.show").filter((request) => request !== late);
+  expect(fresh.map((request) => request.params.place_offset)).toEqual([0, 0]);
+  for (const request of fresh) {
+    await answer("doc.show", ok({ import_places: { place_count: 2, places: ["/now/a.ini", "/now/b.ini"] } }), request);
+  }
+  await answer("doc.show", ok({ import_places: { place_count: 3, places: ["/old/late.ini"] } }), late);
+  for (const panel of panels) {
+    const details = detailsIn(panel);
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("共 2 处");
+    expect(details.textContent).toContain("/now/b.ini");
+    expect(details.textContent).not.toContain("/old/");
+  }
+});
+
 describe("换筛选后的读取与重读的先后（#303）", () => {
   async function onSecondPage(): Promise<void> {
     await start(page(["a1"], "A2"));

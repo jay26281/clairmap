@@ -9,7 +9,7 @@ use crate::infra::db::{OpSpec, SqlError};
 use crate::modules::ingest::store::{
     self, Counts, NewBatch, NewDocument, NewItem, NewProvenance, NewRun,
 };
-use crate::modules::ingest::{IngestError, count_children, member_provenance_id};
+use crate::modules::ingest::{ImportPlaceIndex, IngestError, count_children, member_provenance_id};
 use crate::modules::project::ProjectSession;
 
 const BATCH: &str = "0190aaaa-0000-7000-8000-0000000000b1";
@@ -62,6 +62,126 @@ fn provenance<'a>(id: &'a str, batch: &'a str, doc: &'a str, ordinal: u64) -> Ne
         zone_id: None,
         zone_raw: None,
     }
+}
+
+#[test]
+fn ing_009_import_places_keep_stream_paths_and_ignore_member_self_edges() {
+    let project = TestProject::new();
+    let session = &project.session;
+    new_document(session, 1, 100);
+    new_document(session, 2, 100);
+    let (host, stream) = (doc_id(1), doc_id(2));
+    write_tx(session, |tx| -> Result<(), SqlError> {
+        for (id, path) in [("a", "D:/a.txt"), ("b", "D:/b.txt")] {
+            store::insert_provenance(
+                tx,
+                &NewProvenance {
+                    abs_path: Some(path),
+                    ..provenance(id, BATCH, &host, 0)
+                },
+            )?;
+        }
+        for (doc, name, path) in [
+            (&stream, "secret", "D:/a.txt:secret"),
+            (&host, "self", "D:/a.txt:self"),
+        ] {
+            store::insert_provenance(
+                tx,
+                &NewProvenance {
+                    method: codes::method::STREAM,
+                    relation: Some(codes::relation::STREAM),
+                    parent_document_id: Some(&host),
+                    abs_path: Some(path),
+                    ..provenance(name, BATCH, doc, 1)
+                },
+            )?;
+        }
+        store::insert_provenance(
+            tx,
+            &NewProvenance {
+                method: codes::method::MEMBER,
+                relation: Some(codes::relation::ARCHIVE_MEMBER),
+                parent_document_id: Some(&host),
+                abs_path: None,
+                ..provenance("member-self", BATCH, &host, 2)
+            },
+        )?;
+        Ok(())
+    });
+    let places = session
+        .db
+        .read(|view| ImportPlaceIndex::load(view, [stream.as_str(), host.as_str()], true))
+        .unwrap();
+    assert_eq!(places.count(&stream), (1, false), "流只在登记的宿主路径上");
+    assert_eq!(places.paths(&stream, 0, 10), ["D:/a.txt:secret"]);
+    assert_eq!(places.count(&host), (3, false), "两条文件出处和一条流出处");
+    assert_eq!(places.paths(&host, 0, 10).len(), 3);
+    let reply = project
+        .env
+        .engine()
+        .run_command(
+            "doc.show",
+            serde_json::json!({"document":host,"places":true}),
+        )
+        .unwrap();
+    assert_eq!(reply.data["import_places"]["place_count"], 3);
+}
+
+#[test]
+fn ing_009_import_places_follow_long_chains_across_batches() {
+    let project = TestProject::new();
+    let session = &project.session;
+    for n in 1..=21 {
+        new_document(session, n, 100);
+    }
+    write_tx(session, |tx| -> Result<(), SqlError> {
+        for n in 1_u8..=21 {
+            let doc = doc_id(n);
+            let batch = format!("0190aaaa-0000-7000-8000-{n:012x}");
+            let path = format!("D:/{n}.zip");
+            store::insert_provenance(
+                tx,
+                &NewProvenance {
+                    abs_path: Some(&path),
+                    ..provenance(&format!("root-{n}"), &batch, &doc, 0)
+                },
+            )?;
+            if n > 1 {
+                store::insert_provenance(
+                    tx,
+                    &NewProvenance {
+                        method: codes::method::MEMBER,
+                        parent_document_id: Some(&doc),
+                        relation: Some(codes::relation::ARCHIVE_MEMBER),
+                        abs_path: None,
+                        rel_path: Some("member"),
+                        ..provenance(&format!("member-{n}"), &batch, &doc_id(n - 1), 1)
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    });
+    let leaf = doc_id(1);
+    let reply = project
+        .env
+        .engine()
+        .run_command(
+            "doc.show",
+            serde_json::json!({"document":leaf,"places":true}),
+        )
+        .unwrap();
+    assert!(reply.error.is_none(), "跨批次的长链可以查看");
+    assert_eq!(reply.data["import_places"]["place_count"], 21);
+    let last = reply.data["import_places"]["places"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(
+        last,
+        &serde_json::json!(format!("D:/21.zip{}", " › member".repeat(20)))
+    );
 }
 
 #[test]

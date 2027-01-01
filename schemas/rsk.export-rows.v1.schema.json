@@ -375,6 +375,25 @@
         "id": {
           "type": "string"
         },
+        "place_count": {
+          "default": null,
+          "description": "资料在导入时记录的文件位置总数，包含超过本格式列出上限的部分。位置没有核全时为空。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "places": {
+          "default": [],
+          "description": "导入时的完整文件路径与容器链。超过列出上限时，末项说明余下处数和查看方法。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-untrusted": true
+        },
         "score": {
           "format": "float",
           "type": "number"

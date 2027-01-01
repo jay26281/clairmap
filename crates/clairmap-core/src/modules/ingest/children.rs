@@ -5,7 +5,7 @@
 //! - 一次消费运行第一次发布子文件时才建 `expand` 批次（[`ExpandBatch`]，D61 第 4 点），本次运行的成员出处都挂在它下面；
 //! - 全部写入发生在调用方的写事务里（任务记 `done` 的同一个事务，D61 第 1 点），不写审计（审计由外层的长操作负责）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use clairmap_contracts::ingest::{DocumentLocation, LocationStep};
 use clairmap_contracts::ir::ChildRelation;
@@ -439,11 +439,8 @@ pub(crate) fn count_children(
     )?)
 }
 
-/// 容器链的最多层数（与容器层数上限一致，`docs/specs/sandbox.md` 第 10 节）。
-const LOCATION_MAX_CONTAINERS: usize = 8;
-
-/// 文档的“所在位置”（`doc show`，D61 第 7 点）：从最早一条成员出处往上回溯到磁盘上的文件，至多 8 层
-/// （与容器层数上限一致）。`containers` 从外到内，第一项是磁盘上的文件（名称取它最早一条出处的文件名，`method` 是
+/// 文档的“所在位置”（`doc show`，D61 第 7 点）：从最早一条成员出处往上回溯到磁盘上的文件。
+/// 备用数据流直接用登记的路径。`containers` 从外到内，第一项是磁盘上的文件（名称取它最早一条出处的文件名，`method` 是
 /// `file` / `folder` / `note`），最后一项是本文档的直接容器；`member_name` 是本文档在直接容器里的成员路径。
 /// 同一内容出现在多处时（同一个压缩包导入两次、同一个成员出现在两个压缩包里）取最早一条成员出处，
 /// 其余的处数记在 `other_occurrences`。磁盘上导入的文件与随手记（没有任何成员出处）返回 `Ok(None)`。
@@ -456,6 +453,13 @@ pub(crate) fn document_location(
         return Ok(None);
     };
     let other_occurrences = store::count_container_provenance(view, document_id)?.saturating_sub(1);
+    if first.method == codes::method::STREAM {
+        return Ok(first.abs_path.map(|member_name| DocumentLocation {
+            containers: Vec::new(),
+            member_name,
+            other_occurrences,
+        }));
+    }
     let member_name = first
         .rel_path
         .clone()
@@ -464,17 +468,16 @@ pub(crate) fn document_location(
     // 从本文档的直接容器往上走；`inner` 暂存从内到外的各层，最后反过来。
     let mut inner: Vec<LocationStep> = Vec::new();
     let mut current = first.parent_document_id.clone();
+    let mut seen = HashSet::from([document_id.to_owned()]);
     loop {
-        if inner.len() >= LOCATION_MAX_CONTAINERS {
-            return Err(IngestError::Integrity {
-                reason: "容器链超过了层数上限",
-            });
-        }
         let Some(container) = current else {
             return Err(IngestError::Integrity {
                 reason: "成员出处没有指向容器",
             });
         };
+        if seen.len() > super::places::WALK_LIMIT || !seen.insert(container.clone()) {
+            return Ok(None);
+        }
         if store::find_document(view, &container)?.is_none() {
             return Err(IngestError::Integrity {
                 reason: "容器链上的文档不存在",
@@ -482,7 +485,7 @@ pub(crate) fn document_location(
         }
         match store::earliest_container_provenance(view, &container)? {
             // 这一层自己也是从容器里展开出来的：再往上走。
-            Some(outer) => {
+            Some(outer) if outer.method == codes::method::MEMBER => {
                 inner.push(LocationStep {
                     document_id: container,
                     name: outer
@@ -494,6 +497,18 @@ pub(crate) fn document_location(
                     relation: outer.relation,
                 });
                 current = outer.parent_document_id;
+            }
+            Some(stream) => {
+                let Some(name) = stream.abs_path else {
+                    return Ok(None);
+                };
+                inner.push(LocationStep {
+                    document_id: container,
+                    name,
+                    method: stream.method,
+                    relation: None,
+                });
+                break;
             }
             // 磁盘上的文件或随手记：链的起点。
             None => {
