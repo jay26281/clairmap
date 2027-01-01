@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   list: vi.fn(),
   refresh: vi.fn(),
+  notice: vi.fn(),
 }));
 
 vi.mock("../state.svelte", () => ({
@@ -17,7 +18,7 @@ vi.mock("../state.svelte", () => ({
   closeOverlay: vi.fn(),
   currentRules: () => ({ names: [], content: [] }),
   projectArchived: () => false,
-  pushNotice: vi.fn(),
+  pushNotice: mocks.notice,
   registerOnly: () => ({ until: "none" }),
 }));
 vi.mock("../pipeline-state.svelte", () => ({
@@ -69,6 +70,7 @@ test("点两份时分别只登记，前一份进行中仍能点下一份，完�
   firstDone({ ok: true });
   await vi.waitFor(() => expect(target.textContent).not.toContain("普通<甲>.md"));
   expect(target.textContent).toContain("已登记.doc");
+  expect(mocks.notice).toHaveBeenCalledWith("已重新加入解析队列。", expect.anything());
   secondDone({ ok: false, data: { registered_loss: { total: 0, held: { items: [{ document_id: "doc_2" }] } } } });
   await tick();
   expect(target.textContent).toContain("已登记.doc");

@@ -115,3 +115,20 @@ test("已有几条、重新登记、类别没用上：各说各的，都在，�
   for (const said of [t("notes.saved.restored"), t("notes.duplicate.added", { count: 2 }), t("notes.category.kept")]) expect(root.textContent).toContain(said);
   expect(root.textContent).not.toContain(t("notes.category.unused"));
 });
+
+// REQ: NTE-001
+test("项目库忙时随手记正文留在框里，再点发送同一份正文", async () => {
+  call.mockResolvedValueOnce({
+    ok: false, error: { code: "CONFLICT", message: "项目库正忙，这条笔记没有保存，请稍后重试。" },
+  }).mockResolvedValueOnce(reply({ created_note: true, note_id: "note-new" }));
+  view = mount(NoteDialog, { target: root });
+  await tick();
+  const button = all(root).find((element) => element.tagName === "BUTTON" && element.textContent?.includes(t("notes.save")))!;
+  button.click();
+  await vi.waitFor(() => expect(root.textContent).toContain("这条笔记没有保存"));
+  const text = all(root).find((element) => element.tagName === "TEXTAREA") as HTMLTextAreaElement;
+  expect(text.value).toBe("同样的交接正文");
+  button.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+  expect(call.mock.calls.map(([, params]) => params.text)).toEqual([text.value, text.value]);
+});

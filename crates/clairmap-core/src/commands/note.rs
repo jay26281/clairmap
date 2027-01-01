@@ -403,13 +403,25 @@ pub(super) fn note_error(error: NoteError) -> CommandError {
         };
         return CommandError::usage(error.to_string()).with_hint(hint);
     }
+    let busy = || {
+        CommandError::new(
+            ErrorCode::Conflict,
+            "项目库正忙，这条笔记没有保存，请稍后重试。",
+        )
+        .with_hint("命令行可稍后重跑同一条命令")
+    };
     match error {
-        NoteError::Ingest(error) => ingest_error(error),
-        // 另一个进程长时间占着项目库（重试到期限仍等不到写锁）：暂时的，稍后重试；这次笔记没有写入。
-        NoteError::Db(DbError::Busy { .. }) => {
-            CommandError::new(ErrorCode::Conflict, error.to_string())
-                .with_hint("另一个进程长时间占用项目库，这条笔记没有保存；稍后重跑同一条命令")
+        NoteError::Db(DbError::Busy { .. })
+        | NoteError::Ingest(crate::modules::ingest::IngestError::Db(DbError::Busy { .. })) => {
+            busy()
         }
+        NoteError::Sql(ref sql)
+        | NoteError::Ingest(crate::modules::ingest::IngestError::Sql(ref sql))
+            if sql.kind() == crate::infra::db::SqlErrorKind::Busy =>
+        {
+            busy()
+        }
+        NoteError::Ingest(error) => ingest_error(error),
         NoteError::Db(db) => project_command_error(ProjectError::Db(db)),
         NoteError::Integrity { .. } => CommandError::new(ErrorCode::Integrity, error.to_string())
             .with_hint("运行 clairmap doctor 查看详情与修复建议"),
@@ -425,6 +437,14 @@ pub(super) fn note_error(error: NoteError) -> CommandError {
             CommandError::new(ErrorCode::Usage, error.to_string())
         }
     }
+}
+
+/// 取写会话、配置或锁时，这一次随手记还没有写入。
+fn before_note_write(mut error: CommandError) -> CommandError {
+    if error.code == ErrorCode::Conflict {
+        error.message = format!("这条笔记没有保存。{}", error.message);
+    }
+    error
 }
 
 fn validate_input(text: Option<&str>, from_clipboard: bool) -> Result<(), CommandError> {
@@ -455,12 +475,14 @@ fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>
     }
     validate_input(params.text.as_deref(), params.from_clipboard)?;
     let (runtime, session) =
-        write_session(engine, params.project.as_deref(), AuditAction::NoteEdit)?;
+        write_session(engine, params.project.as_deref(), AuditAction::NoteEdit)
+            .map_err(before_note_write)?;
     let body = match params.text {
         Some(text) => Zeroizing::new(text),
         None => clipboard::read_text().map_err(clipboard_failure)?,
     };
-    let lock = super::lifecycle::mutation_lock(engine, &session, AuditAction::NoteEdit)?;
+    let lock = super::lifecycle::mutation_lock(engine, &session, AuditAction::NoteEdit)
+        .map_err(before_note_write)?;
     let mut result = note::edit_note(
         &session,
         &params.note,
@@ -500,8 +522,9 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
     validate_input(text.as_deref(), from_clipboard)?;
     let tags = crate::modules::classify::validate(category.as_deref(), &tag)
         .map_err(CommandError::usage)?;
-    let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;
-    let config = write_config(engine, &runtime, &session.id)?;
+    let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)
+        .map_err(before_note_write)?;
+    let config = write_config(engine, &runtime, &session.id).map_err(before_note_write)?;
     // 归档项目已在上一步被拒绝：被拒绝时不读剪贴板。
     let body: Zeroizing<String> = match text {
         Some(text) => Zeroizing::new(text),
@@ -585,15 +608,55 @@ mod tests {
     #[test]
     fn nte_001_a_busy_project_database_is_a_retryable_conflict_and_says_the_note_was_not_saved() {
         let busy = NoteError::Db(DbError::Busy {
-            path: PathBuf::from("project.db"),
+            path: PathBuf::from("fixture-private-directory/project.db"),
         });
         let mapped = note_error(busy);
         assert_eq!(mapped.code, ErrorCode::Conflict);
+        assert_eq!(mapped.message, "项目库正忙，这条笔记没有保存，请稍后重试。");
         let hint = mapped.hint.expect("有建议");
         assert!(
-            hint.contains("没有保存") && hint.contains("重跑同一条命令"),
+            hint.contains("重跑同一条命令") && !hint.contains("fixture-private-directory"),
             "{hint}"
         );
         assert!(!hint.contains("doctor"), "占用不是损坏：{hint}");
+    }
+
+    #[test]
+    fn nte_001_note_add_says_content_was_not_saved_when_opening_the_project_is_busy() {
+        use crate::infra::db::{OpSpec, SqlError};
+        use crate::modules::ingest::test_support::TestProject;
+        use clairmap_contracts::audit::Via;
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let _ = engine.runtime().unwrap();
+        let params = json!({"text":"合成待登记正文","no_parse":true});
+        let failed = std::thread::scope(|scope| {
+            let (locked, ready) = channel();
+            let (release, unlocked) = channel();
+            let db = &project.session.db;
+            let writer = scope.spawn(move || {
+                db.write(OpSpec::new(AuditAction::NoteAdd, Via::Cli), |_| {
+                    locked.send(()).unwrap();
+                    let _ = unlocked.recv_timeout(Duration::from_secs(20));
+                    Ok::<(), SqlError>(())
+                })
+                .unwrap();
+            });
+            ready.recv().unwrap();
+            let result = engine.run_command("note.add", params.clone());
+            release.send(()).unwrap();
+            writer.join().unwrap();
+            result
+        });
+        let error = failed.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message.contains("这条笔记没有保存"));
+        assert!(!error.message.contains("project.db"));
+        assert!(!error.message.contains("合成待登记正文"));
+        let retry = engine.run_command("note.add", params).unwrap();
+        assert!(retry.data["created_note"].as_bool().unwrap());
     }
 }
