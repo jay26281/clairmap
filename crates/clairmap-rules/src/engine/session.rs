@@ -54,6 +54,8 @@ pub(crate) struct FedBlock {
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
     pub(super) source_line: Option<u32>,
+    pub(super) source_line_end: Option<u32>,
+    pub(super) continues_line: bool,
     pub(super) password_continuation: bool,
     pub hidden: Option<HiddenReason>,
     pub(super) password_sheet: bool,
@@ -170,6 +172,7 @@ pub struct ExtractSession<'r> {
     id_order: VecDeque<u32>,
     open: Option<Unit>,
     pub(crate) mentions: Vec<CandidateMention>,
+    pub(crate) common_mentions: Vec<CandidateMention>,
     pub(crate) index: HashMap<MentionKey, usize>,
     pub(crate) stats: ExtractStats,
     pub(crate) stopped: Stop,
@@ -218,6 +221,7 @@ impl<'r> ExtractSession<'r> {
             id_order: VecDeque::new(),
             open: None,
             mentions: Vec::new(),
+            common_mentions: Vec::new(),
             index: HashMap::new(),
             stats: ExtractStats::default(),
             stopped: Stop::Running,
@@ -315,6 +319,8 @@ impl<'r> ExtractSession<'r> {
             text: block.text.to_string(),
             source_span: block.locator.source_span,
             source_line: block.locator.line_start,
+            source_line_end: block.locator.line_end.or(block.locator.line_start),
+            continues_line: false,
             password_continuation: false,
             hidden: block.hidden,
             password_sheet: block.locator.sheet.as_deref().is_some_and(|name| {
@@ -385,6 +391,28 @@ impl<'r> ExtractSession<'r> {
                             tail.contains("口令") || tail.contains("密码")
                         }
                 });
+        }
+        // 这个定位必须在处理上一单元之前写入：匹配时后一块可能还没入缓冲。
+        if let Some(previous) = self.buffer.last_mut()
+            && previous.seq.checked_add(1) == Some(block.seq)
+            && previous.parent_seq == block.parent_seq
+            && (matches!(
+                previous.kind,
+                BlockKind::Paragraph | BlockKind::TextLine | BlockKind::Code { .. }
+            ) && matches!(
+                block.kind,
+                BlockKind::Paragraph | BlockKind::TextLine | BlockKind::Code { .. }
+            ) || previous.kind == block.kind)
+            && !previous.text.ends_with(['\n', '\r'])
+            && !block.text.starts_with(['\n', '\r'])
+        {
+            previous.continues_line = match previous.source_line_end.zip(block.source_line) {
+                Some((end, start)) => end == start,
+                None => previous
+                    .source_span
+                    .zip(block.source_span)
+                    .is_some_and(|(end, start)| end.end == start.start),
+            };
         }
         let key = block.config.as_ref().map_or_else(
             || unit_key(&block.kind, block.parent_seq),
@@ -475,6 +503,7 @@ impl<'r> ExtractSession<'r> {
                 value: external_ref_kind_name(r.kind).to_string(),
             }],
             description: None,
+            common_record: false,
             parent: None,
             parent_id: None,
             role: Role::Ref,
@@ -510,6 +539,19 @@ impl<'r> ExtractSession<'r> {
         }
         self.resolve_pending_keys();
         super::xref::finish_accounts(&mut self.mentions, self.truncated);
+        if !self.common_mentions.is_empty() && !self.truncated {
+            let mut seen: HashSet<_> = self
+                .mentions
+                .iter()
+                .map(|mention| mention.id.clone())
+                .collect();
+            self.mentions.extend(
+                self.common_mentions
+                    .into_iter()
+                    .filter(|mention| seen.insert(mention.id.clone()))
+                    .take(self.max_mentions.saturating_sub(self.mentions.len())),
+            );
+        }
         Ok((
             Extraction {
                 mentions: self.mentions,
@@ -559,12 +601,16 @@ impl<'r> ExtractSession<'r> {
         self.stats.dropped_invalid += run.stats.dropped_invalid;
         let UnitRun {
             drafts,
+            common_drafts,
             tag_hits,
             truncated,
             ..
         } = run;
         self.record_tags(tag_hits);
         self.finalize_drafts(drafts, &range, &neighbors)?;
+        for draft in common_drafts {
+            self.emit_draft(draft)?;
+        }
         if truncated {
             self.truncated = true;
             self.stopped = Stop::Truncated;

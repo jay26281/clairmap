@@ -298,6 +298,8 @@ pub(super) fn rule_typed_columns(cells: &[(u32, u32, &str)]) -> BTreeSet<u32> {
             text: (*text).to_owned(),
             source_span: None,
             source_line: None,
+            source_line_end: None,
+            continues_line: false,
             password_continuation: false,
             hidden: None,
             password_sheet: false,

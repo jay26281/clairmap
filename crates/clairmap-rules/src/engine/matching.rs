@@ -14,6 +14,7 @@
 //! `bind_siblings` 的同级键提及。草稿交给会话在单元里收尾（近邻作用域、裸端口绑定、降噪、规范化、去重）。
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -133,6 +134,10 @@ pub(crate) struct UnitRun<'a> {
     pub drafts: Vec<Draft>,
     pub tag_hits: Vec<TagHit>,
     pub stats: RunStats,
+    /// 现有凭据规则认出的区间，保留到补充写法核对结束。
+    pub(crate) common_drafts: Vec<Draft>,
+    prior_credentials: BTreeMap<usize, Vec<Range<usize>>>,
+    collect_claims: bool,
     /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
     join_cache: Option<(usize, usize, String, usize)>,
 }
@@ -212,6 +217,12 @@ fn key_matches(key_value: &CompiledKeyValue, key: &Key<'_>) -> Option<Option<Cap
 struct Key<'a> {
     path: &'a str,
     last: String,
+}
+
+#[derive(Default)]
+struct CommonClaims {
+    prior: BTreeMap<usize, Vec<Range<usize>>>,
+    added: BTreeMap<(usize, usize), usize>,
 }
 
 impl<'a> Key<'a> {
@@ -335,6 +346,23 @@ fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
     }
 }
 
+fn merge_claims(by_block: &mut BTreeMap<usize, Vec<Range<usize>>>) {
+    for ranges in by_block.values_mut() {
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for range in ranges.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && last.end > range.start
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                merged.push(range);
+            }
+        }
+        *ranges = merged;
+    }
+}
+
 impl<'a> UnitRun<'a> {
     pub(crate) fn new(rs: &'a Compiled, buffer: &'a [FedBlock], unit: Range<usize>) -> Self {
         Self {
@@ -347,6 +375,9 @@ impl<'a> UnitRun<'a> {
             truncated: false,
             document_id: "",
             drafts: Vec::new(),
+            common_drafts: Vec::new(),
+            prior_credentials: BTreeMap::new(),
+            collect_claims: false,
             tag_hits: Vec::new(),
             stats: RunStats::default(),
             join_cache: None,
@@ -508,6 +539,12 @@ impl<'a> UnitRun<'a> {
             }
         }
         let needs_normalized = self.rs.has_keywords;
+        self.collect_claims = self.rs.common_forms.iter().any(|&(index, _)| {
+            self.selected(index)
+                && (full.is_empty()
+                    || matches!(self.rs.rules[index].gate, super::rule::RuleGate::None)
+                    || full.iter().any(|hits| hits.literal_hit(index)))
+        });
 
         // 第二遍：逐块跑规则。
         for k in start..end {
@@ -609,7 +646,169 @@ impl<'a> UnitRun<'a> {
                 }
             }
         }
+        if self.collect_claims && !self.truncated {
+            self.collect_claims = false;
+            let old = self.drafts.len();
+            self.run_common_forms(&full)?;
+            self.common_drafts = self.drafts.split_off(old);
+        }
         Ok(self)
+    }
+
+    /// 补充写法靠现有规则认过的区间避让，早于收尾的降噪、归一化与去重。
+    fn run_common_forms(&mut self, full: &[GateHits]) -> Result<(), ExtractError> {
+        let mut claims = None;
+        for k in self.unit.clone() {
+            let block = &self.buffer[k];
+            let previous = k
+                .checked_sub(1)
+                .and_then(|i| self.buffer.get(i))
+                .filter(|previous| {
+                    previous.parent_seq == block.parent_seq
+                        && previous.seq.checked_add(1) == Some(block.seq)
+                });
+            for &(index, form) in &self.rs.common_forms {
+                if !self.selected(index) {
+                    continue;
+                }
+                let rule = &self.rs.rules[index];
+                let Matcher::Regex(regex) = &rule.matcher else {
+                    continue;
+                };
+                let allow_previous = matches!(block.kind, BlockKind::KeyValue { .. });
+                let former = previous.filter(|_| allow_previous).and_then(|previous| {
+                    let same_line_comment = matches!(previous.kind, BlockKind::Paragraph)
+                        && previous.text.trim_start().starts_with('#');
+                    let previous = if same_line_comment {
+                        k.checked_sub(2)
+                            .and_then(|i| self.buffer.get(i))
+                            .filter(|name| {
+                                name.parent_seq == previous.parent_seq
+                                    && name.seq.checked_add(1) == Some(previous.seq)
+                                    && name.source_line == previous.source_line
+                            })
+                            .unwrap_or(previous)
+                    } else {
+                        previous
+                    };
+                    form.structured(block, previous)
+                });
+                if let Some(hit) = former {
+                    let claims = claims.get_or_insert_with(|| self.common_claims());
+                    self.accept_common_once(rule, k, hit.value.start, hit, claims)?;
+                }
+                if matches!(rule.gate, super::rule::RuleGate::Literals)
+                    && full
+                        .get(k - self.unit.start)
+                        .is_some_and(|hits| !hits.literal_hit(index))
+                {
+                    continue;
+                }
+                for anchor in regex.regex.find_iter(&block.text) {
+                    self.check_deadline()?;
+                    let Some(hit) = form.read(
+                        &block.text,
+                        anchor.start()..anchor.end(),
+                        previous
+                            .filter(|previous| {
+                                stitch_kind(&previous.kind) && stitch_kind(&block.kind)
+                            })
+                            .and_then(|previous| previous.text.lines().next_back()),
+                    ) else {
+                        continue;
+                    };
+                    let claims = claims.get_or_insert_with(|| self.common_claims());
+                    self.accept_common_once(rule, k, anchor.start(), hit, claims)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn common_claims(&mut self) -> CommonClaims {
+        let mut claims = CommonClaims {
+            prior: std::mem::take(&mut self.prior_credentials),
+            ..CommonClaims::default()
+        };
+        for draft in &self.drafts {
+            let start = draft.span.start as usize;
+            let end = draft.span.end as usize;
+            match draft.entity_type {
+                EntityType::Credential | EntityType::PasswordHash => {
+                    claims
+                        .prior
+                        .entry(draft.block)
+                        .or_default()
+                        .push(start..end);
+                }
+                _ => {}
+            }
+        }
+        merge_claims(&mut claims.prior);
+        claims
+    }
+
+    fn accept_common_once(
+        &mut self,
+        rule: &CompiledRule,
+        k: usize,
+        label: usize,
+        hit: super::common_forms::Hit,
+        claims: &mut CommonClaims,
+    ) -> Result<(), ExtractError> {
+        let block = &self.buffer[k];
+        if block.continues_line && hit.value.end == block.text.len() {
+            return Ok(());
+        }
+        if claims.prior.get(&k).is_some_and(|ranges| {
+            let i = ranges.partition_point(|r| r.end <= label);
+            ranges.get(i).is_some_and(|r| r.start < hit.value.end)
+        }) || claims
+            .added
+            .range((k, 0)..(k, hit.value.end))
+            .next_back()
+            .is_some_and(|(_, end)| *end > hit.value.start)
+        {
+            return Ok(());
+        }
+        claims.added.insert((k, hit.value.start), hit.value.end);
+        self.accept_common(rule, k, hit)
+    }
+
+    fn accept_common(
+        &mut self,
+        rule: &CompiledRule,
+        k: usize,
+        hit: super::common_forms::Hit,
+    ) -> Result<(), ExtractError> {
+        let block = &self.buffer[k];
+        let Some(located) = Located::new(
+            self.buffer,
+            k,
+            &block.text,
+            block.text.len(),
+            hit.value.start,
+            hit.value.end,
+        ) else {
+            return Ok(());
+        };
+        let before = self.drafts.len();
+        self.accept(
+            rule,
+            located,
+            rule.base_confidence(),
+            None,
+            None,
+            &[AttributePair {
+                name: "credential_kind".into(),
+                value: hit.subtype.into(),
+            }],
+            Vec::new(),
+        )?;
+        if let Some(draft) = self.drafts.get_mut(before) {
+            draft.common_record = true;
+        }
+        Ok(())
     }
 
     fn run_rule(
@@ -1093,6 +1292,29 @@ impl<'a> UnitRun<'a> {
             });
             return Ok(());
         };
+        if self.collect_claims {
+            for (kind, value) in std::iter::once((entity_type, &located)).chain(
+                children
+                    .iter()
+                    .map(|(child, value)| (child.entity_type, value)),
+            ) {
+                if matches!(
+                    kind,
+                    EntityType::Credential | EntityType::PasswordHash | EntityType::AccessKey
+                ) {
+                    self.prior_credentials
+                        .entry(value.block)
+                        .or_default()
+                        .push(value.span.start as usize..value.span.end as usize);
+                    if let Some(part) = value.parts.first() {
+                        self.prior_credentials
+                            .entry(value.block + 1)
+                            .or_default()
+                            .push(part.span.start as usize..part.span.end as usize);
+                    }
+                }
+            }
+        }
         if located.value.len() > rule.max_len {
             self.stats.dropped_oversize += 1;
             return Ok(());
@@ -1200,6 +1422,7 @@ impl<'a> UnitRun<'a> {
             entity_type,
             attributes,
             description,
+            common_record: false,
             parent: None,
             parent_id: None,
             role: Role::Main,
@@ -1238,6 +1461,7 @@ impl<'a> UnitRun<'a> {
                 entity_type: nested.entity_type,
                 attributes,
                 description: None,
+                common_record: false,
                 parent: Some(main),
                 parent_id: Some(parent_id.clone()),
                 role: Role::Child,
@@ -1297,6 +1521,7 @@ impl<'a> UnitRun<'a> {
                         entity_type: binding.entity_type,
                         attributes,
                         description: None,
+                        common_record: false,
                         parent: Some(main),
                         parent_id: Some(parent_id.clone()),
                         role: Role::Sibling,

@@ -536,7 +536,16 @@ fn compile_rule(
                 },
                 None => None,
             };
-            match required_literals(&parsed) {
+            let literals = match super::common_forms::Form::of(reference).filter(|_| ctx.builtin) {
+                Some(form) => Some(
+                    form.gate_literals()
+                        .iter()
+                        .map(|literal| literal.as_bytes().to_vec())
+                        .collect(),
+                ),
+                None => required_literals(&parsed),
+            };
+            match literals {
                 Some(literals) if ctx.gate.add(rule_index, &literals, false) => {
                     gate = RuleGate::Literals
                 }
@@ -1152,14 +1161,25 @@ pub(crate) fn compile_layer(
         }
     }
 
+    let common_forms = rules
+        .iter()
+        .filter_map(|rule| {
+            super::common_forms::Form::of(&rule.reference).map(|form| (rule.index, form))
+        })
+        .collect();
+    let regular_text = |rule: &&CompiledRule| {
+        rule.scans_text() && super::common_forms::Form::of(&rule.reference).is_none()
+    };
     let always: Vec<usize> = rules
         .iter()
-        .filter(|rule| rule.scans_text() && matches!(rule.gate, RuleGate::None))
+        .filter(regular_text)
+        .filter(|rule| matches!(rule.gate, RuleGate::None))
         .map(|rule| rule.index)
         .collect();
     let gated: Vec<usize> = rules
         .iter()
-        .filter(|rule| rule.scans_text() && matches!(rule.gate, RuleGate::Literals))
+        .filter(regular_text)
+        .filter(|rule| matches!(rule.gate, RuleGate::Literals))
         .map(|rule| rule.index)
         .collect();
     let key_value: Vec<usize> = rules
@@ -1263,6 +1283,7 @@ pub(crate) fn compile_layer(
         always,
         gated,
         key_value,
+        common_forms,
         examples,
         yara_digest: super::fingerprint::yara_digest(&yara),
         yara,
