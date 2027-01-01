@@ -1020,6 +1020,10 @@ const TYPE_COUNTS: &str = "SELECT entity_type, count(*) FROM ext_mention \
      WHERE deleted = 0 GROUP BY entity_type ORDER BY entity_type";
 const TYPE_COUNTS_OF_DOCUMENT: &str = "SELECT entity_type, count(*) FROM ext_mention \
      WHERE deleted = 0 AND document_id = ?1 GROUP BY entity_type ORDER BY entity_type";
+const PROJECT_MENTION_COUNTS: &str =
+    "SELECT entity_type, count(*), sum(example), sum(partial), sum(unbound)
+     FROM ext_mention INDEXED BY ext_mention_status_counts WHERE deleted = 0
+     GROUP BY entity_type ORDER BY entity_type";
 const FLAG_COUNTS: &str = "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
      FROM ext_mention WHERE deleted = 0";
 const FLAG_COUNTS_OF_DOCUMENT: &str = "SELECT coalesce(sum(example), 0), coalesce(sum(partial), 0), coalesce(sum(unbound), 0) \
@@ -1052,7 +1056,7 @@ pub(crate) fn count_mentions_by_type(
     })
 }
 
-/// 全项目一起数类型与标记，避免用类型索引逐条回表取标记。
+/// 全项目一起数类型与标记，沿覆盖索引的类型顺序分组。
 pub(crate) fn project_mention_counts(
     view: &Query<'_>,
 ) -> Result<
@@ -1068,19 +1072,13 @@ pub(crate) fn project_mention_counts(
         partial: 0,
         unbound: 0,
     };
-    view.for_each(
-        "SELECT entity_type, count(*), sum(example), sum(partial), sum(unbound)
-         FROM ext_mention NOT INDEXED WHERE deleted = 0
-         GROUP BY entity_type ORDER BY entity_type",
-        &[],
-        |row| {
-            counts.push((row.get_text(0)?, count_of(row.get_i64(1)?)));
-            flags.example += count_of(row.get_i64(2)?);
-            flags.partial += count_of(row.get_i64(3)?);
-            flags.unbound += count_of(row.get_i64(4)?);
-            Ok(true)
-        },
-    )?;
+    view.for_each(PROJECT_MENTION_COUNTS, &[], |row| {
+        counts.push((row.get_text(0)?, count_of(row.get_i64(1)?)));
+        flags.example += count_of(row.get_i64(2)?);
+        flags.partial += count_of(row.get_i64(3)?);
+        flags.unbound += count_of(row.get_i64(4)?);
+        Ok(true)
+    })?;
     Ok((counts, flags))
 }
 
@@ -1115,6 +1113,23 @@ fn count_of(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
+// 保留新增计数索引前按类型与规范值查找规则提及的执行计划。
+const CHANGED_READING_MODEL_SOURCES: &str =
+    "WITH modeled AS MATERIALIZED (
+         SELECT m.*, EXISTS(SELECT 1 FROM json_each(m.attributes) a
+           WHERE a.value->>'name'='source_partition' AND a.value->>'value'='header_map') AS header
+         FROM json_each(?1) j CROSS JOIN ext_mention m ON m.document_id=j.value
+         WHERE m.deleted=0 AND m.extractor_id='clairmap.llm' AND m.example=0
+     )
+     SELECT m.document_id, max(m.header),
+         max(NOT m.header AND NOT EXISTS(
+             SELECT 1 FROM ext_mention r INDEXED BY ext_mention_value
+             WHERE r.block_id=m.block_id AND r.document_id=m.document_id
+               AND r.span_start=m.span_start AND r.span_end=m.span_end
+               AND r.entity_type=m.entity_type AND r.normalized IS m.normalized AND r.parts IS m.parts
+               AND r.extractor_id='clairmap.rules' AND r.deleted=0 AND r.example=0 AND r.partial=0))
+     FROM modeled m GROUP BY m.document_id";
+
 /// 生效的模型表头、没有规则来源替代的模型正文提及。判断只读证据的标识，不返回值。
 pub(crate) fn changed_reading_model_sources(
     view: &Query<'_>,
@@ -1124,22 +1139,19 @@ pub(crate) fn changed_reading_model_sources(
         return Ok(Default::default());
     }
     let keys = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
-    Ok(view.query_all(
-        "WITH modeled AS MATERIALIZED (
-             SELECT m.*, EXISTS(SELECT 1 FROM json_each(m.attributes) a
-               WHERE a.value->>'name'='source_partition' AND a.value->>'value'='header_map') AS header
-             FROM json_each(?1) j CROSS JOIN ext_mention m ON m.document_id=j.value
-             WHERE m.deleted=0 AND m.extractor_id='clairmap.llm' AND m.example=0
-         )
-         SELECT m.document_id, max(m.header),
-             max(NOT m.header AND NOT EXISTS(SELECT 1 FROM ext_mention r WHERE r.block_id=m.block_id
-                    AND r.document_id=m.document_id AND r.span_start=m.span_start AND r.span_end=m.span_end
-                    AND r.entity_type=m.entity_type AND r.normalized IS m.normalized AND r.parts IS m.parts
-                    AND r.extractor_id='clairmap.rules' AND r.deleted=0 AND r.example=0 AND r.partial=0))
-         FROM modeled m GROUP BY m.document_id",
-        &[keys.as_str().into()],
-        |row| Ok((row.get_text(0)?,(row.get_i64(1)? != 0,row.get_i64(2)? != 0))),
-    )?.into_iter().collect())
+    Ok(view
+        .query_all(
+            CHANGED_READING_MODEL_SOURCES,
+            &[keys.as_str().into()],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    (row.get_i64(1)? != 0, row.get_i64(2)? != 0),
+                ))
+            },
+        )?
+        .into_iter()
+        .collect())
 }
 
 #[cfg(test)]
@@ -1317,6 +1329,109 @@ mod tests {
         }
     }
 
+    // REQ: NFR-002
+    #[test]
+    fn changed_reading_model_sources_use_the_value_index_for_both_distributions() {
+        use crate::modules::ingest::test_support::{TestProject, write_tx};
+        for (documents, mentions) in [(1, 20_100_i64), (2_031, 74_919_i64)] {
+            let p = TestProject::new();
+            let ids: Vec<_> = (1..=documents).map(|n| format!("doc_{n:032}")).collect();
+            write_tx(&p.session, |tx| {
+                // 分散样本的两万条规则提及分布在两千块。集中样本有十个大块，每块两千条规则提及和十条模型提及。
+                tx.execute(
+                    "WITH RECURSIVE sample(n) AS (
+                         VALUES(0) UNION ALL SELECT n+1 FROM sample WHERE n+1<?1
+                     ), fixture AS (
+                         SELECT n,
+                             CASE WHEN ?2 THEN CASE WHEN n<20100 THEN 1+n/2010
+                                 ELSE 11+(n-20100)%2021 END ELSE 1 END AS doc,
+                             CASE WHEN ?2 THEN n<20100 AND n%2010>=2000 ELSE n>=20000 END AS modeled
+                         FROM sample
+                     )
+                     INSERT INTO ext_mention
+                         (mention_id, document_id, block_id, span_start, span_end, entity_type, raw,
+                          normalized, extractor_id, extractor_version, confidence, created_by, created_hlc)
+                     SELECT printf('men_%032d',n), printf('doc_%032d',doc),
+                            printf('blk_%032d',CASE WHEN ?2 THEN doc ELSE n%2000 END),
+                            n*4, n*4+3, 'host', 'abc', CASE WHEN NOT modeled THEN 'abc' END,
+                            CASE WHEN modeled THEN 'clairmap.llm' ELSE 'clairmap.rules' END,
+                            '1', 0.9, 'fixture', 0
+                     FROM fixture",
+                    &[mentions.into(), (documents > 1).into()],
+                )?;
+                Ok::<_, SqlError>(())
+            });
+            p.session
+                .db
+                .read(|view| {
+                    let keys = serde_json::to_string(&ids).unwrap();
+                    let plan = view.query_all(
+                        &format!("EXPLAIN QUERY PLAN {CHANGED_READING_MODEL_SOURCES}"),
+                        &[keys.as_str().into()],
+                        |row| row.get_text(3),
+                    )?;
+                    assert!(
+                        plan.iter().any(|line| line
+                            == "SEARCH r USING INDEX ext_mention_value (entity_type=? AND normalized=?)"),
+                        "{plan:?}"
+                    );
+                    let expected = if documents == 1 { 1 } else { 10 };
+                    assert_eq!(
+                        changed_reading_model_sources(view, &ids)?,
+                        ids[..expected].iter().cloned().map(|id| (id, (false, true))).collect()
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn nfr_006_extract_status_reports_a_missing_index_in_a_current_project() {
+        use clairmap_contracts::cli::ErrorCode;
+
+        let project = crate::modules::ingest::test_support::TestProject::new();
+        let engine = project.env.engine();
+        let status = || engine.run_command("extract.status", serde_json::json!({}));
+        assert!(status().is_ok());
+        project
+            .session
+            .db
+            .tamper_for_tests("DROP INDEX ext_mention_status_counts")
+            .unwrap();
+        let Err(error) = status() else {
+            panic!("项目库缺索引应报错");
+        };
+        assert_eq!(error.code, ErrorCode::Integrity);
+        assert_eq!(error.message, "项目库缺了一个索引，请从备份恢复或重新导入");
+    }
+
+    // REQ: NFR-002
+    #[test]
+    fn project_mention_counts_use_the_covering_index_without_sorting() {
+        let p = crate::modules::ingest::test_support::TestProject::new();
+        let plan = p
+            .session
+            .db
+            .read(|view| {
+                let columns =
+                    view.query_all("PRAGMA index_info(ext_mention_status_counts)", &[], |row| {
+                        row.get_text(2)
+                    })?;
+                assert_eq!(columns, ["entity_type", "example", "partial", "unbound"]);
+                view.query_all(
+                    &format!("EXPLAIN QUERY PLAN {PROJECT_MENTION_COUNTS}"),
+                    &[],
+                    |row| row.get_text(3),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            plan,
+            ["SCAN ext_mention USING COVERING INDEX ext_mention_status_counts"]
+        );
+    }
+
     /// 三条计数分资料与全项目两种口径：墓碑都不算，三种标记分开数，不存在的资料为零。
     // REQ: EXT-001
     #[test]
@@ -1367,7 +1482,14 @@ mod tests {
                     mention(3, EntityType::Ip, false, false, true),
                 ],
             )?;
-            write_mentions(tx, b, &[mention(4, EntityType::Ip, true, false, false)])?;
+            write_mentions(
+                tx,
+                b,
+                &[
+                    mention(4, EntityType::Ip, true, false, false),
+                    mention(6, EntityType::Ip, true, true, false),
+                ],
+            )?;
             write_mentions(tx, gone, &[mention(5, EntityType::Ip, true, true, true)])?;
             write_doc_tags(tx, a, &[tag(1, "x/one"), tag(2, "x/two")])?;
             write_doc_tags(tx, b, &[tag(3, "x/one")])?;
@@ -1386,10 +1508,13 @@ mod tests {
                 );
                 assert_eq!(
                     count_mentions_by_type(view, None)?,
-                    [pair("host", 1), pair("ip", 3)]
+                    [pair("host", 1), pair("ip", 4)]
                 );
                 assert_eq!(flag_counts(view, Some(a))?, (1, 1, 1));
-                assert_eq!(flag_counts(view, None)?, (2, 1, 1));
+                assert_eq!(flag_counts(view, None)?, (3, 2, 1));
+                let (counts, flags) = project_mention_counts(view)?;
+                assert_eq!(counts, [pair("host", 1), pair("ip", 4)]);
+                assert_eq!((flags.example, flags.partial, flags.unbound), (3, 2, 1));
                 assert_eq!(
                     tag_counts(view, Some(a))?,
                     [pair("x/one", 1), pair("x/two", 1)]
@@ -1408,10 +1533,10 @@ mod tests {
             .unwrap();
     }
 
-    /// 全项目按类型数提及（`extract status` 用）只读值索引，不逐条回表。
+    /// 只数类型的全项目查询可用任一以类型开头的覆盖索引。
     // REQ: EXT-001
     #[test]
-    fn ext_001_project_type_counts_read_only_the_value_index() {
+    fn ext_001_project_type_counts_read_only_a_covering_index() {
         use crate::modules::ingest::test_support::TestProject;
         let p = TestProject::new();
         let plan = p
@@ -1423,9 +1548,10 @@ mod tests {
                 })
             })
             .unwrap();
-        assert_eq!(
-            plan,
-            ["SCAN ext_mention USING COVERING INDEX ext_mention_value"]
+        assert!(
+            plan == ["SCAN ext_mention USING COVERING INDEX ext_mention_value"]
+                || plan == ["SCAN ext_mention USING COVERING INDEX ext_mention_status_counts"],
+            "{plan:?}"
         );
     }
 }
