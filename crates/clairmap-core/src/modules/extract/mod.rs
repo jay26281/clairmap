@@ -199,6 +199,8 @@ const GLOBAL_TABLES: &[TableSpec] = &[
     TableSpec::table("ext_dictionary", TableClass::R),
 ];
 
+const MENTION_STATUS_COUNTS_MIGRATION_VERSION: u32 = 4;
+
 /// 项目库里的抽取模块迁移（模块键 `ext`）。
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "ext",
@@ -218,6 +220,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: dict::MODEL_DICTIONARY_SOURCE_VERSION,
             name: "model_dictionary_sources",
             sql: include_str!("migrations/0003_model_dictionary_sources.sql"),
+        },
+        Migration {
+            version: MENTION_STATUS_COUNTS_MIGRATION_VERSION,
+            name: "mention_status_counts",
+            sql: include_str!("migrations/0004_mention_status_counts.sql"),
         },
     ],
 };

@@ -86,6 +86,24 @@ struct FreezePoint {
     check: fn(&Upgraded),
 }
 
+const MENTION_STATUS_COUNTS_PROJECT: Versions = &[
+    ("sys", 1),
+    ("aud", 2),
+    ("job", 4),
+    ("ing", 6),
+    ("nte", 2),
+    ("prs", 5),
+    ("ext", 4),
+    ("llm", 3),
+    ("sch", 2),
+    ("ers", 2),
+    ("grf", 4),
+    ("qa", 1),
+    ("nav", 1),
+    ("cls", 1),
+    ("rsk", 10),
+];
+
 /// 冻结点清单，按时间先后。最后一个必须等于当前的模块集合（见防遗忘的元测试）。
 const FREEZE_POINTS: &[FreezePoint] = &[
     FreezePoint {
@@ -842,6 +860,14 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: RESTORED_SEED,
         check: check_entity_page_keys,
     },
+    FreezePoint {
+        name: "mention_status_counts",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: MENTION_STATUS_COUNTS_PROJECT,
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_entity_page_keys,
+    },
 ];
 
 #[test]
@@ -1529,6 +1555,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nte", 2),
             ("prs", 5),
             ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
+        "mention_status_counts",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 4),
             ("llm", 3),
             ("sch", 2),
             ("ers", 2),
@@ -2931,6 +2979,11 @@ fn run_point_with_legacy(
         point.project,
         project_before,
         interrupted,
+    );
+    assert_eq!(
+        mention_status_index_count(&upgraded.session.db),
+        1,
+        "{name}"
     );
     if legacy.is_none() {
         (point.check)(&upgraded);
@@ -4460,6 +4513,78 @@ fn nfr_006_upgrade_from_entity_page_keys_keeps_project_data() {
 #[test]
 fn nfr_006_upgrade_from_reading_revision_entity_page_keys_keeps_project_data() {
     run_point("reading_revision_entity_page_keys");
+}
+
+#[test]
+fn nfr_006_upgrade_from_mention_status_counts_keeps_project_data() {
+    run_point("mention_status_counts");
+}
+
+fn mention_status_index_count(db: &Db) -> i64 {
+    db.read(|view| {
+        view.query_i64(
+            "SELECT count(*) FROM sqlite_schema
+             WHERE type='index' AND name='ext_mention_status_counts' AND tbl_name='ext_mention'",
+            &[],
+        )
+    })
+    .expect("读提及计数索引")
+}
+
+#[test]
+fn nfr_006_mention_status_index_rolls_back_before_migration_commit() {
+    let env = super::Env::new();
+    let current = &crate::modules::extract::PROJECT_MIGRATIONS;
+    let at = current
+        .steps
+        .iter()
+        .position(|step| step.name == "mention_status_counts")
+        .expect("提及计数迁移");
+    let old = ModuleMigrations {
+        steps: &current.steps[..at],
+        ..*current
+    };
+    let through_index = ModuleMigrations {
+        steps: &current.steps[..=at],
+        ..*current
+    };
+    let open = |module: &ModuleMigrations, auditor: Arc<dyn crate::infra::db::Auditor>| {
+        env.open_with("project.db", super::Env::project_kind(), auditor, &[module])
+    };
+    let db = open(&old, Arc::new(SqlAuditor::new())).expect("旧库");
+    let before = migrations(&db);
+    assert_eq!(mention_status_index_count(&db), 0);
+    drop(db);
+
+    // 索引已经创建时让迁移审计失败，验证 DDL 与版本记录仍一起回滚。
+    let failing = super::FlakyAuditor::new();
+    failing.start_failing();
+    assert!(matches!(
+        open(&through_index, failing),
+        Err(crate::infra::db::DbError::Audit(_))
+    ));
+    let db = open(&old, Arc::new(SqlAuditor::new())).expect("仍能按旧版打开");
+    assert_eq!(mention_status_index_count(&db), 0);
+    assert_eq!(migrations(&db), before);
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open(&through_index, Arc::new(SqlAuditor::new())).expect("续跑迁移");
+        assert_eq!(mention_status_index_count(&db), 1);
+        assert_eq!(
+            migrations(&db)[before.len()..],
+            [(
+                "ext".to_owned(),
+                at as u64,
+                u64::from(current.steps[at].version),
+                true
+            )]
+        );
+        assert!(matches!(
+            verify_chain(&db).expect("检查审计链"),
+            ChainVerdict::Intact { .. }
+        ));
+    }
 }
 
 fn check_entity_page_keys(upgraded: &Upgraded) {
