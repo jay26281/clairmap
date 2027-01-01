@@ -35,7 +35,7 @@ use super::{
 };
 use crate::Engine;
 use crate::config;
-use crate::infra::db::{DbError, OpSpec};
+use crate::infra::db::{DbError, OpSpec, SqlErrorKind};
 use crate::modules::extract::{
     self, ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, RelaxGrouping,
     RulesetOptions, SandboxEnv,
@@ -559,6 +559,10 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
         DbError::Sql(error) if error.is_integrity() => {
             super::project::command_error(crate::modules::project::ProjectError::Sql(error))
         }
+        DbError::Sql(error) if error.kind() == SqlErrorKind::MissingIndex => CommandError::new(
+            ErrorCode::Integrity,
+            "项目库缺了一个索引，请从备份恢复或重新导入",
+        ),
         DbError::Sql(error) if error.message() == Some(extract::MODEL_DICTIONARY_BROKEN) => {
             CommandError::new(
                 ErrorCode::Integrity,
