@@ -1405,6 +1405,7 @@ fn run_stream(
     spec.check_entry(engine.via)?;
     match &spec.handler {
         Handler::Engine(handler) => {
+            let _open_wait = crate::infra::db::OpenWaitScope::command(engine.interrupt());
             let started = std::time::Instant::now();
             let log = runtime_log::for_command(engine, spec);
             if let Some(log) = &log {

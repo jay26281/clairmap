@@ -301,6 +301,17 @@ pub fn verify() -> Vec<Finding> {
 
 // ---------- 源文件访问（ADR-0032，设计 6.3） ----------
 
+/// 打开锁文件时不跟随符号链接，也不在 FIFO 或设备上阻塞。
+pub fn open_lock_file(path: &Path, write: bool) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .read(!write)
+        .write(write)
+        .create(write)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+}
+
 /// 只读打开普通文件内容，不跟随最后一级符号链接，也不会因为 FIFO 等特殊文件而阻塞：
 /// `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`，Linux 上尽力加 `O_NOATIME`（避免改动证据的访问时间；
 /// 非属主且无权限时得到 `EPERM`，降级成不带它再试一次）。打开后的复核（类型、标识、最终路径）由调用者做。

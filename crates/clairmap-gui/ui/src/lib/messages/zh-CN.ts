@@ -948,6 +948,8 @@ export const zhCN = {
   "opening.newer.hint": "请升级程序再打开它。资料没有损坏，也可以先换到别的项目。",
   "opening.backup": "升级前的备份没有留成，项目库还没升级",
   "opening.backup.hint": "项目库没有改动，旧版程序照常能用。按上面说的腾出空间或改好权限，再重试；也可以先换到别的项目。",
+  "opening.backup_resume": "续升时未能留备份，项目升级还没完成",
+  "opening.backup_resume.hint": "按上面说的腾出空间或改好权限，再用新版程序继续升级。也可以先换到别的项目。",
   "opening.damaged": "这个项目的库文件坏了",
   "opening.damaged.hint": "先别删它的文件夹：运行 clairmap doctor 看是哪里坏了，或用以前的备份恢复。也可以先换到别的项目。",
   "opening.blocked": "项目还没打开好，暂时不能导入、记一条、检索或设置分类。",

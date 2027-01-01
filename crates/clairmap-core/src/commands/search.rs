@@ -475,17 +475,26 @@ fn wait_while_busy<T>(
     engine: &Engine,
     open: impl Fn() -> Result<T, CommandError>,
 ) -> Result<T, CommandError> {
-    let since = Instant::now();
+    wait_while_busy_until(engine, Instant::now() + UPGRADE_WAIT, open)
+}
+
+fn wait_while_busy_until<T>(
+    engine: &Engine,
+    deadline: Instant,
+    open: impl Fn() -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
     loop {
         match open() {
             Err(error)
-                // 带提示代码的是另一回事（库比程序新），等也没用。
+                // 带提示代码的结果已说明原因，例如等待升级已超时。
                 if error.code == ErrorCode::Conflict
                     && error.advice.is_none()
-                    && since.elapsed() < UPGRADE_WAIT
+                    && Instant::now() < deadline
                     && !interrupted(engine) =>
             {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(
+                    Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+                );
             }
             opened => return opened,
         }
@@ -504,7 +513,9 @@ pub(super) fn open_upgraded<T>(
     if !upgrade {
         return open();
     }
-    let open_when_free = || wait_while_busy(engine, &open);
+    let deadline = Instant::now() + UPGRADE_WAIT;
+    let _wait = crate::infra::db::OpenWaitScope::until(deadline);
+    let open_when_free = || wait_while_busy_until(engine, deadline, &open);
     let opened = open_when_free()?;
     let modules = crate::modules::project_db_modules(&DbKind::Project {
         project_id: project.to_owned(),
@@ -518,46 +529,36 @@ pub(super) fn open_upgraded<T>(
     // 升级可能要独占项目库，自己的只读连接先关掉。
     drop(opened);
     let runtime = engine.runtime()?;
-    let status = || {
-        open()
-            .ok()
-            .and_then(|again| db(&again).migration_status(&modules).ok())
-    };
-    let mut seen = before.clone();
-    let mut since = Instant::now();
     while let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
-        let read = status();
-        let untouched = read.as_ref() == Some(&before);
-        let now = read.unwrap_or_else(|| seen.clone());
-        if upgrade_blocked(&error) && !interrupted(engine) {
-            // 占着库的多半是另一个头一次打开它的命令，正在升级：它做完就直接用，还在往前走就接着等。
-            if now.is_clean() {
-                break;
-            }
-            if now != seen {
-                seen = now;
-                since = Instant::now();
-                continue;
-            }
-            if since.elapsed() < UPGRADE_WAIT {
-                continue;
-            }
+        if !upgrade_blocked(&error) {
+            return Err(super::project::command_error(error));
         }
-        if upgrade_blocked(&error) {
-            let state = if untouched {
-                "项目库没有改动，"
-            } else {
-                "升级还没有做完，"
-            };
-            return Err(CommandError::new(
-                ErrorCode::Conflict,
-                "这个项目要先升级，没有升级成：别的程序正在写项目库",
-            )
-            .with_hint(format!(
-                "{state}资料没有损坏。等它做完，或关掉占着项目库的程序（另一个 clairmap、备份或杀毒软件），再运行一次。"
-            )));
+        let read = match open() {
+            Ok(again) => db(&again).migration_status(&modules).ok(),
+            Err(error) if error.code == ErrorCode::Conflict && error.advice.is_none() => None,
+            Err(error) => return Err(error),
+        };
+        if read.as_ref().is_some_and(MigrationStatus::is_clean) {
+            break;
         }
-        return Err(super::project::command_error(error));
+        if Instant::now() < deadline && !interrupted(engine) {
+            std::thread::sleep(
+                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+            );
+            continue;
+        }
+        let state = if read.as_ref() == Some(&before) {
+            "项目库没有改动，"
+        } else {
+            "升级还没有做完，"
+        };
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "这个项目要先升级，没有升级成：别的程序正在写项目库",
+        )
+        .with_hint(format!(
+            "{state}资料没有损坏。等它做完，或关掉占着项目库的程序（另一个 clairmap、备份或杀毒软件），再运行一次。"
+        )));
     }
     open_when_free()
 }

@@ -209,7 +209,7 @@ export interface ProjectOpening {
   phase: "checking" | "upgrading" | "waiting" | "failed";
   /** 没打开的原因：项目库比程序新、升级前的备份没留成、项目库坏了、项目已被删除、其余。 */
   reason?: "newer" | "backup" | "damaged" | "gone" | "error";
-  error: { code: string; message: string; hint?: string } | null;
+  error: NonNullable<Outcome<unknown>["error"]> | null;
 }
 
 export const app = $state({

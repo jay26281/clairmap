@@ -94,11 +94,17 @@ test("prj_004 项目库更新：请用户升级程序，不给没用的重试", 
 });
 
 test("prj_004 备份没留成与库坏了：说法不混，备份没留成能重试", async () => {
-  await show({ projectId: "乙", phase: "failed", reason: "backup", error: { code: "INTERNAL", message: "盘满", hint: "备份放在 D:/虚构/backups" } }, (root) => {
+  await show({ projectId: "乙", phase: "failed", reason: "backup", error: { code: "INTERNAL", message: "盘满", hint: "备份放在 D:/虚构/backups", advice: { code: "database.backup_failed", params: { resuming: false } } } }, (root) => {
     expect(root.textContent).toContain("备份没有留成");
     expect(root.textContent).toContain("旧版程序照常能用");
     expect(root.textContent).toContain("D:/虚构/backups");
     expect(root.textContent).not.toContain("坏了");
+    expect(buttons(root)).toHaveLength(2);
+  });
+  await show({ projectId: "乙", phase: "failed", reason: "backup", error: { code: "INTERNAL", message: "盘满", advice: { code: "database.backup_failed", params: { resuming: true } } } }, (root) => {
+    expect(root.textContent).toContain("项目升级还没完成");
+    expect(root.textContent).toContain("再用新版程序继续升级");
+    expect(root.textContent).not.toContain("旧版程序照常能用");
     expect(buttons(root)).toHaveLength(2);
   });
   await show({ projectId: "乙", phase: "failed", reason: "damaged", error: { code: "INTEGRITY", message: "完整性检查失败" } }, (root) => {

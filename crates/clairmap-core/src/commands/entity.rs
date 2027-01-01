@@ -737,6 +737,11 @@ pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
     let reason = match error {
         EntityDecisionError::SplitId(split) => return split_id_error(split),
         EntityDecisionError::Sql(ref sql) => sql.environment(),
+        EntityDecisionError::Db(
+            ref db @ (DbError::UpgradeWait { .. }
+            | DbError::UpgradeLockStorage { .. }
+            | DbError::InvalidUpgradeLock { .. }),
+        ) => return crate::runtime::database_error(db, "项目库"),
         EntityDecisionError::Db(ref db) => db.environment(),
         _ => None,
     };

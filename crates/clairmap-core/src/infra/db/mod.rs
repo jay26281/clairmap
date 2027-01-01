@@ -39,6 +39,9 @@ mod registry;
 mod sql;
 mod time;
 mod tx;
+mod upgrade_lock;
+
+pub(crate) use upgrade_lock::OpenWaitScope;
 
 #[cfg(test)]
 mod tests;
@@ -158,14 +161,24 @@ impl Db {
         // 测试：从写连接打开的那一刻起计数（迁移与启动恢复期间也算开着），打开失败时随之减去。
         #[cfg(test)]
         let live = live::LiveHandle::enter(&opts.kind);
-        let writer_conn = open::open_writer(
-            path,
-            key,
-            opts.secure_delete,
-            opts.busy_timeout,
-            opts.search_maintenance || opts.existing,
-            false,
-        )?;
+        let wait = upgrade_lock::OpenWait::new(opts.busy_timeout);
+        let open_writer = |timeout, existing, exclusive| {
+            let conn =
+                open::open_writer(path, key, opts.secure_delete, timeout, existing, exclusive)?;
+            if timeout != opts.busy_timeout {
+                conn.busy_timeout(opts.busy_timeout)
+                    .map_err(SqlError::from)?;
+            }
+            Ok::<_, DbError>(conn)
+        };
+        let initial =
+            |timeout| open_writer(timeout, opts.search_maintenance || opts.existing, false);
+        let search_fence = migrations.iter().any(|module| module.module == "sch");
+        let writer_conn = if search_fence {
+            wait.open_initial(path, opts.busy_timeout, initial)?
+        } else {
+            initial(opts.busy_timeout)?
+        };
         #[cfg(test)]
         let clock = match opts.wall_clock {
             Some(wall) => HlcClock::new(open::BoxedClock(wall)),
@@ -192,33 +205,45 @@ impl Db {
 
         core.keep_files(true)?;
 
-        // 用新的独占连接挡住仍打开的旧程序，保留到密文备份与迁移审计提交后。
-        // 关闭普通 writer 本身后才可抢独占锁；另一个迁移进程抢先完成时 run 会复核版本。
-        let migrations_applied = if migrate::needs_search_fence(&core, migrations)? {
-            let writer = core
-                .writer
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            // 独占连接不能与原连接同时触页；替位连接从不接触库文件或业务数据。
-            let placeholder = || rusqlite::Connection::open_in_memory().map_err(SqlError::from);
-            drop(std::mem::replace(&mut writer.conn, placeholder()?));
-            writer.conn =
-                open::open_writer(path, key, opts.secure_delete, opts.busy_timeout, true, true)?;
+        // 仍打开的旧程序不认检索标脏义务，由 SQLite 的主文件独占锁挡住。
+        let migrations_applied = if search_fence && core.inspect(migrate::needs_search_fence)? {
+            let set_connection = |core: &mut Core, conn| {
+                core.writer
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .conn = conn;
+            };
+            let close_connection = |core: &mut Core| -> Result<(), SqlError> {
+                // 替位连接从不接触库文件或业务数据。
+                set_connection(core, rusqlite::Connection::open_in_memory()?);
+                Ok(())
+            };
+            let open_existing =
+                |exclusive| open_writer(wait.remaining(opts.busy_timeout), true, exclusive);
+            close_connection(&mut core)?;
+            let _upgrade = wait.lock_search_fence(path)?;
+            #[cfg(test)]
+            tests::migration_backup::pause_at(
+                tests::migration_backup::PausePoint::SearchFenceAcquired,
+            );
+            // 等锁期间另一个打开者可能已经升级。读完版本即关闭读连接，免得自己挡住独占锁。
+            let reader = open::open_reader(path, key, wait.remaining(opts.busy_timeout))?;
+            let exclusive = Core::read_snapshot(&reader, migrate::needs_search_fence)
+                .map_err(|error| core.db_error(error))?;
+            drop(reader);
+            set_connection(&mut core, open_existing(exclusive)?);
             core.keep_files(true)?;
+            #[cfg(test)]
+            if exclusive {
+                tests::migration_backup::pause_at(
+                    tests::migration_backup::PausePoint::SearchFenceExclusive,
+                );
+            }
             let applied = migrate::run(&core, migrations)?;
-            let writer = core
-                .writer
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            drop(std::mem::replace(&mut writer.conn, placeholder()?));
-            writer.conn = open::open_writer(
-                path,
-                key,
-                opts.secure_delete,
-                opts.busy_timeout,
-                true,
-                false,
-            )?;
+            if exclusive {
+                close_connection(&mut core)?;
+                set_connection(&mut core, open_existing(false)?);
+            }
             applied
         } else {
             migrate::run(&core, migrations)?

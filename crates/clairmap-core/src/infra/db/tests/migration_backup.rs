@@ -39,6 +39,12 @@ const CRASH_EXIT: i32 = 42;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PausePoint {
     BeforeBackup,
+    SearchFenceWaiting,
+    SearchFenceAcquired,
+    SearchFenceExclusive,
+    BeforeInitialOpenWait,
+    BeforeProbeRemoval,
+    BeforeBackupCleanup,
     /// 备份已经写进临时文件，还没有改成正式名字。
     BackupUnpublished,
     BetweenSteps,
@@ -186,10 +192,18 @@ fn assert_two_steps_once(db: &Db, backed_up: bool) {
     assert_eq!(count(db, "tst_note"), 1);
 }
 
-fn wait_for_signal(path: &Path) {
-    let deadline = Instant::now() + WAIT;
+pub(in crate::infra::db) fn wait_for_signal(path: &Path) {
+    wait_for_signal_for(path, WAIT);
+}
+
+pub(in crate::infra::db) fn wait_for_signal_for(path: &Path, limit: Duration) {
+    let deadline = Instant::now() + limit;
     while !path.try_exists().expect("检查测试信号") {
-        assert!(Instant::now() < deadline, "等待测试同步信号超时");
+        assert!(
+            Instant::now() < deadline,
+            "等待测试同步信号 {} 超时",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -293,6 +307,71 @@ fn nfr_006_concurrent_migration_connections_keep_one_backup() {
     second.join().unwrap();
     assert_one_old_backup(&env, &frozen);
     assert_two_steps_once(&db, true);
+}
+
+#[test]
+fn nfr_006_persistent_backup_probe_denial_stops_the_upgrade() {
+    use super::super::migrate::{BackupAccess, TEST_BACKUP_ACCESS};
+
+    let (env, frozen) = old_database();
+    let path = env.path("project.db");
+    let before = fs::read(&path).unwrap();
+    TEST_BACKUP_ACCESS.set(Some((BackupAccess::RemoveProbe, 6)));
+    let kind = Env::project_kind();
+    let result = Db::open(
+        &path,
+        &KEY,
+        OpenOptions::new(kind.clone(), CLIENT),
+        Arc::new(SqlAuditor::new()),
+        &[crate::modules::audit::migrations(&kind), &TST_V3],
+    );
+    assert!(matches!(result, Err(DbError::BackupFailed { source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied));
+    assert!(TEST_BACKUP_ACCESS.take().is_none());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let upgraded = upgrade(env.dir.path(), CLIENT);
+    assert_two_steps_once(&upgraded, true);
+    assert_one_old_backup(&env, &frozen);
+}
+
+#[test]
+fn nfr_006_concurrent_cleanup_can_remove_the_other_openers_backup_probe() {
+    let (env, frozen) = old_database();
+    let (ready, wait_ready) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    let dir = env.dir.path().to_path_buf();
+    let probing = thread::spawn(move || {
+        upgrade_paused(
+            &dir,
+            OTHER_CLIENT,
+            PausePoint::BeforeProbeRemoval,
+            move || {
+                ready.send(()).unwrap();
+                wait_resume.recv_timeout(WAIT).unwrap();
+                use super::super::migrate::{BackupAccess, TEST_BACKUP_ACCESS};
+                TEST_BACKUP_ACCESS.set(Some((BackupAccess::RemoveProbe, 1)));
+            },
+        )
+    });
+    wait_ready.recv_timeout(WAIT).unwrap();
+    let files: Vec<_> = fs::read_dir(env.path("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "此时只有试写文件");
+    let probe = files[0].clone();
+    let listed = probe.clone();
+    let db = upgrade_paused(
+        env.dir.path(),
+        CLIENT,
+        PausePoint::BeforeBackupCleanup,
+        move || assert!(listed.is_file(), "开始清理之前试写文件仍在"),
+    );
+    assert!(!probe.try_exists().unwrap(), "另一个打开者清掉了试写文件");
+    resume.send(()).unwrap();
+    assert_two_steps_once(&probing.join().unwrap(), true);
+    assert_two_steps_once(&db, true);
+    assert_one_old_backup(&env, &frozen);
 }
 
 #[test]

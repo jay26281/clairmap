@@ -152,7 +152,18 @@ impl ReadOnlyDb {
         #[cfg(test)]
         let live = super::live::LiveHandle::enter(&kind);
         super::open::choose_memory_protection(path, &kind);
-        let conn = open_reader(path, key, BUSY_TIMEOUT)?;
+        let wait = super::upgrade_lock::OpenWait::new(BUSY_TIMEOUT);
+        let conn = if matches!(kind, DbKind::Project { .. }) {
+            wait.open_initial(path, BUSY_TIMEOUT, |timeout| {
+                let conn = open_reader(path, key, timeout)?;
+                if timeout != BUSY_TIMEOUT {
+                    conn.busy_timeout(BUSY_TIMEOUT).map_err(SqlError::from)?;
+                }
+                Ok(conn)
+            })?
+        } else {
+            open_reader(path, key, BUSY_TIMEOUT)?
+        };
         let db = Self {
             conn,
             path: path.to_path_buf(),

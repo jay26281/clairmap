@@ -76,6 +76,7 @@ pub(super) fn migration<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 thread_local! {
     static COMPILED: Cell<u64> = const { Cell::new(0) };
+    static COMPILED_TRANSACTIONS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// 本线程到现在编译过多少个查询（子查询各算一个），换了绑定值而重新编译的也算。
@@ -84,12 +85,22 @@ pub(crate) fn compiled_queries() -> u64 {
     COMPILED.get()
 }
 
+/// 编译过的事务控制语句数，用来核对普通开库是否额外建立快照。
+#[cfg(test)]
+pub(super) fn compiled_transactions() -> u64 {
+    COMPILED_TRANSACTIONS.get()
+}
+
 /// 给连接装上授权回调。打开序列走完之后调用：此后连接上的每条语句都要经过 [`decide`]。
 pub(super) fn install(conn: &mut Connection, policy: Policy) -> rusqlite::Result<()> {
     conn.authorizer(Some(move |ctx: AuthContext<'_>| {
         #[cfg(test)]
-        if matches!(ctx.action, AuthAction::Select) {
-            COMPILED.set(COMPILED.get() + 1);
+        match ctx.action {
+            AuthAction::Select => COMPILED.set(COMPILED.get() + 1),
+            AuthAction::Transaction { .. } => {
+                COMPILED_TRANSACTIONS.set(COMPILED_TRANSACTIONS.get() + 1);
+            }
+            _ => {}
         }
         decide(policy, SCOPE.with(Cell::get), &ctx.action)
     }))
