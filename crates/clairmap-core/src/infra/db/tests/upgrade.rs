@@ -93,10 +93,7 @@ const MENTION_STATUS_COUNTS_PROJECT: Versions = &[
     ("ing", 6),
     ("nte", 2),
     ("prs", 5),
-    (
-        "ext",
-        crate::modules::extract::MENTION_STATUS_COUNTS_MIGRATION_VERSION,
-    ),
+    ("ext", 4),
     ("llm", 3),
     ("sch", 2),
     ("ers", 2),
@@ -1572,7 +1569,23 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
     (
         "mention_status_counts",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
-        MENTION_STATUS_COUNTS_PROJECT,
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 4),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
         0x0996_8e2a_aadc_3bc0,
     ),
 ];
@@ -4531,6 +4544,10 @@ fn nfr_006_mention_status_index_rolls_back_before_migration_commit() {
         steps: &current.steps[..at],
         ..*current
     };
+    let through_index = ModuleMigrations {
+        steps: &current.steps[..=at],
+        ..*current
+    };
     let open = |module: &ModuleMigrations, auditor: Arc<dyn crate::infra::db::Auditor>| {
         env.open_with("project.db", super::Env::project_kind(), auditor, &[module])
     };
@@ -4543,7 +4560,7 @@ fn nfr_006_mention_status_index_rolls_back_before_migration_commit() {
     let failing = super::FlakyAuditor::new();
     failing.start_failing();
     assert!(matches!(
-        open(current, failing),
+        open(&through_index, failing),
         Err(crate::infra::db::DbError::Audit(_))
     ));
     let db = open(&old, Arc::new(SqlAuditor::new())).expect("仍能按旧版打开");
@@ -4552,7 +4569,7 @@ fn nfr_006_mention_status_index_rolls_back_before_migration_commit() {
     drop(db);
 
     for _ in 0..2 {
-        let db = open(current, Arc::new(SqlAuditor::new())).expect("续跑迁移");
+        let db = open(&through_index, Arc::new(SqlAuditor::new())).expect("续跑迁移");
         assert_eq!(mention_status_index_count(&db), 1);
         assert_eq!(
             migrations(&db)[before.len()..],

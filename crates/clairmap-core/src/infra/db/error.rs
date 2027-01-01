@@ -24,6 +24,8 @@ pub(crate) enum SqlErrorKind {
     ReadOnly,
     /// `query_row` 期望一行却没有结果。
     NoRows,
+    /// 语句通过 INDEXED BY 指定的索引不存在。
+    MissingIndex,
     /// 被本层拒绝的用法：事务控制、DDL、PRAGMA、多条语句、参数个数不符等。
     Misuse,
     /// 读回的内容不合契约，见 [`SqlError::row_shape`]：错误里的数字是列号，不是 SQLite 结果码。
@@ -207,6 +209,18 @@ impl From<rusqlite::Error> for SqlError {
                     message: Some(AUTHORIZER_DENIED.to_string()),
                 }
             }
+            // SQLite 用通用的 SQLITE_ERROR 报缺失索引。只识别类别，不保留原始说明或名称。
+            rusqlite::Error::SqlInputError { error, msg, .. }
+            | rusqlite::Error::SqliteFailure(error, Some(msg))
+                if error.extended_code == rusqlite::ffi::SQLITE_ERROR
+                    && msg.starts_with("no such index: ") =>
+            {
+                Self {
+                    kind: SqlErrorKind::MissingIndex,
+                    code: error.extended_code,
+                    message: None,
+                }
+            }
             rusqlite::Error::SqliteFailure(failure, message) => {
                 let kind = match failure.code {
                     ErrorCode::ConstraintViolation => SqlErrorKind::Constraint,
@@ -280,6 +294,7 @@ impl fmt::Display for SqlError {
             SqlErrorKind::Busy => "数据库忙，等待超时",
             SqlErrorKind::ReadOnly => "只读连接不能写入",
             SqlErrorKind::NoRows => "查询没有返回行",
+            SqlErrorKind::MissingIndex => "缺少语句要用的索引",
             SqlErrorKind::Misuse => "不允许的用法",
             SqlErrorKind::Shape => "读回的记录不合格式",
             SqlErrorKind::Other if self.is_integrity() => "库文件里有读不出的页",
@@ -432,7 +447,7 @@ impl std::error::Error for MigrationError {}
 #[derive(Debug)]
 pub(crate) enum DbError {
     /// 打不开：密钥不对、文件被破坏、不是本程序创建的加密库，或加密参数不满足要求。
-    /// 密钥错与文件坏一律归到这一类，不说明是哪一种（SEC-005）；这是唯一建议“从备份恢复”的类别。
+    /// 密钥错与文件坏一律归到这一类，不说明是哪一种（SEC-005）。
     Integrity { path: PathBuf },
     /// 无法打开或创建数据库文件（路径、权限）。
     CannotOpen { path: PathBuf },
@@ -716,7 +731,7 @@ impl OpError for SqlError {
             SqlErrorKind::ReadOnly => "sql_read_only",
             SqlErrorKind::NoRows => "sql_no_rows",
             SqlErrorKind::Misuse => "sql_misuse",
-            SqlErrorKind::Other | SqlErrorKind::Shape => "sql_error",
+            SqlErrorKind::Other | SqlErrorKind::Shape | SqlErrorKind::MissingIndex => "sql_error",
         }
     }
 }

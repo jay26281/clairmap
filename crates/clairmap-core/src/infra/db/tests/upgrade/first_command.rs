@@ -1733,7 +1733,7 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "项目库没有提及计数索引",
-        |p| version_in(p.project, "ext") < version_in(latest(), "ext"),
+        |p| version_in(p.project, "ext") < version_in(MENTION_STATUS_COUNTS_PROJECT, "ext"),
         "reading_revision_entity_page_keys",
     ),
     (
