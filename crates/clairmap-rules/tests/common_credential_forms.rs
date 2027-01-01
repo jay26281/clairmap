@@ -322,7 +322,7 @@ fn ext_008_mixed_password_forms_report_each_occurrence_once() {
             4 => (format!("name: mail.password\nvalue: '{value}'"), NAMED),
             5 => (format!("INFO item=APP_PASSWORD value=\"{value}\""), NAMED),
             6 => (format!("mysql_password: {value}"), BARE),
-            _ => (format!("password: \"{value}\""), LEGACY),
+            _ => (format!("password={value}\nstatus=ready"), LEGACY),
         };
         let mut blocks = vec![InputBlock::paragraph("assignment", &text)];
         // 把口令列里的真实口令、说明与正文赋值混在同一份资料里。
