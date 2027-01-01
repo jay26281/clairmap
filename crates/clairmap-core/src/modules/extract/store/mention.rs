@@ -1113,7 +1113,7 @@ fn count_of(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-// 按块找可替代的规则提及。同类型、同标记的提及可能遍布整个项目。
+// 保留新增计数索引前按类型与规范值查找规则提及的执行计划。
 const CHANGED_READING_MODEL_SOURCES: &str =
     "WITH modeled AS MATERIALIZED (
          SELECT m.*, EXISTS(SELECT 1 FROM json_each(m.attributes) a
@@ -1123,7 +1123,7 @@ const CHANGED_READING_MODEL_SOURCES: &str =
      )
      SELECT m.document_id, max(m.header),
          max(NOT m.header AND NOT EXISTS(
-             SELECT 1 FROM ext_mention r INDEXED BY ext_mention_block
+             SELECT 1 FROM ext_mention r INDEXED BY ext_mention_value
              WHERE r.block_id=m.block_id AND r.document_id=m.document_id
                AND r.span_start=m.span_start AND r.span_end=m.span_end
                AND r.entity_type=m.entity_type AND r.normalized IS m.normalized AND r.parts IS m.parts
@@ -1331,50 +1331,59 @@ mod tests {
 
     // REQ: NFR-002
     #[test]
-    fn changed_reading_model_sources_seek_rules_in_the_same_block() {
+    fn changed_reading_model_sources_use_the_value_index_for_both_distributions() {
         use crate::modules::ingest::test_support::{TestProject, write_tx};
-        let p = TestProject::new();
-        let document = "doc_00000000000000000000000000000001";
-        write_tx(&p.session, |tx| {
-            // 同类型、同标记的提及很多，模型提及的规范值为空。只有块索引能把规则提及缩到所在的块。
-            tx.execute(
-                "WITH RECURSIVE sample(n) AS (
-                     VALUES(1) UNION ALL SELECT n+1 FROM sample WHERE n<20100
-                 )
-                 INSERT INTO ext_mention
-                     (mention_id, document_id, block_id, span_start, span_end, entity_type, raw,
-                      normalized, extractor_id, extractor_version, confidence, created_by, created_hlc)
-                 SELECT printf('men_%032d',n), ?1, printf('blk_%032d',(n-1)%2000), 0, 3, 'host',
-                        'abc', CASE WHEN n<=20000 THEN 'abc' END,
-                        CASE WHEN n<=20000 THEN 'clairmap.rules' ELSE 'clairmap.llm' END,
-                        '1', 0.9, 'fixture', 0
-                 FROM sample",
-                &[document.into()],
-            )?;
-            Ok::<_, SqlError>(())
-        });
-        p.session
-            .db
-            .read(|view| {
-                let ids = [document.to_owned()];
-                let keys = serde_json::to_string(&ids).unwrap();
-                let plan = view.query_all(
-                    &format!("EXPLAIN QUERY PLAN {CHANGED_READING_MODEL_SOURCES}"),
-                    &[keys.as_str().into()],
-                    |row| row.get_text(3),
+        for (documents, mentions) in [(1, 20_100_i64), (2_031, 74_919_i64)] {
+            let p = TestProject::new();
+            let ids: Vec<_> = (1..=documents).map(|n| format!("doc_{n:032}")).collect();
+            write_tx(&p.session, |tx| {
+                // 分散样本的两万条规则提及分布在两千块。集中样本有十个大块，每块两千条规则提及和十条模型提及。
+                tx.execute(
+                    "WITH RECURSIVE sample(n) AS (
+                         VALUES(0) UNION ALL SELECT n+1 FROM sample WHERE n+1<?1
+                     ), fixture AS (
+                         SELECT n,
+                             CASE WHEN ?2 THEN CASE WHEN n<20100 THEN 1+n/2010
+                                 ELSE 11+(n-20100)%2021 END ELSE 1 END AS doc,
+                             CASE WHEN ?2 THEN n<20100 AND n%2010>=2000 ELSE n>=20000 END AS modeled
+                         FROM sample
+                     )
+                     INSERT INTO ext_mention
+                         (mention_id, document_id, block_id, span_start, span_end, entity_type, raw,
+                          normalized, extractor_id, extractor_version, confidence, created_by, created_hlc)
+                     SELECT printf('men_%032d',n), printf('doc_%032d',doc),
+                            printf('blk_%032d',CASE WHEN ?2 THEN doc ELSE n%2000 END),
+                            n*4, n*4+3, 'host', 'abc', CASE WHEN NOT modeled THEN 'abc' END,
+                            CASE WHEN modeled THEN 'clairmap.llm' ELSE 'clairmap.rules' END,
+                            '1', 0.9, 'fixture', 0
+                     FROM fixture",
+                    &[mentions.into(), (documents > 1).into()],
                 )?;
-                assert!(
-                    plan.iter()
-                        .any(|line| line == "SEARCH r USING INDEX ext_mention_block (block_id=?)"),
-                    "{plan:?}"
-                );
-                assert_eq!(
-                    changed_reading_model_sources(view, &ids)?,
-                    [(document.to_owned(), (false, true))].into()
-                );
-                Ok(())
-            })
-            .unwrap();
+                Ok::<_, SqlError>(())
+            });
+            p.session
+                .db
+                .read(|view| {
+                    let keys = serde_json::to_string(&ids).unwrap();
+                    let plan = view.query_all(
+                        &format!("EXPLAIN QUERY PLAN {CHANGED_READING_MODEL_SOURCES}"),
+                        &[keys.as_str().into()],
+                        |row| row.get_text(3),
+                    )?;
+                    assert!(
+                        plan.iter().any(|line| line
+                            == "SEARCH r USING INDEX ext_mention_value (entity_type=? AND normalized=?)"),
+                        "{plan:?}"
+                    );
+                    let expected = if documents == 1 { 1 } else { 10 };
+                    assert_eq!(
+                        changed_reading_model_sources(view, &ids)?,
+                        ids[..expected].iter().cloned().map(|id| (id, (false, true))).collect()
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     #[test]
