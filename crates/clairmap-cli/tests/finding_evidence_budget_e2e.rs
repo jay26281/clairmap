@@ -124,8 +124,14 @@ fn verify_edges(edges: usize) {
             }
         } else {
             let mut rows = output.lines();
-            assert!(rows.next().expect("CSV 表头").ends_with(",\"unavailable\""));
-            let rows: Vec<_> = rows.collect();
+            assert!(
+                rows.next()
+                    .expect("CSV 表头")
+                    .ends_with(",\"unavailable\",\"place_count\",\"places\"")
+            );
+            let rows: Vec<_> = rows
+                .map(|row| row.rsplit_once(",\"1\",\"").expect("有一处导入位置").0)
+                .collect();
             assert_eq!(rows.len(), edges + 1);
             assert!(
                 rows.iter()

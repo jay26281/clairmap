@@ -448,6 +448,39 @@ pub fn write_file(root: &Path, rel: &str, body: &[u8]) -> PathBuf {
     path
 }
 
+/// 只有一个成员、不压缩的 zip。
+pub fn stored_zip(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut crc = u32::MAX;
+    for byte in body {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    let size = u32::try_from(body.len()).unwrap();
+    let mut common = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x5A];
+    for value in [!crc, size, size] {
+        common.extend(value.to_le_bytes());
+    }
+    common.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+    common.extend([0, 0]);
+    let mut out = b"PK\x03\x04".to_vec();
+    out.extend(&common);
+    out.extend(name.as_bytes());
+    out.extend(body);
+    let start = u32::try_from(out.len()).unwrap();
+    out.extend(b"PK\x01\x02\x14\0");
+    out.extend(&common);
+    out.extend([0; 14]);
+    out.extend(name.as_bytes());
+    let length = u32::try_from(out.len()).unwrap() - start;
+    out.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    out.extend(length.to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
 /// 目录下全部文件（递归，不跟随链接），按路径排序。
 pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -317,6 +317,17 @@ structure!(DispositionSummary {
     pub reason: Option<DispositionReason>,
 });
 
+structure!(
+    /// 一份资料在导入时记录的文件位置数。
+    FindingDocumentPlaces {
+        pub document_id: String,
+        pub project_id: String,
+        #[schemars(extend("x-untrusted" = true))]
+        pub filename: String,
+        pub place_count: u64,
+    }
+);
+
 structure!(FindingItem {
     pub id: String,
     #[serde(rename = "type")]
@@ -334,6 +345,12 @@ structure!(FindingItem {
     pub subject: FindingSubject,
     pub evidence_count: u64,
     pub document_count: u64,
+    /// 本地清单与详情中的导入位置。没有核全时，所列处数为下界。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_places: Vec<FindingDocumentPlaces>,
+    /// 有关资料未存全，或回溯导入位置达到上限。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub places_incomplete: bool,
     pub impact_count: u64,
     pub first_seen: FindingTime,
     pub last_seen: FindingTime,
@@ -766,8 +783,21 @@ structure!(FindingDecisionResult {
     pub state: FindingState,
 });
 
+structure!(FindingPlaceWarning {
+    pub document: FindingDocumentPlaces,
+    #[serde(default)]
+    pub places_incomplete: bool,
+    #[schemars(extend("x-untrusted" = true))]
+    pub places: Vec<String>,
+});
+
 structure!(FindingDecideResult {
     pub items: Vec<FindingDecisionResult>,
+    /// 标记“已从资料里删掉”时，提示同一内容在导入时有多处位置。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining_places: Vec<FindingPlaceWarning>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_check_incomplete: bool,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -837,6 +867,13 @@ structure!(
         /// 证据位置是否不可用，仅证据行提供。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub unavailable: Option<bool>,
+        /// 资料在导入时记录的文件位置总数，包含超过本格式列出上限的部分。位置没有核全时为空。
+        #[serde(default)]
+        pub place_count: Option<u64>,
+        /// 导入时的完整文件路径与容器链。超过列出上限时，末项说明余下处数和查看方法。
+        #[serde(default)]
+        #[schemars(extend("x-untrusted" = true))]
+        pub places: Vec<String>,
     }
 );
 

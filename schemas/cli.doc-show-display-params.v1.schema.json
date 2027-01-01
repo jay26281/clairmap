@@ -38,6 +38,21 @@
         "null"
       ]
     },
+    "place_offset": {
+      "default": null,
+      "description": "跳过前面的若干处导入位置，只与 `places` 一起使用。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "places": {
+      "default": false,
+      "description": "列出导入时的位置，包含多层容器。",
+      "type": "boolean"
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",

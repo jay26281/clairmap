@@ -138,7 +138,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .args(&DECIDE).audit(&[AuditAction::FindingDecision])
             .sample(|engine, _| serde_json::json!({"id":[sample_finding(engine)],"as":"confirmed"}))
             .examples(&[Example { note: "记录已更换口令", command: "clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated" }]),
-        CommandSpec::engine_checked("finding.export", "将发现或证据导出到指定文件", preflight_export, &[], export)
+        CommandSpec::engine_checked("finding.export", "将发现或证据及导入时的位置导出到指定文件", preflight_export, &[], export)
             .needs_state().scope(Scope::Project).effect(Effect::Write).local_only()
             .args(&EXPORT).audit(&[AuditAction::Export])
             .sample(|_, scratch| serde_json::json!({"out":scratch.join("findings.csv"),"without_values":true}))
@@ -388,6 +388,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
             p.sort,
             limit,
             p.cursor.as_deref(),
+            super::human_entry(engine.via),
         )?;
         if let Some(coverage) = &mut list.coverage {
             complete(engine, ctx, coverage)?;
@@ -417,7 +418,12 @@ fn show(engine: &Engine, p: FindingShowParams) -> Result<Reply<FindingShow>, Com
     check_id(&p.id)?;
     let limit = entity::page_limit(p.limit)?;
     read(engine, p.project.as_deref(), &[], |ctx| {
-        ctx.show(&p.id, limit, p.cursor.as_deref())
+        ctx.show(
+            &p.id,
+            limit,
+            p.cursor.as_deref(),
+            super::human_entry(engine.via),
+        )
     })
 }
 

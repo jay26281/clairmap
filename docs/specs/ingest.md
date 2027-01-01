@@ -345,7 +345,7 @@ D201 在现有键序末尾追加可选的 `read_as`。仅明写 `table` 或 `aut
 
 每个文件的出处：`abs_path`（展示形式）、`path_raw`（仅有损时）、`rel_path`（相对导入根，`/` 分隔；根本身是文件时为空）、`file_name`、`size`（读取到的长度与 `lstat` 一致才算数）、`file_modified_ms`、`file_created_ms`（Windows 创建时间；Linux 取不到出生时间则空）、`method`、`source`、`ordinal`，以及导入时间（`created_hlc` 的墙钟）与客户端 ID（`created_by`，ING-007）。
 
-**成员出处（切片 5，ADR-0036 D61 第 2 点）**：容器里展开出来的子文件各有一条 `method = member` 的出处。`rel_path` 是成员路径的展示形式（不可信，含 `../`、绝对路径、盘符、控制字符，只用于展示与按最后一段的扩展名分派，从不当作文件系统路径）；`path_raw` 是名称的无损字节（名称不是严格合法的 UTF-8 时都有，至多 4 KiB）；`file_name` 是路径最后一段（`/` 与 `\` 都算分隔符）；`size` 是子文件字节数；`file_modified_ms` 取容器里记录的修改时间（不可信，只作展示）；`abs_path` 为空。出处 ID 由第 2 节的成员公式派生，`ON CONFLICT DO NOTHING`：重新展开同一个容器不产生重复的出处。`doc show` 的“所在位置”从最早一条成员出处往上回溯到磁盘上的文件（至多 8 层）；`doc list --parent <文档>` 列出某个容器的直接子文件。
+**成员出处（切片 5，ADR-0036 D61 第 2 点）**：容器里展开出来的子文件各有一条 `method = member` 的出处。`rel_path` 是成员路径的展示形式（不可信，含 `../`、绝对路径、盘符、控制字符，只用于展示与按最后一段的扩展名分派，从不当作文件系统路径）；`path_raw` 是名称的无损字节（名称不是严格合法的 UTF-8 时都有，至多 4 KiB）；`file_name` 是路径最后一段（`/` 与 `\` 都算分隔符）；`size` 是子文件字节数；`file_modified_ms` 取容器里记录的修改时间（不可信，只作展示）；`abs_path` 为空。出处 ID 由第 2 节的成员公式派生，`ON CONFLICT DO NOTHING`：重新展开同一个容器不产生重复的出处。`doc show` 的“所在位置”从登记的出处往上回溯，可跨批次读取完整的无环容器链；备用数据流用登记的路径。`doc list --parent <文档>` 列出某个容器的直接子文件。
 
 **Zone.Identifier（ING-008，仅 Windows）**是 NTFS 备用数据流，记录文件的下载来源（`ZoneId`、`ReferrerUrl`、`HostUrl`）。读取它是读文件元数据而不是文件内容，但它的内容**由任何程序都能写**，解析它就是在核心进程里解析不可信输入，所以它是红线 2 的**唯一例外**：用户 2026-11-30 答复“Allow the exception”批准（D31，ADR-0032 第 2 条，AGENTS.md 红线 2 旁有一句说明）。边界：
 

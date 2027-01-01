@@ -8,7 +8,7 @@ use std::{
 };
 
 use clairmap_core::test_support::{LoopbackModel, ModelFixtureResponse};
-use common::{Sandbox, path_arg};
+use common::{Sandbox, path_arg, stored_zip, write_file};
 use serde_json::Value;
 
 fn production(tag: &str) -> Option<Sandbox> {
@@ -22,6 +22,162 @@ fn production(tag: &str) -> Option<Sandbox> {
     let sandbox = Sandbox::with_worker(tag, &worker);
     sandbox.init();
     Some(sandbox)
+}
+
+#[test]
+fn ing_009_grf_002_finding_shows_imported_places_through_real_containers() {
+    let Some(sandbox) = production("finding-import-places") else {
+        return;
+    };
+    let input = sandbox.root().join("input");
+    let config = |suffix| format!("[portal]\nuser=portal_operator\npassword=Lp6!Dvz-{suffix}\n");
+    let direct = config("summer");
+    let inner = stored_zip("old/nested.ini", config("winter").as_bytes());
+    let outer = stored_zip("backup/inner.zip", &inner);
+    let mail = format!(
+        "From: ops@example.test\r\nTo: admin@example.test\r\nSubject: Handoff\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=handoff\r\n\r\n\
+         --handoff\r\nContent-Type: text/plain\r\n\r\nPlease review.\r\n\
+         --handoff\r\nContent-Type: application/octet-stream\r\n\
+         Content-Disposition: attachment; filename=attached.ini\r\n\r\n{}\r\n--handoff--\r\n",
+        config("spring").replace('\n', "\r\n")
+    );
+    for (name, bytes) in [
+        ("first.ini", direct.as_bytes()),
+        ("second.ini", direct.as_bytes()),
+        (
+            "archive.zip",
+            stored_zip("old/handoff.ini", direct.as_bytes()).as_slice(),
+        ),
+        ("outer-a.zip", outer.as_slice()),
+        ("outer-b.zip", outer.as_slice()),
+        ("mail-a.eml", mail.as_bytes()),
+        ("mail-b.eml", mail.as_bytes()),
+        ("single.ini", config("autumn").as_bytes()),
+    ] {
+        write_file(&input, name, bytes);
+    }
+    let imported = sandbox.json_data(&[
+        "import",
+        "--no-ocr",
+        "--until",
+        "graph",
+        "--on-duplicate",
+        "append",
+        &path_arg(&input),
+    ]);
+    assert_eq!(
+        sandbox.json_data(&["finding", "run", "--all"])["caught_up"],
+        true
+    );
+    let root_id = |name: &str| {
+        imported["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| {
+                item["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(name))
+            })
+            .unwrap()["document_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let child_id = |parent: &str| {
+        sandbox.json_data(&["doc", "list", "--parent", parent])["documents"][0]["document_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let outer = root_id("outer-a.zip");
+    let nested = child_id(&child_id(&outer));
+    let attached = child_id(&root_id("mail-a.eml"));
+    let direct = root_id("first.ini");
+    let archive = root_id("archive.zip");
+    let single = root_id("single.ini");
+    for (doc, required_paths) in [
+        (
+            direct.as_str(),
+            &["first.ini", "second.ini", "archive.zip › old/handoff.ini"][..],
+        ),
+        (
+            nested.as_str(),
+            &[
+                "outer-a.zip › backup/inner.zip › old/nested.ini",
+                "outer-b.zip › backup/inner.zip › old/nested.ini",
+            ][..],
+        ),
+        (
+            attached.as_str(),
+            &["mail-a.eml › attached.ini", "mail-b.eml › attached.ini"][..],
+        ),
+        (single.as_str(), &["single.ini"][..]),
+    ] {
+        let result = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        let finding = &result["items"][0];
+        let id = finding["id"].as_str().expect("资料有明文凭据发现");
+        let places = sandbox.json_data(&["doc", "show", doc, "--places"]);
+        assert_eq!(places["import_places"]["place_count"], required_paths.len());
+        let locations = places["import_places"]["places"].as_array().unwrap();
+        for path in required_paths {
+            assert!(
+                locations
+                    .iter()
+                    .any(|item| item.as_str().is_some_and(|s| s.ends_with(path)))
+            );
+        }
+        for text in [
+            sandbox
+                .run(&[
+                    "finding",
+                    "list",
+                    "--doc",
+                    doc,
+                    "--type",
+                    "plaintext_credential",
+                ])
+                .success()
+                .combined(),
+            sandbox.run(&["finding", "show", id]).success().combined(),
+        ] {
+            if required_paths.len() == 1 {
+                assert!(!text.contains("查看导入时的位置"));
+                assert!(!text.contains("共 1 处"));
+            } else {
+                assert!(text.contains(&format!("共 {} 处", required_paths.len())));
+                assert!(text.contains(&format!("clairmap doc show {doc}")));
+            }
+        }
+        if doc == direct {
+            let warning = sandbox
+                .run(&[
+                    "finding", "decide", id, "--as", "fixed", "--reason", "removed",
+                ])
+                .success()
+                .combined();
+            assert!(warning.contains("在导入时有多处位置"));
+            for path in required_paths {
+                assert!(warning.contains(path));
+            }
+        }
+    }
+    sandbox.run(&["doc", "delete", &archive, "--yes"]).success();
+    let reduced = sandbox.json_data(&["doc", "show", &direct, "--places"]);
+    assert_eq!(reduced["import_places"]["place_count"], 2);
+    let text = sandbox
+        .run(&["finding", "list", "--doc", &direct])
+        .success()
+        .combined();
+    assert!(text.contains("共 2 处"));
 }
 
 #[test]
@@ -789,7 +945,7 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
         let note = note["note_id"].as_str().unwrap();
         let history = sandbox.json_data(&["note", "history", note]);
         let version = history["versions"][0]["version_id"].as_str().unwrap();
-        sandbox
+        let edited = sandbox
             .run_stdin(
                 &[
                     "note",
@@ -799,15 +955,36 @@ fn assert_nested_password_reuse_refreshes(edit: bool) {
                     version,
                     "--text",
                     "-",
+                    "--no-parse",
                     "--json",
                 ],
                 "测试样本·虚拟数据 A 改版：本条不再记录任何账号。\n".as_bytes(),
             )
-            .success();
-        // 改完只解析了新版本，抽取与图谱还排着。推到图谱为止，风险留给下面那次增量来算。
-        for segment in ["extract", "graph"] {
-            sandbox.json_data(&["pipeline", "run", "--segment", segment]);
+            .success()
+            .data();
+        // 编辑命令的自动推进有时限。显式完成上游，风险留给下面那次增量来算。
+        let upstream = sandbox.json_data(&[
+            "pipeline",
+            "run",
+            "--segment",
+            "parse",
+            "--segment",
+            "extract",
+            "--segment",
+            "graph",
+        ]);
+        for segment in ["parse", "extract", "graph"] {
+            let row = upstream["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["segment"] == segment)
+                .unwrap();
+            assert_eq!(row["remaining"], 0, "{row}");
+            assert_eq!(row["failed"], 0, "{row}");
         }
+        let current = sandbox.json_data(&["doc", "show", edited["document_id"].as_str().unwrap()]);
+        assert_eq!(current["parse"]["state"], "current");
     } else {
         sandbox.json_data(&["doc", "delete", &a, "--yes"]);
     }

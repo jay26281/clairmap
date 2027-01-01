@@ -1099,15 +1099,13 @@
       "type": "object"
     },
     "DocumentLocation": {
-      "description": "`doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。\n\n展示写成 `外层.zip › a/内层.rar › b/c.txt`：`containers` 从外到内，最后一项之后是本文档自己的 `member_name`。\n至多 8 层，与容器层数的上限一致（sandbox.md 第 10 节）。同一个内容出现在多处时（同一个压缩包导入两次、或同一个成员\n出现在两个压缩包里）取最早一条成员出处，其余的处数记在 `other_occurrences`。",
+      "description": "`doc show` 的“所在位置”（ADR-0036 D61 第 7 点）：从磁盘上的文件到本文档的容器链。\n\n展示写成 `外层.zip › a/内层.rar › b/c.txt`：`containers` 从外到内，最后一项之后是本文档自己的 `member_name`。\n已登记的容器链可跨批次。备用数据流的登记路径直接放在 `member_name`，容器链为空。同一个内容出现在多处时（同一个压缩包导入两次、或同一个成员\n出现在两个压缩包里）取最早一条成员出处，其余的处数记在 `other_occurrences`。",
       "properties": {
         "containers": {
-          "description": "容器链，从外到内，1–8 项：第一项是磁盘上的文件，最后一项是本文档的直接容器。",
+          "description": "容器链，从外到内：第一项是磁盘上的文件，最后一项是本文档的直接容器。",
           "items": {
             "$ref": "#/$defs/LocationStep"
           },
-          "maxItems": 8,
-          "minItems": 1,
           "type": "array"
         },
         "member_name": {
@@ -1822,6 +1820,40 @@
           "type": "string"
         }
       ]
+    },
+    "ImportPlaces": {
+      "description": "一页仍保留的文件出处，路径记录于导入时。",
+      "properties": {
+        "next_offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "place_count": {
+          "description": "未核全时为已核到的处数下界。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "places": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-untrusted": true
+        },
+        "places_incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "place_count",
+        "places"
+      ],
+      "type": "object"
     },
     "LocationStep": {
       "description": "容器链上的一层。",
@@ -2992,6 +3024,17 @@
         }
       ],
       "description": "给用户的提示（切片 5 新增）：等待口令（D63 第 5 点）或已暂缓（D62 第 3 点）；都没有时不出现。"
+    },
+    "import_places": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportPlaces"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "请求 `--places` 时给出一页导入位置。"
     },
     "location": {
       "anyOf": [

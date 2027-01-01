@@ -35,9 +35,24 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
     } else {
         value
     };
+    let primary = match &item.subject {
+        FindingSubject::Document { document_id, .. } => item
+            .document_places
+            .iter()
+            .find(|place| place.document_id == *document_id),
+        _ => None,
+    };
+    let qualifier = if item.places_incomplete {
+        "至少"
+    } else {
+        "共"
+    };
+    let suffix = primary.map_or_else(String::new, |place| {
+        format!("  {qualifier} {} 处", place.place_count)
+    });
     let _ = writeln!(
         out,
-        "{}  {}  {:?}  {:.2}  {}  {}",
+        "{}  {}  {:?}  {:.2}  {}  {}{suffix}",
         safe_display(&item.id),
         safe_display(&item.title),
         item.severity,
@@ -45,6 +60,25 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
         item.state.as_str(),
         safe_display(value)
     );
+    for place in &item.document_places {
+        if Some(place) != primary {
+            let label = if place.filename.is_empty() {
+                &place.document_id
+            } else {
+                &place.filename
+            };
+            let _ = writeln!(
+                out,
+                "  {}  {qualifier} {} 处",
+                safe_display(label),
+                place.place_count
+            );
+        }
+        let _ = writeln!(out, "  查看导入时的位置：{}", place_command(place));
+    }
+    if item.places_incomplete {
+        let _ = writeln!(out, "  位置没有核全。可在同一项目的搜索页按原值搜索。");
+    }
     if item.model_only {
         let _ = writeln!(out, "  仅模型证据");
     }
@@ -57,6 +91,14 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
     if item.acceptance_expired {
         let _ = writeln!(out, "  接受风险已到期");
     }
+}
+
+fn place_command(place: &FindingDocumentPlaces) -> String {
+    format!(
+        "clairmap doc show {} --project {} --places",
+        safe_display(&place.document_id),
+        safe_display(&place.project_id)
+    )
 }
 
 /// 风险规则变了、旧结果还没重算完时的说明与命令。`documents` 为 0 时不写份数，`pending` 是待办里可推进的份数。
@@ -565,6 +607,41 @@ fn decide(value: &Value) -> Option<String> {
             safe_display(&item.operation_id)
         );
     }
+    if value.place_check_incomplete {
+        let _ = writeln!(
+            out,
+            "处置已记录。位置没有核全，可在同一项目的搜索页按原值搜索。"
+        );
+    } else if !value.remaining_places.is_empty() {
+        let _ = writeln!(out, "这份内容在导入时有多处位置，请逐处核对。");
+    }
+    for warning in value.remaining_places {
+        let place = &warning.document;
+        let (qualifier, lower) = if warning.places_incomplete {
+            ("至少", "至少")
+        } else {
+            ("共", "")
+        };
+        let _ = writeln!(
+            out,
+            "  {}  {qualifier} {} 处",
+            safe_display(&place.filename),
+            place.place_count
+        );
+        for path in &warning.places {
+            let _ = writeln!(out, "    {}", safe_display(path));
+        }
+        let remaining = place
+            .place_count
+            .saturating_sub(warning.places.len() as u64);
+        if remaining > 0 {
+            let _ = writeln!(
+                out,
+                "    {lower}还有 {remaining} 处。查看：{}",
+                place_command(place)
+            );
+        }
+    }
     Some(out)
 }
 
@@ -576,6 +653,9 @@ fn export(value: &Value) -> Option<String> {
         value.format,
         if value.with_values { "含" } else { "省略" }
     );
+    if value.items > 0 {
+        out.push_str("路径记录于导入时。\n");
+    }
     // 空文件本身看不出是哪一种，在回执里写明。
     let count = value.unfinished.unwrap_or_default();
     match &value.caveats {
@@ -762,6 +842,20 @@ fn run(value: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn grf_007_mixed_disposition_uses_each_warning_count() {
+        let text = decide(&json!({
+            "items": [], "place_check_incomplete": true,
+            "remaining_places": [
+                {"document":{"document_id":"d1","project_id":"p","filename":"partial.ini","place_count":1},"places":["/a"],"places_incomplete":true},
+                {"document":{"document_id":"d2","project_id":"p","filename":"exact.ini","place_count":3},"places":["/b","/c","/d"]}
+            ],
+        })).unwrap();
+        assert!(text.contains("位置没有核全，可在同一项目的搜索页按原值搜索"));
+        assert!(text.contains("partial.ini  至少 1 处"));
+        assert!(text.contains("exact.ini  共 3 处"));
+    }
 
     fn run_result(extra: Value) -> Value {
         let mut value = json!({

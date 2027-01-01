@@ -123,6 +123,49 @@ pub(crate) fn seed_document(
     Ok(())
 }
 
+/// 计时用的真实出处记录。外包可直接超限，也可逐层展开后超限。
+pub(crate) fn seed_shared_container_places(
+    session: &ProjectSession,
+    members: &[String],
+    nested: bool,
+) {
+    write_tx(session, |tx| {
+        let outer = "doc_fffffffffffffffffffffffffffffff0";
+        let client = tx.client_id().to_owned();
+        let clock = tx.hlc_packed();
+        seed_document(tx, outer)?;
+        let copies = if nested { 10_001i64 } else { 250_001i64 };
+        tx.execute(
+            "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<?1)
+             INSERT INTO ing_provenance (provenance_id,batch_id,document_id,method,ordinal,abs_path,file_name,created_hlc,created_by)
+             SELECT printf('root-%d',n),'batch',?2,'file',n,printf('/root-%d.zip',n),'outer.zip',?3,?4 FROM numbers",
+            &[copies.into(), outer.into(), clock.into(), client.as_str().into()],
+        )?;
+        let mut parent = outer.to_owned();
+        let mut add_member = |doc: &str, container: &str, copies: i64| {
+            seed_document(tx, doc)?;
+            tx.execute(
+                "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<?1)
+                 INSERT INTO ing_provenance (provenance_id,batch_id,document_id,method,ordinal,rel_path,file_name,created_hlc,created_by,parent_document_id,relation)
+                 SELECT printf('%s-%d',?2,n),'batch',?2,'member',n,'member','member',?3,?4,?5,'archive_member' FROM numbers",
+                &[copies.into(), doc.into(), clock.into(), client.as_str().into(), container.into()],
+            )?;
+            Ok::<_, SqlError>(())
+        };
+        if nested {
+            for level in 1..=3 {
+                let doc = format!("doc_{:032x}", 10_000 + level);
+                add_member(&doc, &parent, 3)?;
+                parent = doc;
+            }
+        }
+        for member in members {
+            add_member(member, &parent, 1)?;
+        }
+        Ok::<_, SqlError>(())
+    });
+}
+
 /// 让 `parent` 展开出一个压缩包成员，走正式的登记入口；返回成员的资料编号。
 pub(crate) fn expand_member(
     session: &ProjectSession,
