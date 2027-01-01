@@ -405,12 +405,10 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
             CommandError::new(code, error.to_string())
                 .with_advice(CommandAdvice::new(DB_DAMAGED, DOCTOR_HINT))
         }
-        DbError::Busy { .. } | DbError::Migration(MigrationError::StepFailed { .. })
-            if code == ErrorCode::Conflict =>
-        {
-            plain(&format!(
-                "另一个进程正在写{what}（另一个 clairmap 命令、备份软件或杀毒软件）：稍后重试，或关闭占用它的程序；没有任何内容被判定为损坏"
-            ))
+        DbError::Busy { .. } => CommandError::new(code, format!("{what}正忙，等待超时，请稍后重试。"))
+            .with_hint("等后台写入或占用数据库的其他操作结束，稍后重试"),
+        DbError::Migration(MigrationError::StepFailed { .. }) if code == ErrorCode::Conflict => {
+            CommandError::new(code, format!("{what}暂时无法完成升级，请稍后重试。"))
         }
         DbError::OpConflict => plain("等检索索引维护结束后重试"),
         DbError::Storage { .. } | DbError::CannotOpen { .. } => plain(STORAGE_HINT),
@@ -456,6 +454,9 @@ impl From<RuntimeError> for CommandError {
                 CommandError::new(code, message).with_hint(hint)
             }
             RuntimeError::Db(db) => database_error(db, "全局库"),
+            RuntimeError::Project(project @ ProjectError::LockTimeout { .. }) => {
+                CommandError::new(project_error_code(project), message)
+            }
             RuntimeError::Project(project) => {
                 CommandError::new(project_error_code(project), message).with_hint(DOCTOR_HINT)
             }

@@ -23,8 +23,11 @@ pub(crate) enum ProjectError {
     Key(KeyError),
     /// 文件或目录操作失败。
     Io { path: PathBuf, source: io::Error },
-    /// 等待生命周期锁超时：另一个进程正在创建或删除项目。
-    LockTimeout { path: PathBuf },
+    /// 等待生命周期锁超时；这把锁也用于普通写入。
+    LockTimeout {
+        #[allow(dead_code, reason = "只供内部调试，不显示在超时提示里")]
+        path: PathBuf,
+    },
     /// 注册表里的项目不在预期的状态（被另一个进程改动、或不存在）。
     StateChanged,
     /// 项目 ID 不是合法的 UUIDv7：拒绝把它拼进路径（防止损坏的注册表行指向数据目录之外）。
@@ -78,11 +81,9 @@ impl fmt::Display for ProjectError {
             Self::Audit(err) => write!(f, "{err}；操作未生效"),
             Self::Key(err) => write!(f, "{err}"),
             Self::Io { path, source } => write!(f, "文件操作失败 {}：{source}", path.display()),
-            Self::LockTimeout { path } => write!(
-                f,
-                "另一个进程正在创建或删除项目（{} 被占用），等待超时",
-                path.display()
-            ),
+            Self::LockTimeout { .. } => {
+                f.write_str("项目管理或后台写入仍在进行，等待超时。这次操作没有完成，请稍后重试。")
+            }
             Self::StateChanged => {
                 f.write_str("项目的状态与预期不符（可能有另一个进程正在处理它），操作未生效")
             }

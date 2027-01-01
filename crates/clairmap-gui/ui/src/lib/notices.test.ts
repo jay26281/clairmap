@@ -69,6 +69,26 @@ describe("core advice", () => {
     expect(presentAdvice(advice("project-1", "X")).key).toBe(first.key);
   });
 
+  it.each([
+    "编号 ent_1 涉及拆分，去向无法确认，请按 entity show 的提示选。",
+    "编号 ent_1 涉及拆分，这个编号已经没有有效证据，请到实体清单里按名称找；找不到，用 entity show 看这个编号怎么找回。",
+  ])("ERS-005 桌面拆分提示保留具体编号的找回命令", (message) => {
+    const notice = presentAdvice({ code: "entity.split_reassigned_id", message, params: { requested_entity_id: "ent_1", project: "prj_1" } });
+    expect(notice.text).toContain("在实体清单里按名称查找；找不到的，用命令行 clairmap entity show ent_1 --project prj_1 看");
+  });
+
+  it("ERS-005 资料注销后仍给出再拆的命令", () => {
+    const message = "留下的支持现在归 ent_2，若和另一方合在了一起，可在那个编号上再拆一次：clairmap entity split ent_2 --mention <提及 ID>（多条就重复 --mention）。再拆后请改用新拆出的编号。";
+    expect(presentAdvice({ code: "entity.split_reassigned_id", message, params: { project: "prj_1" } }).text)
+      .toContain("clairmap entity split ent_2 --mention <提及 ID> --project prj_1");
+  });
+
+  it("ERS-005 旧编号没有恢复途径时只让用户按名称找", () => {
+    const message = "编号 ent_1 涉及拆分，这个编号已经没有有效证据，请到实体清单里按名称找。";
+    expect(presentAdvice({ code: "entity.split_reassigned_id", message, params: { requested_entity_id: "ent_1" } }).text)
+      .toBe("编号 ent_1 涉及拆分，这个编号已经没有有效证据，请在实体清单里按名称查找。");
+  });
+
   it("ERS-005 offers current-side retry only when core allows it", () => {
     const advice = { code: "entity.split_reassigned_id", message: "核对当前一方", params: {} };
     const error = { code: "ENTITY_ID_SPLIT", message: advice.message, advice };
