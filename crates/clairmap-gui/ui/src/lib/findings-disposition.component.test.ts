@@ -307,6 +307,30 @@ test("记录已从资料里删掉的处置后，列出其余需要核对的导�
   for (const path of places) expect(listPane().textContent).toContain(path);
 });
 
+// REQ: GRF-007
+test("批量处置按各自的核全状态写至少或共几处", async () => {
+  await start(page(["f1", "f2"]));
+  await pick("f1");
+  await pick("f2");
+  await press(batchBar()!, label("finding.action", "fixed"));
+  const selector = only(all((el) => el.tagName === "SELECT", batchBar()!), "处置原因") as HTMLSelectElement;
+  selector.value = "removed";
+  selector.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  await batchSubmit(2);
+  await answer("finding.decide", ok({
+    items: ["f1", "f2"].map((id) => ({ operation_id: id, id, state: "fixed" })),
+    place_check_incomplete: true,
+    remaining_places: [
+      { document: { document_id: "d1", project_id: "project", filename: "partial.ini", place_count: 1 }, places: ["/a.ini"], places_incomplete: true },
+      { document: { document_id: "d2", project_id: "project", filename: "exact.ini", place_count: 3 }, places: ["/b.ini", "/c.ini", "/d.ini"] },
+    ],
+  } satisfies FindingDecideResult));
+  expect(listPane().textContent).toContain("位置没有核全");
+  expect(listPane().textContent).toContain("至少 1 处");
+  expect(listPane().textContent).toContain("共 3 处");
+});
+
 // REQ: GRF-002
 // REQ: ING-009
 test("位置没有核全时，清单和详情按至少几处显示", async () => {

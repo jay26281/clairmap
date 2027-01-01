@@ -261,7 +261,7 @@ export interface FindingShow {
 
 export interface FindingDecideResult {
   items: { operation_id: string; id: string; state: FindingState }[];
-  remaining_places?: { document: FindingDocumentPlaces; places: string[] }[];
+  remaining_places?: { document: FindingDocumentPlaces; places: string[]; places_incomplete?: boolean }[];
   place_check_incomplete?: boolean;
 }
 

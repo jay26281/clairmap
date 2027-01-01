@@ -77,10 +77,7 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
         let _ = writeln!(out, "  查看导入时的位置：{}", place_command(place));
     }
     if item.places_incomplete {
-        let _ = writeln!(
-            out,
-            "  位置没有核全。在同一项目用 clairmap search text --stdin 按原值搜索。"
-        );
+        let _ = writeln!(out, "  位置没有核全。可在同一项目的搜索页按原值搜索。");
     }
     if item.model_only {
         let _ = writeln!(out, "  仅模型证据");
@@ -613,23 +610,18 @@ fn decide(value: &Value) -> Option<String> {
     if value.place_check_incomplete {
         let _ = writeln!(
             out,
-            "处置已记录。位置没有核全。在同一项目用 clairmap search text --stdin 按原值搜索。"
+            "处置已记录。位置没有核全，可在同一项目的搜索页按原值搜索。"
         );
     } else if !value.remaining_places.is_empty() {
         let _ = writeln!(out, "这份内容在导入时有多处位置，请逐处核对。");
     }
-    let qualifier = if value.place_check_incomplete {
-        "至少"
-    } else {
-        "共"
-    };
-    let lower = if value.place_check_incomplete {
-        "至少"
-    } else {
-        ""
-    };
     for warning in value.remaining_places {
         let place = &warning.document;
+        let (qualifier, lower) = if warning.places_incomplete {
+            ("至少", "至少")
+        } else {
+            ("共", "")
+        };
         let _ = writeln!(
             out,
             "  {}  {qualifier} {} 处",
@@ -850,6 +842,20 @@ fn run(value: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn grf_007_mixed_disposition_uses_each_warning_count() {
+        let text = decide(&json!({
+            "items": [], "place_check_incomplete": true,
+            "remaining_places": [
+                {"document":{"document_id":"d1","project_id":"p","filename":"partial.ini","place_count":1},"places":["/a"],"places_incomplete":true},
+                {"document":{"document_id":"d2","project_id":"p","filename":"exact.ini","place_count":3},"places":["/b","/c","/d"]}
+            ],
+        })).unwrap();
+        assert!(text.contains("位置没有核全，可在同一项目的搜索页按原值搜索"));
+        assert!(text.contains("partial.ini  至少 1 处"));
+        assert!(text.contains("exact.ini  共 3 处"));
+    }
 
     fn run_result(extra: Value) -> Value {
         let mut value = json!({

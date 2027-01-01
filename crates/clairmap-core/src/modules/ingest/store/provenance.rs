@@ -404,16 +404,32 @@ pub(crate) fn place_origins(
     view: &Query<'_>,
     documents: &[&str],
     with_paths: bool,
-) -> Result<Vec<(String, PlaceOrigin)>, SqlError> {
+    limited: &std::collections::HashMap<String, Option<u64>>,
+    walk_limit: usize,
+) -> Result<Vec<(String, Option<PlaceOrigin>)>, SqlError> {
     let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    let known = serde_json::to_string(&limited.keys().collect::<Vec<_>>())
+        .map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         &format!(
-            "WITH RECURSIVE docs(id) AS (
-                SELECT value FROM json_each(?1)
+            "WITH RECURSIVE requested(id) AS (SELECT value FROM json_each(?1)),
+            limited(id) AS (SELECT value FROM json_each(?3)),
+            docs(id) AS (
+                SELECT id FROM requested
                 UNION
                 SELECT p.parent_document_id
                 FROM docs d CROSS JOIN ing_provenance p ON p.document_id=d.id
                 WHERE p.deleted=0 AND p.method='member' AND p.parent_document_id IS NOT NULL
+                  AND d.id NOT IN (SELECT id FROM limited)
+            ), skipped(id) AS MATERIALIZED (
+                SELECT d.id FROM docs d
+                WHERE d.id NOT IN (SELECT id FROM requested)
+                  AND (d.id IN (SELECT id FROM limited) OR EXISTS (
+                    SELECT 1 FROM ing_provenance p WHERE p.document_id=d.id AND p.deleted=0
+                    LIMIT 1 OFFSET ?4
+                  ))
+            ), retained(id) AS MATERIALIZED (
+                SELECT id FROM docs WHERE id NOT IN (SELECT id FROM skipped)
             )
             SELECT p.document_id, p.file_name,
                    CASE WHEN ?2 AND p.method='member' THEN coalesce(p.rel_path,p.file_name,'')
@@ -425,21 +441,25 @@ pub(crate) fn place_origins(
                        WHEN 'note' THEN 0
                        WHEN 'stream' THEN p.abs_path IS NOT NULL
                        ELSE coalesce(p.abs_path,p.rel_path,p.file_name) IS NOT NULL
-                   END
-            FROM docs d CROSS JOIN ing_provenance p ON p.document_id=d.id
-            WHERE p.deleted=0 {FIRST_ORDER}"
+                   END, 0, p.created_hlc, p.created_by, p.ordinal, p.provenance_id
+            FROM retained d CROSS JOIN ing_provenance p ON p.document_id=d.id
+            WHERE p.deleted=0
+            UNION ALL SELECT id, NULL, NULL, NULL, 0, 1, NULL, NULL, NULL, NULL FROM skipped
+            {FIRST_ORDER}"
         ),
-        &[ids.as_str().into(), with_paths.into()],
+        &[ids.as_str().into(), with_paths.into(), known.as_str().into(), (walk_limit as i64).into()],
         |row| {
-            Ok((
-                row.get_text(0)?,
-                PlaceOrigin {
+            let id = row.get_text(0)?;
+            if row.get_i64(5)? != 0 {
+                Ok((id, None))
+            } else {
+                Ok((id, Some(PlaceOrigin {
                     filename: row.get_opt_text(1)?,
                     path: row.get_opt_text(2)?,
                     parent: row.get_opt_text(3)?,
                     at_root: row.get_i64(4)? != 0,
-                },
-            ))
+                })))
+            }
         },
     )
 }

@@ -280,18 +280,25 @@ pub(crate) fn decide(
                 &[],
                 true,
             )?;
-            let mut seen = BTreeSet::new();
             let mut remaining = 1000;
-            let mut warnings = Vec::new();
+            let mut warnings: Vec<FindingPlaceWarning> = Vec::new();
+            let mut by_document = std::collections::HashMap::<String, usize>::new();
             let mut incomplete = false;
             for id in ids {
                 let partial = index.incomplete(id);
                 incomplete |= partial;
                 for document in index.multiple(id, &session.id, partial) {
-                    if seen.insert(document.document_id.clone()) {
+                    if let Some(&position) = by_document.get(&document.document_id) {
+                        warnings[position].places_incomplete &= partial;
+                    } else {
                         let places = index.index.paths(&document.document_id, 0, remaining);
                         remaining -= places.len();
-                        warnings.push(FindingPlaceWarning { document, places });
+                        by_document.insert(document.document_id.clone(), warnings.len());
+                        warnings.push(FindingPlaceWarning {
+                            document,
+                            places,
+                            places_incomplete: partial,
+                        });
                     }
                 }
             }

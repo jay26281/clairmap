@@ -785,6 +785,8 @@ structure!(FindingDecisionResult {
 
 structure!(FindingPlaceWarning {
     pub document: FindingDocumentPlaces,
+    #[serde(default)]
+    pub places_incomplete: bool,
     #[schemars(extend("x-untrusted" = true))]
     pub places: Vec<String>,
 });

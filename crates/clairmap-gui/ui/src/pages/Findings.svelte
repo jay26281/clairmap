@@ -965,7 +965,7 @@
         <button type="button" class="icon-button" aria-label={t("overlay.close")} onclick={() => (placeWarning = null)}><Icon name="close" size={12} /></button>
       </div>
       {#each placeWarning.receipt.remaining_places ?? [] as warning (warning.document.document_id)}
-        <FindingPlaces document={warning.document} initial={warning.places} incomplete={placeWarning.receipt.place_check_incomplete} />
+        <FindingPlaces document={warning.document} initial={warning.places} incomplete={warning.places_incomplete} />
       {/each}
     </div>
   {/if}

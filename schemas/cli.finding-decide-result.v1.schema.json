@@ -60,6 +60,10 @@
           },
           "type": "array",
           "x-untrusted": true
+        },
+        "places_incomplete": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "required": [

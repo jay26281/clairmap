@@ -248,7 +248,7 @@ fn export_places<'a>(
     }
     if incomplete || count > places.len() as u64 {
         let command = if incomplete {
-            format!("按原值搜索：clairmap search text --project {project} --stdin")
+            "可在同一项目的搜索页按原值搜索。".to_owned()
         } else if let [(document, _)] = documents.as_slice() {
             format!("clairmap doc show {document} --project {project} --places")
         } else {
@@ -449,7 +449,18 @@ mod tests {
         let session =
             project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
                 .unwrap();
-        let draft = FindingDraft {
+        let draft = place_fixture(documents, missing, runtime.client.client_id());
+        session
+            .db
+            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                store::persist(tx, &draft, "test")
+            })
+            .unwrap();
+        draft.id
+    }
+
+    fn place_fixture(documents: &[String], missing: u64, client: &str) -> FindingDraft {
+        FindingDraft {
             id: "fnd_f0000000000000000000000000000000".into(),
             aliases: Vec::new(),
             alias_anchors: Default::default(),
@@ -500,7 +511,7 @@ mod tests {
                                 wall_ms: 0,
                                 counter: 0,
                             },
-                            client_id: runtime.client.client_id().into(),
+                            client_id: client.into(),
                         },
                     },
                     hidden: None,
@@ -527,15 +538,7 @@ mod tests {
             truncated: missing > 0,
             model_only: false,
             example_only: false,
-        };
-        session
-            .db
-            .write(
-                OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
-                |tx| store::persist(tx, &draft, "test"),
-            )
-            .unwrap();
-        draft.id
+        }
     }
 
     #[test]
@@ -547,44 +550,76 @@ mod tests {
             &env.root().join("only-known.ini"),
             b"synthetic content",
         );
-        let finding = seed_project_finding_with_missing_documents(&engine, &[doc], 1);
+        let another = import_file(
+            &engine,
+            &env.root().join("another-known.ini"),
+            b"other synthetic content",
+        );
+        let finding = seed_project_finding_with_missing_documents(
+            &engine,
+            &[doc.clone(), doc, another.clone()],
+            1,
+        );
+        let runtime = engine.runtime().unwrap();
+        let session =
+            project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+                .unwrap();
+        let mut second = place_fixture(&[another], 1, runtime.client.client_id());
+        second.id = "fnd_e0000000000000000000000000000000".into();
+        session
+            .db
+            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                store::persist(tx, &second, "test")
+            })
+            .unwrap();
         let list = command(&engine, "finding.list", json!({}));
         assert_eq!(list["items"][0]["places_incomplete"], true);
         let shown = command(&engine, "finding.show", json!({"id":finding}));
         assert_eq!(shown["finding"]["places_incomplete"], true);
         assert_eq!(shown["finding"]["document_places"][0]["place_count"], 1);
         for mode in ["finding", "evidence"] {
+            let expected = if mode == "finding" { 2 } else { 4 };
             let (_, output) = export(
                 &engine,
                 &env.root().join(format!("partial-{mode}.json")),
                 json!({"format":"json", "rows":mode}),
             );
             let rows: Vec<Value> = serde_json::from_str(&output).unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].get("place_count"), Some(&Value::Null));
-            let hint = rows[0]["places"]
-                .as_array()
-                .unwrap()
-                .last()
-                .unwrap()
-                .as_str()
+            assert_eq!(rows.len(), expected);
+            for row in &rows {
+                assert_eq!(row.get("place_count"), Some(&Value::Null));
+                let hint = row["places"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .as_str()
+                    .unwrap();
+                let count = if mode == "finding" && row["id"] == finding {
+                    2
+                } else {
+                    1
+                };
+                assert!(hint.contains(&format!("位置没有核全，至少 {count} 处")));
+                assert!(hint.contains("搜索页按原值搜索"));
+                assert!(!hint.contains("--stdin") && !hint.contains("翻完所有页"));
+            }
+            let (_, output) = export(
+                &engine,
+                &env.root().join(format!("partial-{mode}.csv")),
+                json!({"rows":mode}),
+            );
+            let rows = csv_fixture_records(&output);
+            let place_count = rows[0]
+                .iter()
+                .position(|cell| cell == "place_count")
                 .unwrap();
-            assert!(hint.contains("位置没有核全，至少 1 处"));
-            assert!(hint.contains("clairmap search text") && hint.contains("--stdin"));
-            assert!(!hint.contains("翻完所有页"));
+            assert_eq!(rows.len(), expected + 1);
+            for row in &rows[1..] {
+                assert_eq!(row[place_count], "");
+                assert!(row[place_count + 1].contains("位置没有核全，至少 "));
+            }
         }
-        let (_, output) = export(
-            &engine,
-            &env.root().join("partial.csv"),
-            json!({"rows":"evidence"}),
-        );
-        let rows = csv_fixture_records(&output);
-        let place_count = rows[0]
-            .iter()
-            .position(|cell| cell == "place_count")
-            .unwrap();
-        assert_eq!(rows[1][place_count], "");
-        assert!(rows[1][place_count + 1].contains("位置没有核全，至少 1 处"));
         let decided = command(
             &engine,
             "finding.decide",
@@ -618,6 +653,113 @@ mod tests {
         let old = shown();
         assert_eq!(old["finding"]["state"], "gone");
         assert_eq!(old["finding"]["places_incomplete"], true);
+        session.db.write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            tx.execute("UPDATE rsk_finding_body SET payload=json_set(payload,'$.truncated',json('false')) WHERE finding_id=?1", &[finding.as_str().into()])
+        }).unwrap();
+        let complete = shown();
+        assert_eq!(complete["finding"]["state"], "gone");
+        assert!(complete["finding"].get("places_incomplete").is_none());
+    }
+
+    #[test]
+    fn grf_007_mixed_removed_decisions_keep_each_places_warning() {
+        let env = Env::new();
+        let engine = env.engine();
+        let (exact, _) = three_places(&env, &engine);
+        let partial = import_file(&engine, &env.root().join("partial.ini"), b"other evidence");
+        let incomplete =
+            seed_project_finding_with_missing_documents(&engine, std::slice::from_ref(&partial), 1);
+        let runtime = engine.runtime().unwrap();
+        let session =
+            project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+                .unwrap();
+        let mut complete =
+            place_fixture(std::slice::from_ref(&exact), 0, runtime.client.client_id());
+        complete.id = "fnd_e0000000000000000000000000000000".into();
+        complete.anchor = FindingAnchor {
+            kind: AnchorKind::Document,
+            key: exact.clone(),
+        };
+        session
+            .db
+            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                store::persist(tx, &complete, "test")
+            })
+            .unwrap();
+        let receipt = command(
+            &engine,
+            "finding.decide",
+            json!({"id":[incomplete,complete.id],"as":"fixed","reason":"removed"}),
+        );
+        assert_eq!(receipt["place_check_incomplete"], true);
+        let warnings = receipt["remaining_places"].as_array().unwrap();
+        assert_eq!(warnings.len(), 2);
+        let warning = |doc: &str| {
+            warnings
+                .iter()
+                .find(|row| row["document"]["document_id"] == doc)
+                .unwrap()
+        };
+        assert_eq!(warning(&partial)["places_incomplete"], true);
+        assert_eq!(warning(&exact)["places_incomplete"], false);
+        assert_eq!(warning(&exact)["document"]["place_count"], 3);
+    }
+
+    #[test]
+    #[ignore = "共用大容器的开发机计时"]
+    fn grf_002_rpt_001_many_findings_share_an_over_limit_container() {
+        use crate::modules::ingest::test_support::{TestProject, seed_shared_container_places};
+        use std::time::{Duration, Instant};
+        for nested in [false, true] {
+            let project = TestProject::new();
+            let engine = project.env.engine();
+            let members: Vec<_> = (1..=1000).map(document_id).collect();
+            seed_shared_container_places(&project.session, &members, nested);
+            project
+                .session
+                .db
+                .write(
+                    OpSpec::new(AuditAction::RiskAnalyze, project.session.via),
+                    |tx| {
+                        for (index, member) in members.iter().enumerate() {
+                            let mut draft = place_fixture(
+                                std::slice::from_ref(member),
+                                0,
+                                project.runtime.client.client_id(),
+                            );
+                            draft.id = format!("fnd_{index:032x}");
+                            draft.anchor = FindingAnchor {
+                                kind: AnchorKind::Document,
+                                key: member.clone(),
+                            };
+                            store::persist(tx, &draft, "test")?;
+                        }
+                        Ok::<_, super::super::Error>(())
+                    },
+                )
+                .unwrap();
+            let start = Instant::now();
+            let list = command(&engine, "finding.list", json!({"limit":1000}));
+            let list_time = start.elapsed();
+            let start = Instant::now();
+            let (_, output) = export(
+                &engine,
+                &project.env.root().join("places.json"),
+                json!({"format":"json"}),
+            );
+            let export_time = start.elapsed();
+            eprintln!("嵌套={nested}，清单 {list_time:.3?}，按发现导出 {export_time:.3?}");
+            let items = list["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1000);
+            assert!(items.iter().all(|item| item["places_incomplete"] == true));
+            let rows: Vec<Value> = serde_json::from_str(&output).unwrap();
+            assert_eq!(rows.len(), 1000);
+            assert!(
+                rows.iter()
+                    .all(|row| row.get("place_count") == Some(&Value::Null))
+            );
+            assert!(list_time <= Duration::from_secs(2) && export_time <= Duration::from_secs(2));
+        }
     }
 
     #[test]

@@ -14,15 +14,34 @@ pub(super) const WALK_LIMIT: usize = 250_000;
 #[derive(Default)]
 struct DocumentOrigins {
     origins: Vec<store::PlaceOrigin>,
+    members: Vec<usize>,
+    direct: u64,
     branch: Cell<Option<Walk>>,
     count: Cell<Option<u64>>,
+}
+
+impl Extend<store::PlaceOrigin> for DocumentOrigins {
+    fn extend<T: IntoIterator<Item = store::PlaceOrigin>>(&mut self, origins: T) {
+        for origin in origins {
+            let position = self.origins.len();
+            if origin.parent.is_some() {
+                self.members.push(position);
+            }
+            if position < WALK_LIMIT {
+                self.direct += u64::from(origin.at_root);
+            }
+            self.origins.push(origin);
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct ImportPlaceIndex {
     documents: HashMap<String, DocumentOrigins>,
     // 导出换页时丢掉本页出处，保留已达到上限的资料及其直接出处数。
-    limited: RefCell<HashMap<String, u64>>,
+    limited: RefCell<HashMap<String, Option<u64>>>,
+    #[cfg(test)]
+    steps_read: Cell<usize>,
 }
 
 impl ImportPlaceIndex {
@@ -36,7 +55,6 @@ impl ImportPlaceIndex {
             .documents
             .entry(document.into())
             .or_default()
-            .origins
             .extend(paths.into_iter().map(|path| store::PlaceOrigin {
                 filename: None,
                 path: Some(path),
@@ -69,12 +87,15 @@ impl ImportPlaceIndex {
         if documents.is_empty() {
             return Ok(());
         }
-        for (document, origin) in store::place_origins(view, &documents, with_paths)? {
-            self.documents
-                .entry(document)
-                .or_default()
-                .origins
-                .push(origin);
+        let limited = self.limited.get_mut();
+        for (document, origin) in
+            store::place_origins(view, &documents, with_paths, limited, WALK_LIMIT)?
+        {
+            if let Some(origin) = origin {
+                self.documents.entry(document).or_default().extend([origin]);
+            } else {
+                limited.entry(document).or_insert(None);
+            }
         }
         Ok(())
     }
@@ -89,61 +110,71 @@ impl ImportPlaceIndex {
 
     /// 返回处数与未核全标记。达到上限时，只报能直接从出处读到的下界。
     pub(crate) fn count(&self, document: &str) -> (u64, bool) {
-        let Some(node) = self.documents.get(document) else {
-            return (0, false);
-        };
-        if let Some(count) = node
-            .count
-            .get()
-            .or_else(|| node.branch.get().map(|w| w.places))
-        {
-            return (count, false);
-        }
-        if let Some(&lower) = self.limited.borrow().get(document) {
+        let limited = self.limited.borrow().get(document).copied();
+        if let Some(Some(lower)) = limited {
             return (lower, true);
         }
-        if let Some(count) = self.count_walk(document, node) {
-            node.count.set(Some(count));
-            return (count, false);
+        let Some(node) = self.documents.get(document) else {
+            return (0, limited.is_some());
+        };
+        if limited.is_none() {
+            if let Some(count) = node
+                .count
+                .get()
+                .or_else(|| node.branch.get().map(|w| w.places))
+            {
+                return (count, false);
+            }
+            if let Some(count) = self.count_walk(document, node) {
+                node.count.set(Some(count));
+                return (count, false);
+            }
         }
-        let lower = node
-            .origins
-            .iter()
-            .take(WALK_LIMIT)
-            .filter(|origin| origin.at_root)
-            .count() as u64;
-        self.limited.borrow_mut().insert(document.to_owned(), lower);
-        (lower, true)
+        self.limited
+            .borrow_mut()
+            .insert(document.to_owned(), Some(node.direct));
+        (node.direct, true)
     }
 
     fn count_walk(&self, document: &str, node: &DocumentOrigins) -> Option<u64> {
         if node.origins.len() > WALK_LIMIT {
             return None;
         }
-        if node.origins.iter().all(|origin| origin.parent.is_none()) {
-            return Some(node.origins.iter().filter(|origin| origin.at_root).count() as u64);
+        if node.members.is_empty() {
+            return Some(node.direct);
         }
         let mut budget = WALK_LIMIT;
         let mut active = HashSet::from([document]);
         let mut stack = vec![CountFrame::new(document, node)];
         loop {
             let frame = stack.last_mut().expect("有待处理的容器");
-            if let Some(origin) = frame.origins.next() {
+            if let Some(&member) = frame.members.next() {
                 budget = budget.checked_sub(1)?;
-                frame.walk.add(Walk {
-                    places: u64::from(origin.at_root),
-                    steps: 1,
-                })?;
-                if let Some(parent) = origin.parent.as_deref() {
-                    if active.contains(parent) {
-                        frame.acyclic = false;
-                    } else if let Some(node) = self.documents.get(parent) {
-                        if let Some(walk) = node.branch.get() {
-                            frame.walk.add(walk)?;
-                        } else {
-                            active.insert(parent);
-                            stack.push(CountFrame::new(parent, node));
+                #[cfg(test)]
+                self.steps_read.set(self.steps_read.get() + 1);
+                let parent = frame.node.origins[member]
+                    .parent
+                    .as_deref()
+                    .expect("成员有容器");
+                if active.contains(parent) {
+                    frame.acyclic = false;
+                    continue;
+                }
+                if self.limited.borrow().contains_key(parent) {
+                    break;
+                }
+                if let Some(node) = self.documents.get(parent) {
+                    if node.origins.len() > WALK_LIMIT {
+                        self.limited.borrow_mut().insert(parent.to_owned(), None);
+                        break;
+                    }
+                    if let Some(walk) = node.branch.get() {
+                        if frame.walk.add(walk).is_none() {
+                            break;
                         }
+                    } else {
+                        active.insert(parent);
+                        stack.push(CountFrame::new(parent, node));
                     }
                 }
             } else {
@@ -156,10 +187,18 @@ impl ImportPlaceIndex {
                 let Some(next) = stack.last_mut() else {
                     return Some(done.walk.places);
                 };
-                next.walk.add(done.walk)?;
+                if next.walk.add(done.walk).is_none() {
+                    break;
+                }
                 next.acyclic &= done.acyclic;
             }
         }
+        // 其中一层无法核全，依赖它的内层也无法核全。若只是本次总预算耗尽，不给父容器定结论。
+        let mut limited = self.limited.borrow_mut();
+        for frame in stack {
+            limited.entry(frame.document.to_owned()).or_insert(None);
+        }
+        None
     }
 
     pub(crate) fn paths(&self, document: &str, offset: u64, limit: usize) -> Vec<String> {
@@ -251,7 +290,7 @@ impl Walk {
 struct CountFrame<'a> {
     document: &'a str,
     node: &'a DocumentOrigins,
-    origins: std::slice::Iter<'a, store::PlaceOrigin>,
+    members: std::slice::Iter<'a, usize>,
     walk: Walk,
     acyclic: bool,
 }
@@ -261,8 +300,11 @@ impl<'a> CountFrame<'a> {
         Self {
             document,
             node,
-            origins: node.origins.iter(),
-            walk: Walk::default(),
+            members: node.members.iter(),
+            walk: Walk {
+                places: node.direct,
+                steps: node.origins.len(),
+            },
             acyclic: true,
         }
     }
@@ -291,18 +333,14 @@ fn ing_009_place_walk_bounds_shared_branches_with_a_member_cycle() {
             at_root: false,
             filename: None,
         }));
-        index.documents.insert(
-            id,
-            DocumentOrigins {
-                origins,
-                ..Default::default()
-            },
-        );
+        index.documents.entry(id).or_default().extend(origins);
     }
     assert_eq!(index.count("0"), (1, true));
     assert_eq!(index.paths("0", 0, 10_001), ["/0.zip"]);
     assert!(index.paths("0", 1, 1).is_empty());
-    assert_eq!(index.limited.borrow().get("0"), Some(&1));
+    index.steps_read.set(0);
+    assert_eq!(index.count("0"), (1, true));
+    assert_eq!(index.steps_read.get(), 0);
     assert!(
         Walk {
             places: u64::MAX,
@@ -314,4 +352,41 @@ fn ing_009_place_walk_bounds_shared_branches_with_a_member_cycle() {
         })
         .is_none()
     );
+}
+
+#[test]
+fn ing_009_members_reuse_a_shared_container_limit() {
+    for nested in [false, true] {
+        let roots = if nested {
+            WALK_LIMIT - 1
+        } else {
+            WALK_LIMIT + 1
+        };
+        let mut index =
+            ImportPlaceIndex::file_places_fixture("outer", (0..roots).map(|_| "/outer.zip".into()));
+        for (doc, parent, entries) in [
+            ("shared", "outer", if nested { 2 } else { 1 }),
+            ("first", "shared", 1),
+            ("second", "shared", 1),
+        ] {
+            index
+                .documents
+                .entry(doc.to_owned())
+                .or_default()
+                .extend((0..entries).map(|_| store::PlaceOrigin {
+                    filename: None,
+                    path: Some("member".into()),
+                    parent: Some(parent.into()),
+                    at_root: false,
+                }));
+        }
+        assert_eq!(index.count("first"), (0, true));
+        assert!(index.limited.borrow().contains_key("shared"));
+        index.steps_read.set(0);
+        assert_eq!(index.count("second"), (0, true));
+        assert_eq!(index.steps_read.get(), 1);
+        index.steps_read.set(0);
+        assert_eq!(index.count("first"), (0, true));
+        assert_eq!(index.steps_read.get(), 0);
+    }
 }
