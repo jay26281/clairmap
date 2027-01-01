@@ -183,6 +183,9 @@ pub(in crate::modules) struct Replay {
     pub(in crate::modules) candidate_locks: BTreeMap<CandidateKey, CandidateLock>,
     /// 未被成功人工合并解除的约束，值为分隔的操作 ID。
     pub(in crate::modules) separations: BTreeMap<Pair, String>,
+    /// 合并前的拆分分隔，供测试核对冻结在同一侧的历史拆分端点。
+    #[cfg(test)]
+    pub(in crate::modules) split_pairs_before_merges: BTreeSet<Pair>,
     pub(in crate::modules) cannot_links: BTreeSet<Pair>,
     /// 即使人工 merge 被允许，也保留涉及既知 cannot-link 的提示。
     pub(in crate::modules) cannot_link_warnings: BTreeSet<String>,
@@ -707,6 +710,10 @@ impl<'a> Calculator<'a> {
         }
         self.register(ordered);
         let split_pairs = self.split(ordered)?;
+        #[cfg(test)]
+        self.result
+            .split_pairs_before_merges
+            .extend(split_pairs.keys().cloned());
         self.merge(ordered, split_pairs)?;
         self.finish(ordered)?;
         Ok(self.result)

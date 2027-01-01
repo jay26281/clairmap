@@ -495,6 +495,21 @@ fn sec_012_mask_mode_hides_secret_values_in_mention_output() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
+fn ext_002_extract_status_reuses_unchanged_rules() {
+    let fixture = Fixture::new();
+    import_test_pack(&fixture);
+    let first: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
+    let assemblies = extract::assembly_count();
+    let second: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
+    assert!(first == second, "同样的规则和资料应返回同样的状态");
+    assert_eq!(
+        extract::assembly_count() - assemblies,
+        0,
+        "规则输入未变，重复读取重新装配了规则集"
+    );
+}
+
+#[test]
 fn ext_002_extract_status_counts_and_stale_documents() {
     let fixture = Fixture::new();
     import_test_pack(&fixture);
@@ -879,3 +894,6 @@ fn ext_002_meta_newer_makes_extract_unavailable_without_failing() {
         Some(clairmap_contracts::ontology::CANON_VERSION + 1)
     );
 }
+
+#[path = "extract_status_tests.rs"]
+mod status_tests;

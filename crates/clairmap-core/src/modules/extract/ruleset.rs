@@ -142,6 +142,11 @@ pub(crate) fn required_words(global: &Query<'_>) -> Result<Arc<RequiredWords>, S
     Ok(words)
 }
 
+pub(super) const DISABLED_RULES: &str =
+    "SELECT rule_ref FROM ext_rule_override WHERE deleted = 0 AND enabled = 0 ORDER BY rule_ref";
+pub(super) const ACTIVE_PACK_SOURCES: &str = "SELECT pack_id, source FROM ext_rule_pack
+     WHERE deleted = 0 AND enabled = 1 ORDER BY pack_id";
+
 pub(crate) fn active_ruleset_with_options(
     global: &Query<'_>,
     project: Option<&Query<'_>>,
@@ -157,11 +162,7 @@ pub(crate) fn active_ruleset_with_options(
     let mut report = LoadReport::default();
     let mut skipped: Vec<(String, PackIssue)> = Vec::new();
     let disabled: BTreeSet<String> = global
-        .query_all(
-            "SELECT rule_ref FROM ext_rule_override WHERE deleted = 0 AND enabled = 0",
-            &[],
-            |row| row.get_text(0),
-        )?
+        .query_all(DISABLED_RULES, &[], |row| row.get_text(0))?
         .into_iter()
         .collect();
 
@@ -191,12 +192,9 @@ pub(crate) fn active_ruleset_with_options(
     }
 
     // 导入的包：只取启用且未墓碑的；被启停覆盖停用的整包不进规则集（停用清单仍进指纹）。
-    let imported: Vec<(String, String)> = global.query_all(
-        "SELECT pack_id, source FROM ext_rule_pack \
-         WHERE deleted = 0 AND enabled = 1 ORDER BY pack_id",
-        &[],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
-    )?;
+    let imported: Vec<(String, String)> = global.query_all(ACTIVE_PACK_SOURCES, &[], |row| {
+        Ok((row.get_text(0)?, row.get_text(1)?))
+    })?;
     let mut imported_count = 0_usize;
     for (pack_id, source) in imported {
         if disabled.contains(&pack_id) {

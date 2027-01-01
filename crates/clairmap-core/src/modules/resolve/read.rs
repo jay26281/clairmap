@@ -24,6 +24,8 @@ mod ranked;
 use location::{LocationBlocks, LocationGroups};
 pub(in crate::modules) use location::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(crate) use ranked::{EntityRanking, fold as fold_entity_query, ranked_entity_page};
+#[cfg(test)]
+pub(crate) use ranked::{ranked_entity_page_reference, with_reference_entity_rank};
 
 /// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
 pub(crate) struct PageBudget<'a> {
@@ -264,6 +266,10 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         self.projection.state == ProjectionState::Current
             && !self.stale.get()
             && !self.uses_old_rules()
+    }
+
+    pub(in crate::modules) fn mark_stale_supports(&self) {
+        self.stale.set(true);
     }
 
     pub(crate) fn projection(&self) -> ProjectionStatus {
@@ -1605,4 +1611,12 @@ pub(in crate::modules) fn sources(text: &str) -> Result<Vec<Source>, SqlError> {
         .iter()
         .map(|code| crate::infra::db::parse_enum(code).ok_or_else(|| SqlError::row_shape(0)))
         .collect()
+}
+
+pub(in crate::modules) fn entities_supported_by(
+    snap: &Snapshot<'_, '_>,
+    documents: &str,
+    limit: u32,
+) -> ReadResult<Vec<String>> {
+    Ok(store::entities_supported_by(snap.view, documents, limit)?)
 }
