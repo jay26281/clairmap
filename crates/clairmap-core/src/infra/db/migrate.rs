@@ -564,15 +564,37 @@ fn with_sys<'a>(modules: &[&'a ModuleMigrations]) -> Vec<&'a ModuleMigrations> {
 }
 
 /// 只在从没有检索标脏义务的版本升级时排除已经打开的旧连接。
-pub(super) fn needs_search_fence(
-    core: &Core,
-    modules: &[&ModuleMigrations],
-) -> Result<bool, DbError> {
-    if !modules.iter().any(|module| module.module == "sch") {
-        return Ok(false);
-    }
-    let applied = read_applied(core)?;
+pub(super) fn needs_search_fence(view: &Query<'_>) -> Result<bool, SqlError> {
+    let applied = read_applied_view(view)?;
     Ok(!applied.is_empty() && !applied.contains_key("sch"))
+}
+
+/// 同一个旧库只让一个新版打开者争取 SQLite 的主文件独占锁。
+/// 必须在关闭普通连接后调用。锁文件不删除，排队者才能一直锁同一个文件。
+pub(super) fn lock_search_fence(path: &Path) -> Result<fs::File, DbError> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".upgrade.lock");
+    let path = PathBuf::from(name);
+    let failed = |source| DbError::Io {
+        path: path.clone(),
+        source,
+    };
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(&failed)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            #[cfg(test)]
+            pause_at(PausePoint::SearchFenceWaiting);
+            file.lock().map_err(&failed)?;
+        }
+        Err(fs::TryLockError::Error(source)) => return Err(failed(source)),
+    }
+    Ok(file)
 }
 
 /// 本次打开提交的模块键与版本。

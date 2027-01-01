@@ -1137,47 +1137,80 @@ fn nfr_006_an_impossible_global_upgrade_explains_itself() {
     }
 }
 
+const FIRST_OPEN_ROOT: &str = "CLAIRMAP_TEST_FIRST_OPEN";
+const FIRST_OPEN_PROJECT: &str = "CLAIRMAP_TEST_FIRST_PROJECT";
+const FIRST_OPEN_FENCE_READY: &str = "CLAIRMAP_TEST_FIRST_FENCE_READY";
+const FIRST_OPEN_VIA_GUI: &str = "CLAIRMAP_TEST_FIRST_OPEN_GUI";
+
+fn first_open_child(data: &Data, ready: Option<&std::path::Path>, via: Via) -> std::process::Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "infra::db::tests::upgrade::first_command::nfr_006_two_processes_can_open_an_old_global_database_at_once",
+        ])
+        .env(FIRST_OPEN_ROOT, data.env.root())
+        .env(FIRST_OPEN_PROJECT, &data.project)
+        .stdout(std::process::Stdio::piped());
+    if let Some(ready) = ready {
+        command.env(FIRST_OPEN_FENCE_READY, ready);
+    }
+    if via == Via::Gui {
+        command.env(FIRST_OPEN_VIA_GUI, "1");
+    }
+    command.spawn().unwrap()
+}
+
+fn assert_first_open_succeeded(child: std::process::Child) {
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 /// 两个进程同时头一次打开旧的全局库：都成功，步骤只做一遍，留得下升级前的那份备份。
 #[test]
 fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
-    const HOME: &str = "CLAIRMAP_TEST_FIRST_OPEN";
-    const PROJECT: &str = "CLAIRMAP_TEST_FIRST_PROJECT";
-    if let Some(root) = std::env::var_os(HOME) {
+    if let Some(root) = std::env::var_os(FIRST_OPEN_ROOT) {
         let root = PathBuf::from(root);
+        let (via, command) = if std::env::var_os(FIRST_OPEN_VIA_GUI).is_some() {
+            (Via::Gui, "project.stats")
+        } else {
+            (Via::Cli, "pipeline.status")
+        };
         let engine = crate::Engine::with_overrides(crate::paths::PathOverrides {
             key_dir: Some(root.join("keys")),
             data_dir: Some(root.join("data")),
         })
-        .with_env(EnvSource::fixed([]));
-        let project = std::env::var(PROJECT).unwrap();
-        engine
-            .run_command("pipeline.status", json!({"project": project}))
-            .unwrap();
+        .with_env(EnvSource::fixed([]))
+        .with_via(via);
+        let project = std::env::var(FIRST_OPEN_PROJECT).unwrap();
+        let run = || {
+            engine
+                .run_command(command, json!({"project": project}))
+                .unwrap()
+        };
+        if let Some(ready) = std::env::var_os(FIRST_OPEN_FENCE_READY) {
+            use crate::infra::db::tests::migration_backup::{PausePoint, with_migration_pause};
+            with_migration_pause(
+                PausePoint::SearchFenceWaiting,
+                move || fs::write(ready, []).unwrap(),
+                run,
+            );
+        } else {
+            run();
+        }
         return;
     }
     let data = Old::at("first_commit", None).copy();
     let old_file = fs::read(data.global_file()).unwrap();
-    let children: Vec<_> = (0..2)
-        .map(|_| {
-            Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "infra::db::tests::upgrade::first_command::nfr_006_two_processes_can_open_an_old_global_database_at_once",
-                ])
-                .env(HOME, data.env.root())
-                .env(PROJECT, &data.project)
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    for child in children {
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+    for child in [
+        first_open_child(&data, None, Via::Cli),
+        first_open_child(&data, None, Via::Cli),
+    ] {
+        assert_first_open_succeeded(child);
     }
     // 完整的备份恰好一份，就是升级前的那个文件；后到的进程至多另留一份标着半成品的。
     let start = FREEZE_POINTS
@@ -1201,6 +1234,47 @@ fn nfr_006_two_processes_can_open_an_old_global_database_at_once() {
         verify_chain(&global).unwrap(),
         ChainVerdict::Intact { .. }
     ));
+}
+
+#[test]
+fn nfr_006_two_old_project_openers_queue_before_the_exclusive_connection() {
+    use crate::infra::db::tests::migration_backup::wait_for_signal;
+
+    let data = Old::at("first_commit", None).copy();
+    let old_file = fs::read(data.project_file()).unwrap();
+    let queue = crate::infra::db::migrate::lock_search_fence(&data.project_file()).unwrap();
+    let ready = [
+        data.env.root().join("first-queued"),
+        data.env.root().join("second-queued"),
+    ];
+    let children = [
+        first_open_child(&data, Some(&ready[0]), Via::Gui),
+        first_open_child(&data, Some(&ready[1]), Via::Cli),
+    ];
+    // 让两边都读到旧版本并排队，再让其中一个真正做升级。
+    for signal in &ready {
+        wait_for_signal(signal);
+    }
+    assert_eq!(fs::read(data.project_file()).unwrap(), old_file);
+    drop(queue);
+    for child in children {
+        assert_first_open_succeeded(child);
+    }
+    let backups = data.backups(&data.project);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(
+        fs::read(data.dir(&data.project).join("backups").join(&backups[0])).unwrap(),
+        old_file
+    );
+    let kind = DbKind::Project {
+        project_id: data.project.clone(),
+    };
+    let db = data.read_only();
+    assert!(
+        db.migration_status(&crate::modules::project_db_modules(&kind))
+            .unwrap()
+            .is_clean()
+    );
 }
 
 /// 前提做不出来：这个账号不受权限限制。检查机器上算没过，跳过了就等于没测；别处打印一行。

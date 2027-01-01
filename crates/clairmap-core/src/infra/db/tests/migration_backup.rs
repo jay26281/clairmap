@@ -39,6 +39,7 @@ const CRASH_EXIT: i32 = 42;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PausePoint {
     BeforeBackup,
+    SearchFenceWaiting,
     BeforeProbeRemoval,
     BeforeBackupCleanup,
     /// 备份已经写进临时文件，还没有改成正式名字。
@@ -188,7 +189,7 @@ fn assert_two_steps_once(db: &Db, backed_up: bool) {
     assert_eq!(count(db, "tst_note"), 1);
 }
 
-fn wait_for_signal(path: &Path) {
+pub(in crate::infra::db) fn wait_for_signal(path: &Path) {
     let deadline = Instant::now() + WAIT;
     while !path.try_exists().expect("检查测试信号") {
         assert!(Instant::now() < deadline, "等待测试同步信号超时");

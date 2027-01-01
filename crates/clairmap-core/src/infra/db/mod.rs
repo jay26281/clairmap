@@ -192,33 +192,45 @@ impl Db {
 
         core.keep_files(true)?;
 
-        // 用新的独占连接挡住仍打开的旧程序，保留到密文备份与迁移审计提交后。
-        // 关闭普通 writer 本身后才可抢独占锁；另一个迁移进程抢先完成时 run 会复核版本。
-        let migrations_applied = if migrate::needs_search_fence(&core, migrations)? {
-            let writer = core
-                .writer
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            // 独占连接不能与原连接同时触页；替位连接从不接触库文件或业务数据。
-            let placeholder = || rusqlite::Connection::open_in_memory().map_err(SqlError::from);
-            drop(std::mem::replace(&mut writer.conn, placeholder()?));
-            writer.conn =
-                open::open_writer(path, key, opts.secure_delete, opts.busy_timeout, true, true)?;
+        // 仍打开的旧程序不认检索标脏义务，由 SQLite 的主文件独占锁挡住。
+        let migrations_applied = if migrations.iter().any(|module| module.module == "sch")
+            && core.inspect_snapshot(migrate::needs_search_fence)?
+        {
+            let set_connection = |core: &mut Core, conn| {
+                core.writer
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .conn = conn;
+            };
+            let close_connection = |core: &mut Core| -> Result<(), SqlError> {
+                // 替位连接从不接触库文件或业务数据。
+                set_connection(core, rusqlite::Connection::open_in_memory()?);
+                Ok(())
+            };
+            let open_existing = |exclusive| {
+                open::open_writer(
+                    path,
+                    key,
+                    opts.secure_delete,
+                    opts.busy_timeout,
+                    true,
+                    exclusive,
+                )
+            };
+            close_connection(&mut core)?;
+            let _upgrade = migrate::lock_search_fence(path)?;
+            // 等锁期间另一个打开者可能已经升级。读完版本即关闭读连接，免得自己挡住独占锁。
+            let reader = open::open_reader(path, key, opts.busy_timeout)?;
+            let exclusive = Core::read_snapshot(&reader, migrate::needs_search_fence)
+                .map_err(|error| core.db_error(error))?;
+            drop(reader);
+            set_connection(&mut core, open_existing(exclusive)?);
             core.keep_files(true)?;
             let applied = migrate::run(&core, migrations)?;
-            let writer = core
-                .writer
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            drop(std::mem::replace(&mut writer.conn, placeholder()?));
-            writer.conn = open::open_writer(
-                path,
-                key,
-                opts.secure_delete,
-                opts.busy_timeout,
-                true,
-                false,
-            )?;
+            if exclusive {
+                close_connection(&mut core)?;
+                set_connection(&mut core, open_existing(false)?);
+            }
             applied
         } else {
             migrate::run(&core, migrations)?
