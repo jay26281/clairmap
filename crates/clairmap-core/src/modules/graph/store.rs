@@ -345,3 +345,22 @@ pub(super) fn relations_at_mention(
         |row| row.get_text(0),
     )
 }
+
+pub(super) fn edges_touching_documents(
+    view: &Query<'_>,
+    documents: &str,
+    limit: u32,
+) -> Result<Vec<Edge>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {COLS} FROM (
+            SELECT DISTINCT e.relation_id FROM json_each(?1) j
+            CROSS JOIN grf_relation_evidence e INDEXED BY grf_relation_evidence_document
+              ON e.document_id=j.value WHERE e.deleted=0
+        ) found CROSS JOIN grf_relation r ON r.id=found.relation_id
+        WHERE r.deleted=0 AND r.state<>'rejected' LIMIT ?2"
+        ),
+        &[documents.into(), limit.into()],
+        edge,
+    )
+}

@@ -23,6 +23,7 @@ use crate::modules::{extract, ingest, parse};
 use super::*;
 
 mod overview;
+mod rank_pages;
 mod stale_dict;
 mod xref;
 
@@ -1220,7 +1221,22 @@ fn grf_001_aggregate_identity_and_symmetric_orientation_are_distinct() {
     assert_eq!(symmetric["items"].as_array().unwrap().len(), 1);
     let row = &symmetric["items"][0];
     assert_eq!(row["base_edge_count"], 2);
-    assert_eq!(row["from"]["id"], f.ip.min(f.service));
+    assert_eq!(row["from"]["id"], std::cmp::min(&f.ip, &f.service).as_str());
+    let neighbors = ok(&engine, "relation.list", json!({"entity":f.ip}));
+    let count = neighbors["items"].as_array().unwrap().len();
+    assert_eq!(count, 4);
+    for sort in ["degree_asc", "degree_desc"] {
+        let _ = engine.take_advice();
+        let listed = ok(&engine, "entity.list", json!({"sort":sort,"type":"ip"}));
+        assert_eq!(listed["items"][0]["id"], f.ip);
+        assert_eq!(listed["items"][0]["degree"], count);
+        assert!(
+            engine
+                .take_advice()
+                .iter()
+                .any(|a| a.code == "graph.degree_order_pending")
+        );
+    }
 }
 
 // REQ: ERS-002

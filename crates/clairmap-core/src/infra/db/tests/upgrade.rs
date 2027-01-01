@@ -792,6 +792,56 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: RESTORED_SEED,
         check: check_restored,
     },
+    FreezePoint {
+        // 实体和关系各加一条分页覆盖索引。
+        name: "entity_page_keys",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_entity_page_keys,
+    },
+    FreezePoint {
+        // 读法号与实体、关系分页索引在同一个版本生效。
+        name: "reading_revision_entity_page_keys",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: RESTORED_SEED,
+        check: check_entity_page_keys,
+    },
 ];
 
 #[test]
@@ -1439,6 +1489,50 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("sch", 2),
             ("ers", 1),
             ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
+        "entity_page_keys",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x0996_8e2a_aadc_3bc0,
+    ),
+    (
+        "reading_revision_entity_page_keys",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 6),
+            ("nte", 2),
+            ("prs", 5),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 2),
+            ("grf", 4),
             ("qa", 1),
             ("nav", 1),
             ("cls", 1),
@@ -2955,6 +3049,10 @@ fn nfr_006_freeze_points_are_well_formed_and_in_order() {
             "graph_xref" => vec![point("navigation_classify_risk")],
             "risk_2" => vec![point("navigation_classify_risk")],
             "graph_xref_risk_totals" => vec![point("graph_xref"), point("risk_3")],
+            "entity_page_keys" => vec![point("counted_values")],
+            "reading_revision_entity_page_keys" => {
+                vec![point("reading_revision"), point("entity_page_keys")]
+            }
             _ => vec![&pair[0]],
         };
         for parent in parents {
@@ -4351,7 +4449,83 @@ fn nfr_006_upgrade_from_reading_revision_keeps_project_data() {
 
 #[test]
 fn nfr_006_upgrade_from_counted_values_keeps_project_data() {
-    run_point("counted_values");
+    run_point_with("counted_values", Some(check_entity_page_keys));
+}
+
+#[test]
+fn nfr_006_upgrade_from_entity_page_keys_keeps_project_data() {
+    run_point("entity_page_keys");
+}
+
+#[test]
+fn nfr_006_upgrade_from_reading_revision_entity_page_keys_keeps_project_data() {
+    run_point("reading_revision_entity_page_keys");
+}
+
+fn check_entity_page_keys(upgraded: &Upgraded) {
+    check_restored(upgraded);
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            for (name, pragma, columns, predicate) in [
+                (
+                    "ers_entity_page_keys",
+                    "PRAGMA index_xinfo(ers_entity_page_keys)",
+                    &[
+                        ("entity_type", 0),
+                        ("confidence", 1),
+                        ("id", 0),
+                        ("state", 0),
+                    ][..],
+                    "id=canonical_id AND deleted=0 AND state<>'rejected'",
+                ),
+                (
+                    "grf_relation_page_keys",
+                    "PRAGMA index_xinfo(grf_relation_page_keys)",
+                    &[
+                        ("from_entity_id", 0),
+                        ("to_entity_id", 0),
+                        ("relation_type", 0),
+                        ("identity_attributes_json", 0),
+                        ("state", 0),
+                    ][..],
+                    "deleted=0 AND state<>'rejected' AND from_entity_id<>to_entity_id",
+                ),
+            ] {
+                let keys: Vec<_> = view
+                    .query_all(pragma, &[], |row| {
+                        if row.get_i64(5)? == 0 {
+                            return Ok(None);
+                        }
+                        Ok(Some((row.get_text(2)?, row.get_i64(3)?)))
+                    })?
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                assert!(
+                    keys.iter()
+                        .map(|(column, desc)| (column.as_str(), *desc))
+                        .eq(columns.iter().copied()),
+                    "{name}"
+                );
+                let sql = view.query_row(
+                    "SELECT sql FROM sqlite_schema WHERE type='index' AND name=?1",
+                    &[name.into()],
+                    |row| row.get_text(0),
+                )?;
+                assert_eq!(
+                    sql.split_once("WHERE")
+                        .unwrap()
+                        .1
+                        .trim()
+                        .trim_end_matches(';'),
+                    predicate
+                );
+            }
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
 }
 
 /// 第 8 版带处置与证据的风险结果，升级后原样留着，旧证据行标明还没认过。

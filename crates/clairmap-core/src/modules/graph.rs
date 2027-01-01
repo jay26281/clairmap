@@ -43,7 +43,10 @@ pub(crate) use maintenance::{
     restore_historical_document,
 };
 pub(crate) use overview::{neighbors, relation_counts};
-pub(crate) use read::relation_documents;
+pub(crate) use read::{
+    DegreePagePlan, corrected_page_degrees, degree_page_metric, degree_page_types,
+    ranked_page_may_be_stale, relation_documents,
+};
 pub(crate) use read::{
     RelationFilter, RelationIdentity, RiskReadError, degree, enrich_entity_list,
     incident_relations, list_degrees, relation_detail, relation_identities, relation_page,
@@ -96,6 +99,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 3,
             name: "xref",
             sql: include_str!("graph/migrations/0003_xref.sql"),
+        },
+        Migration {
+            version: 4,
+            name: "page_keys",
+            sql: include_str!("graph/migrations/0004_page_keys.sql"),
         },
     ],
 };

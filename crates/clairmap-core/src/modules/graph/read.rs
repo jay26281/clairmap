@@ -1292,3 +1292,138 @@ pub(crate) fn relation_documents(
     }
     Ok(output)
 }
+
+/// 由实体模块提供同快照内的候选和活端点 CTE。这里拥有关系的分组口径。
+#[derive(Clone, Copy)]
+pub(crate) enum DegreePagePlan {
+    General,
+    Keyword,
+    KeywordZeros,
+    Ascending,
+    Descending,
+    Corrected,
+}
+
+pub(crate) fn degree_page_metric(plan: DegreePagePlan) -> &'static str {
+    match plan {
+        DegreePagePlan::General => concat!(
+            include_str!("store/degree_general.sql"),
+            ", metric AS NOT MATERIALIZED (SELECT id,key FROM counted),
+               anchor AS MATERIALIZED (SELECT key FROM counted NOT INDEXED WHERE id=?6 LIMIT 1)"
+        ),
+        DegreePagePlan::Keyword => include_str!("store/degree_keyword.sql"),
+        DegreePagePlan::KeywordZeros => include_str!("store/degree_keyword_zeros.sql"),
+        DegreePagePlan::Ascending => include_str!("store/degree_ascending.sql"),
+        DegreePagePlan::Descending => include_str!("store/degree_descending.sql"),
+        DegreePagePlan::Corrected => concat!(
+            include_str!("store/degree_general.sql"),
+            ", correction AS MATERIALIZED (SELECT key id,value n FROM json_each(?11)),
+               metric AS MATERIALIZED (
+                   SELECT d.id,coalesce(c.n,d.key) key FROM counted d LEFT JOIN correction c ON c.id=d.id
+               ), anchor AS MATERIALIZED (SELECT key FROM metric NOT INDEXED WHERE id=?6 LIMIT 1)"
+        ),
+    }
+}
+
+pub(crate) fn degree_page_types() -> Result<(String, String), SqlError> {
+    let types = RelationType::ALL
+        .into_iter()
+        .filter(|ty| ty.phase() == OntologyPhase::M1);
+    let json = |types: Vec<RelationType>| {
+        serde_json::to_string(&types).map_err(|_| SqlError::row_shape(1))
+    };
+    Ok((
+        json(types.clone().filter(|ty| ty.is_symmetric()).collect())?,
+        json(types.collect())?,
+    ))
+}
+
+/// 已登记的覆盖和待办之外，核对抽取任务与权威提交。跨文件待办在本地图谱追平时仍可存在。
+pub(crate) fn ranked_page_may_be_stale(snap: &Snapshot<'_, '_>) -> ReadResult<bool> {
+    let view = snap.view;
+    Ok(!snap.current_supports()
+        || maintenance::pipeline_due(view)?
+        || super::xref::unfinished_after_scoring_change(view)?
+        || crate::modules::extract::rule_extractions_waiting(view)?)
+}
+
+/// 只校正小范围失效。受影响资料既可使边的证据失效，也可让边的另一端失去活证据。
+pub(crate) fn corrected_page_degrees(
+    snap: &Snapshot<'_, '_>,
+) -> ReadResult<Option<BTreeMap<String, u64>>> {
+    const DOCUMENT_LIMIT: u32 = 9;
+    const EDGE_LIMIT: u32 = 128;
+
+    let status = snap.projection();
+    // 解析提交会先推进有效代，抽取提交才登记图谱待办。覆盖标记不能证明这段空窗。
+    let published = maintenance::published_generations(snap.view)?;
+    let mut replaced = parse::replaced_risk_generations(snap.view, &published)?;
+    if !replaced.is_empty() {
+        snap.mark_stale_supports();
+    }
+    if status.state != ProjectionState::Current {
+        let Some(waiting) = maintenance::degree_page_waiting(snap.view, status, DOCUMENT_LIMIT)?
+        else {
+            return Ok(None);
+        };
+        replaced.extend(waiting);
+        replaced.sort_unstable();
+        replaced.dedup();
+    }
+    if replaced.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
+    if replaced.len() >= DOCUMENT_LIMIT as usize {
+        return Ok(None);
+    }
+    let documents = serde_json::to_string(&replaced).map_err(|_| SqlError::row_shape(0))?;
+    let affected = resolve::entities_supported_by(snap, &documents, EDGE_LIMIT)?;
+    if affected.len() >= EDGE_LIMIT as usize {
+        return Ok(None);
+    }
+    let ids: Vec<_> = affected.iter().map(String::as_str).collect();
+    let mut edges = store::edges_touching_documents(snap.view, &documents, EDGE_LIMIT)?;
+    edges.extend(store::incident_for_nodes(
+        snap.view, &ids, "", None, EDGE_LIMIT,
+    )?);
+    edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    edges.dedup_by(|a, b| a.id == b.id);
+    if edges.len() >= EDGE_LIMIT as usize {
+        return Ok(None);
+    }
+    let mut endpoints: Vec<_> = edges
+        .iter()
+        .flat_map(|edge| [edge.from.as_deref(), edge.to.as_deref()])
+        .flatten()
+        .collect();
+    endpoints.sort_unstable();
+    endpoints.dedup();
+    if endpoints.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
+    // 核对完整邻接，避免同一个聚合的某条基础边失效时误扣仍存活的一组。
+    let neighborhood = store::incident_for_nodes(snap.view, &endpoints, "", None, EDGE_LIMIT)?;
+    if neighborhood.len() >= EDGE_LIMIT as usize {
+        return Ok(None);
+    }
+    let verified = match verified_live_edges(snap, &neighborhood) {
+        Ok(rows) => rows,
+        Err(ReadError::Budget) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut counts = endpoints
+        .into_iter()
+        .map(|id| (id.to_owned(), 0_u64))
+        .collect::<BTreeMap<_, _>>();
+    let mut groups = HashSet::new();
+    for (key, edge) in verified {
+        if groups.insert(key) {
+            for id in [&edge.from.id, &edge.to.id] {
+                if let Some(count) = counts.get_mut(id) {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    Ok(Some(counts))
+}

@@ -29,6 +29,11 @@ use crate::{ENGINE_ID, ENGINE_REVISION, ENGINE_VERSION};
 use clairmap_contracts::ontology::{CANON_VERSION, ONTOLOGY_REVISION};
 use clairmap_contracts::rulepack::RelaxLevel;
 
+pub(crate) const ARBITRATION_SUPPORT_REV: &str = "arbitration_support_rev=1";
+pub(crate) const STRUCT_DIGEST_REV: &str = "struct_digest_rev=1";
+pub(crate) const RELAX_DOMAIN: &str = "clairmap.rules/relax-v1\n";
+pub(crate) const CONTEXTUAL_PASSWORDS_DOMAIN: &str = "clairmap.rules/contextual-passwords-v2\n";
+
 /// 参与指纹的组成。
 pub(crate) struct FingerprintInput {
     /// 启用的包：ID、版本、结构摘要。
@@ -56,9 +61,9 @@ pub(crate) fn fingerprint(input: &FingerprintInput) -> [u8; 32] {
     line(&format!("engine={ENGINE_VERSION}"));
     line(&format!("engine_rev={ENGINE_REVISION}"));
     // 需要重抽才会产生受控仲裁提示；不改提及 ID 的引擎版本。
-    line("arbitration_support_rev=1");
+    line(ARBITRATION_SUPPORT_REV);
     // 摘要格式换代：两种旧构建的抽取结果都只需重抽一次，不改变提及 ID。
-    line("struct_digest_rev=1");
+    line(STRUCT_DIGEST_REV);
     line(&format!("canon_v={CANON_VERSION}"));
     line(&format!("ontology_revision={ONTOLOGY_REVISION}"));
     let mut packs = input.packs.clone();
@@ -98,7 +103,7 @@ pub(crate) fn with_relax_level(
         return strict.fingerprint;
     }
     let mut hash = Sha256::new();
-    hash.update(b"clairmap.rules/relax-v1\n");
+    hash.update(RELAX_DOMAIN.as_bytes());
     hash.update([u8::from(max_level)]);
     hash.update(strict.fingerprint);
     for layer in relaxed {
@@ -109,7 +114,7 @@ pub(crate) fn with_relax_level(
 
 pub(crate) fn contextual_passwords(strict: &Compiled, candidates: &Compiled) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(b"clairmap.rules/contextual-passwords-v2\n");
+    hash.update(CONTEXTUAL_PASSWORDS_DOMAIN.as_bytes());
     hash.update(strict.fingerprint);
     hash.update(candidates.fingerprint);
     hash.finalize().into()
