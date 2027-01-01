@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::entity::{EntitySort, EntitySummary};
 use clairmap_contracts::extract_cmd::ConfidenceBand;
@@ -41,6 +41,8 @@ struct Fixture {
     saved_secondary: (String, String),
     secondary_removed: bool,
     inputs_changed: bool,
+    applied_merges: usize,
+    skipped_merges: usize,
     dict: PathBuf,
 }
 
@@ -70,6 +72,8 @@ impl Fixture {
             saved_secondary: Default::default(),
             secondary_removed: false,
             inputs_changed: false,
+            applied_merges: 0,
+            skipped_merges: 0,
         };
         fixture.put(0, FIRST);
         fixture.put(1, SECOND);
@@ -191,6 +195,42 @@ impl Fixture {
         );
     }
 
+    fn merge_listed_ips(&mut self) {
+        let list = command_ok(
+            &self.writer,
+            "entity.list",
+            json!({"type":"ip","limit":100}),
+        );
+        let [a, b, ..] = list["items"].as_array().unwrap().as_slice() else {
+            return;
+        };
+        let [a, b] = [a, b].map(|item| item["id"].as_str().unwrap());
+        let runtime = self.writer.runtime().unwrap();
+        let project_id = &runtime.default_project_id;
+        let project = project::open_project_for_read(&runtime.project_env(), project_id).unwrap();
+        let blocked = project
+            .read(|view| {
+                let replay = resolve::load_replay(view, project_id, &runtime.client, &[]).unwrap();
+                // ADR-0045：最新的人工合并先重放，只能解除横跨本次两侧的分隔。
+                // 较早的合并解除过的分隔，这时也需要检查。
+                Ok(replay.split_pairs_before_merges.iter().any(|(one, other)| {
+                    let root = replay.canonical[one].as_str();
+                    (root == a || root == b) && replay.canonical[other] == root
+                }))
+            })
+            .unwrap();
+        if blocked {
+            self.skipped_merges += 1;
+            return;
+        }
+        command_ok(
+            &self.writer,
+            "entity.merge",
+            json!({"a":a,"b":b,"current":true}),
+        );
+        self.applied_merges += 1;
+    }
+
     fn change(&mut self, action: u8, step: usize) {
         // 人工决定会先拒绝旧规则命中的具体证据。先让前面的配置变动追平，确保这几步能实际改到图谱。
         // 配置、解析和其他写入本身仍在追平前逐页对照。
@@ -200,23 +240,7 @@ impl Fixture {
             self.inputs_changed = false;
         }
         match action {
-            0 => {
-                let list = command_ok(
-                    &self.writer,
-                    "entity.list",
-                    json!({"type":"ip","limit":100}),
-                );
-                let count = list["items"].as_array().unwrap().len();
-                if count >= 2 {
-                    let a = &list["items"][0]["id"];
-                    let b = &list["items"][1]["id"];
-                    command_ok(
-                        &self.writer,
-                        "entity.merge",
-                        json!({"a":a,"b":b,"current":true}),
-                    );
-                }
-            }
+            0 => self.merge_listed_ips(),
             1 => {
                 self.split_fresh_mentions(step);
                 self.inputs_changed = false;
@@ -777,7 +801,18 @@ fn ers_002_command_rejects_restored_cursor_with_reused_revision() {
 }
 
 #[test]
-fn ers_002_rank_pages_match_edge_verification_after_200_shuffled_changes() {
+fn ers_002_rank_pages_match_edge_verification_after_28_shuffled_changes() {
+    // 每 14 步把全部动作做一遍，快档覆盖两轮。
+    compare_after_shuffled_changes(28);
+}
+
+#[test]
+fn slow_ci_ers_002_rank_pages_match_edge_verification_after_200_shuffled_changes() {
+    compare_after_shuffled_changes(200);
+}
+
+fn compare_after_shuffled_changes(steps: usize) {
+    let started = Instant::now();
     let seed = std::env::var("CLAIRMAP_TEST_RANK_SEED")
         .ok()
         .map(|value| u64::from_str_radix(&value, 16).expect("十六进制种子"))
@@ -787,7 +822,7 @@ fn ers_002_rank_pages_match_edge_verification_after_200_shuffled_changes() {
     let mut exact = 0;
     let mut provisional = 0;
     let mut deck = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
-    for step in 0..200 {
+    for step in 0..steps {
         if step % deck.len() == 0 {
             for i in (1..deck.len()).rev() {
                 random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -813,8 +848,13 @@ fn ers_002_rank_pages_match_edge_verification_after_200_shuffled_changes() {
         provisional += b;
     }
     assert!(
-        exact > 0 && provisional > 0 && exact + provisional >= 600,
+        exact > 0 && provisional > 0 && exact + provisional >= steps * 3,
         "种子 {seed:x}，逐字段页 {exact}，提示页 {provisional}"
     );
-    println!("实体页对照通过，种子 {seed:x}，200 步，逐字段页 {exact}，提示页 {provisional}");
+    println!(
+        "实体页对照通过，种子 {seed:x}，{steps} 步，逐字段页 {exact}，提示页 {provisional}，合并 {} 次，因同侧分隔跳过 {} 次，用时 {:.1} 秒",
+        fixture.applied_merges,
+        fixture.skipped_merges,
+        started.elapsed().as_secs_f64(),
+    );
 }
