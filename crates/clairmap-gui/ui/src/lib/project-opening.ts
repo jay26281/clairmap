@@ -9,7 +9,7 @@ const FAILED = {
   error: "opening.failed",
 } as const;
 
-export function openingKey(opening: Pick<ProjectOpening, "phase" | "reason">) {
+export function openingKey(opening: Pick<ProjectOpening, "phase" | "reason" | "error">) {
   switch (opening.phase) {
     case "checking":
       return "opening.checking" as const;
@@ -18,6 +18,9 @@ export function openingKey(opening: Pick<ProjectOpening, "phase" | "reason">) {
     case "waiting":
       return "opening.waiting" as const;
     case "failed":
+      if (opening.reason === "backup" && opening.error?.advice?.params?.resuming !== false) {
+        return "opening.backup_resume" as const;
+      }
       return FAILED[opening.reason ?? "error"];
   }
 }

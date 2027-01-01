@@ -1,7 +1,7 @@
 //! 独占升级的排队锁与开库等待预算。
 
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,10 +109,14 @@ impl OpenWait {
             return result;
         }
         let lock = lock_path(path);
-        let file = match File::open(&lock) {
+        let file = match open_upgrade_lock(&lock, false) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return result,
-            Err(source) => return Err(storage(&lock, source)),
+            Err(DbError::UpgradeLockStorage { source, .. })
+                if source.kind() == io::ErrorKind::NotFound =>
+            {
+                return result;
+            }
+            Err(error) => return Err(error),
         };
         match file.try_lock_shared() {
             Ok(()) if self.remaining(timeout).is_zero() => return result,
@@ -144,7 +148,7 @@ impl OpenWait {
     /// 普通连接已经关闭。锁文件保留，以免排队者锁到不同的文件。
     pub(super) fn lock_search_fence(&self, path: &Path) -> Result<File, DbError> {
         let path = lock_path(path);
-        let file = open_upgrade_lock(&path).map_err(|source| storage(&path, source))?;
+        let file = open_upgrade_lock(&path, true)?;
         self.wait_for_lock(
             || {
                 let result = file.try_lock();
@@ -162,16 +166,52 @@ impl OpenWait {
     }
 }
 
-fn open_upgrade_lock(path: &Path) -> io::Result<File> {
-    #[cfg(test)]
-    if let Some(error) = TEST_LOCK_OPEN_ERROR.take() {
-        return Err(io::Error::from(error));
+fn regular(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    return clairmap_platform::win::is_regular_lock_metadata(meta);
+    #[cfg(unix)]
+    meta.is_file()
+}
+
+fn open_upgrade_lock(path: &Path, write: bool) -> Result<File, DbError> {
+    let invalid = || DbError::InvalidUpgradeLock {
+        path: path.to_path_buf(),
+    };
+    #[cfg(windows)]
+    if clairmap_platform::win::is_named_pipe_path(path) {
+        return Err(invalid());
     }
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
+
+    let is_special = || fs::symlink_metadata(path).is_ok_and(|meta| !regular(&meta));
+    if is_special() {
+        return Err(invalid());
+    }
+    #[cfg(test)]
+    if write && let Some(error) = TEST_LOCK_OPEN_ERROR.take() {
+        return Err(storage(path, error.into()));
+    }
+    #[cfg(unix)]
+    let opened = clairmap_platform::unix::open_lock_file(path, write);
+    #[cfg(windows)]
+    let opened = clairmap_platform::win::open_lock_file(path, write);
+    let file = match opened {
+        Ok(file) => file,
+        #[cfg(unix)]
+        Err(ref error) if clairmap_platform::unix::is_nofollow_refusal(error) => {
+            return Err(invalid());
+        }
+        Err(_) if is_special() => return Err(invalid()),
+        Err(source) => return Err(storage(path, source)),
+    };
+    #[cfg(windows)]
+    if !clairmap_platform::win::file_type_is_disk(&file) {
+        return Err(invalid());
+    }
+    let meta = file.metadata().map_err(|source| storage(path, source))?;
+    if !regular(&meta) {
+        return Err(invalid());
+    }
+    Ok(file)
 }
 
 #[cfg(test)]

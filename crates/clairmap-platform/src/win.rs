@@ -43,12 +43,12 @@ use windows_sys::Win32::Storage::CloudFilters::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FLAG_SEQUENTIAL_SCAN, FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FileAttributeTagInfo,
-    FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFileType, GetFinalPathNameByHandleW, GetVolumeInformationW, GetVolumePathNameW,
-    VOLUME_NAME_DOS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_ID_INFO, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FileAttributeTagInfo, FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, GetVolumeInformationW,
+    GetVolumePathNameW, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
@@ -1140,6 +1140,38 @@ pub(crate) fn verbatim_path(path: &Path) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&units)))
 }
 
+/// 命名管道是设备或 SMB 的专用共享，不能当作项目锁文件打开。
+pub fn is_named_pipe_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::DeviceNS(name)
+            | Prefix::Verbatim(name)
+            | Prefix::UNC(_, name)
+            | Prefix::VerbatimUNC(_, name) => name.eq_ignore_ascii_case("pipe"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// 打开锁文件本身，路径在检查后被换成重解析点时也不跟随。
+pub fn open_lock_file(path: &Path, write: bool) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .read(!write)
+        .write(write)
+        .create(write)
+        .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// 包括符号链接和其他重解析点在内，锁文件只接受普通磁盘文件。
+pub fn is_regular_lock_metadata(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
 /// 只读打开文件内容（路径须是 `verbatim_path` 的结果）。只请求读权限，共享读、写、删除。
 ///
 /// `open_reparse_point` 为真时带 `FILE_FLAG_OPEN_REPARSE_POINT`：路径若在打开前被换成符号链接或联接点，
@@ -1547,6 +1579,21 @@ mod tests {
     /// 不经 `GenerateConsoleCtrlEvent` 发真事件：它会发给同一控制台上的所有进程（含运行测试的 cargo）。
     /// 只调用一次 Ctrl-C：第二次会按设计结束测试进程；本进程里也没有别的测试碰进程级的中断状态。
     // REQ: NFR-005
+    #[test]
+    fn nfr_006_named_pipe_paths_are_not_lock_files() {
+        for path in [
+            r"\\.\pipe\project.db.upgrade.lock",
+            r"\\?\PIPE\project.db.upgrade.lock",
+            r"\\server\pipe\project.db.upgrade.lock",
+            r"\\?\UNC\server\pipe\project.db.upgrade.lock",
+        ] {
+            assert!(is_named_pipe_path(Path::new(path)), "{path}");
+        }
+        assert!(!is_named_pipe_path(Path::new(
+            r"\\server\projects\pipe\project.db.upgrade.lock"
+        )));
+    }
+
     #[test]
     fn nfr_005_the_console_handler_sets_the_flag_on_the_first_ctrl_c_without_exiting() {
         use windows_sys::Win32::System::Console::{CTRL_C_EVENT, CTRL_CLOSE_EVENT};

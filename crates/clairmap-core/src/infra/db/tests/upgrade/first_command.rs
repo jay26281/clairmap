@@ -953,6 +953,7 @@ fn nfr_006_an_impossible_upgrade_explains_itself_and_changes_nothing() {
         assert!(!error.message.contains("完整性"), "{how} {name}：{error:?}");
         let advice = error.advice.as_ref().unwrap();
         assert_eq!(advice.code, DB_BACKUP_FAILED, "{how} {name}");
+        assert_eq!(advice.params.get("resuming"), Some(&json!(false)));
         assert!(
             advice.message.contains("没有改动")
                 && advice.message.contains("backups")
@@ -1271,6 +1272,23 @@ fn test_upgrade_child(root: PathBuf) {
             run().unwrap();
             return;
         }
+        "late-default" | "invalid-lock" => {
+            let error = run().unwrap_err();
+            if mode == "late-default" {
+                assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+                assert_eq!(error.advice.unwrap().code, DB_UPGRADE_WAIT);
+                assert!(error.message.contains("另一个 clairmap 正在升级这个项目"));
+            } else {
+                assert_eq!(
+                    error.message,
+                    format!(
+                        "升级锁文件不对，请删掉 {} 再开",
+                        PathBuf::from(std::env::var_os(FIRST_OPEN_READY).unwrap()).display()
+                    )
+                );
+            }
+            return;
+        }
         "queue" | "held-open" | "timeout" | "cancel" => PausePoint::SearchFenceWaiting,
         "exclusive" => PausePoint::SearchFenceExclusive,
         "acquired" => PausePoint::SearchFenceAcquired,
@@ -1425,9 +1443,12 @@ fn nfr_006_opening_a_current_project_compiles_the_usual_statements() {
 #[test]
 #[ignore = "手工验证大库独占升级，至少需要 4 GiB 可用空间"]
 fn nfr_006_exclusive_upgrade_over_one_gibibyte_has_a_whole_backup() {
-    let data = Old::at("first_commit", None).copy();
-    let versions = FREEZE_POINTS[0].project;
-    let db = data.open_at(&data.project, versions);
+    let frozen = FREEZE_POINTS
+        .iter()
+        .find(|point| point.name == "first_commit")
+        .unwrap();
+    let data = Old::at(frozen.name, None).copy();
+    let db = data.open_at(&data.project, frozen.project);
     for part in 0..20 {
         db.tamper_for_tests(&format!(
             "INSERT INTO sys_meta(key,value) VALUES ('backup_padding_{part}', printf('%.*c', 64000000, 'x'));
@@ -1519,6 +1540,119 @@ fn nfr_006_late_open_waits_for_exclusive_upgrade_or_recovers_after_owner_dies() 
 }
 
 #[test]
+fn nfr_006_desktop_late_open_uses_the_default_deadline() {
+    let data = Old::at("m2_llm_adaptation", None).copy();
+    drop(data.env.open_parts());
+    let ready = data.env.root().join("exclusive");
+    let release = data.env.root().join("release");
+    let holder = first_open_child(&data, Via::Gui, "exclusive", Some(&ready), Some(&release));
+    wait_for_signal(&ready);
+    first_open_child(&data, Via::Gui, "late-default", None, None).assert_succeeded();
+    fs::write(release, []).unwrap();
+    holder.assert_succeeded();
+    data.run_on(
+        &data.env.engine().with_via(Via::Gui),
+        "project.stats",
+        json!({}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn nfr_006_special_upgrade_lock_files_are_rejected() {
+    let data = Old::at("m2_llm_adaptation", None).copy();
+    drop(data.env.open_parts());
+    let path = lock_path(&data.project_file());
+    let rejected =
+        || first_open_child(&data, Via::Gui, "invalid-lock", Some(&path), None).assert_succeeded();
+    fs::create_dir(&path).unwrap();
+    rejected();
+    fs::remove_dir(&path).unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(data.project_file(), &path).unwrap();
+        rejected();
+        fs::remove_file(&path).unwrap();
+
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        rejected();
+        fs::remove_file(path).unwrap();
+    }
+    data.run("project.stats").unwrap();
+}
+
+#[test]
+fn nfr_006_project_commands_preserve_upgrade_lock_errors() {
+    use crate::infra::db::upgrade_lock::TEST_LOCK_OPEN_ERROR;
+    use std::io;
+
+    let data = Old::at("m2_llm_adaptation", None).copy();
+    drop(data.env.open_parts());
+    let engine = data.env.engine();
+    let _ = engine.runtime().unwrap();
+    let original = data.files(&data.project_file());
+    let sample = data.env.root().join("test.txt");
+    fs::write(&sample, "测试样本").unwrap();
+    let entity = "ent_0123456789abcdef0123456789abcdef";
+    let other = "ent_123456789abcdef0123456789abcdef0";
+    let mention = "men_0123456789abcdef0123456789abcdef";
+    for (command, params) in [
+        ("entity.confirm", json!({"id": entity})),
+        ("entity.reject", json!({"id": entity})),
+        ("entity.merge", json!({"a": entity, "b": other})),
+        ("entity.split", json!({"id": entity, "mention": [mention]})),
+        (
+            "finding.decide",
+            json!({"id": ["fnd_0123456789abcdef0123456789abcdef"], "as": "fixed", "reason": "rotated"}),
+        ),
+        ("note.add", json!({"text": "测试样本"})),
+        ("import", json!({"paths": [sample]})),
+        ("graph.summary", json!({})),
+        ("pipeline.run", json!({})),
+        ("search.index-run", json!({})),
+    ] {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::Unsupported,
+        ] {
+            TEST_LOCK_OPEN_ERROR.set(Some(kind));
+            let error = data.run_on(&engine, command, params.clone()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Internal, "{command}：{error:?}");
+            assert!(
+                error.message.contains("项目升级锁读写失败"),
+                "{command}：{error:?}"
+            );
+            assert!(
+                error.message.contains(&io::Error::from(kind).to_string()),
+                "{command}：{error:?}"
+            );
+            assert!(error.hint.is_some(), "{command}：{error:?}");
+        }
+
+        let gate = hold_upgrade_lock(&data);
+        let _wait =
+            crate::infra::db::OpenWaitScope::until(Instant::now() + Duration::from_millis(200));
+        let error = data.run_on(&engine, command, params).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict, "{command}：{error:?}");
+        assert!(
+            error.message.contains("另一个 clairmap 正在升级这个项目"),
+            "{command}：{error:?}"
+        );
+        assert_eq!(error.advice.unwrap().code, DB_UPGRADE_WAIT, "{command}");
+        drop(gate);
+    }
+    assert_eq!(data.files(&data.project_file()), original);
+}
+
+#[test]
 fn nfr_006_search_reports_the_upgrade_lock_storage_error() {
     use crate::infra::db::upgrade_lock::TEST_LOCK_OPEN_ERROR;
     use std::io;
@@ -1569,6 +1703,7 @@ fn nfr_006_resuming_after_a_kill_reports_backup_failure_without_promising_rollba
     assert_eq!(advice.code, DB_BACKUP_FAILED);
     assert!(advice.message.contains("本次没有改动"));
     assert!(advice.message.contains("再用新版程序继续升级"));
+    assert_eq!(advice.params.get("resuming"), Some(&json!(true)));
     assert!(!advice.message.contains("旧版程序照常能用"));
     assert_eq!(data.files(&data.project_file()), before);
     restore();

@@ -464,6 +464,8 @@ pub(crate) enum DbError {
     },
     /// 等待另一个打开者完成独占升级，本次尚未动库。
     UpgradeWait { cancelled: bool },
+    /// 升级锁路径不是普通文件。
+    InvalidUpgradeLock { path: PathBuf },
     /// 项目升级锁文件的存储错误，保留操作系统原因。
     UpgradeLockStorage { path: PathBuf, source: io::Error },
     /// 存储层失败：磁盘读写错误、磁盘已满、介质只读、无法启用 WAL。`reason` 是写死的文字。
@@ -483,6 +485,7 @@ pub(crate) enum DbError {
     Migration(MigrationError),
     /// 升级前的备份没有留成，升级因此没有开始。`needed` 是备份大约要占的字节数。
     BackupFailed {
+        resuming: bool,
         dir: PathBuf,
         needed: u64,
         source: io::Error,
@@ -523,6 +526,9 @@ impl fmt::Display for DbError {
             Self::UpgradeWait { cancelled: true } => f.write_str("已取消等待项目升级"),
             Self::UpgradeWait { cancelled: false } => {
                 f.write_str("另一个 clairmap 正在升级这个项目，等它做完再开")
+            }
+            Self::InvalidUpgradeLock { path } => {
+                write!(f, "升级锁文件不对，请删掉 {} 再开", path.display())
             }
             Self::UpgradeLockStorage { path, source } => {
                 write!(f, "项目升级锁 {} 读写失败：{source}", path.display())

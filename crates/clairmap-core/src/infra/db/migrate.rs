@@ -622,7 +622,10 @@ pub(super) fn run(
     pause_at(PausePoint::BeforeBackup);
     if existing {
         ensure_writable(core)?;
-        ensure_backup_possible(core, &backup)?;
+        let resuming = core
+            .inspect(MigrationUpgrade::read)?
+            .is_some_and(|upgrade| upgrade.target != applied_version(&applied));
+        ensure_backup_possible(core, &backup, resuming)?;
         check_structure(core, &all)?;
         check_pages(&core.path, || {
             let guard = core.lock_writer();
@@ -892,10 +895,12 @@ fn backup_size(core: &Core) -> io::Result<u64> {
 fn backup_failed(
     core: &Core,
     backup: &BackupLocation<'_>,
+    resuming: bool,
 ) -> impl Fn(io::Error) -> DbError + use<> {
     let dir = backup.dir.clone();
     let needed = backup_size(core).unwrap_or_default();
     move |source| DbError::BackupFailed {
+        resuming,
         dir: dir.clone(),
         needed,
         source,
@@ -919,8 +924,12 @@ fn ensure_writable(core: &Core) -> Result<(), DbError> {
 }
 
 /// 备份留不成就不升级，也不碰主库与日志：目录要建得出、写得进，盘上要放得下。
-fn ensure_backup_possible(core: &Core, backup: &BackupLocation<'_>) -> Result<(), DbError> {
-    let failed = backup_failed(core, backup);
+fn ensure_backup_possible(
+    core: &Core,
+    backup: &BackupLocation<'_>,
+    resuming: bool,
+) -> Result<(), DbError> {
+    let failed = backup_failed(core, backup, resuming);
     fs::create_dir_all(&backup.dir).map_err(&failed)?;
     let stamp = compact_utc(now_unix_ms());
     let (file, path) = create_unique(&backup.dir, &backup.file_name, &stamp, BACKUP_TEMP_SUFFIX)
@@ -1138,11 +1147,8 @@ fn backup_before_migration(
                 let stamp = compact_utc(now_unix_ms());
                 // 待办尚未提交且库里没有进行中的升级记录时，直接按快照版本命名。
                 let (snapshot, previous) = upgrade_snapshot(&view, modules)?;
-                let marker = if previous.is_some_and(|previous| previous.target != snapshot) {
-                    "-partial"
-                } else {
-                    ""
-                };
+                let resuming = previous.is_some_and(|previous| previous.target != snapshot);
+                let marker = if resuming { "-partial" } else { "" };
                 let version_tag = format!(".v{snapshot}{marker}");
                 publish_backup(
                     &backup.dir,
@@ -1152,7 +1158,7 @@ fn backup_before_migration(
                     &core.path,
                 )
                 .map_err(|error| match error {
-                    DbError::Io { source, .. } => backup_failed(core, backup)(source),
+                    DbError::Io { source, .. } => backup_failed(core, backup, resuming)(source),
                     other => other,
                 })?;
                 Ok(BackupAttempt::Done(BackupStatus::Continue))

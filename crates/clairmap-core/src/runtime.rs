@@ -350,7 +350,8 @@ pub(crate) fn fixed_database_error(error: &DbError, damaged: &str, other: &str) 
         DbError::Migration(_)
         | DbError::BackupFailed { .. }
         | DbError::UpgradeWait { .. }
-        | DbError::UpgradeLockStorage { .. } => database_error(error, "项目库"),
+        | DbError::UpgradeLockStorage { .. }
+        | DbError::InvalidUpgradeLock { .. } => database_error(error, "项目库"),
         DbError::OpenEngine { stage, .. } => unreadable("数据库", stage),
         _ if database_damaged(error) => CommandError::new(ErrorCode::Integrity, damaged),
         _ => match error.environment() {
@@ -374,6 +375,7 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
             newer_database(what)
         }
         DbError::BackupFailed {
+            resuming,
             dir,
             needed,
             source,
@@ -384,11 +386,13 @@ pub(crate) fn database_error(error: &DbError, what: &str) -> CommandError {
         .with_advice(CommandAdvice::new(
             DB_BACKUP_FAILED,
             format!(
-                "本次没有改动{what}里的内容。备份放在 {}，约需 {} MB：腾出空间，确认目录可以写，再用新版程序继续升级",
+                "本次没有改动{what}里的内容。备份放在 {}，约需 {} MB。腾出空间，确认目录可以写，{}",
                 dir.display(),
-                (needed >> 20) + 1
+                (needed >> 20) + 1,
+                if *resuming { "再用新版程序继续升级" } else { "再运行一次" }
             ),
-        )),
+        ).with_param("resuming", *resuming)),
+        DbError::InvalidUpgradeLock { .. } => CommandError::new(code, error.to_string()),
         DbError::Migration(MigrationError::StepFailed { source, .. })
             if code == ErrorCode::Internal && source.environment().is_some() =>
         {

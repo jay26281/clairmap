@@ -529,16 +529,15 @@ pub(super) fn open_upgraded<T>(
     // 升级可能要独占项目库，自己的只读连接先关掉。
     drop(opened);
     let runtime = engine.runtime()?;
-    let status = || {
-        open()
-            .ok()
-            .and_then(|again| db(&again).migration_status(&modules).ok())
-    };
     while let Err(error) = project::open_session_for_read(&runtime.project_env(), project) {
         if !upgrade_blocked(&error) {
             return Err(super::project::command_error(error));
         }
-        let read = status();
+        let read = match open() {
+            Ok(again) => db(&again).migration_status(&modules).ok(),
+            Err(error) if error.code == ErrorCode::Conflict && error.advice.is_none() => None,
+            Err(error) => return Err(error),
+        };
         if read.as_ref().is_some_and(MigrationStatus::is_clean) {
             break;
         }
